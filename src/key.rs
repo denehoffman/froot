@@ -1,87 +1,110 @@
-use crate::raw::key::RawKey;
+use std::rc::Rc;
+
+use crate::file::FileState;
+use crate::object::{Object, decode_tnamed};
+use crate::raw::key::{RawKey, read_object_payload};
+use crate::{Error, ErrorContext, Result, UnsupportedKind};
 
 /// Cheap metadata handle for an object stored in a ROOT file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Key {
-    path: String,
-    name: String,
-    title: String,
-    class_name: String,
-    cycle: u16,
-    compressed_bytes: u32,
-    uncompressed_bytes: u32,
-    key_len: u16,
-    seek_key: u64,
+    state: Rc<FileState>,
+    raw: RawKey,
 }
 
 impl Key {
+    pub(crate) fn new(state: Rc<FileState>, raw: RawKey) -> Self {
+        Self { state, raw }
+    }
+
     /// Returns the canonical object path for this key within its directory.
     #[must_use]
     pub fn path(&self) -> &str {
-        &self.path
+        self.raw.name()
     }
 
     /// Returns the local object name.
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.name
+        self.raw.name()
     }
 
     /// Returns the object title stored in the key metadata.
     #[must_use]
     pub fn title(&self) -> &str {
-        &self.title
+        self.raw.title()
     }
 
     /// Returns the ROOT class name declared by the key.
     #[must_use]
     pub fn class_name(&self) -> &str {
-        &self.class_name
+        self.raw.class_name()
     }
 
     /// Returns the ROOT key cycle.
     #[must_use]
     pub fn cycle(&self) -> u16 {
-        self.cycle
+        self.raw.cycle()
     }
 
     /// Returns the total on-disk size of the record, including key metadata.
     #[must_use]
     pub fn compressed_bytes(&self) -> u32 {
-        self.compressed_bytes
+        self.raw.nbytes()
     }
 
     /// Returns the uncompressed object payload size declared by the key.
     #[must_use]
     pub fn uncompressed_bytes(&self) -> u32 {
-        self.uncompressed_bytes
+        self.raw.objlen()
     }
 
     /// Returns the number of bytes occupied by the key metadata itself.
     #[must_use]
     pub fn key_len(&self) -> u16 {
-        self.key_len
+        self.raw.key_len()
     }
 
     /// Returns the byte offset at which the full record begins in the file.
     #[must_use]
     pub fn seek_key(&self) -> u64 {
-        self.seek_key
+        self.raw.seek_key()
     }
-}
 
-impl From<RawKey> for Key {
-    fn from(raw: RawKey) -> Self {
-        Self {
-            path: raw.name().to_owned(),
-            name: raw.name().to_owned(),
-            title: raw.title().to_owned(),
-            class_name: raw.class_name().to_owned(),
-            cycle: raw.cycle(),
-            compressed_bytes: raw.nbytes(),
-            uncompressed_bytes: raw.objlen(),
-            key_len: raw.key_len(),
-            seek_key: raw.seek_key(),
+    /// Reads and decodes the object referenced by this key.
+    ///
+    /// The initial implementation supports `TNamed` payloads and returns
+    /// structured `Unsupported` errors for other classes.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let object = file.key("name")?.read()?;
+    /// # let _ = object;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn read(&self) -> Result<Object> {
+        if self.class_name() != "TNamed" {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::RootClass {
+                    class_name: self.class_name().to_owned(),
+                },
+                context: Box::new(self.object_context()),
+            });
         }
+
+        let mut source = self.state.source.borrow_mut();
+        let payload = read_object_payload(source.reader_mut(), &self.raw)
+            .map_err(|error| error.with_context(self.object_context()))?;
+
+        decode_tnamed(&payload, self.raw.payload_offset())
+            .map_err(|error| error.with_context(self.object_context()))
+    }
+
+    fn object_context(&self) -> ErrorContext {
+        let mut context = self.state.path_context();
+        context.object_path = Some(self.raw.name().to_owned());
+        context.class_name = Some(self.raw.class_name().to_owned());
+        context.offset = Some(self.raw.seek_key());
+        context
     }
 }

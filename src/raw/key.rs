@@ -51,6 +51,14 @@ impl RawKey {
         &self.title
     }
 
+    pub(crate) fn payload_offset(&self) -> u64 {
+        self.seek_key + u64::from(self.key_len)
+    }
+
+    pub(crate) fn is_payload_compressed(&self) -> bool {
+        self.objlen > self.nbytes - u32::from(self.key_len)
+    }
+
     fn read_from(cursor: &mut BufferCursor<'_>) -> Result<Self> {
         let nbytes = cursor.read_u32("key record")?;
         let version = cursor.read_u16("key record")?;
@@ -88,10 +96,6 @@ impl RawKey {
             name,
             title,
         })
-    }
-
-    fn is_payload_compressed(&self) -> bool {
-        self.objlen > self.nbytes - u32::from(self.key_len)
     }
 }
 
@@ -147,6 +151,43 @@ where
     }
 
     Ok(keys)
+}
+
+pub(crate) fn read_object_payload<R>(reader: &mut R, key: &RawKey) -> Result<Vec<u8>>
+where
+    R: Read + Seek + ?Sized,
+{
+    if key.is_payload_compressed() {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "compressed object payload",
+            },
+            context: Box::new(ErrorContext::default().with_offset(key.payload_offset())),
+        });
+    }
+
+    let size = usize::try_from(key.objlen()).map_err(|_| {
+        Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "TKey::fObjlen",
+                value: i64::from(key.objlen()),
+            },
+            ErrorContext::default().with_offset(key.payload_offset()),
+        )
+    })?;
+    let mut payload = vec![0_u8; size];
+
+    reader
+        .seek(SeekFrom::Start(key.payload_offset()))
+        .map_err(|source| {
+            Error::io(
+                source,
+                ErrorContext::default().with_offset(key.payload_offset()),
+            )
+        })?;
+    read_exact(reader, &mut payload, key.payload_offset(), "object payload")?;
+
+    Ok(payload)
 }
 
 fn normalize_class_name(class_name: String) -> String {

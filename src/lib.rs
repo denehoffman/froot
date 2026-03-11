@@ -9,6 +9,7 @@
 mod error;
 mod file;
 mod key;
+mod object;
 mod raw;
 mod source;
 
@@ -17,3 +18,4 @@ pub use crate::error::{
 };
 pub use crate::file::File;
 pub use crate::key::Key;
+pub use crate::object::{NamedObject, Object};

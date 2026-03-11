@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::key::Key;
 use crate::raw::file::{FileHeader, read_root_directory_header};
@@ -15,9 +16,23 @@ use crate::{Error, ErrorContext, FormatErrorKind, Result};
 /// for later key and object decoding. Higher-level directory, key, and tree
 /// APIs will build on top of this type.
 pub struct File {
-    path: Option<PathBuf>,
-    source: RefCell<Source>,
+    state: Rc<FileState>,
     header: FileHeader,
+}
+
+#[derive(Debug)]
+pub(crate) struct FileState {
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) source: RefCell<Source>,
+}
+
+impl FileState {
+    pub(crate) fn path_context(&self) -> ErrorContext {
+        self.path
+            .clone()
+            .map(|path| ErrorContext::default().with_file_path(path))
+            .unwrap_or_default()
+    }
 }
 
 impl File {
@@ -53,7 +68,7 @@ impl File {
     /// [`File::open`].
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        self.state.path.as_deref()
     }
 
     /// Returns the parsed ROOT file format version.
@@ -75,15 +90,18 @@ impl File {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn keys(&self) -> Result<Vec<Key>> {
-        let mut source = self.source.borrow_mut();
-        let path_context = self.path_context();
+        let mut source = self.state.source.borrow_mut();
+        let path_context = self.state.path_context();
 
         let directory = read_root_directory_header(source.reader_mut(), &self.header)
             .map_err(|error| error.with_context(path_context.clone()))?;
         let keys = read_keys_list(source.reader_mut(), &directory)
             .map_err(|error| error.with_context(path_context))?;
 
-        Ok(keys.into_iter().map(Key::from).collect())
+        Ok(keys
+            .into_iter()
+            .map(|raw| Key::new(Rc::clone(&self.state), raw))
+            .collect())
     }
 
     /// Returns metadata for a single top-level key.
@@ -130,21 +148,16 @@ impl File {
             .map_err(|error| error.with_context(path_context))?;
 
         Ok(Self {
-            path,
-            source: RefCell::new(source),
+            state: Rc::new(FileState {
+                path,
+                source: RefCell::new(source),
+            }),
             header,
         })
     }
 
-    fn path_context(&self) -> ErrorContext {
-        self.path
-            .clone()
-            .map(|path| ErrorContext::default().with_file_path(path))
-            .unwrap_or_default()
-    }
-
     fn lookup_context(&self, path: &str) -> ErrorContext {
-        let mut context = self.path_context();
+        let mut context = self.state.path_context();
         context.object_path = Some(path.to_owned());
         context
     }
