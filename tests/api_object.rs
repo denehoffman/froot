@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use froot::{Error, File, Object};
 
+const COMPRESSED_TITLE_REPETITIONS: usize = 128;
+
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -50,4 +52,22 @@ fn propagates_missing_key_before_read() {
         Error::MissingPath { path, .. } => assert_eq!(path, "missing"),
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+#[test]
+fn reads_zlib_compressed_tnamed_object() {
+    let file = File::open(fixture_path("compressed_named.root")).unwrap();
+
+    let key = file.key("compressed").unwrap();
+    assert!(key.compressed_bytes() - u32::from(key.key_len()) < key.uncompressed_bytes());
+
+    let object = key.read().unwrap();
+
+    assert_eq!(object.class_name(), "TNamed");
+    assert_eq!(object.name(), "compressed");
+    assert_eq!(object.title(), compressed_title());
+}
+
+fn compressed_title() -> String {
+    "zlib payload ".repeat(COMPRESSED_TITLE_REPETITIONS)
 }

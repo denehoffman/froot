@@ -209,6 +209,9 @@ pub enum FormatErrorKind {
     /// Streamer metadata is malformed.
     #[error("invalid streamer information")]
     InvalidStreamerInfo,
+    /// Compressed payload bytes are malformed or inconsistent.
+    #[error("invalid compressed data")]
+    InvalidCompression,
     /// A supported string payload is not valid UTF-8.
     #[error("invalid UTF-8")]
     InvalidUtf8,

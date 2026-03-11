@@ -1,5 +1,6 @@
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::raw::compression::decompress_root_payload;
 use crate::raw::file::DirectoryHeader;
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
@@ -157,15 +158,6 @@ pub(crate) fn read_object_payload<R>(reader: &mut R, key: &RawKey) -> Result<Vec
 where
     R: Read + Seek + ?Sized,
 {
-    if key.is_payload_compressed() {
-        return Err(Error::Unsupported {
-            kind: UnsupportedKind::Feature {
-                name: "compressed object payload",
-            },
-            context: Box::new(ErrorContext::default().with_offset(key.payload_offset())),
-        });
-    }
-
     let size = usize::try_from(key.objlen()).map_err(|_| {
         Error::format(
             FormatErrorKind::InvalidLength {
@@ -175,7 +167,20 @@ where
             ErrorContext::default().with_offset(key.payload_offset()),
         )
     })?;
-    let mut payload = vec![0_u8; size];
+    let compressed_size = if key.is_payload_compressed() {
+        usize::try_from(key.nbytes() - u32::from(key.key_len())).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "compressed TKey payload size",
+                    value: i64::MAX,
+                },
+                ErrorContext::default().with_offset(key.payload_offset()),
+            )
+        })?
+    } else {
+        size
+    };
+    let mut payload = vec![0_u8; compressed_size];
 
     reader
         .seek(SeekFrom::Start(key.payload_offset()))
@@ -186,6 +191,10 @@ where
             )
         })?;
     read_exact(reader, &mut payload, key.payload_offset(), "object payload")?;
+
+    if key.is_payload_compressed() {
+        return decompress_root_payload(&payload, size, key.payload_offset());
+    }
 
     Ok(payload)
 }
