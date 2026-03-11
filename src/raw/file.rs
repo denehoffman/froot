@@ -120,6 +120,10 @@ impl FileHeader {
         self.version
     }
 
+    pub(crate) fn nbytes_name(&self) -> u32 {
+        self.nbytes_name
+    }
+
     fn validate(&self, is_large_file: bool) -> Result<()> {
         if self.begin == 0 {
             return Err(Error::format(
@@ -176,6 +180,126 @@ impl FileHeader {
 
         Ok(())
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DirectoryHeader {
+    nbytes_keys: u32,
+    seek_dir: u64,
+    seek_parent: u64,
+    seek_keys: u64,
+}
+
+impl DirectoryHeader {
+    pub(crate) fn nbytes_keys(&self) -> u32 {
+        self.nbytes_keys
+    }
+
+    pub(crate) fn seek_keys(&self) -> u64 {
+        self.seek_keys
+    }
+}
+
+pub(crate) fn read_root_directory_header<R>(
+    reader: &mut R,
+    file_header: &FileHeader,
+) -> Result<DirectoryHeader>
+where
+    R: Read + Seek + ?Sized,
+{
+    let nbytes_name = usize::try_from(file_header.nbytes_name()).map_err(|_| {
+        Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "fNbytesName",
+                value: i64::from(file_header.nbytes_name()),
+            },
+            ErrorContext::default().with_offset(u64::from(file_header.begin())),
+        )
+    })?;
+
+    if !(10..=10_000).contains(&nbytes_name) {
+        return Err(Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "fNbytesName",
+                value: i64::from(file_header.nbytes_name()),
+            },
+            ErrorContext::default().with_offset(u64::from(file_header.begin())),
+        ));
+    }
+
+    let directory_size = directory_header_size(file_header.version());
+    let record_size = nbytes_name.checked_add(directory_size).ok_or_else(|| {
+        Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "root directory record size",
+                value: i64::from(file_header.nbytes_name()),
+            },
+            ErrorContext::default().with_offset(u64::from(file_header.begin())),
+        )
+    })?;
+    let start = u64::from(file_header.begin());
+    let mut buffer = vec![0_u8; record_size];
+
+    reader
+        .seek(SeekFrom::Start(start))
+        .map_err(|source| Error::io(source, ErrorContext::default().with_offset(start)))?;
+    read_exact(reader, &mut buffer, start, "root directory record")?;
+
+    let mut cursor = BufferCursor::new(
+        &buffer[nbytes_name..],
+        start + u64::from(file_header.nbytes_name()),
+    );
+    let version = cursor.read_u16("root directory record")?;
+    let has_large_pointers = version > 1000;
+    let version_dir = version % 1000;
+
+    cursor.skip(4, "root directory record")?;
+    cursor.skip(4, "root directory record")?;
+
+    let nbytes_keys = cursor.read_u32("root directory record")?;
+    cursor.skip(4, "root directory record")?;
+    let seek_dir = cursor.read_pointer(has_large_pointers, "root directory record")?;
+    let seek_parent = cursor.read_pointer(has_large_pointers, "root directory record")?;
+    let seek_keys = cursor.read_pointer(has_large_pointers, "root directory record")?;
+
+    if version_dir > 2 {
+        cursor.skip(18, "root directory record")?;
+    }
+
+    if seek_dir != start {
+        return Err(Error::format(
+            FormatErrorKind::InvalidOffset {
+                field: "fSeekDir",
+                value: seek_dir,
+            },
+            ErrorContext::default().with_offset(start),
+        ));
+    }
+
+    if nbytes_keys > 0 && seek_keys == 0 {
+        return Err(Error::format(
+            FormatErrorKind::InvalidOffset {
+                field: "fSeekKeys",
+                value: seek_keys,
+            },
+            ErrorContext::default().with_offset(start),
+        ));
+    }
+
+    Ok(DirectoryHeader {
+        nbytes_keys,
+        seek_dir,
+        seek_parent,
+        seek_keys,
+    })
+}
+
+fn directory_header_size(file_version: u32) -> usize {
+    let mut size = 22 + 4 + 4 + 18;
+    if file_version >= 40_000 {
+        size += 12;
+    }
+    size
 }
 
 fn read_pointer<R>(
@@ -251,6 +375,95 @@ where
             source,
             ErrorContext::default().with_offset(offset),
         )),
+    }
+}
+
+struct BufferCursor<'a> {
+    bytes: &'a [u8],
+    position: usize,
+    base_offset: u64,
+}
+
+impl<'a> BufferCursor<'a> {
+    fn new(bytes: &'a [u8], base_offset: u64) -> Self {
+        Self {
+            bytes,
+            position: 0,
+            base_offset,
+        }
+    }
+
+    fn read_u16(&mut self, section: &'static str) -> Result<u16> {
+        let bytes = self.read_array::<2>(section)?;
+        Ok(u16::from_be_bytes(bytes))
+    }
+
+    fn read_u32(&mut self, section: &'static str) -> Result<u32> {
+        let bytes = self.read_array::<4>(section)?;
+        Ok(u32::from_be_bytes(bytes))
+    }
+
+    fn read_u64(&mut self, section: &'static str) -> Result<u64> {
+        let bytes = self.read_array::<8>(section)?;
+        Ok(u64::from_be_bytes(bytes))
+    }
+
+    fn read_pointer(&mut self, is_large: bool, section: &'static str) -> Result<u64> {
+        if is_large {
+            self.read_u64(section)
+        } else {
+            self.read_u32(section).map(u64::from)
+        }
+    }
+
+    fn skip(&mut self, len: usize, section: &'static str) -> Result<()> {
+        let end = self.position.checked_add(len).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "buffer cursor position",
+                    value: i64::MAX,
+                },
+                ErrorContext::default().with_offset(self.offset()),
+            )
+        })?;
+
+        if end > self.bytes.len() {
+            return Err(Error::format(
+                FormatErrorKind::Truncated { section },
+                ErrorContext::default().with_offset(self.offset()),
+            ));
+        }
+
+        self.position = end;
+        Ok(())
+    }
+
+    fn read_array<const N: usize>(&mut self, section: &'static str) -> Result<[u8; N]> {
+        let end = self.position.checked_add(N).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "buffer cursor position",
+                    value: i64::MAX,
+                },
+                ErrorContext::default().with_offset(self.offset()),
+            )
+        })?;
+
+        if end > self.bytes.len() {
+            return Err(Error::format(
+                FormatErrorKind::Truncated { section },
+                ErrorContext::default().with_offset(self.offset()),
+            ));
+        }
+
+        let mut bytes = [0_u8; N];
+        bytes.copy_from_slice(&self.bytes[self.position..end]);
+        self.position = end;
+        Ok(bytes)
+    }
+
+    fn offset(&self) -> u64 {
+        self.base_offset + u64::try_from(self.position).unwrap_or(u64::MAX)
     }
 }
 

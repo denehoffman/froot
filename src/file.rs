@@ -1,8 +1,11 @@
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::raw::file::FileHeader;
+use crate::key::Key;
+use crate::raw::file::{FileHeader, read_root_directory_header};
+use crate::raw::key::read_keys_list;
 use crate::source::Source;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
@@ -12,7 +15,8 @@ use crate::{Error, ErrorContext, FormatErrorKind, Result};
 /// for later key and object decoding. Higher-level directory, key, and tree
 /// APIs will build on top of this type.
 pub struct File {
-    source: Source,
+    path: Option<PathBuf>,
+    source: RefCell<Source>,
     header: FileHeader,
 }
 
@@ -49,7 +53,7 @@ impl File {
     /// [`File::open`].
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
-        self.source.path()
+        self.path.as_deref()
     }
 
     /// Returns the parsed ROOT file format version.
@@ -58,10 +62,35 @@ impl File {
         self.header.version()
     }
 
+    /// Returns metadata for the top-level keys stored in the file.
+    ///
+    /// The returned values are cheap metadata handles. This method does not
+    /// decode object payloads.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// for key in file.keys()? {
+    ///     println!("{};{} {}", key.path(), key.cycle(), key.class_name());
+    /// }
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn keys(&self) -> Result<Vec<Key>> {
+        let mut source = self.source.borrow_mut();
+        let path_context = self.path_context();
+
+        let directory = read_root_directory_header(source.reader_mut(), &self.header)
+            .map_err(|error| error.with_context(path_context.clone()))?;
+        let keys = read_keys_list(source.reader_mut(), &directory)
+            .map_err(|error| error.with_context(path_context))?;
+
+        Ok(keys.into_iter().map(Key::from).collect())
+    }
+
     fn from_source(mut source: Source) -> Result<Self> {
-        let path_context = source
-            .path()
-            .map(|path| ErrorContext::default().with_file_path(path.to_path_buf()))
+        let path = source.path().map(Path::to_path_buf);
+        let path_context = path
+            .clone()
+            .map(|path| ErrorContext::default().with_file_path(path))
             .unwrap_or_default();
 
         let header = FileHeader::read_from(source.reader_mut())
@@ -70,7 +99,18 @@ impl File {
         validate_file_length(source.reader_mut(), &header)
             .map_err(|error| error.with_context(path_context))?;
 
-        Ok(Self { source, header })
+        Ok(Self {
+            path,
+            source: RefCell::new(source),
+            header,
+        })
+    }
+
+    fn path_context(&self) -> ErrorContext {
+        self.path
+            .clone()
+            .map(|path| ErrorContext::default().with_file_path(path))
+            .unwrap_or_default()
     }
 }
 

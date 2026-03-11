@@ -8,6 +8,7 @@
 
 mod error;
 mod file;
+mod key;
 mod raw;
 mod source;
 
@@ -15,3 +16,4 @@ pub use crate::error::{
     Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
 };
 pub use crate::file::File;
+pub use crate::key::Key;

@@ -1,0 +1,291 @@
+use std::io::{Read, Seek, SeekFrom};
+
+use crate::raw::file::DirectoryHeader;
+use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RawKey {
+    nbytes: u32,
+    version: u16,
+    objlen: u32,
+    datime: u32,
+    key_len: u16,
+    cycle: u16,
+    seek_key: u64,
+    seek_pdir: u64,
+    class_name: String,
+    name: String,
+    title: String,
+}
+
+impl RawKey {
+    pub(crate) fn nbytes(&self) -> u32 {
+        self.nbytes
+    }
+
+    pub(crate) fn objlen(&self) -> u32 {
+        self.objlen
+    }
+
+    pub(crate) fn key_len(&self) -> u16 {
+        self.key_len
+    }
+
+    pub(crate) fn cycle(&self) -> u16 {
+        self.cycle
+    }
+
+    pub(crate) fn seek_key(&self) -> u64 {
+        self.seek_key
+    }
+
+    pub(crate) fn class_name(&self) -> &str {
+        &self.class_name
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+
+    fn read_from(cursor: &mut BufferCursor<'_>) -> Result<Self> {
+        let nbytes = cursor.read_u32("key record")?;
+        let version = cursor.read_u16("key record")?;
+        let objlen = cursor.read_u32("key record")?;
+        let datime = cursor.read_u32("key record")?;
+        let key_len = cursor.read_u16("key record")?;
+        let cycle = cursor.read_u16("key record")?;
+        let has_large_pointers = version > 1000;
+        let seek_key = cursor.read_pointer(has_large_pointers, "key record")?;
+        let seek_pdir = cursor.read_pointer(has_large_pointers, "key record")?;
+        let class_name = normalize_class_name(cursor.read_tstring("key record")?);
+        let name = cursor.read_tstring("key record")?;
+        let title = cursor.read_tstring("key record")?;
+
+        if nbytes < u32::from(key_len) {
+            return Err(Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "TKey::fNbytes",
+                    value: i64::from(nbytes),
+                },
+                ErrorContext::default().with_offset(seek_key),
+            ));
+        }
+
+        Ok(Self {
+            nbytes,
+            version,
+            objlen,
+            datime,
+            key_len,
+            cycle,
+            seek_key,
+            seek_pdir,
+            class_name,
+            name,
+            title,
+        })
+    }
+
+    fn is_payload_compressed(&self) -> bool {
+        self.objlen > self.nbytes - u32::from(self.key_len)
+    }
+}
+
+pub(crate) fn read_keys_list<R>(reader: &mut R, directory: &DirectoryHeader) -> Result<Vec<RawKey>>
+where
+    R: Read + Seek + ?Sized,
+{
+    if directory.seek_keys() == 0 || directory.nbytes_keys() == 0 {
+        return Ok(Vec::new());
+    }
+
+    let size = usize::try_from(directory.nbytes_keys()).map_err(|_| {
+        Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "fNbytesKeys",
+                value: i64::from(directory.nbytes_keys()),
+            },
+            ErrorContext::default().with_offset(directory.seek_keys()),
+        )
+    })?;
+    let mut buffer = vec![0_u8; size];
+
+    reader
+        .seek(SeekFrom::Start(directory.seek_keys()))
+        .map_err(|source| {
+            Error::io(
+                source,
+                ErrorContext::default().with_offset(directory.seek_keys()),
+            )
+        })?;
+    read_exact(
+        reader,
+        &mut buffer,
+        directory.seek_keys(),
+        "keys list record",
+    )?;
+
+    let mut cursor = BufferCursor::new(&buffer, directory.seek_keys());
+    let header_key = RawKey::read_from(&mut cursor)?;
+    if header_key.is_payload_compressed() {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "compressed keys list",
+            },
+            context: Box::new(ErrorContext::default().with_offset(header_key.seek_key())),
+        });
+    }
+
+    let nkeys = cursor.read_u32("keys list payload")?;
+    let mut keys = Vec::with_capacity(usize::try_from(nkeys).unwrap_or(0));
+    for _ in 0..nkeys {
+        keys.push(RawKey::read_from(&mut cursor)?);
+    }
+
+    Ok(keys)
+}
+
+fn normalize_class_name(class_name: String) -> String {
+    if class_name == "TDirectory" {
+        "TDirectoryFile".to_owned()
+    } else {
+        class_name
+    }
+}
+
+fn read_exact<R>(
+    reader: &mut R,
+    buffer: &mut [u8],
+    offset: u64,
+    section: &'static str,
+) -> Result<()>
+where
+    R: Read + ?Sized,
+{
+    reader
+        .read_exact(buffer)
+        .map_err(|source| match source.kind() {
+            std::io::ErrorKind::UnexpectedEof => Error::format(
+                FormatErrorKind::Truncated { section },
+                ErrorContext::default().with_offset(offset),
+            ),
+            _ => Error::io(source, ErrorContext::default().with_offset(offset)),
+        })
+}
+
+struct BufferCursor<'a> {
+    bytes: &'a [u8],
+    position: usize,
+    base_offset: u64,
+}
+
+impl<'a> BufferCursor<'a> {
+    fn new(bytes: &'a [u8], base_offset: u64) -> Self {
+        Self {
+            bytes,
+            position: 0,
+            base_offset,
+        }
+    }
+
+    fn read_u8(&mut self, section: &'static str) -> Result<u8> {
+        let bytes = self.read_array::<1>(section)?;
+        Ok(bytes[0])
+    }
+
+    fn read_u16(&mut self, section: &'static str) -> Result<u16> {
+        let bytes = self.read_array::<2>(section)?;
+        Ok(u16::from_be_bytes(bytes))
+    }
+
+    fn read_u32(&mut self, section: &'static str) -> Result<u32> {
+        let bytes = self.read_array::<4>(section)?;
+        Ok(u32::from_be_bytes(bytes))
+    }
+
+    fn read_u64(&mut self, section: &'static str) -> Result<u64> {
+        let bytes = self.read_array::<8>(section)?;
+        Ok(u64::from_be_bytes(bytes))
+    }
+
+    fn read_pointer(&mut self, is_large: bool, section: &'static str) -> Result<u64> {
+        if is_large {
+            self.read_u64(section)
+        } else {
+            self.read_u32(section).map(u64::from)
+        }
+    }
+
+    fn read_tstring(&mut self, section: &'static str) -> Result<String> {
+        let len = self.read_u8(section)?;
+        let len = if len == u8::MAX {
+            usize::try_from(self.read_u32(section)?).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "TString length",
+                        value: i64::MAX,
+                    },
+                    ErrorContext::default().with_offset(self.offset()),
+                )
+            })?
+        } else {
+            usize::from(len)
+        };
+
+        if len == 0 {
+            return Ok(String::new());
+        }
+
+        let bytes = self.read_bytes(len, section)?;
+        let end = bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes.len());
+        std::str::from_utf8(&bytes[..end])
+            .map(str::to_owned)
+            .map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidUtf8,
+                    ErrorContext::default().with_offset(self.offset()),
+                )
+            })
+    }
+
+    fn read_bytes(&mut self, len: usize, section: &'static str) -> Result<&'a [u8]> {
+        let end = self.position.checked_add(len).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "buffer cursor position",
+                    value: i64::MAX,
+                },
+                ErrorContext::default().with_offset(self.offset()),
+            )
+        })?;
+
+        if end > self.bytes.len() {
+            return Err(Error::format(
+                FormatErrorKind::Truncated { section },
+                ErrorContext::default().with_offset(self.offset()),
+            ));
+        }
+
+        let bytes = &self.bytes[self.position..end];
+        self.position = end;
+        Ok(bytes)
+    }
+
+    fn read_array<const N: usize>(&mut self, section: &'static str) -> Result<[u8; N]> {
+        let bytes = self.read_bytes(N, section)?;
+        let mut array = [0_u8; N];
+        array.copy_from_slice(bytes);
+        Ok(array)
+    }
+
+    fn offset(&self) -> u64 {
+        self.base_offset + u64::try_from(self.position).unwrap_or(u64::MAX)
+    }
+}
