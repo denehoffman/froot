@@ -1,7 +1,7 @@
 use std::fs::File as FsFile;
 use std::path::PathBuf;
 
-use froot::File;
+use froot::{Error, File};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -57,4 +57,50 @@ fn lists_top_level_keys_from_reader() {
     assert_eq!(keys[0].name(), "dup");
     assert_eq!(keys[0].cycle(), 2);
     assert_eq!(keys[2].name(), "unique");
+}
+
+#[test]
+fn looks_up_latest_cycle_by_default() {
+    let file = File::open(fixture_path("keys.root")).unwrap();
+
+    let key = file.key("dup").unwrap();
+
+    assert_eq!(key.name(), "dup");
+    assert_eq!(key.title(), "second cycle");
+    assert_eq!(key.cycle(), 2);
+}
+
+#[test]
+fn looks_up_explicit_cycle() {
+    let file = File::open(fixture_path("keys.root")).unwrap();
+
+    let key = file.key("dup;1").unwrap();
+
+    assert_eq!(key.name(), "dup");
+    assert_eq!(key.title(), "first cycle");
+    assert_eq!(key.cycle(), 1);
+}
+
+#[test]
+fn missing_name_returns_missing_path() {
+    let file = File::open(fixture_path("keys.root")).unwrap();
+
+    let error = file.key("missing").unwrap_err();
+
+    match error {
+        Error::MissingPath { path, .. } => assert_eq!(path, "missing"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn missing_explicit_cycle_returns_missing_path() {
+    let file = File::open(fixture_path("keys.root")).unwrap();
+
+    let error = file.key("dup;99").unwrap_err();
+
+    match error {
+        Error::MissingPath { path, .. } => assert_eq!(path, "dup;99"),
+        other => panic!("unexpected error: {other:?}"),
+    }
 }

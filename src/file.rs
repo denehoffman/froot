@@ -86,6 +86,36 @@ impl File {
         Ok(keys.into_iter().map(Key::from).collect())
     }
 
+    /// Returns metadata for a single top-level key.
+    ///
+    /// By default, lookup returns the newest cycle for a matching key name.
+    /// An explicit cycle can be requested with `name;cycle`.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    ///
+    /// let latest = file.key("Events")?;
+    /// let first = file.key("Events;1")?;
+    /// # let _ = (latest, first);
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn key(&self, path: &str) -> Result<Key> {
+        let (name, cycle) = parse_key_path(path);
+        let keys = self.keys()?;
+
+        let key = if let Some(cycle) = cycle {
+            keys.into_iter()
+                .find(|key| key.name() == name && key.cycle() == cycle)
+        } else {
+            keys.into_iter().find(|key| key.name() == name)
+        };
+
+        key.ok_or_else(|| Error::MissingPath {
+            path: path.to_owned(),
+            context: Box::new(self.lookup_context(path)),
+        })
+    }
+
     fn from_source(mut source: Source) -> Result<Self> {
         let path = source.path().map(Path::to_path_buf);
         let path_context = path
@@ -111,6 +141,12 @@ impl File {
             .clone()
             .map(|path| ErrorContext::default().with_file_path(path))
             .unwrap_or_default()
+    }
+
+    fn lookup_context(&self, path: &str) -> ErrorContext {
+        let mut context = self.path_context();
+        context.object_path = Some(path.to_owned());
+        context
     }
 }
 
@@ -155,4 +191,14 @@ where
         .map_err(|source| Error::io(source, ErrorContext::default()))?;
 
     Ok(())
+}
+
+fn parse_key_path(path: &str) -> (&str, Option<u16>) {
+    match path.rsplit_once(';') {
+        Some((name, cycle)) if !name.is_empty() => match cycle.parse::<u16>() {
+            Ok(cycle) => (name, Some(cycle)),
+            Err(_) => (path, None),
+        },
+        _ => (path, None),
+    }
 }
