@@ -1,0 +1,279 @@
+use std::io::{self, Read, Seek, SeekFrom};
+
+use crate::{Error, ErrorContext, FormatErrorKind, Result};
+
+const ROOT_MAGIC: [u8; 4] = *b"root";
+const LARGE_FILE_VERSION_OFFSET: u32 = 1_000_000;
+const SMALL_POINTER_WIDTH: u8 = 4;
+const LARGE_POINTER_WIDTH: u8 = 8;
+const SMALL_HEADER_END_OFFSET: u64 = 12;
+const SMALL_HEADER_SEEK_FREE_OFFSET: u64 = 16;
+const SMALL_HEADER_UNITS_OFFSET: u64 = 32;
+const LARGE_HEADER_END_OFFSET: u64 = 12;
+const LARGE_HEADER_SEEK_FREE_OFFSET: u64 = 20;
+const LARGE_HEADER_UNITS_OFFSET: u64 = 40;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileHeader {
+    version: u32,
+    begin: u32,
+    end: u64,
+    seek_free: u64,
+    nbytes_free: u32,
+    nfree: u32,
+    nbytes_name: u32,
+    units: u8,
+    compression: u32,
+    seek_info: u64,
+    nbytes_info: u32,
+    uuid: [u8; 18],
+}
+
+impl FileHeader {
+    pub(crate) fn read_from<R>(reader: &mut R) -> Result<Self>
+    where
+        R: Read + Seek + ?Sized,
+    {
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|source| Error::io(source, ErrorContext::default().with_offset(0)))?;
+
+        let magic = read_array::<4, _>(reader, 0, "file header")?;
+        if magic != ROOT_MAGIC {
+            return Err(Error::format(
+                FormatErrorKind::BadMagic,
+                ErrorContext::default().with_offset(0),
+            ));
+        }
+
+        let raw_version = read_u32(reader, 4, "file header")?;
+        let is_large_file = raw_version >= LARGE_FILE_VERSION_OFFSET;
+        let version = if is_large_file {
+            raw_version - LARGE_FILE_VERSION_OFFSET
+        } else {
+            raw_version
+        };
+
+        let begin = read_u32(reader, 8, "file header")?;
+        let end = read_pointer(
+            reader,
+            is_large_file,
+            LARGE_HEADER_END_OFFSET,
+            SMALL_HEADER_END_OFFSET,
+        )?;
+        let seek_free = read_pointer(
+            reader,
+            is_large_file,
+            LARGE_HEADER_SEEK_FREE_OFFSET,
+            SMALL_HEADER_SEEK_FREE_OFFSET,
+        )?;
+        let nbytes_free = read_u32(reader, if is_large_file { 28 } else { 20 }, "file header")?;
+        let nfree = read_u32(reader, if is_large_file { 32 } else { 24 }, "file header")?;
+        let nbytes_name = read_u32(reader, if is_large_file { 36 } else { 28 }, "file header")?;
+        let units = read_u8(
+            reader,
+            if is_large_file {
+                LARGE_HEADER_UNITS_OFFSET
+            } else {
+                SMALL_HEADER_UNITS_OFFSET
+            },
+            "file header",
+        )?;
+        let compression = read_u32(reader, if is_large_file { 41 } else { 33 }, "file header")?;
+        let seek_info = read_pointer(reader, is_large_file, 45, 37)?;
+        let nbytes_info = read_u32(reader, if is_large_file { 53 } else { 41 }, "file header")?;
+        let uuid = read_array::<18, _>(reader, if is_large_file { 57 } else { 45 }, "file header")?;
+
+        let header = Self {
+            version,
+            begin,
+            end,
+            seek_free,
+            nbytes_free,
+            nfree,
+            nbytes_name,
+            units,
+            compression,
+            seek_info,
+            nbytes_info,
+            uuid,
+        };
+
+        header.validate(is_large_file)?;
+
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|source| Error::io(source, ErrorContext::default().with_offset(0)))?;
+
+        Ok(header)
+    }
+
+    pub(crate) fn begin(&self) -> u32 {
+        self.begin
+    }
+
+    pub(crate) fn end(&self) -> u64 {
+        self.end
+    }
+
+    pub(crate) fn version(&self) -> u32 {
+        self.version
+    }
+
+    fn validate(&self, is_large_file: bool) -> Result<()> {
+        if self.begin == 0 {
+            return Err(Error::format(
+                FormatErrorKind::InvalidOffset {
+                    field: "fBEGIN",
+                    value: 0,
+                },
+                ErrorContext::default().with_offset(8),
+            ));
+        }
+
+        if self.end < u64::from(self.begin) {
+            return Err(Error::format(
+                FormatErrorKind::ImpossibleRange {
+                    what: "fEND before fBEGIN",
+                },
+                ErrorContext::default().with_offset(if is_large_file {
+                    LARGE_HEADER_END_OFFSET
+                } else {
+                    SMALL_HEADER_END_OFFSET
+                }),
+            ));
+        }
+
+        let expected_units = if is_large_file {
+            LARGE_POINTER_WIDTH
+        } else {
+            SMALL_POINTER_WIDTH
+        };
+
+        if self.units != expected_units {
+            return Err(Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "fUnits",
+                    value: i64::from(self.units),
+                },
+                ErrorContext::default().with_offset(if is_large_file {
+                    LARGE_HEADER_UNITS_OFFSET
+                } else {
+                    SMALL_HEADER_UNITS_OFFSET
+                }),
+            ));
+        }
+
+        if self.nbytes_name == 0 {
+            return Err(Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "fNbytesName",
+                    value: 0,
+                },
+                ErrorContext::default().with_offset(if is_large_file { 36 } else { 28 }),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+fn read_pointer<R>(
+    reader: &mut R,
+    is_large_file: bool,
+    large_offset: u64,
+    small_offset: u64,
+) -> Result<u64>
+where
+    R: Read + ?Sized,
+{
+    if is_large_file {
+        read_u64(reader, large_offset, "file header")
+    } else {
+        read_u32(reader, small_offset, "file header").map(u64::from)
+    }
+}
+
+fn read_u8<R>(reader: &mut R, offset: u64, section: &'static str) -> Result<u8>
+where
+    R: Read + ?Sized,
+{
+    let mut bytes = [0_u8; 1];
+    read_exact(reader, &mut bytes, offset, section)?;
+    Ok(bytes[0])
+}
+
+fn read_u32<R>(reader: &mut R, offset: u64, section: &'static str) -> Result<u32>
+where
+    R: Read + ?Sized,
+{
+    let bytes = read_array::<4, _>(reader, offset, section)?;
+    Ok(u32::from_be_bytes(bytes))
+}
+
+fn read_u64<R>(reader: &mut R, offset: u64, section: &'static str) -> Result<u64>
+where
+    R: Read + ?Sized,
+{
+    let bytes = read_array::<8, _>(reader, offset, section)?;
+    Ok(u64::from_be_bytes(bytes))
+}
+
+fn read_array<const N: usize, R>(
+    reader: &mut R,
+    offset: u64,
+    section: &'static str,
+) -> Result<[u8; N]>
+where
+    R: Read + ?Sized,
+{
+    let mut bytes = [0_u8; N];
+    read_exact(reader, &mut bytes, offset, section)?;
+    Ok(bytes)
+}
+
+fn read_exact<R>(
+    reader: &mut R,
+    buffer: &mut [u8],
+    offset: u64,
+    section: &'static str,
+) -> Result<()>
+where
+    R: Read + ?Sized,
+{
+    match reader.read_exact(buffer) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::UnexpectedEof => Err(Error::format(
+            FormatErrorKind::Truncated { section },
+            ErrorContext::default().with_offset(offset),
+        )),
+        Err(source) => Err(Error::io(
+            source,
+            ErrorContext::default().with_offset(offset),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::FileHeader;
+
+    #[test]
+    fn parses_small_file_header() {
+        let bytes = [
+            b'r', b'o', b'o', b't', 0x00, 0x00, 0xf7, 0x45, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00,
+            0x01, 0xe3, 0x00, 0x00, 0x01, 0x99, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x60, 0x04, 0x00, 0x00, 0x00, 0x65, 0x00, 0x00, 0x01, 0x44, 0x00,
+            0x00, 0x00, 0x55, 0x00, 0x01, 0x21, 0x47, 0xd3, 0x22, 0x1d, 0x82, 0x31, 0xf1, 0x8a,
+            0x29, 0xc3, 0x3d, 0x57, 0xb5, 0x34, 0x63,
+        ];
+
+        let header = FileHeader::read_from(&mut Cursor::new(bytes)).unwrap();
+
+        assert_eq!(header.version(), 63301);
+        assert_eq!(header.begin(), 100);
+        assert_eq!(header.end(), 483);
+    }
+}

@@ -1,0 +1,17 @@
+//! `froot` reads and writes CERN ROOT files without depending on the ROOT C++
+//! runtime.
+//!
+//! The crate is intentionally being built in thin, testable layers. The first
+//! implementation work focuses on opening ROOT files, validating the file
+//! header, and establishing the public error model that higher-level readers
+//! will reuse.
+
+mod error;
+mod file;
+mod raw;
+mod source;
+
+pub use crate::error::{
+    Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
+};
+pub use crate::file::File;
