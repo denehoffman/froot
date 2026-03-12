@@ -50,9 +50,15 @@ struct LeafBase {
 #[derive(Clone, Debug)]
 struct LeafRecord {
     name: String,
-    primitive: PrimitiveKind,
+    kind: LeafKind,
     len: usize,
     counter_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum LeafKind {
+    Primitive(PrimitiveKind),
+    String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -176,9 +182,12 @@ impl<'a> TreeCursor<'a> {
         let subbranches = self.read_obj_array(section)?;
         let leaves = self.read_obj_array(section)?;
         let baskets = self.read_obj_array(section)?;
-        let basket_bytes = self.read_u32_array_field("TBranch::fBasketBytes", max_baskets, section)?;
-        let basket_entry = self.read_u64_array_field("TBranch::fBasketEntry", max_baskets, section)?;
-        let basket_seek = self.read_u64_array_field("TBranch::fBasketSeek", max_baskets, section)?;
+        let basket_bytes =
+            self.read_u32_array_field("TBranch::fBasketBytes", max_baskets, section)?;
+        let basket_entry =
+            self.read_u64_array_field("TBranch::fBasketEntry", max_baskets, section)?;
+        let basket_seek =
+            self.read_u64_array_field("TBranch::fBasketSeek", max_baskets, section)?;
         let _file_name = self.read_tstring(section)?;
 
         self.finish_frame(frame, "TBranch payload")?;
@@ -244,6 +253,22 @@ impl<'a> TreeCursor<'a> {
             });
         }
 
+        if leaf.counter_name.is_some() && matches!(leaf.kind, LeafKind::String) {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "branch `{}` uses a count leaf on a string branch",
+                        named.name
+                    ),
+                },
+                context: Box::new(
+                    self.context_at(frame.start_offset)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
         let baskets = self.build_baskets(
             frame,
             write_basket,
@@ -268,25 +293,30 @@ impl<'a> TreeCursor<'a> {
         self.expect_version(class_name, frame, 1)?;
 
         let base = self.read_leaf_base(section)?;
-        let primitive = match class_name {
+        let kind = match class_name {
             "TLeafI" => {
                 let _minimum = self.read_i32(section)?;
                 let _maximum = self.read_i32(section)?;
                 if base.is_unsigned {
-                    PrimitiveKind::UInt32
+                    LeafKind::Primitive(PrimitiveKind::UInt32)
                 } else {
-                    PrimitiveKind::Int32
+                    LeafKind::Primitive(PrimitiveKind::Int32)
                 }
             }
             "TLeafF" => {
                 let _minimum = self.read_f32(section)?;
                 let _maximum = self.read_f32(section)?;
-                PrimitiveKind::Float32
+                LeafKind::Primitive(PrimitiveKind::Float32)
             }
             "TLeafD" => {
                 let _minimum = self.read_f64(section)?;
                 let _maximum = self.read_f64(section)?;
-                PrimitiveKind::Float64
+                LeafKind::Primitive(PrimitiveKind::Float64)
+            }
+            "TLeafC" => {
+                let _minimum = self.read_i32(section)?;
+                let _maximum = self.read_i32(section)?;
+                LeafKind::String
             }
             other => {
                 return Err(Error::Unsupported {
@@ -306,7 +336,7 @@ impl<'a> TreeCursor<'a> {
 
         Ok(LeafRecord {
             name: base.name,
-            primitive,
+            kind,
             len: base.len,
             counter_name: base.counter_name,
         })
@@ -687,7 +717,7 @@ impl<'a> TreeCursor<'a> {
     ) -> Result<ParsedObject> {
         match class_name {
             "TBranch" => self.read_branch(section).map(ParsedObject::Branch),
-            "TLeafI" | "TLeafF" | "TLeafD" => {
+            "TLeafI" | "TLeafF" | "TLeafD" | "TLeafC" => {
                 self.read_leaf(class_name, section).map(ParsedObject::Leaf)
             }
             "TList" => {
@@ -1062,24 +1092,27 @@ impl BranchRecord {
             self.class_name,
         );
 
-        if let Some(counter_name) = self.leaf.counter_name {
-            Branch::from_jagged(
+        match (self.leaf.kind, self.leaf.counter_name) {
+            (LeafKind::Primitive(primitive), Some(counter_name)) => Branch::from_jagged(
                 state,
                 header,
-                self.leaf.primitive,
+                primitive,
                 counter_name,
                 self.entry_count,
                 self.baskets,
-            )
-        } else {
-            Branch::from_primitive(
+            ),
+            (LeafKind::Primitive(primitive), None) => Branch::from_primitive(
                 state,
                 header,
-                self.leaf.primitive,
+                primitive,
                 self.leaf.len,
                 self.entry_count,
                 self.baskets,
-            )
+            ),
+            (LeafKind::String, None) => {
+                Branch::from_string(state, header, self.entry_count, self.baskets)
+            }
+            (LeafKind::String, Some(_)) => unreachable!("string count leaves are rejected earlier"),
         }
     }
 }

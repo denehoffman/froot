@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::selection::{Selection, SliceItem};
-use crate::{BranchItem, Error, ErrorContext, ExpectedType, FoundType, FormatErrorKind, Result};
+use crate::{BranchItem, Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
 /// Lazy iterator over bounded-memory batches produced from a [`Selection`].
 ///
@@ -59,6 +59,7 @@ impl Iterator for BatchIter {
 /// `Batch` stores one chunk of projected columns in column-major form. Flat
 /// primitive branches are exposed through [`Batch::column`], and count-based
 /// jagged primitive branches are exposed through [`Batch::column_slice`].
+/// String branches are exposed through [`Batch::column_str`].
 #[derive(Debug)]
 pub struct Batch {
     entry_start: u64,
@@ -142,18 +143,44 @@ impl Batch {
     {
         let column = self.find_column(name)?;
         match &column.kind {
-            BatchColumnKind::Jagged { bytes, offsets } if column.type_name == T::root_type_name() => {
+            BatchColumnKind::Jagged { bytes, offsets }
+                if column.type_name == T::root_type_name() =>
+            {
                 Ok(JaggedColumn::new(bytes, offsets))
             }
             _ => Err(self.schema_mismatch(column, T::expected_type())),
         }
     }
 
+    /// Returns a borrowed string-column view for a selected string branch.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    /// let mut batches = tree.select(["label"])?.batches(1024)?;
+    /// let batch = batches.next().unwrap()?;
+    ///
+    /// let labels = batch.column_str("label")?;
+    /// let first = labels.get(0).unwrap();
+    /// # let _ = first;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn column_str(&self, name: &str) -> Result<StringColumn<'_>> {
+        let column = self.find_column(name)?;
+        match &column.kind {
+            BatchColumnKind::String { bytes, offsets } => Ok(StringColumn::new(bytes, offsets)),
+            _ => Err(self.schema_mismatch(column, ExpectedType::Rust("String"))),
+        }
+    }
+
     fn find_column(&self, name: &str) -> Result<&BatchColumn> {
-        self.columns.iter().find(|column| column.name == name).ok_or_else(|| Error::MissingPath {
-            path: name.to_owned(),
-            context: Box::new(self.context.clone()),
-        })
+        self.columns
+            .iter()
+            .find(|column| column.name == name)
+            .ok_or_else(|| Error::MissingPath {
+                path: name.to_owned(),
+                context: Box::new(self.context.clone()),
+            })
     }
 
     fn schema_mismatch(&self, column: &BatchColumn, expected: ExpectedType) -> Error {
@@ -204,6 +231,20 @@ impl BatchColumn {
         }
     }
 
+    pub(crate) fn string(
+        name: String,
+        context: ErrorContext,
+        bytes: Vec<u8>,
+        offsets: Vec<usize>,
+    ) -> Self {
+        Self {
+            name,
+            type_name: "Char_t",
+            context,
+            kind: BatchColumnKind::String { bytes, offsets },
+        }
+    }
+
     fn found_type(&self) -> FoundType {
         match &self.kind {
             BatchColumnKind::Flat { len: 1, .. } => FoundType::Primitive(self.type_name.to_owned()),
@@ -211,6 +252,7 @@ impl BatchColumn {
                 FoundType::Primitive(format!("{}[{len}]", self.type_name))
             }
             BatchColumnKind::Jagged { .. } => FoundType::Primitive(format!("{}[]", self.type_name)),
+            BatchColumnKind::String { .. } => FoundType::Description("ROOT string".to_owned()),
         }
     }
 }
@@ -219,6 +261,7 @@ impl BatchColumn {
 pub(crate) enum BatchColumnKind {
     Flat { len: usize, bytes: Vec<u8> },
     Jagged { bytes: Vec<u8>, offsets: Vec<usize> },
+    String { bytes: Vec<u8>, offsets: Vec<usize> },
 }
 
 /// Borrowed typed view over a flat batch column.
@@ -259,13 +302,17 @@ where
         let width = self.item_width();
         let start = index.checked_mul(width)?;
         let end = start.checked_add(width)?;
-        self.bytes.get(start..end).map(T::decode)
+        self.bytes
+            .get(start..end)
+            .and_then(|bytes| T::decode(bytes).ok())
     }
 
     /// Returns an iterator over the typed values in the column view.
     pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
         let width = self.item_width();
-        self.bytes.chunks_exact(width).map(T::decode)
+        self.bytes
+            .chunks_exact(width)
+            .map(|bytes| T::decode(bytes).expect("validated batch column item should decode"))
     }
 
     fn item_width(&self) -> usize {
@@ -362,5 +409,44 @@ where
     /// Returns an iterator over the typed values in the row.
     pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
         self.bytes.chunks_exact(T::byte_width()).map(T::decode)
+    }
+}
+
+/// Borrowed string view over one selected batch column.
+#[derive(Debug)]
+pub struct StringColumn<'a> {
+    bytes: &'a [u8],
+    offsets: &'a [usize],
+}
+
+impl<'a> StringColumn<'a> {
+    fn new(bytes: &'a [u8], offsets: &'a [usize]) -> Self {
+        Self { bytes, offsets }
+    }
+
+    /// Returns the number of rows in the string column.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// Returns `true` when the column contains no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Returns a borrowed string by row index.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&'a str> {
+        let start = *self.offsets.get(index)?;
+        let end = *self.offsets.get(index + 1)?;
+        let bytes = self.bytes.get(start..end)?;
+        Some(std::str::from_utf8(bytes).expect("validated string batch should stay UTF-8"))
+    }
+
+    /// Returns an iterator over the borrowed strings in the column.
+    pub fn iter(&self) -> impl Iterator<Item = &'a str> + '_ {
+        (0..self.len()).filter_map(|index| self.get(index))
     }
 }

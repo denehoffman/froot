@@ -11,7 +11,7 @@ use crate::batch::{Batch, BatchColumn, BatchIter};
 use crate::tree::{Branch, BranchCursor, BranchItem, PrimitiveKind, Tree};
 #[cfg(feature = "rayon")]
 use crate::tree::{BranchSnapshot, open_state};
-use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
+use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
 /// Lazy projection iterator over a subset of supported tree branches.
 ///
@@ -19,10 +19,10 @@ use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 /// branches requested when the selection was constructed, and values are only
 /// read from the file as iteration advances.
 ///
-/// This initial implementation supports flat primitive branches, fixed-size
-/// primitive arrays, and top-level count-based jagged primitive branches.
-/// Batches can be produced with [`Selection::batches`]. Parallel selection APIs
-/// will be added later.
+/// This initial implementation supports flat primitive branches, top-level
+/// `TLeafC` string branches, fixed-size primitive arrays, and top-level
+/// count-based jagged primitive branches. Batches can be produced with
+/// [`Selection::batches`]. Parallel selection APIs will be added later.
 ///
 /// ```no_run
 /// let file = froot::File::open("data.root")?;
@@ -132,7 +132,7 @@ impl Selection {
         let batch_len = self.remaining_entries().min(entries_per_batch);
         let mut columns = Vec::with_capacity(self.columns.len());
         for column in &mut self.columns {
-            match column.next_batch_column(batch_len) {
+            match column.next_batch_column(entry_start, batch_len) {
                 Ok(batch_column) => columns.push(batch_column),
                 Err(error) => return Err(self.fail(error)),
             }
@@ -220,8 +220,9 @@ impl Iterator for Selection {
 /// Owned projected row returned by [`Selection`].
 ///
 /// Entries only contain the branches named in the originating selection.
-/// Flat values are decoded on demand by [`Entry::get`]. Variable-length
-/// primitive branches can be accessed with [`Entry::get_slice`].
+/// Flat values and strings are decoded on demand by [`Entry::get`].
+/// Variable-length primitive branches can be accessed with
+/// [`Entry::get_slice`].
 #[derive(Debug)]
 pub struct Entry {
     entry_index: u64,
@@ -239,6 +240,8 @@ impl Entry {
     /// Decodes a selected branch value by name.
     ///
     /// Only branches included in the originating selection can be retrieved.
+    /// Supported output types include numeric primitives, fixed-size arrays,
+    /// and `String` for top-level `TLeafC` branches.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
@@ -262,7 +265,12 @@ impl Entry {
                 if field.type_name == T::root_type_name()
                     && field.layout == FieldLayout::Flat(T::len()) =>
             {
-                Ok(T::decode(bytes))
+                T::decode(bytes).map_err(|error| error.with_context(field.context.clone()))
+            }
+            EntryFieldValue::String(bytes)
+                if field.layout == FieldLayout::String && T::is_string() =>
+            {
+                T::decode(bytes).map_err(|error| error.with_context(field.context.clone()))
             }
             _ => Err(self.schema_mismatch(field, T::expected_type())),
         }
@@ -290,20 +298,21 @@ impl Entry {
         let field = self.find_field(name)?;
 
         match &field.value {
-            EntryFieldValue::Jagged(values) if field.type_name == T::root_type_name() => {
-                values
-                    .as_slice::<T>()
-                    .ok_or_else(|| self.schema_mismatch(field, T::expected_type()))
-            }
+            EntryFieldValue::Jagged(values) if field.type_name == T::root_type_name() => values
+                .as_slice::<T>()
+                .ok_or_else(|| self.schema_mismatch(field, T::expected_type())),
             _ => Err(self.schema_mismatch(field, T::expected_type())),
         }
     }
 
     fn find_field(&self, name: &str) -> Result<&EntryField> {
-        self.fields.iter().find(|field| field.name == name).ok_or_else(|| Error::MissingPath {
-            path: name.to_owned(),
-            context: Box::new(self.context.clone()),
-        })
+        self.fields
+            .iter()
+            .find(|field| field.name == name)
+            .ok_or_else(|| Error::MissingPath {
+                path: name.to_owned(),
+                context: Box::new(self.context.clone()),
+            })
     }
 
     fn schema_mismatch(&self, field: &EntryField, expected: ExpectedType) -> Error {
@@ -322,7 +331,7 @@ struct SelectionColumn {
     name: String,
     type_name: &'static str,
     layout: FieldLayout,
-    primitive: PrimitiveKind,
+    primitive: Option<PrimitiveKind>,
     context: ErrorContext,
     #[cfg(feature = "rayon")]
     snapshot: BranchSnapshot,
@@ -332,7 +341,9 @@ struct SelectionColumn {
 impl SelectionColumn {
     fn new(branch: Branch) -> Result<Self> {
         let type_name = branch.type_name();
-        let layout = if branch.is_jagged() {
+        let layout = if branch.is_string() {
+            FieldLayout::String
+        } else if branch.is_jagged() {
             FieldLayout::Jagged
         } else {
             FieldLayout::Flat(branch.storage_len())
@@ -362,13 +373,16 @@ impl SelectionColumn {
                     .next_flat_bytes()
                     .map_err(|error| self.cursor.fail(error))?,
             ),
-            FieldLayout::Jagged => EntryFieldValue::Jagged(
-                decode_jagged_values(
-                    self.primitive,
-                    self.cursor
-                        .next_jagged_bytes()
-                        .map_err(|error| self.cursor.fail(error))?,
-                ),
+            FieldLayout::Jagged => EntryFieldValue::Jagged(decode_jagged_values(
+                self.primitive.expect("jagged columns are always primitive"),
+                self.cursor
+                    .next_jagged_bytes()
+                    .map_err(|error| self.cursor.fail(error))?,
+            )),
+            FieldLayout::String => EntryFieldValue::String(
+                self.cursor
+                    .next_string_bytes()
+                    .map_err(|error| self.cursor.fail(error))?,
             ),
         };
 
@@ -385,7 +399,7 @@ impl SelectionColumn {
         })
     }
 
-    fn next_batch_column(&mut self, entry_count: usize) -> Result<BatchColumn> {
+    fn next_batch_column(&mut self, entry_start: u64, entry_count: usize) -> Result<BatchColumn> {
         match self.layout {
             FieldLayout::Flat(len) => {
                 let width = self.flat_item_width();
@@ -427,13 +441,42 @@ impl SelectionColumn {
                     offsets,
                 ))
             }
+            FieldLayout::String => {
+                let mut bytes = Vec::new();
+                let mut offsets = Vec::with_capacity(entry_count.saturating_add(1));
+                offsets.push(0);
+                for index in 0..entry_count {
+                    let row = self
+                        .cursor
+                        .next_string_bytes()
+                        .map_err(|error| self.cursor.fail(error))?;
+                    std::str::from_utf8(&row).map_err(|_| {
+                        let mut context = self.context.clone();
+                        context.entry = Some(entry_start.saturating_add(index as u64));
+                        Error::format(FormatErrorKind::InvalidUtf8, context)
+                    })?;
+                    bytes.extend(row);
+                    offsets.push(bytes.len());
+                }
+
+                Ok(BatchColumn::string(
+                    self.name.clone(),
+                    self.context.clone(),
+                    bytes,
+                    offsets,
+                ))
+            }
         }
     }
 
     fn flat_item_width(&self) -> usize {
         match self.layout {
-            FieldLayout::Flat(len) => len.saturating_mul(self.primitive.byte_width()),
-            FieldLayout::Jagged => 0,
+            FieldLayout::Flat(len) => len.saturating_mul(
+                self.primitive
+                    .expect("flat numeric columns are always primitive")
+                    .byte_width(),
+            ),
+            FieldLayout::Jagged | FieldLayout::String => 0,
         }
     }
 }
@@ -451,20 +494,26 @@ struct EntryField {
 enum FieldLayout {
     Flat(usize),
     Jagged,
+    String,
 }
 
 #[derive(Debug)]
 enum EntryFieldValue {
     Flat(Vec<u8>),
     Jagged(JaggedValues),
+    String(Vec<u8>),
 }
 
 fn decode_jagged_values(primitive: PrimitiveKind, bytes: Vec<u8>) -> JaggedValues {
     match primitive {
         PrimitiveKind::Int32 => JaggedValues::new(bytes.chunks_exact(4).map(decode_i32).collect()),
         PrimitiveKind::UInt32 => JaggedValues::new(bytes.chunks_exact(4).map(decode_u32).collect()),
-        PrimitiveKind::Float32 => JaggedValues::new(bytes.chunks_exact(4).map(decode_f32).collect()),
-        PrimitiveKind::Float64 => JaggedValues::new(bytes.chunks_exact(8).map(decode_f64).collect()),
+        PrimitiveKind::Float32 => {
+            JaggedValues::new(bytes.chunks_exact(4).map(decode_f32).collect())
+        }
+        PrimitiveKind::Float64 => {
+            JaggedValues::new(bytes.chunks_exact(8).map(decode_f64).collect())
+        }
     }
 }
 
@@ -473,6 +522,7 @@ fn found_type(type_name: &'static str, layout: FieldLayout) -> FoundType {
         FieldLayout::Flat(1) => FoundType::Primitive(type_name.to_owned()),
         FieldLayout::Flat(len) => FoundType::Primitive(format!("{type_name}[{len}]")),
         FieldLayout::Jagged => FoundType::Primitive(format!("{type_name}[]")),
+        FieldLayout::String => FoundType::Description("ROOT string".to_owned()),
     }
 }
 
@@ -627,12 +677,15 @@ impl ParallelSelectionPlan {
         }
 
         let remaining_entries = selection.remaining_entries();
-        let file_path = selection.source_path.clone().ok_or_else(|| Error::Unsupported {
-            kind: crate::UnsupportedKind::Feature {
-                name: "parallel batches require File::open(path)",
-            },
-            context: Box::new(selection.selection_context()),
-        })?;
+        let file_path = selection
+            .source_path
+            .clone()
+            .ok_or_else(|| Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "parallel batches require File::open(path)",
+                },
+                context: Box::new(selection.selection_context()),
+            })?;
 
         let columns = selection
             .columns
@@ -654,7 +707,9 @@ impl ParallelSelectionPlan {
         if self.remaining_entries == 0 {
             0
         } else {
-            self.remaining_entries.saturating_add(self.entries_per_batch - 1) / self.entries_per_batch
+            self.remaining_entries
+                .saturating_add(self.entries_per_batch - 1)
+                / self.entries_per_batch
         }
     }
 
@@ -671,7 +726,7 @@ impl ParallelSelectionPlan {
         let mut columns = Vec::with_capacity(self.columns.len());
         for column in &self.columns {
             let mut reopened = column.reopen_at(self.file_path.clone(), entry_start)?;
-            columns.push(reopened.next_batch_column(batch_len)?);
+            columns.push(reopened.next_batch_column(entry_start, batch_len)?);
         }
 
         Ok(Batch::new(
@@ -705,7 +760,7 @@ struct ParallelColumnSpec {
     name: String,
     type_name: &'static str,
     layout: FieldLayout,
-    primitive: PrimitiveKind,
+    primitive: Option<PrimitiveKind>,
     context: ErrorContext,
     snapshot: BranchSnapshot,
 }

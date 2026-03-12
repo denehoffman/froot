@@ -16,7 +16,7 @@ mod selection;
 mod source;
 mod tree;
 
-pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow};
+pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow, StringColumn};
 pub use crate::error::{
     Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
 };

@@ -7,15 +7,16 @@ use std::{cell::RefCell, path::PathBuf};
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
 use crate::selection::Selection;
-use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 #[cfg(feature = "rayon")]
 use crate::source::Source;
+use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
 /// Metadata for a decoded `TTree`.
 ///
 /// This initial tree surface exposes tree metadata together with lazy
-/// iteration over flat primitive branches, fixed-size primitive arrays, and
-/// count-based jagged primitive branches.
+/// iteration over flat primitive branches, top-level `TLeafC` string
+/// branches, fixed-size primitive arrays, and count-based jagged primitive
+/// branches.
 #[derive(Clone, Debug)]
 pub struct Tree {
     path: String,
@@ -91,12 +92,11 @@ impl Tree {
             })
     }
 
-    /// Returns a lazy projection over a subset of supported primitive
-    /// branches.
+    /// Returns a lazy projection over a subset of supported branches.
     ///
-    /// The returned iterator yields owned [`crate::Entry`] values. Scalars and
-    /// fixed-size arrays are accessed with [`crate::Entry::get`], while
-    /// count-based jagged primitive branches are accessed with
+    /// The returned iterator yields owned [`crate::Entry`] values. Scalars,
+    /// fixed-size arrays, and strings are accessed with
+    /// [`crate::Entry::get`], while count-based jagged primitive branches are accessed with
     /// [`crate::Entry::get_slice`].
     ///
     /// ```no_run
@@ -127,7 +127,7 @@ impl Tree {
     }
 }
 
-/// Metadata and read access for a decoded primitive `TBranch`.
+/// Metadata and read access for a decoded supported `TBranch`.
 #[derive(Clone, Debug)]
 pub struct Branch {
     state: Rc<FileState>,
@@ -185,6 +185,25 @@ impl Branch {
         }
     }
 
+    pub(crate) fn from_string(
+        state: Rc<FileState>,
+        header: BranchHeader,
+        entry_count: u64,
+        baskets: Vec<BasketMetadata>,
+    ) -> Self {
+        Self {
+            state,
+            path: header.path,
+            name: header.name,
+            title: header.title,
+            class_name: header.class_name,
+            kind: BranchKind::String(StringBranch {
+                entry_count,
+                baskets,
+            }),
+        }
+    }
+
     /// Returns the canonical branch path within its tree.
     #[must_use]
     pub fn path(&self) -> &str {
@@ -212,13 +231,13 @@ impl Branch {
     /// Returns the ROOT leaf class name for the branch payload.
     #[must_use]
     pub fn leaf_class_name(&self) -> &'static str {
-        self.kind.primitive().leaf_class_name()
+        self.kind.leaf_class_name()
     }
 
     /// Returns the ROOT primitive type name.
     #[must_use]
     pub fn type_name(&self) -> &'static str {
-        self.kind.primitive().type_name()
+        self.kind.type_name()
     }
 
     /// Returns the fixed array length for array-valued branches.
@@ -237,10 +256,10 @@ impl Branch {
         self.kind.counter_name()
     }
 
-    /// Returns a lazy iterator over a flat primitive branch.
+    /// Returns a lazy iterator over a supported scalar-like branch.
     ///
-    /// Supported item types are `i32`, `u32`, `f32`, `f64`, and fixed-size
-    /// arrays of those types such as `[i32; 2]`.
+    /// Supported item types are `i32`, `u32`, `f32`, `f64`, `String`, and
+    /// fixed-size arrays of numeric primitives such as `[i32; 2]`.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
@@ -287,6 +306,18 @@ impl Branch {
     where
         T: BranchItem,
     {
+        if self.kind.is_string() {
+            if T::is_string() {
+                return Ok(());
+            }
+
+            return Err(Error::SchemaMismatch {
+                expected: T::expected_type(),
+                found: self.found_type(),
+                context: Box::new(self.context()),
+            });
+        }
+
         if !self.kind.is_flat() {
             return Err(Error::SchemaMismatch {
                 expected: T::expected_type(),
@@ -310,10 +341,7 @@ impl Branch {
     where
         T: BranchItem,
     {
-        if !self.kind.is_jagged()
-            || self.type_name() != T::root_type_name()
-            || T::len() != 1
-        {
+        if !self.kind.is_jagged() || self.type_name() != T::root_type_name() || T::len() != 1 {
             return Err(Error::SchemaMismatch {
                 expected: T::expected_type(),
                 found: self.found_type(),
@@ -333,14 +361,11 @@ impl Branch {
                 FoundType::Primitive(format!("{}[{}]", self.type_name(), branch.len))
             }
             BranchKind::Jagged(_) => FoundType::Primitive(format!("{}[]", self.type_name())),
+            BranchKind::String(_) => FoundType::Description("ROOT string".to_owned()),
         }
     }
 
-    fn primitive(&self) -> PrimitiveKind {
-        self.kind.primitive()
-    }
-
-    pub(crate) fn primitive_kind(&self) -> PrimitiveKind {
+    pub(crate) fn primitive_kind(&self) -> Option<PrimitiveKind> {
         self.kind.primitive()
     }
 
@@ -352,6 +377,10 @@ impl Branch {
         self.kind.is_jagged()
     }
 
+    pub(crate) fn is_string(&self) -> bool {
+        self.kind.is_string()
+    }
+
     fn entry_count_internal(&self) -> u64 {
         self.kind.entry_count()
     }
@@ -361,13 +390,19 @@ impl Branch {
     }
 
     fn flat_item_width(&self) -> usize {
-        self.kind
-            .storage_len()
-            .saturating_mul(self.primitive().byte_width())
+        self.kind.storage_len().saturating_mul(
+            self.kind
+                .primitive()
+                .expect("flat item width is only defined for primitive branches")
+                .byte_width(),
+        )
     }
 
     fn jagged_item_width(&self) -> usize {
-        self.primitive().byte_width()
+        self.kind
+            .primitive()
+            .expect("jagged item width is only defined for primitive branches")
+            .byte_width()
     }
 
     fn context(&self) -> ErrorContext {
@@ -413,6 +448,10 @@ impl Branch {
                 BranchKind::Jagged(branch) => BranchSnapshotKind::Jagged {
                     primitive: branch.primitive,
                     counter_name: branch.counter_name.clone(),
+                    entry_count: branch.entry_count,
+                    baskets: branch.baskets.clone(),
+                },
+                BranchKind::String(branch) => BranchSnapshotKind::String {
                     entry_count: branch.entry_count,
                     baskets: branch.baskets.clone(),
                 },
@@ -548,6 +587,13 @@ impl BranchSnapshot {
                     entry_count,
                     baskets,
                 }),
+                BranchSnapshotKind::String {
+                    entry_count,
+                    baskets,
+                } => BranchKind::String(StringBranch {
+                    entry_count,
+                    baskets,
+                }),
             },
         }
     }
@@ -565,6 +611,10 @@ pub(crate) enum BranchSnapshotKind {
     Jagged {
         primitive: PrimitiveKind,
         counter_name: String,
+        entry_count: u64,
+        baskets: Vec<BasketMetadata>,
+    },
+    String {
         entry_count: u64,
         baskets: Vec<BasketMetadata>,
     },
@@ -614,14 +664,18 @@ impl BranchCursor {
     where
         T: BranchItem,
     {
-        self.next_flat_value(T::decode)
+        if self.branch.kind.is_string() {
+            self.next_string_value(T::decode)
+        } else {
+            self.next_flat_value(T::decode)
+        }
     }
 
     pub(crate) fn next_flat_bytes(&mut self) -> Result<Vec<u8>> {
-        self.next_flat_value(|bytes| bytes.to_vec())
+        self.next_flat_value(|bytes| Ok(bytes.to_vec()))
     }
 
-    fn next_flat_value<T>(&mut self, decode: impl FnOnce(&[u8]) -> T) -> Result<T> {
+    fn next_flat_value<T>(&mut self, decode: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
         let entry = self.next_entry;
         let basket_index = self.locate_basket(entry)?;
         self.ensure_basket_loaded(basket_index)?;
@@ -638,8 +692,11 @@ impl BranchCursor {
             .ok_or_else(|| {
                 Error::format(
                     FormatErrorKind::InvalidBasketLayout,
-                    self.branch
-                        .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+                    self.branch.basket_context(
+                        basket_index,
+                        basket.first_entry(),
+                        basket.seek_key(),
+                    ),
                 )
             })?;
         if payload.len() != expected_bytes {
@@ -658,8 +715,11 @@ impl BranchCursor {
             .ok_or_else(|| {
                 Error::format(
                     FormatErrorKind::InvalidBasketLayout,
-                    self.branch
-                        .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+                    self.branch.basket_context(
+                        basket_index,
+                        basket.first_entry(),
+                        basket.seek_key(),
+                    ),
                 )
             })?;
         let end = start.checked_add(width).ok_or_else(|| {
@@ -679,7 +739,47 @@ impl BranchCursor {
         })?;
 
         self.next_entry = self.next_entry.saturating_add(1);
-        Ok(decode(bytes))
+        decode(bytes)
+    }
+
+    pub(crate) fn next_string_bytes(&mut self) -> Result<Vec<u8>> {
+        self.next_string_value(|bytes| Ok(bytes.to_vec()))
+    }
+
+    fn next_string_value<T>(&mut self, decode: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
+        let entry = self.next_entry;
+        let basket_index = self.locate_basket(entry)?;
+        self.ensure_basket_loaded(basket_index)?;
+
+        let basket = self.branch.baskets()[basket_index].clone();
+        let loaded = self
+            .loaded_basket
+            .as_ref()
+            .expect("basket payload should be loaded");
+        let layout = loaded.offset_layout.as_ref().ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let bytes = self.offset_layout_bytes(&basket, loaded, layout, entry)?;
+        let string_bytes = parse_root_string_bytes(bytes).map_err(|error| {
+            error.with_context(self.branch.basket_context(
+                basket_index,
+                basket.first_entry(),
+                basket.seek_key(),
+            ))
+        })?;
+
+        self.next_entry = self.next_entry.saturating_add(1);
+        decode(string_bytes).map_err(|error| {
+            error.with_context(self.branch.basket_context(
+                basket_index,
+                basket.first_entry(),
+                basket.seek_key(),
+            ))
+        })
     }
 
     fn next_jagged<T>(&mut self) -> Result<Vec<T>>
@@ -694,7 +794,7 @@ impl BranchCursor {
                 ));
             }
 
-            Ok(bytes.chunks_exact(width).map(T::decode).collect())
+            bytes.chunks_exact(width).map(T::decode).collect()
         })
     }
 
@@ -702,7 +802,10 @@ impl BranchCursor {
         self.next_jagged_value(|bytes, _width| Ok(bytes.to_vec()))
     }
 
-    fn next_jagged_value<T>(&mut self, decode: impl FnOnce(&[u8], usize) -> Result<T>) -> Result<T> {
+    fn next_jagged_value<T>(
+        &mut self,
+        decode: impl FnOnce(&[u8], usize) -> Result<T>,
+    ) -> Result<T> {
         let entry = self.next_entry;
         let basket_index = self.locate_basket(entry)?;
         self.ensure_basket_loaded(basket_index)?;
@@ -712,83 +815,22 @@ impl BranchCursor {
             .loaded_basket
             .as_ref()
             .expect("basket payload should be loaded");
-        let layout = loaded.jagged_layout.as_ref().ok_or_else(|| {
+        let layout = loaded.offset_layout.as_ref().ok_or_else(|| {
             Error::format(
                 FormatErrorKind::InvalidBasketLayout,
                 self.branch
                     .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
             )
         })?;
-        let local_entry = usize::try_from(entry.saturating_sub(basket.first_entry())).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidBasketLayout,
-                self.branch
-                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            )
-        })?;
-        let start_abs = layout.offsets.get(local_entry).copied().ok_or_else(|| {
-            Error::format(
-                FormatErrorKind::InvalidBasketLayout,
-                self.branch
-                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            )
-        })?;
-        let end_abs = layout
-            .offsets
-            .get(local_entry + 1)
-            .copied()
-            .filter(|offset| *offset != 0)
-            .unwrap_or(loaded.last);
-        let start = start_abs.checked_sub(u32::from(loaded.key_len)).ok_or_else(|| {
-            Error::format(
-                FormatErrorKind::InvalidBasketLayout,
-                self.branch
-                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            )
-        })?;
-        let end = end_abs.checked_sub(u32::from(loaded.key_len)).ok_or_else(|| {
-            Error::format(
-                FormatErrorKind::InvalidBasketLayout,
-                self.branch
-                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            )
-        })?;
-        let start = usize::try_from(start).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidBasketLayout,
-                self.branch
-                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            )
-        })?;
-        let end = usize::try_from(end).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidBasketLayout,
-                self.branch
-                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            )
-        })?;
-        if end < start || end > layout.data_end {
-            return Err(Error::format(
-                FormatErrorKind::InvalidBasketLayout,
-                self.branch
-                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            ));
-        }
-
-        let bytes = loaded.payload.get(start..end).ok_or_else(|| {
-            Error::format(
-                FormatErrorKind::InvalidBasketLayout,
-                self.branch
-                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            )
-        })?;
+        let bytes = self.offset_layout_bytes(&basket, loaded, layout, entry)?;
         let width = self.branch.jagged_item_width();
         self.next_entry = self.next_entry.saturating_add(1);
         decode(bytes, width).map_err(|error| {
-            error.with_context(
-                self.branch
-                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            )
+            error.with_context(self.branch.basket_context(
+                basket_index,
+                basket.first_entry(),
+                basket.seek_key(),
+            ))
         })
     }
 
@@ -828,9 +870,9 @@ impl BranchCursor {
         }
 
         let basket = self.branch.baskets()[basket_index].clone();
-        let context = self
-            .branch
-            .basket_context(basket_index, basket.first_entry(), basket.seek_key());
+        let context =
+            self.branch
+                .basket_context(basket_index, basket.first_entry(), basket.seek_key());
 
         let mut source = self.branch.state.source.borrow_mut();
         let record = read_basket_record(
@@ -844,8 +886,8 @@ impl BranchCursor {
             return Err(Error::format(FormatErrorKind::InvalidBasketLayout, context));
         }
 
-        let jagged_layout = if self.branch.kind.is_jagged() {
-            Some(parse_jagged_layout(&record, basket.entry_count())?)
+        let offset_layout = if self.branch.kind.uses_offset_layout() {
+            Some(parse_offset_layout(&record, basket.entry_count())?)
         } else {
             None
         };
@@ -855,13 +897,99 @@ impl BranchCursor {
             key_len: record.key_len(),
             last: record.last(),
             payload: record.payload().to_vec(),
-            jagged_layout,
+            offset_layout,
         });
         Ok(())
     }
+
+    fn offset_layout_bytes<'a>(
+        &self,
+        basket: &BasketMetadata,
+        loaded: &'a LoadedBasket,
+        layout: &OffsetLayout,
+        entry: u64,
+    ) -> Result<&'a [u8]> {
+        let local_entry =
+            usize::try_from(entry.saturating_sub(basket.first_entry())).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidBasketLayout,
+                    self.branch.basket_context(
+                        loaded.index,
+                        basket.first_entry(),
+                        basket.seek_key(),
+                    ),
+                )
+            })?;
+        let start_abs = layout.offsets.get(local_entry).copied().ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(loaded.index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let end_abs = layout
+            .offsets
+            .get(local_entry + 1)
+            .copied()
+            .filter(|offset| *offset != 0)
+            .unwrap_or(loaded.last);
+        let start = start_abs
+            .checked_sub(u32::from(loaded.key_len))
+            .ok_or_else(|| {
+                Error::format(
+                    FormatErrorKind::InvalidBasketLayout,
+                    self.branch.basket_context(
+                        loaded.index,
+                        basket.first_entry(),
+                        basket.seek_key(),
+                    ),
+                )
+            })?;
+        let end = end_abs
+            .checked_sub(u32::from(loaded.key_len))
+            .ok_or_else(|| {
+                Error::format(
+                    FormatErrorKind::InvalidBasketLayout,
+                    self.branch.basket_context(
+                        loaded.index,
+                        basket.first_entry(),
+                        basket.seek_key(),
+                    ),
+                )
+            })?;
+        let start = usize::try_from(start).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(loaded.index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let end = usize::try_from(end).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(loaded.index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        if end < start || end > layout.data_end {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(loaded.index, basket.first_entry(), basket.seek_key()),
+            ));
+        }
+
+        loaded.payload.get(start..end).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(loaded.index, basket.first_entry(), basket.seek_key()),
+            )
+        })
+    }
 }
 
-/// Marker trait for types that can be read from a primitive branch.
+/// Marker trait for types that can be read from a supported branch.
 pub trait BranchItem: private::Sealed + Sized {
     #[doc(hidden)]
     fn root_type_name() -> &'static str;
@@ -873,13 +1001,19 @@ pub trait BranchItem: private::Sealed + Sized {
     fn expected_type() -> ExpectedType;
 
     #[doc(hidden)]
-    fn decode(bytes: &[u8]) -> Self;
+    fn decode(bytes: &[u8]) -> Result<Self>;
+
+    #[doc(hidden)]
+    fn is_string() -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug)]
 enum BranchKind {
     Primitive(PrimitiveBranch),
     Jagged(JaggedBranch),
+    String(StringBranch),
 }
 
 #[derive(Clone, Debug)]
@@ -911,10 +1045,11 @@ pub(crate) fn open_state(path: PathBuf) -> Result<Rc<FileState>> {
 }
 
 impl BranchKind {
-    fn primitive(&self) -> PrimitiveKind {
+    fn primitive(&self) -> Option<PrimitiveKind> {
         match self {
-            Self::Primitive(branch) => branch.primitive,
-            Self::Jagged(branch) => branch.primitive,
+            Self::Primitive(branch) => Some(branch.primitive),
+            Self::Jagged(branch) => Some(branch.primitive),
+            Self::String(_) => None,
         }
     }
 
@@ -922,6 +1057,7 @@ impl BranchKind {
         match self {
             Self::Primitive(branch) => branch.entry_count,
             Self::Jagged(branch) => branch.entry_count,
+            Self::String(branch) => branch.entry_count,
         }
     }
 
@@ -929,6 +1065,7 @@ impl BranchKind {
         match self {
             Self::Primitive(branch) => &branch.baskets,
             Self::Jagged(branch) => &branch.baskets,
+            Self::String(branch) => &branch.baskets,
         }
     }
 
@@ -943,13 +1080,30 @@ impl BranchKind {
         match self {
             Self::Primitive(_) => None,
             Self::Jagged(branch) => Some(branch.counter_name.as_str()),
+            Self::String(_) => None,
         }
     }
 
     fn storage_len(&self) -> usize {
         match self {
             Self::Primitive(branch) => branch.len,
-            Self::Jagged(_) => 1,
+            Self::Jagged(_) | Self::String(_) => 1,
+        }
+    }
+
+    fn type_name(&self) -> &'static str {
+        match self {
+            Self::Primitive(branch) => branch.primitive.type_name(),
+            Self::Jagged(branch) => branch.primitive.type_name(),
+            Self::String(_) => "Char_t",
+        }
+    }
+
+    fn leaf_class_name(&self) -> &'static str {
+        match self {
+            Self::Primitive(branch) => branch.primitive.leaf_class_name(),
+            Self::Jagged(branch) => branch.primitive.leaf_class_name(),
+            Self::String(_) => "TLeafC",
         }
     }
 
@@ -959,6 +1113,14 @@ impl BranchKind {
 
     fn is_jagged(&self) -> bool {
         matches!(self, Self::Jagged(_))
+    }
+
+    fn is_string(&self) -> bool {
+        matches!(self, Self::String(_))
+    }
+
+    fn uses_offset_layout(&self) -> bool {
+        self.is_jagged() || self.is_string()
     }
 }
 
@@ -974,6 +1136,12 @@ struct PrimitiveBranch {
 struct JaggedBranch {
     primitive: PrimitiveKind,
     counter_name: String,
+    entry_count: u64,
+    baskets: Vec<BasketMetadata>,
+}
+
+#[derive(Clone, Debug)]
+struct StringBranch {
     entry_count: u64,
     baskets: Vec<BasketMetadata>,
 }
@@ -1062,19 +1230,22 @@ struct LoadedBasket {
     key_len: u16,
     last: u32,
     payload: Vec<u8>,
-    jagged_layout: Option<JaggedLayout>,
+    offset_layout: Option<OffsetLayout>,
 }
 
 #[derive(Clone, Debug)]
-struct JaggedLayout {
+struct OffsetLayout {
     data_end: usize,
     offsets: Vec<u32>,
 }
 
-fn parse_jagged_layout(record: &BasketRecord, entry_count: u64) -> Result<JaggedLayout> {
+fn parse_offset_layout(record: &BasketRecord, entry_count: u64) -> Result<OffsetLayout> {
     let key_len = usize::from(record.key_len());
     let last = usize::try_from(record.last()).map_err(|_| {
-        Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default())
+        Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        )
     })?;
     if last < key_len {
         return Err(Error::format(
@@ -1094,7 +1265,10 @@ fn parse_jagged_layout(record: &BasketRecord, entry_count: u64) -> Result<Jagged
 
     let offset_count = read_u32(payload, data_end)?;
     let expected_offset_count = entry_count.checked_add(1).ok_or_else(|| {
-        Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default())
+        Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        )
     })?;
     if u64::from(offset_count) != expected_offset_count {
         return Err(Error::format(
@@ -1104,11 +1278,19 @@ fn parse_jagged_layout(record: &BasketRecord, entry_count: u64) -> Result<Jagged
     }
 
     let offset_count = usize::try_from(offset_count).map_err(|_| {
-        Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default())
+        Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        )
     })?;
     let trailer_len = 4_usize
         .checked_add(offset_count.saturating_mul(4))
-        .ok_or_else(|| Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default()))?;
+        .ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                ErrorContext::default(),
+            )
+        })?;
     if payload.len() != data_end + trailer_len {
         return Err(Error::format(
             FormatErrorKind::InvalidBasketLayout,
@@ -1123,16 +1305,81 @@ fn parse_jagged_layout(record: &BasketRecord, entry_count: u64) -> Result<Jagged
         position += 4;
     }
 
-    Ok(JaggedLayout { data_end, offsets })
+    Ok(OffsetLayout { data_end, offsets })
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Result<u32> {
     let slice = bytes.get(offset..offset + 4).ok_or_else(|| {
-        Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default())
+        Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        )
     })?;
     let mut array = [0_u8; 4];
     array.copy_from_slice(slice);
     Ok(u32::from_be_bytes(array))
+}
+
+fn parse_root_string_bytes(bytes: &[u8]) -> Result<&[u8]> {
+    if bytes.is_empty() {
+        return Ok(bytes);
+    }
+
+    let len_char = *bytes.first().ok_or_else(|| {
+        Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        )
+    })?;
+    if len_char < u8::MAX {
+        let len = usize::from(len_char);
+        let end = 1usize.checked_add(len).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                ErrorContext::default(),
+            )
+        })?;
+        let string = bytes.get(1..end).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                ErrorContext::default(),
+            )
+        })?;
+        if end != bytes.len() {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                ErrorContext::default(),
+            ));
+        }
+        return Ok(string);
+    }
+
+    let len = usize::try_from(read_u32(bytes, 1)?).map_err(|_| {
+        Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        )
+    })?;
+    let start = 5usize;
+    let end = start.checked_add(len).ok_or_else(|| {
+        Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        )
+    })?;
+    let string = bytes.get(start..end).ok_or_else(|| {
+        Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        )
+    })?;
+    if end != bytes.len() {
+        return Err(Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        ));
+    }
+    Ok(string)
 }
 
 fn decode_i32(bytes: &[u8]) -> i32 {
@@ -1174,8 +1421,8 @@ macro_rules! impl_branch_item {
                 ExpectedType::Rust(stringify!($ty))
             }
 
-            fn decode(bytes: &[u8]) -> Self {
-                $decoder(bytes)
+            fn decode(bytes: &[u8]) -> Result<Self> {
+                Ok($decoder(bytes))
             }
         }
 
@@ -1194,12 +1441,12 @@ macro_rules! impl_branch_item {
                 ExpectedType::Description(format!("[{}; {N}]", stringify!($ty)))
             }
 
-            fn decode(bytes: &[u8]) -> Self {
-                array::from_fn(|index| {
+            fn decode(bytes: &[u8]) -> Result<Self> {
+                Ok(array::from_fn(|index| {
                     let start = index * $width;
                     let end = start + $width;
                     $decoder(&bytes[start..end])
-                })
+                }))
             }
         }
     };
@@ -1209,6 +1456,31 @@ impl_branch_item!(i32, "Int_t", 4, decode_i32);
 impl_branch_item!(u32, "UInt_t", 4, decode_u32);
 impl_branch_item!(f32, "Float_t", 4, decode_f32);
 impl_branch_item!(f64, "Double_t", 8, decode_f64);
+
+impl private::Sealed for String {}
+
+impl BranchItem for String {
+    fn root_type_name() -> &'static str {
+        "Char_t"
+    }
+
+    fn len() -> usize {
+        1
+    }
+
+    fn expected_type() -> ExpectedType {
+        ExpectedType::Rust("String")
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        String::from_utf8(bytes.to_vec())
+            .map_err(|_| Error::format(FormatErrorKind::InvalidUtf8, ErrorContext::default()))
+    }
+
+    fn is_string() -> bool {
+        true
+    }
+}
 
 mod private {
     pub trait Sealed {}
