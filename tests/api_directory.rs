@@ -109,6 +109,12 @@ fn reads_relative_objects_and_trees_from_directories() {
 
     let flat_file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let root = flat_file.root_dir().unwrap();
+    let object = root.object("Events").unwrap();
+    assert_eq!(object.class_name(), "TTree");
+    let object_tree = object.as_tree().expect("tree object");
+    assert_eq!(object_tree.path(), "Events");
+    assert_eq!(object_tree.entry_count(), 3);
+
     let tree = root.tree("Events").unwrap();
     assert_eq!(tree.path(), "Events");
     assert_eq!(tree.name(), "Events");

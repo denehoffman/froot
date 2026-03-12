@@ -1,14 +1,17 @@
+use crate::tree::Tree;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
 const BYTE_COUNT_MASK: u32 = 0x4000_0000;
 const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
 
 /// Decoded ROOT object.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Object {
     /// Decoded `TNamed`.
     Named(NamedObject),
+    /// Decoded `TTree`.
+    Tree(Tree),
 }
 
 impl Object {
@@ -17,6 +20,7 @@ impl Object {
     pub fn class_name(&self) -> &'static str {
         match self {
             Self::Named(_) => "TNamed",
+            Self::Tree(_) => "TTree",
         }
     }
 
@@ -25,6 +29,7 @@ impl Object {
     pub fn name(&self) -> &str {
         match self {
             Self::Named(named) => named.name(),
+            Self::Tree(tree) => tree.name(),
         }
     }
 
@@ -33,6 +38,7 @@ impl Object {
     pub fn title(&self) -> &str {
         match self {
             Self::Named(named) => named.title(),
+            Self::Tree(tree) => tree.title(),
         }
     }
 
@@ -41,6 +47,16 @@ impl Object {
     pub fn as_named(&self) -> Option<&NamedObject> {
         match self {
             Self::Named(named) => Some(named),
+            Self::Tree(_) => None,
+        }
+    }
+
+    /// Returns the decoded `TTree` view when the object is a `TTree`.
+    #[must_use]
+    pub fn as_tree(&self) -> Option<&Tree> {
+        match self {
+            Self::Named(_) => None,
+            Self::Tree(tree) => Some(tree),
         }
     }
 }

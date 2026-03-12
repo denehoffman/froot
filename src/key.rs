@@ -81,9 +81,9 @@ impl Key {
     /// Reads and decodes the object referenced by this key.
     ///
     /// The initial implementation supports uncompressed and zlib-compressed
-    /// `TNamed` payloads, plus LZ4-compressed payloads when the `lz4` cargo
-    /// feature is enabled. It returns structured `Unsupported` errors for
-    /// other classes or compression codecs.
+    /// `TNamed` and `TTree` payloads, plus LZ4-compressed payloads when the
+    /// `lz4` cargo feature is enabled. It returns structured `Unsupported`
+    /// errors for other classes or compression codecs.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
@@ -92,7 +92,7 @@ impl Key {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn read(&self) -> Result<Object> {
-        if self.class_name() != "TNamed" {
+        if self.class_name() != "TNamed" && self.class_name() != "TTree" {
             return Err(unsupported_root_class(
                 self.class_name(),
                 self.object_context(),
@@ -103,8 +103,20 @@ impl Key {
         let payload = read_object_payload(source.reader_mut(), &self.raw)
             .map_err(|error| error.with_context(self.object_context()))?;
 
-        decode_tnamed(&payload, self.raw.payload_offset())
-            .map_err(|error| error.with_context(self.object_context()))
+        match self.class_name() {
+            "TNamed" => decode_tnamed(&payload, self.raw.payload_offset())
+                .map_err(|error| error.with_context(self.object_context())),
+            "TTree" => decode_tree(
+                &payload,
+                self.raw.payload_offset(),
+                u32::from(self.raw.key_len()),
+                self.path.clone(),
+                Rc::clone(&self.state),
+            )
+            .map(Object::Tree)
+            .map_err(|error| error.with_context(self.object_context())),
+            _ => unreachable!("unsupported_root_class above already filters classes"),
+        }
     }
 
     /// Reads and decodes the initial tree surface for a `TTree` key.

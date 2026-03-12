@@ -55,6 +55,31 @@ fn reads_nested_tnamed_object_from_file_convenience_helper() {
 }
 
 #[test]
+fn reads_tree_object_from_key_and_file_helpers() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+
+    let object = file.key("Events").unwrap().read().unwrap();
+    assert_eq!(object.class_name(), "TTree");
+    assert_eq!(object.name(), "Events");
+    assert_eq!(object.title(), "flat primitives");
+
+    match object {
+        Object::Tree(tree) => {
+            assert_eq!(tree.path(), "Events");
+            assert_eq!(tree.entry_count(), 3);
+            assert_eq!(tree.branch("arr").unwrap().fixed_len(), Some(2));
+        }
+        _ => panic!("unexpected object variant"),
+    }
+
+    let object = file.object("Events").unwrap();
+    let tree = object.as_tree().expect("tree object");
+    assert_eq!(tree.name(), "Events");
+    assert_eq!(tree.entry_count(), 3);
+    assert_eq!(tree.branch("i").unwrap().type_name(), "Int_t");
+}
+
+#[test]
 fn reads_latest_cycle_tnamed_object() {
     let file = File::open(fixture_path("keys.root")).unwrap();
 
@@ -73,29 +98,6 @@ fn propagates_missing_key_before_read() {
 
     match error {
         Error::MissingPath { path, .. } => assert_eq!(path, "missing"),
-        other => panic!("unexpected error: {other:?}"),
-    }
-}
-
-#[test]
-fn rejects_non_tnamed_object_read_with_context() {
-    let path = fixture_path("flat_primitives.root");
-    let file = File::open(&path).unwrap();
-    let key = file.key("Events").unwrap();
-
-    let error = key.read().unwrap_err();
-    match error {
-        Error::Unsupported {
-            kind: UnsupportedKind::RootClass { class_name },
-            context,
-        } => {
-            assert_eq!(class_name, "TTree");
-            assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
-            assert_eq!(context.object_path.as_deref(), Some("Events"));
-            assert_eq!(context.branch_path, None);
-            assert_eq!(context.class_name.as_deref(), Some("TTree"));
-            assert_eq!(context.offset, Some(key.seek_key()));
-        }
         other => panic!("unexpected error: {other:?}"),
     }
 }
