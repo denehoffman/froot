@@ -104,3 +104,62 @@ fn missing_explicit_cycle_returns_missing_path() {
         other => panic!("unexpected error: {other:?}"),
     }
 }
+
+#[test]
+fn lists_nested_directory_keys() {
+    let file = File::open(fixture_path("directories_keys.root")).unwrap();
+
+    let keys = file.keys().unwrap();
+    let observed: Vec<_> = keys
+        .iter()
+        .map(|key| {
+            (
+                key.path().to_owned(),
+                key.class_name().to_owned(),
+                key.cycle(),
+            )
+        })
+        .collect();
+
+    assert!(observed.contains(&("top".to_owned(), "TNamed".to_owned(), 1)));
+    assert!(observed.contains(&("dir".to_owned(), "TDirectoryFile".to_owned(), 1)));
+    assert!(observed.contains(&("dir/inside".to_owned(), "TNamed".to_owned(), 1)));
+    assert!(observed.contains(&("dir/dup".to_owned(), "TNamed".to_owned(), 2)));
+    assert!(observed.contains(&("dir/dup".to_owned(), "TNamed".to_owned(), 1)));
+    assert!(observed.contains(&("dir/sub".to_owned(), "TDirectoryFile".to_owned(), 1)));
+    assert!(observed.contains(&("dir/sub/deep".to_owned(), "TNamed".to_owned(), 1)));
+    assert!(observed.contains(&("dir/sub/dup".to_owned(), "TNamed".to_owned(), 2)));
+    assert!(observed.contains(&("dir/sub/dup".to_owned(), "TNamed".to_owned(), 1)));
+}
+
+#[test]
+fn looks_up_nested_keys_by_canonical_path() {
+    let file = File::open(fixture_path("directories_keys.root")).unwrap();
+
+    let directory = file.key("dir/sub").unwrap();
+    let latest = file.key("dir/sub/dup").unwrap();
+    let first = file.key("dir/sub/dup;1").unwrap();
+
+    assert_eq!(directory.path(), "dir/sub");
+    assert_eq!(directory.class_name(), "TDirectoryFile");
+
+    assert_eq!(latest.path(), "dir/sub/dup");
+    assert_eq!(latest.title(), "deep second cycle");
+    assert_eq!(latest.cycle(), 2);
+
+    assert_eq!(first.path(), "dir/sub/dup");
+    assert_eq!(first.title(), "deep first cycle");
+    assert_eq!(first.cycle(), 1);
+}
+
+#[test]
+fn missing_nested_path_returns_missing_path() {
+    let file = File::open(fixture_path("directories_keys.root")).unwrap();
+
+    let error = file.key("dir/sub/missing").unwrap_err();
+
+    match error {
+        Error::MissingPath { path, .. } => assert_eq!(path, "dir/sub/missing"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}

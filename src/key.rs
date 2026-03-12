@@ -10,17 +10,21 @@ use crate::{Error, ErrorContext, Result, UnsupportedKind};
 pub struct Key {
     state: Rc<FileState>,
     raw: RawKey,
+    path: String,
 }
 
 impl Key {
-    pub(crate) fn new(state: Rc<FileState>, raw: RawKey) -> Self {
-        Self { state, raw }
+    pub(crate) fn new(state: Rc<FileState>, raw: RawKey, path: String) -> Self {
+        Self { state, raw, path }
     }
 
     /// Returns the canonical object path for this key within its directory.
+    ///
+    /// Nested directory entries use slash-separated paths such as
+    /// `dir/sub/object`.
     #[must_use]
     pub fn path(&self) -> &str {
-        self.raw.name()
+        &self.path
     }
 
     /// Returns the local object name.
@@ -103,7 +107,7 @@ impl Key {
 
     fn object_context(&self) -> ErrorContext {
         let mut context = self.state.path_context();
-        context.object_path = Some(self.raw.name().to_owned());
+        context.object_path = Some(self.path.clone());
         context.class_name = Some(self.raw.class_name().to_owned());
         context.offset = Some(self.raw.seek_key());
         context

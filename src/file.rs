@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::key::Key;
-use crate::raw::file::{FileHeader, read_root_directory_header};
+use crate::raw::file::{
+    DirectoryHeader, FileHeader, read_directory_header, read_root_directory_header,
+};
 use crate::raw::key::read_keys_list;
 use crate::source::Source;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
@@ -77,10 +79,11 @@ impl File {
         self.header.version()
     }
 
-    /// Returns metadata for the top-level keys stored in the file.
+    /// Returns metadata for the keys stored in the file.
     ///
     /// The returned values are cheap metadata handles. This method does not
-    /// decode object payloads.
+    /// decode object payloads. Nested directory entries are included using
+    /// canonical slash-separated paths.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
@@ -95,37 +98,41 @@ impl File {
 
         let directory = read_root_directory_header(source.reader_mut(), &self.header)
             .map_err(|error| error.with_context(path_context.clone()))?;
-        let keys = read_keys_list(source.reader_mut(), &directory)
-            .map_err(|error| error.with_context(path_context))?;
-
-        Ok(keys
-            .into_iter()
-            .map(|raw| Key::new(Rc::clone(&self.state), raw))
-            .collect())
+        let keys = collect_directory_keys(
+            source.reader_mut(),
+            &self.state,
+            &self.header,
+            &directory,
+            None,
+        )
+        .map_err(|error| error.with_context(path_context))?;
+        Ok(keys)
     }
 
-    /// Returns metadata for a single top-level key.
+    /// Returns metadata for a single key by canonical path.
     ///
-    /// By default, lookup returns the newest cycle for a matching key name.
-    /// An explicit cycle can be requested with `name;cycle`.
+    /// By default, lookup returns the newest cycle for a matching key path.
+    /// An explicit cycle can be requested with `name;cycle` on the leaf,
+    /// including nested paths such as `dir/sub/object;2`.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
     ///
     /// let latest = file.key("Events")?;
+    /// let nested = file.key("dir/sub/object")?;
     /// let first = file.key("Events;1")?;
     /// # let _ = (latest, first);
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn key(&self, path: &str) -> Result<Key> {
-        let (name, cycle) = parse_key_path(path);
+        let (lookup_path, cycle) = parse_key_path(path);
         let keys = self.keys()?;
 
         let key = if let Some(cycle) = cycle {
             keys.into_iter()
-                .find(|key| key.name() == name && key.cycle() == cycle)
+                .find(|key| key.path() == lookup_path && key.cycle() == cycle)
         } else {
-            keys.into_iter().find(|key| key.name() == name)
+            keys.into_iter().find(|key| key.path() == lookup_path)
         };
 
         key.ok_or_else(|| Error::MissingPath {
@@ -213,5 +220,51 @@ fn parse_key_path(path: &str) -> (&str, Option<u16>) {
             Err(_) => (path, None),
         },
         _ => (path, None),
+    }
+}
+
+fn collect_directory_keys<R>(
+    reader: &mut R,
+    state: &Rc<FileState>,
+    file_header: &FileHeader,
+    directory: &DirectoryHeader,
+    parent_path: Option<&str>,
+) -> Result<Vec<Key>>
+where
+    R: Read + Seek + ?Sized,
+{
+    let raw_keys = read_keys_list(reader, directory)?;
+    let mut keys = Vec::new();
+
+    for raw_key in raw_keys {
+        let path = join_key_path(parent_path, raw_key.name());
+        let is_directory = raw_key.class_name() == "TDirectoryFile";
+        keys.push(Key::new(Rc::clone(state), raw_key.clone(), path.clone()));
+
+        if is_directory {
+            let directory = read_directory_header(
+                reader,
+                raw_key.seek_key(),
+                u32::from(raw_key.key_len()),
+                file_header.version(),
+                "directory record",
+            )?;
+            keys.extend(collect_directory_keys(
+                reader,
+                state,
+                file_header,
+                &directory,
+                Some(&path),
+            )?);
+        }
+    }
+
+    Ok(keys)
+}
+
+fn join_key_path(parent_path: Option<&str>, name: &str) -> String {
+    match parent_path {
+        Some(parent) if !parent.is_empty() => format!("{parent}/{name}"),
+        _ => name.to_owned(),
     }
 }

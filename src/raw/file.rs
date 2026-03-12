@@ -207,13 +207,32 @@ pub(crate) fn read_root_directory_header<R>(
 where
     R: Read + Seek + ?Sized,
 {
-    let nbytes_name = usize::try_from(file_header.nbytes_name()).map_err(|_| {
+    read_directory_header(
+        reader,
+        u64::from(file_header.begin()),
+        file_header.nbytes_name(),
+        file_header.version(),
+        "root directory record",
+    )
+}
+
+pub(crate) fn read_directory_header<R>(
+    reader: &mut R,
+    start: u64,
+    nbytes_name: u32,
+    file_version: u32,
+    section: &'static str,
+) -> Result<DirectoryHeader>
+where
+    R: Read + Seek + ?Sized,
+{
+    let nbytes_name = usize::try_from(nbytes_name).map_err(|_| {
         Error::format(
             FormatErrorKind::InvalidLength {
                 field: "fNbytesName",
-                value: i64::from(file_header.nbytes_name()),
+                value: i64::MAX,
             },
-            ErrorContext::default().with_offset(u64::from(file_header.begin())),
+            ErrorContext::default().with_offset(start),
         )
     })?;
 
@@ -221,49 +240,48 @@ where
         return Err(Error::format(
             FormatErrorKind::InvalidLength {
                 field: "fNbytesName",
-                value: i64::from(file_header.nbytes_name()),
+                value: i64::try_from(nbytes_name).unwrap_or(i64::MAX),
             },
-            ErrorContext::default().with_offset(u64::from(file_header.begin())),
+            ErrorContext::default().with_offset(start),
         ));
     }
 
-    let directory_size = directory_header_size(file_header.version());
+    let directory_size = directory_header_size(file_version);
     let record_size = nbytes_name.checked_add(directory_size).ok_or_else(|| {
         Error::format(
             FormatErrorKind::InvalidLength {
-                field: "root directory record size",
-                value: i64::from(file_header.nbytes_name()),
+                field: "directory record size",
+                value: i64::try_from(nbytes_name).unwrap_or(i64::MAX),
             },
-            ErrorContext::default().with_offset(u64::from(file_header.begin())),
+            ErrorContext::default().with_offset(start),
         )
     })?;
-    let start = u64::from(file_header.begin());
     let mut buffer = vec![0_u8; record_size];
 
     reader
         .seek(SeekFrom::Start(start))
         .map_err(|source| Error::io(source, ErrorContext::default().with_offset(start)))?;
-    read_exact(reader, &mut buffer, start, "root directory record")?;
+    read_exact(reader, &mut buffer, start, section)?;
 
     let mut cursor = BufferCursor::new(
         &buffer[nbytes_name..],
-        start + u64::from(file_header.nbytes_name()),
+        start + u64::try_from(nbytes_name).unwrap_or(u64::MAX),
     );
-    let version = cursor.read_u16("root directory record")?;
+    let version = cursor.read_u16(section)?;
     let has_large_pointers = version > 1000;
     let version_dir = version % 1000;
 
-    cursor.skip(4, "root directory record")?;
-    cursor.skip(4, "root directory record")?;
+    cursor.skip(4, section)?;
+    cursor.skip(4, section)?;
 
-    let nbytes_keys = cursor.read_u32("root directory record")?;
-    cursor.skip(4, "root directory record")?;
-    let seek_dir = cursor.read_pointer(has_large_pointers, "root directory record")?;
-    let seek_parent = cursor.read_pointer(has_large_pointers, "root directory record")?;
-    let seek_keys = cursor.read_pointer(has_large_pointers, "root directory record")?;
+    let nbytes_keys = cursor.read_u32(section)?;
+    cursor.skip(4, section)?;
+    let seek_dir = cursor.read_pointer(has_large_pointers, section)?;
+    let seek_parent = cursor.read_pointer(has_large_pointers, section)?;
+    let seek_keys = cursor.read_pointer(has_large_pointers, section)?;
 
     if version_dir > 2 {
-        cursor.skip(18, "root directory record")?;
+        cursor.skip(18, section)?;
     }
 
     if seek_dir != start {
