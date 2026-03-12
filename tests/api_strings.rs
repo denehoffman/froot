@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use froot::{Error, File, FoundType, Result as FrootResult};
+use froot::{BranchKind, Error, File, FoundType, Result as FrootResult, StringKind};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -29,6 +29,7 @@ fn assert_string_branch_metadata_and_iterates_values(
     expected_branch_class: &str,
     expected_leaf_class: &str,
     expected_type_name: &str,
+    expected_string_kind: StringKind,
 ) {
     let file = File::open(fixture_path(fixture)).unwrap();
     let tree = file.tree("Events").unwrap();
@@ -41,6 +42,7 @@ fn assert_string_branch_metadata_and_iterates_values(
     assert_eq!(label.class_name(), expected_branch_class);
     assert_eq!(label.leaf_class_name(), expected_leaf_class);
     assert_eq!(label.type_name(), expected_type_name);
+    assert_eq!(label.kind(), &BranchKind::String(expected_string_kind));
     assert_eq!(label.fixed_len(), None);
     assert_eq!(label.counter_name(), None);
 
@@ -161,6 +163,7 @@ fn reads_cstring_branch_metadata_and_iterates_values() {
         "TBranch",
         "TLeafC",
         "Char_t",
+        StringKind::CString,
     );
 }
 
@@ -172,6 +175,7 @@ fn reads_tstring_branch_metadata_and_iterates_values() {
         "TBranchElement",
         "TLeafElement",
         "TString",
+        StringKind::TString,
     );
 }
 

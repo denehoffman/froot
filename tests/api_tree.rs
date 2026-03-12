@@ -2,7 +2,9 @@ use std::fs::File as FsFile;
 use std::path::PathBuf;
 
 use froot::UnsupportedKind;
-use froot::{Error, ExpectedType, File, FoundType, Result as FrootResult};
+use froot::{
+    BranchKind, Error, ExpectedType, File, FoundType, PrimitiveKind, Result as FrootResult,
+};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -30,6 +32,7 @@ fn reads_flat_tree_metadata_from_path() {
     assert_eq!(i.class_name(), "TBranch");
     assert_eq!(i.leaf_class_name(), "TLeafI");
     assert_eq!(i.type_name(), "Int_t");
+    assert_eq!(i.kind(), &BranchKind::Primitive(PrimitiveKind::Int32));
     assert_eq!(i.fixed_len(), None);
 
     let x = tree.branch("x").unwrap();
@@ -37,6 +40,7 @@ fn reads_flat_tree_metadata_from_path() {
     assert_eq!(x.title(), "x/F");
     assert_eq!(x.leaf_class_name(), "TLeafF");
     assert_eq!(x.type_name(), "Float_t");
+    assert_eq!(x.kind(), &BranchKind::Primitive(PrimitiveKind::Float32));
     assert_eq!(x.fixed_len(), None);
 
     let y = tree.branch("y").unwrap();
@@ -44,6 +48,7 @@ fn reads_flat_tree_metadata_from_path() {
     assert_eq!(y.title(), "y/D");
     assert_eq!(y.leaf_class_name(), "TLeafD");
     assert_eq!(y.type_name(), "Double_t");
+    assert_eq!(y.kind(), &BranchKind::Primitive(PrimitiveKind::Float64));
     assert_eq!(y.fixed_len(), None);
 
     let arr = tree.branch("arr").unwrap();
@@ -51,6 +56,13 @@ fn reads_flat_tree_metadata_from_path() {
     assert_eq!(arr.title(), "arr[2]/I");
     assert_eq!(arr.leaf_class_name(), "TLeafI");
     assert_eq!(arr.type_name(), "Int_t");
+    assert_eq!(
+        arr.kind(),
+        &BranchKind::FixedArray {
+            item: PrimitiveKind::Int32,
+            len: 2,
+        }
+    );
     assert_eq!(arr.fixed_len(), Some(2));
 }
 
@@ -93,16 +105,31 @@ fn reads_jagged_branch_metadata() {
 
     let n = tree.branch("n").unwrap();
     assert_eq!(n.type_name(), "Int_t");
+    assert_eq!(n.kind(), &BranchKind::Primitive(PrimitiveKind::Int32));
     assert_eq!(n.fixed_len(), None);
     assert_eq!(n.counter_name(), None);
 
     let values = tree.branch("values").unwrap();
     assert_eq!(values.type_name(), "Float_t");
+    assert_eq!(
+        values.kind(),
+        &BranchKind::Jagged {
+            item: PrimitiveKind::Float32,
+            counter_name: "n".to_owned(),
+        }
+    );
     assert_eq!(values.fixed_len(), None);
     assert_eq!(values.counter_name(), Some("n"));
 
     let tags = tree.branch("tags").unwrap();
     assert_eq!(tags.type_name(), "Int_t");
+    assert_eq!(
+        tags.kind(),
+        &BranchKind::Jagged {
+            item: PrimitiveKind::Int32,
+            counter_name: "n".to_owned(),
+        }
+    );
     assert_eq!(tags.counter_name(), Some("n"));
 }
 

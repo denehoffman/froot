@@ -164,6 +164,7 @@ pub struct Branch {
     title: String,
     class_name: String,
     kind: BranchKind,
+    storage: BranchStorage,
 }
 
 impl Branch {
@@ -181,7 +182,15 @@ impl Branch {
             name: header.name,
             title: header.title,
             class_name: header.class_name,
-            kind: BranchKind::Primitive(PrimitiveBranch {
+            kind: if len == 1 {
+                BranchKind::Primitive(primitive)
+            } else {
+                BranchKind::FixedArray {
+                    item: primitive,
+                    len,
+                }
+            },
+            storage: BranchStorage::Primitive(PrimitiveBranch {
                 primitive,
                 len,
                 entry_count,
@@ -204,7 +213,11 @@ impl Branch {
             name: header.name,
             title: header.title,
             class_name: header.class_name,
-            kind: BranchKind::Jagged(JaggedBranch {
+            kind: BranchKind::Jagged {
+                item: primitive,
+                counter_name: counter_name.clone(),
+            },
+            storage: BranchStorage::Jagged(JaggedBranch {
                 primitive,
                 counter_name,
                 entry_count,
@@ -226,7 +239,8 @@ impl Branch {
             name: header.name,
             title: header.title,
             class_name: header.class_name,
-            kind: BranchKind::String(StringBranch {
+            kind: BranchKind::String(string_kind),
+            storage: BranchStorage::String(StringBranch {
                 kind: string_kind,
                 entry_count,
                 baskets,
@@ -256,6 +270,15 @@ impl Branch {
     #[must_use]
     pub fn class_name(&self) -> &str {
         &self.class_name
+    }
+
+    /// Returns the structured branch metadata kind.
+    ///
+    /// This exposes the logical branch shape without the internal basket
+    /// metadata used for decoding.
+    #[must_use]
+    pub fn kind(&self) -> &BranchKind {
+        &self.kind
     }
 
     /// Returns the ROOT leaf class name for the branch payload.
@@ -452,7 +475,7 @@ impl Branch {
             });
         }
 
-        if self.type_name() == T::root_type_name() && self.kind.storage_len() == T::len() {
+        if self.type_name() == T::root_type_name() && self.storage.storage_len() == T::len() {
             return Ok(());
         }
 
@@ -480,23 +503,21 @@ impl Branch {
 
     fn found_type(&self) -> FoundType {
         match &self.kind {
-            BranchKind::Primitive(branch) if branch.len == 1 => {
-                FoundType::Primitive(self.type_name().to_owned())
+            BranchKind::Primitive(_) => FoundType::Primitive(self.type_name().to_owned()),
+            BranchKind::FixedArray { len, .. } => {
+                FoundType::Primitive(format!("{}[{}]", self.type_name(), len))
             }
-            BranchKind::Primitive(branch) => {
-                FoundType::Primitive(format!("{}[{}]", self.type_name(), branch.len))
-            }
-            BranchKind::Jagged(_) => FoundType::Primitive(format!("{}[]", self.type_name())),
+            BranchKind::Jagged { .. } => FoundType::Primitive(format!("{}[]", self.type_name())),
             BranchKind::String(_) => FoundType::Description("ROOT string".to_owned()),
         }
     }
 
     pub(crate) fn primitive_kind(&self) -> Option<PrimitiveKind> {
-        self.kind.primitive()
+        self.storage.primitive()
     }
 
     pub(crate) fn storage_len(&self) -> usize {
-        self.kind.storage_len()
+        self.storage.storage_len()
     }
 
     pub(crate) fn is_jagged(&self) -> bool {
@@ -508,16 +529,16 @@ impl Branch {
     }
 
     fn entry_count_internal(&self) -> u64 {
-        self.kind.entry_count()
+        self.storage.entry_count()
     }
 
     fn baskets(&self) -> &[BasketMetadata] {
-        self.kind.baskets()
+        self.storage.baskets()
     }
 
     fn flat_item_width(&self) -> usize {
-        self.kind.storage_len().saturating_mul(
-            self.kind
+        self.storage.storage_len().saturating_mul(
+            self.storage
                 .primitive()
                 .expect("flat item width is only defined for primitive branches")
                 .byte_width(),
@@ -525,7 +546,7 @@ impl Branch {
     }
 
     fn jagged_item_width(&self) -> usize {
-        self.kind
+        self.storage
             .primitive()
             .expect("jagged item width is only defined for primitive branches")
             .byte_width()
@@ -563,20 +584,20 @@ impl Branch {
             name: self.name.clone(),
             title: self.title.clone(),
             class_name: self.class_name.clone(),
-            kind: match &self.kind {
-                BranchKind::Primitive(branch) => BranchSnapshotKind::Primitive {
+            kind: match &self.storage {
+                BranchStorage::Primitive(branch) => BranchSnapshotKind::Primitive {
                     primitive: branch.primitive,
                     len: branch.len,
                     entry_count: branch.entry_count,
                     baskets: branch.baskets.clone(),
                 },
-                BranchKind::Jagged(branch) => BranchSnapshotKind::Jagged {
+                BranchStorage::Jagged(branch) => BranchSnapshotKind::Jagged {
                     primitive: branch.primitive,
                     counter_name: branch.counter_name.clone(),
                     entry_count: branch.entry_count,
                     baskets: branch.baskets.clone(),
                 },
-                BranchKind::String(branch) => BranchSnapshotKind::String {
+                BranchStorage::String(branch) => BranchSnapshotKind::String {
                     kind: branch.kind,
                     entry_count: branch.entry_count,
                     baskets: branch.baskets.clone(),
@@ -803,13 +824,31 @@ impl BranchSnapshot {
             name: self.name,
             title: self.title,
             class_name: self.class_name,
-            kind: match self.kind {
+            kind: match &self.kind {
+                BranchSnapshotKind::Primitive { primitive, len, .. } if *len == 1 => {
+                    BranchKind::Primitive(*primitive)
+                }
+                BranchSnapshotKind::Primitive { primitive, len, .. } => BranchKind::FixedArray {
+                    item: *primitive,
+                    len: *len,
+                },
+                BranchSnapshotKind::Jagged {
+                    primitive,
+                    counter_name,
+                    ..
+                } => BranchKind::Jagged {
+                    item: *primitive,
+                    counter_name: counter_name.clone(),
+                },
+                BranchSnapshotKind::String { kind, .. } => BranchKind::String(*kind),
+            },
+            storage: match self.kind {
                 BranchSnapshotKind::Primitive {
                     primitive,
                     len,
                     entry_count,
                     baskets,
-                } => BranchKind::Primitive(PrimitiveBranch {
+                } => BranchStorage::Primitive(PrimitiveBranch {
                     primitive,
                     len,
                     entry_count,
@@ -820,7 +859,7 @@ impl BranchSnapshot {
                     counter_name,
                     entry_count,
                     baskets,
-                } => BranchKind::Jagged(JaggedBranch {
+                } => BranchStorage::Jagged(JaggedBranch {
                     primitive,
                     counter_name,
                     entry_count,
@@ -830,7 +869,7 @@ impl BranchSnapshot {
                     kind,
                     entry_count,
                     baskets,
-                } => BranchKind::String(StringBranch {
+                } => BranchStorage::String(StringBranch {
                     kind,
                     entry_count,
                     baskets,
@@ -1125,7 +1164,7 @@ impl BranchCursor {
             return Err(Error::format(FormatErrorKind::InvalidBasketLayout, context));
         }
 
-        let offset_layout = if self.branch.kind.uses_offset_layout() {
+        let offset_layout = if self.branch.storage.uses_offset_layout() {
             Some(parse_offset_layout(&record, basket.entry_count())?)
         } else {
             None
@@ -1293,11 +1332,20 @@ pub trait BranchItem: private::Sealed + Sized {
     }
 }
 
-#[derive(Clone, Debug)]
-enum BranchKind {
-    Primitive(PrimitiveBranch),
-    Jagged(JaggedBranch),
-    String(StringBranch),
+/// Structured metadata describing the logical shape of a branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchKind {
+    /// One primitive value per entry.
+    Primitive(PrimitiveKind),
+    /// A fixed-size primitive array per entry.
+    FixedArray { item: PrimitiveKind, len: usize },
+    /// A count-based variable-length primitive array per entry.
+    Jagged {
+        item: PrimitiveKind,
+        counter_name: String,
+    },
+    /// A supported ROOT string branch.
+    String(StringKind),
 }
 
 #[derive(Clone, Debug)]
@@ -1336,6 +1384,59 @@ pub(crate) fn open_state(path: PathBuf) -> Result<Rc<FileState>> {
 }
 
 impl BranchKind {
+    fn fixed_len(&self) -> Option<usize> {
+        match self {
+            Self::FixedArray { len, .. } => Some(*len),
+            _ => None,
+        }
+    }
+
+    fn counter_name(&self) -> Option<&str> {
+        match self {
+            Self::Jagged { counter_name, .. } => Some(counter_name.as_str()),
+            _ => None,
+        }
+    }
+
+    fn type_name(&self) -> &'static str {
+        match self {
+            Self::Primitive(item) | Self::FixedArray { item, .. } | Self::Jagged { item, .. } => {
+                item.type_name()
+            }
+            Self::String(kind) => kind.type_name(),
+        }
+    }
+
+    fn leaf_class_name(&self) -> &'static str {
+        match self {
+            Self::Primitive(item) | Self::FixedArray { item, .. } | Self::Jagged { item, .. } => {
+                item.leaf_class_name()
+            }
+            Self::String(kind) => kind.leaf_class_name(),
+        }
+    }
+
+    fn is_flat(&self) -> bool {
+        matches!(self, Self::Primitive(_) | Self::FixedArray { .. })
+    }
+
+    fn is_jagged(&self) -> bool {
+        matches!(self, Self::Jagged { .. })
+    }
+
+    fn is_string(&self) -> bool {
+        matches!(self, Self::String(_))
+    }
+}
+
+#[derive(Clone, Debug)]
+enum BranchStorage {
+    Primitive(PrimitiveBranch),
+    Jagged(JaggedBranch),
+    String(StringBranch),
+}
+
+impl BranchStorage {
     fn primitive(&self) -> Option<PrimitiveKind> {
         match self {
             Self::Primitive(branch) => Some(branch.primitive),
@@ -1360,21 +1461,6 @@ impl BranchKind {
         }
     }
 
-    fn fixed_len(&self) -> Option<usize> {
-        match self {
-            Self::Primitive(branch) if branch.len > 1 => Some(branch.len),
-            _ => None,
-        }
-    }
-
-    fn counter_name(&self) -> Option<&str> {
-        match self {
-            Self::Primitive(_) => None,
-            Self::Jagged(branch) => Some(branch.counter_name.as_str()),
-            Self::String(_) => None,
-        }
-    }
-
     fn storage_len(&self) -> usize {
         match self {
             Self::Primitive(branch) => branch.len,
@@ -1382,36 +1468,8 @@ impl BranchKind {
         }
     }
 
-    fn type_name(&self) -> &'static str {
-        match self {
-            Self::Primitive(branch) => branch.primitive.type_name(),
-            Self::Jagged(branch) => branch.primitive.type_name(),
-            Self::String(branch) => branch.kind.type_name(),
-        }
-    }
-
-    fn leaf_class_name(&self) -> &'static str {
-        match self {
-            Self::Primitive(branch) => branch.primitive.leaf_class_name(),
-            Self::Jagged(branch) => branch.primitive.leaf_class_name(),
-            Self::String(branch) => branch.kind.leaf_class_name(),
-        }
-    }
-
-    fn is_flat(&self) -> bool {
-        matches!(self, Self::Primitive(_))
-    }
-
-    fn is_jagged(&self) -> bool {
-        matches!(self, Self::Jagged(_))
-    }
-
-    fn is_string(&self) -> bool {
-        matches!(self, Self::String(_))
-    }
-
     fn uses_offset_layout(&self) -> bool {
-        self.is_jagged() || self.is_string()
+        matches!(self, Self::Jagged(_) | Self::String(_))
     }
 }
 
@@ -1438,14 +1496,16 @@ struct StringBranch {
     baskets: Vec<BasketMetadata>,
 }
 
+/// Supported ROOT string encodings exposed through the read API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StringKind {
+pub enum StringKind {
     CString,
     TString,
 }
 
+/// Supported primitive scalar element types exposed through the read API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PrimitiveKind {
+pub enum PrimitiveKind {
     Int32,
     UInt32,
     Float32,
