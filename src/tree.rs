@@ -75,6 +75,11 @@ impl Tree {
 
     /// Returns metadata for a single top-level branch by name.
     ///
+    /// Exact canonical names are preferred for dotted branch paths such as
+    /// `jets.pt`. A dotted suffix such as `pt` or `inner.value` is also
+    /// accepted when it resolves to exactly one branch. Ambiguous suffix
+    /// lookups return [`crate::Error::AmbiguousPath`].
+    ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
     /// let tree = file.tree("Events")?;
@@ -83,13 +88,36 @@ impl Tree {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn branch(&self, name: &str) -> Result<&Branch> {
-        self.branches
+        if let Some(branch) = self.branches.iter().find(|branch| branch.name() == name) {
+            return Ok(branch);
+        }
+
+        let mut matches = self
+            .branches
             .iter()
-            .find(|branch| branch.name() == name)
-            .ok_or_else(|| Error::MissingPath {
+            .filter(|branch| branch_name_matches_lookup(branch.name(), name));
+        let Some(branch) = matches.next() else {
+            return Err(Error::MissingPath {
                 path: name.to_owned(),
                 context: Box::new(self.branch_context(name)),
-            })
+            });
+        };
+
+        if matches.next().is_some() {
+            let candidates = self
+                .branches
+                .iter()
+                .filter(|candidate| branch_name_matches_lookup(candidate.name(), name))
+                .map(|candidate| candidate.path().to_owned())
+                .collect();
+            return Err(Error::AmbiguousPath {
+                path: name.to_owned(),
+                candidates,
+                context: Box::new(self.branch_context(name)),
+            });
+        }
+
+        Ok(branch)
     }
 
     /// Returns a lazy projection over a subset of supported branches.
@@ -1101,6 +1129,14 @@ impl BranchHeader {
             class_name,
         }
     }
+}
+
+fn branch_name_matches_lookup(candidate: &str, lookup: &str) -> bool {
+    let Some(prefix_len) = candidate.len().checked_sub(lookup.len() + 1) else {
+        return false;
+    };
+
+    candidate.ends_with(lookup) && candidate.as_bytes()[prefix_len] == b'.'
 }
 
 #[cfg(feature = "rayon")]

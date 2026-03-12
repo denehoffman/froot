@@ -106,6 +106,53 @@ fn reads_jagged_branch_metadata() {
 }
 
 #[test]
+fn resolves_nested_branch_paths() {
+    let file = File::open(fixture_path("nested_paths.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    assert_eq!(tree.entry_count(), 3);
+    assert_eq!(tree.branches().len(), 5);
+
+    let energy = tree.branch("calo.energy").unwrap();
+    assert_eq!(energy.name(), "calo.energy");
+    assert_eq!(energy.path(), "Events/calo.energy");
+    assert_eq!(energy.type_name(), "Float_t");
+
+    let unique_suffix = tree.branch("energy").unwrap();
+    assert_eq!(unique_suffix.name(), "calo.energy");
+    assert_eq!(unique_suffix.path(), "Events/calo.energy");
+
+    let jets_pt = tree.branch("jets.pt").unwrap();
+    let values = jets_pt
+        .iter::<f32>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(values, vec![100.0, 101.0, 102.0]);
+}
+
+#[test]
+fn ambiguous_nested_branch_suffix_returns_error() {
+    let file = File::open(fixture_path("nested_paths.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let error = tree.branch("pt").unwrap_err();
+
+    match error {
+        Error::AmbiguousPath {
+            path, candidates, ..
+        } => {
+            assert_eq!(path, "pt");
+            assert_eq!(
+                candidates,
+                vec!["Events/jets.pt".to_owned(), "Events/tracks.pt".to_owned()]
+            );
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
 fn iterates_flat_primitive_scalar_branches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();
@@ -328,6 +375,27 @@ fn missing_branch_returns_missing_path() {
 
     match error {
         Error::MissingPath { path, .. } => assert_eq!(path, "missing"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn selection_rejects_ambiguous_nested_branch_suffix() {
+    let file = File::open(fixture_path("nested_paths.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let error = tree.select(["pt"]).unwrap_err();
+
+    match error {
+        Error::AmbiguousPath {
+            path, candidates, ..
+        } => {
+            assert_eq!(path, "pt");
+            assert_eq!(
+                candidates,
+                vec!["Events/jets.pt".to_owned(), "Events/tracks.pt".to_owned()]
+            );
+        }
         other => panic!("unexpected error: {other:?}"),
     }
 }
