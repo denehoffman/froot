@@ -3,13 +3,14 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use crate::file::FileState;
-use crate::raw::key::read_object_record;
+use crate::raw::key::{BasketRecord, read_basket_record};
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
 /// Metadata for a decoded `TTree`.
 ///
 /// This initial tree surface exposes tree metadata together with lazy
-/// iteration over flat primitive branches and fixed-size primitive arrays.
+/// iteration over flat primitive branches, fixed-size primitive arrays, and
+/// count-based jagged primitive branches.
 #[derive(Clone, Debug)]
 pub struct Tree {
     path: String,
@@ -94,7 +95,7 @@ impl Tree {
     }
 }
 
-/// Metadata and read access for a decoded flat primitive `TBranch`.
+/// Metadata and read access for a decoded primitive `TBranch`.
 #[derive(Clone, Debug)]
 pub struct Branch {
     state: Rc<FileState>,
@@ -123,6 +124,29 @@ impl Branch {
             kind: BranchKind::Primitive(PrimitiveBranch {
                 primitive,
                 len,
+                entry_count,
+                baskets,
+            }),
+        }
+    }
+
+    pub(crate) fn from_jagged(
+        state: Rc<FileState>,
+        header: BranchHeader,
+        primitive: PrimitiveKind,
+        counter_name: String,
+        entry_count: u64,
+        baskets: Vec<BasketMetadata>,
+    ) -> Self {
+        Self {
+            state,
+            path: header.path,
+            name: header.name,
+            title: header.title,
+            class_name: header.class_name,
+            kind: BranchKind::Jagged(JaggedBranch {
+                primitive,
+                counter_name,
                 entry_count,
                 baskets,
             }),
@@ -167,11 +191,18 @@ impl Branch {
 
     /// Returns the fixed array length for array-valued branches.
     ///
-    /// Scalar branches return `None`.
+    /// Scalar and jagged branches return `None`.
     #[must_use]
     pub fn fixed_len(&self) -> Option<usize> {
-        let len = self.kind.len();
-        (len > 1).then_some(len)
+        self.kind.fixed_len()
+    }
+
+    /// Returns the counter leaf name for count-based jagged branches.
+    ///
+    /// Flat scalar and fixed-size array branches return `None`.
+    #[must_use]
+    pub fn counter_name(&self) -> Option<&str> {
+        self.kind.counter_name()
     }
 
     /// Returns a lazy iterator over a flat primitive branch.
@@ -193,15 +224,46 @@ impl Branch {
     where
         T: BranchItem,
     {
-        self.validate_item::<T>()?;
+        self.validate_flat_item::<T>()?;
         Ok(BranchIter::new(self.clone()))
     }
 
-    fn validate_item<T>(&self) -> Result<()>
+    /// Returns a lazy iterator over a count-based jagged primitive branch.
+    ///
+    /// Each yielded item corresponds to one entry and contains an owned
+    /// `Vec<T>` of that entry's variable-length values.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    /// let tracks = tree
+    ///     .branch("tracks_pt")?
+    ///     .iter_jagged::<f32>()?
+    ///     .collect::<froot::Result<Vec<_>>>()?;
+    /// # let _ = tracks;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn iter_jagged<T>(&self) -> Result<JaggedBranchIter<T>>
     where
         T: BranchItem,
     {
-        if self.type_name() == T::root_type_name() && self.kind.len() == T::len() {
+        self.validate_jagged_item::<T>()?;
+        Ok(JaggedBranchIter::new(self.clone()))
+    }
+
+    fn validate_flat_item<T>(&self) -> Result<()>
+    where
+        T: BranchItem,
+    {
+        if !self.kind.is_flat() {
+            return Err(Error::SchemaMismatch {
+                expected: T::expected_type(),
+                found: self.found_type(),
+                context: Box::new(self.context()),
+            });
+        }
+
+        if self.type_name() == T::root_type_name() && self.kind.storage_len() == T::len() {
             return Ok(());
         }
 
@@ -212,21 +274,38 @@ impl Branch {
         })
     }
 
+    fn validate_jagged_item<T>(&self) -> Result<()>
+    where
+        T: BranchItem,
+    {
+        if !self.kind.is_jagged()
+            || self.type_name() != T::root_type_name()
+            || T::len() != 1
+        {
+            return Err(Error::SchemaMismatch {
+                expected: T::expected_type(),
+                found: self.found_type(),
+                context: Box::new(self.context()),
+            });
+        }
+
+        Ok(())
+    }
+
     fn found_type(&self) -> FoundType {
-        let len = self.kind.len();
-        if len == 1 {
-            FoundType::Primitive(self.type_name().to_owned())
-        } else {
-            FoundType::Primitive(format!("{}[{len}]", self.type_name()))
+        match &self.kind {
+            BranchKind::Primitive(branch) if branch.len == 1 => {
+                FoundType::Primitive(self.type_name().to_owned())
+            }
+            BranchKind::Primitive(branch) => {
+                FoundType::Primitive(format!("{}[{}]", self.type_name(), branch.len))
+            }
+            BranchKind::Jagged(_) => FoundType::Primitive(format!("{}[]", self.type_name())),
         }
     }
 
     fn primitive(&self) -> PrimitiveKind {
         self.kind.primitive()
-    }
-
-    fn len(&self) -> usize {
-        self.kind.len()
     }
 
     fn entry_count_internal(&self) -> u64 {
@@ -237,8 +316,14 @@ impl Branch {
         self.kind.baskets()
     }
 
-    fn item_width(&self) -> usize {
-        self.len().saturating_mul(self.primitive().byte_width())
+    fn flat_item_width(&self) -> usize {
+        self.kind
+            .storage_len()
+            .saturating_mul(self.primitive().byte_width())
+    }
+
+    fn jagged_item_width(&self) -> usize {
+        self.primitive().byte_width()
     }
 
     fn context(&self) -> ErrorContext {
@@ -260,25 +345,17 @@ impl Branch {
     }
 }
 
-/// Lazy iterator over values from a single ROOT branch.
+/// Lazy iterator over values from a flat primitive ROOT branch.
 #[derive(Debug)]
 pub struct BranchIter<T> {
-    branch: Branch,
-    next_entry: u64,
-    current_basket: usize,
-    loaded_basket: Option<LoadedBasket>,
-    failed: bool,
+    cursor: BranchCursor,
     marker: PhantomData<T>,
 }
 
 impl<T> BranchIter<T> {
     fn new(branch: Branch) -> Self {
         Self {
-            branch,
-            next_entry: 0,
-            current_basket: 0,
-            loaded_basket: None,
-            failed: false,
+            cursor: BranchCursor::new(branch),
             marker: PhantomData,
         }
     }
@@ -291,17 +368,86 @@ where
     type Item = Result<T>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.failed || self.next_entry >= self.branch.entry_count_internal() {
+        if self.cursor.is_finished() {
             return None;
         }
 
-        match self.read_next() {
+        match self.cursor.next_flat::<T>() {
             Ok(value) => Some(Ok(value)),
-            Err(error) => {
-                self.failed = true;
-                Some(Err(error))
-            }
+            Err(error) => Some(Err(self.cursor.fail(error))),
         }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.cursor.size_hint()
+    }
+}
+
+/// Lazy iterator over values from a count-based jagged primitive ROOT branch.
+#[derive(Debug)]
+pub struct JaggedBranchIter<T> {
+    cursor: BranchCursor,
+    marker: PhantomData<T>,
+}
+
+impl<T> JaggedBranchIter<T> {
+    fn new(branch: Branch) -> Self {
+        Self {
+            cursor: BranchCursor::new(branch),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<T> Iterator for JaggedBranchIter<T>
+where
+    T: BranchItem,
+{
+    type Item = Result<Vec<T>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.cursor.is_finished() {
+            return None;
+        }
+
+        match self.cursor.next_jagged::<T>() {
+            Ok(value) => Some(Ok(value)),
+            Err(error) => Some(Err(self.cursor.fail(error))),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.cursor.size_hint()
+    }
+}
+
+#[derive(Debug)]
+struct BranchCursor {
+    branch: Branch,
+    next_entry: u64,
+    current_basket: usize,
+    loaded_basket: Option<LoadedBasket>,
+    failed: bool,
+}
+
+impl BranchCursor {
+    fn new(branch: Branch) -> Self {
+        Self {
+            branch,
+            next_entry: 0,
+            current_basket: 0,
+            loaded_basket: None,
+            failed: false,
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.failed || self.next_entry >= self.branch.entry_count_internal()
+    }
+
+    fn fail(&mut self, error: Error) -> Error {
+        self.failed = true;
+        error
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -312,25 +458,41 @@ where
         let remaining = usize::try_from(remaining).unwrap_or(usize::MAX);
         (remaining, Some(remaining))
     }
-}
 
-impl<T> BranchIter<T>
-where
-    T: BranchItem,
-{
-    fn read_next(&mut self) -> Result<T> {
+    fn next_flat<T>(&mut self) -> Result<T>
+    where
+        T: BranchItem,
+    {
         let entry = self.next_entry;
         let basket_index = self.locate_basket(entry)?;
         self.ensure_basket_loaded(basket_index)?;
 
         let basket = self.branch.baskets()[basket_index].clone();
-        let payload = &self
+        let loaded = self
             .loaded_basket
             .as_ref()
-            .expect("basket payload should be loaded")
-            .payload;
+            .expect("basket payload should be loaded");
+        let payload = &loaded.payload;
+        let expected_bytes = usize::try_from(basket.entry_count())
+            .ok()
+            .and_then(|entries| entries.checked_mul(self.branch.flat_item_width()))
+            .ok_or_else(|| {
+                Error::format(
+                    FormatErrorKind::InvalidBasketLayout,
+                    self.branch
+                        .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+                )
+            })?;
+        if payload.len() != expected_bytes {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            ));
+        }
+
         let local_entry = entry.saturating_sub(basket.first_entry());
-        let width = self.branch.item_width();
+        let width = self.branch.flat_item_width();
         let start = usize::try_from(local_entry)
             .ok()
             .and_then(|index| index.checked_mul(width))
@@ -359,6 +521,102 @@ where
 
         self.next_entry = self.next_entry.saturating_add(1);
         Ok(T::decode(bytes))
+    }
+
+    fn next_jagged<T>(&mut self) -> Result<Vec<T>>
+    where
+        T: BranchItem,
+    {
+        let entry = self.next_entry;
+        let basket_index = self.locate_basket(entry)?;
+        self.ensure_basket_loaded(basket_index)?;
+
+        let basket = self.branch.baskets()[basket_index].clone();
+        let loaded = self
+            .loaded_basket
+            .as_ref()
+            .expect("basket payload should be loaded");
+        let layout = loaded.jagged_layout.as_ref().ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let local_entry = usize::try_from(entry.saturating_sub(basket.first_entry())).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let start_abs = layout.offsets.get(local_entry).copied().ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let end_abs = layout
+            .offsets
+            .get(local_entry + 1)
+            .copied()
+            .filter(|offset| *offset != 0)
+            .unwrap_or(loaded.last);
+        let start = start_abs.checked_sub(u32::from(loaded.key_len)).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let end = end_abs.checked_sub(u32::from(loaded.key_len)).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let start = usize::try_from(start).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let end = usize::try_from(end).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        if end < start || end > layout.data_end {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            ));
+        }
+
+        let bytes = loaded.payload.get(start..end).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        let width = self.branch.jagged_item_width();
+        if bytes.len() % width != 0 {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            ));
+        }
+
+        self.next_entry = self.next_entry.saturating_add(1);
+        Ok(bytes.chunks_exact(width).map(T::decode).collect())
     }
 
     fn locate_basket(&mut self, entry: u64) -> Result<usize> {
@@ -400,32 +658,37 @@ where
         let context = self
             .branch
             .basket_context(basket_index, basket.first_entry(), basket.seek_key());
-        let expected_bytes = usize::try_from(basket.entry_count())
-            .ok()
-            .and_then(|entries| entries.checked_mul(self.branch.item_width()))
-            .ok_or_else(|| Error::format(FormatErrorKind::InvalidBasketLayout, context.clone()))?;
 
         let mut source = self.branch.state.source.borrow_mut();
-        let (raw_key, payload) = read_object_record(
+        let record = read_basket_record(
             source.reader_mut(),
             basket.seek_key(),
             basket.compressed_bytes(),
         )
         .map_err(|error| error.with_context(context.clone()))?;
 
-        if raw_key.class_name() != "TBasket" || payload.len() != expected_bytes {
+        if u64::from(record.nev_buf()) != basket.entry_count() {
             return Err(Error::format(FormatErrorKind::InvalidBasketLayout, context));
         }
 
+        let jagged_layout = if self.branch.kind.is_jagged() {
+            Some(parse_jagged_layout(&record, basket.entry_count())?)
+        } else {
+            None
+        };
+
         self.loaded_basket = Some(LoadedBasket {
             index: basket_index,
-            payload,
+            key_len: record.key_len(),
+            last: record.last(),
+            payload: record.payload().to_vec(),
+            jagged_layout,
         });
         Ok(())
     }
 }
 
-/// Marker trait for types that can be read from a flat primitive branch.
+/// Marker trait for types that can be read from a primitive branch.
 pub trait BranchItem: private::Sealed + Sized {
     #[doc(hidden)]
     fn root_type_name() -> &'static str;
@@ -443,6 +706,7 @@ pub trait BranchItem: private::Sealed + Sized {
 #[derive(Clone, Debug)]
 enum BranchKind {
     Primitive(PrimitiveBranch),
+    Jagged(JaggedBranch),
 }
 
 #[derive(Clone, Debug)]
@@ -468,25 +732,51 @@ impl BranchKind {
     fn primitive(&self) -> PrimitiveKind {
         match self {
             Self::Primitive(branch) => branch.primitive,
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::Primitive(branch) => branch.len,
+            Self::Jagged(branch) => branch.primitive,
         }
     }
 
     fn entry_count(&self) -> u64 {
         match self {
             Self::Primitive(branch) => branch.entry_count,
+            Self::Jagged(branch) => branch.entry_count,
         }
     }
 
     fn baskets(&self) -> &[BasketMetadata] {
         match self {
             Self::Primitive(branch) => &branch.baskets,
+            Self::Jagged(branch) => &branch.baskets,
         }
+    }
+
+    fn fixed_len(&self) -> Option<usize> {
+        match self {
+            Self::Primitive(branch) if branch.len > 1 => Some(branch.len),
+            _ => None,
+        }
+    }
+
+    fn counter_name(&self) -> Option<&str> {
+        match self {
+            Self::Primitive(_) => None,
+            Self::Jagged(branch) => Some(branch.counter_name.as_str()),
+        }
+    }
+
+    fn storage_len(&self) -> usize {
+        match self {
+            Self::Primitive(branch) => branch.len,
+            Self::Jagged(_) => 1,
+        }
+    }
+
+    fn is_flat(&self) -> bool {
+        matches!(self, Self::Primitive(_))
+    }
+
+    fn is_jagged(&self) -> bool {
+        matches!(self, Self::Jagged(_))
     }
 }
 
@@ -494,6 +784,14 @@ impl BranchKind {
 struct PrimitiveBranch {
     primitive: PrimitiveKind,
     len: usize,
+    entry_count: u64,
+    baskets: Vec<BasketMetadata>,
+}
+
+#[derive(Clone, Debug)]
+struct JaggedBranch {
+    primitive: PrimitiveKind,
+    counter_name: String,
     entry_count: u64,
     baskets: Vec<BasketMetadata>,
 }
@@ -579,7 +877,80 @@ impl BasketMetadata {
 #[derive(Debug)]
 struct LoadedBasket {
     index: usize,
+    key_len: u16,
+    last: u32,
     payload: Vec<u8>,
+    jagged_layout: Option<JaggedLayout>,
+}
+
+#[derive(Clone, Debug)]
+struct JaggedLayout {
+    data_end: usize,
+    offsets: Vec<u32>,
+}
+
+fn parse_jagged_layout(record: &BasketRecord, entry_count: u64) -> Result<JaggedLayout> {
+    let key_len = usize::from(record.key_len());
+    let last = usize::try_from(record.last()).map_err(|_| {
+        Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default())
+    })?;
+    if last < key_len {
+        return Err(Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        ));
+    }
+
+    let data_end = last - key_len;
+    let payload = record.payload();
+    if data_end > payload.len() || payload.len().saturating_sub(data_end) < 4 {
+        return Err(Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        ));
+    }
+
+    let offset_count = read_u32(payload, data_end)?;
+    let expected_offset_count = entry_count.checked_add(1).ok_or_else(|| {
+        Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default())
+    })?;
+    if u64::from(offset_count) != expected_offset_count {
+        return Err(Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        ));
+    }
+
+    let offset_count = usize::try_from(offset_count).map_err(|_| {
+        Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default())
+    })?;
+    let trailer_len = 4_usize
+        .checked_add(offset_count.saturating_mul(4))
+        .ok_or_else(|| Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default()))?;
+    if payload.len() != data_end + trailer_len {
+        return Err(Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default(),
+        ));
+    }
+
+    let mut offsets = Vec::with_capacity(offset_count);
+    let mut position = data_end + 4;
+    for _ in 0..offset_count {
+        offsets.push(read_u32(payload, position)?);
+        position += 4;
+    }
+
+    Ok(JaggedLayout { data_end, offsets })
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Result<u32> {
+    let slice = bytes.get(offset..offset + 4).ok_or_else(|| {
+        Error::format(FormatErrorKind::InvalidBasketLayout, ErrorContext::default())
+    })?;
+    let mut array = [0_u8; 4];
+    array.copy_from_slice(slice);
+    Ok(u32::from_be_bytes(array))
 }
 
 fn decode_i32(bytes: &[u8]) -> i32 {

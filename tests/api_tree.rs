@@ -84,6 +84,28 @@ fn reads_zlib_compressed_tree_metadata() {
 }
 
 #[test]
+fn reads_jagged_branch_metadata() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    assert_eq!(tree.entry_count(), 5);
+
+    let n = tree.branch("n").unwrap();
+    assert_eq!(n.type_name(), "Int_t");
+    assert_eq!(n.fixed_len(), None);
+    assert_eq!(n.counter_name(), None);
+
+    let values = tree.branch("values").unwrap();
+    assert_eq!(values.type_name(), "Float_t");
+    assert_eq!(values.fixed_len(), None);
+    assert_eq!(values.counter_name(), Some("n"));
+
+    let tags = tree.branch("tags").unwrap();
+    assert_eq!(tags.type_name(), "Int_t");
+    assert_eq!(tags.counter_name(), Some("n"));
+}
+
+#[test]
 fn iterates_flat_primitive_scalar_branches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();
@@ -170,6 +192,59 @@ fn iterates_zlib_compressed_flat_tree_branches() {
         .collect::<FrootResult<Vec<_>>>()
         .unwrap();
     assert_eq!(arr, vec![[42, 52], [43, 53]]);
+}
+
+#[test]
+fn iterates_count_leaf_jagged_branches() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let values = tree
+        .branch("values")
+        .unwrap()
+        .iter_jagged::<f32>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        values,
+        vec![
+            vec![],
+            vec![10.25],
+            vec![20.25, 21.25, 22.25],
+            vec![30.25, 31.25],
+            vec![40.25, 41.25, 42.25, 43.25],
+        ]
+    );
+
+    let tags = tree
+        .branch("tags")
+        .unwrap()
+        .iter_jagged::<i32>()
+        .unwrap()
+        .skip(1)
+        .take(3)
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(tags, vec![vec![100], vec![200, 201, 202], vec![300, 301]]);
+}
+
+#[test]
+fn jagged_branch_iter_reports_schema_mismatch() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let error = tree.branch("values").unwrap().iter::<f32>().unwrap_err();
+
+    match error {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected, ExpectedType::Rust("f32"));
+            assert_eq!(found, FoundType::Primitive("Float_t[]".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }
 
 #[test]

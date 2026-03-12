@@ -199,11 +199,33 @@ where
     Ok(payload)
 }
 
-pub(crate) fn read_object_record<R>(
-    reader: &mut R,
-    offset: u64,
-    nbytes: u32,
-) -> Result<(RawKey, Vec<u8>)>
+#[derive(Debug)]
+pub(crate) struct BasketRecord {
+    key_len: u16,
+    nev_buf: u32,
+    last: u32,
+    payload: Vec<u8>,
+}
+
+impl BasketRecord {
+    pub(crate) fn key_len(&self) -> u16 {
+        self.key_len
+    }
+
+    pub(crate) fn nev_buf(&self) -> u32 {
+        self.nev_buf
+    }
+
+    pub(crate) fn last(&self) -> u32 {
+        self.last
+    }
+
+    pub(crate) fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+}
+
+pub(crate) fn read_basket_record<R>(reader: &mut R, offset: u64, nbytes: u32) -> Result<BasketRecord>
 where
     R: Read + Seek + ?Sized,
 {
@@ -225,18 +247,28 @@ where
 
     let mut cursor = BufferCursor::new(&buffer, offset);
     let key = RawKey::read_from(&mut cursor)?;
-    if key.nbytes() != nbytes {
+    if key.nbytes() != nbytes || key.class_name() != "TBasket" {
         return Err(Error::format(
-            FormatErrorKind::InvalidLength {
-                field: "TKey::fNbytes",
-                value: i64::from(key.nbytes()),
-            },
+            FormatErrorKind::InvalidBasketLayout,
             ErrorContext::default().with_offset(offset),
         ));
     }
 
-    let payload_start = usize::from(key.key_len());
-    let payload = &buffer[payload_start..];
+    let _version = cursor.read_u16("TBasket header")?;
+    let _buffer_size = cursor.read_u32("TBasket header")?;
+    let _nev_buf_size = cursor.read_u32("TBasket header")?;
+    let nev_buf = cursor.read_u32("TBasket header")?;
+    let last = cursor.read_u32("TBasket header")?;
+    let _header_only = cursor.read_u8("TBasket header")?;
+
+    if cursor.position != usize::from(key.key_len()) {
+        return Err(Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            ErrorContext::default().with_offset(offset),
+        ));
+    }
+
+    let payload = &buffer[usize::from(key.key_len())..];
     let payload = if key.is_payload_compressed() {
         let size = usize::try_from(key.objlen()).map_err(|_| {
             Error::format(
@@ -252,7 +284,12 @@ where
         payload.to_vec()
     };
 
-    Ok((key, payload))
+    Ok(BasketRecord {
+        key_len: key.key_len(),
+        nev_buf,
+        last,
+        payload,
+    })
 }
 
 fn normalize_class_name(class_name: String) -> String {

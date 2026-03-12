@@ -41,16 +41,18 @@ struct BranchRecord {
 
 #[derive(Clone, Debug)]
 struct LeafBase {
+    name: String,
     len: usize,
     is_unsigned: bool,
-    has_count: bool,
+    counter_name: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 struct LeafRecord {
+    name: String,
     primitive: PrimitiveKind,
     len: usize,
-    has_count: bool,
+    counter_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -226,10 +228,13 @@ impl<'a> TreeCursor<'a> {
             });
         }
 
-        if leaf.has_count {
+        if leaf.counter_name.is_some() && leaf.len != 1 {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::BranchShape {
-                    description: format!("branch `{}` uses a count leaf", named.name),
+                    description: format!(
+                        "branch `{}` uses a count leaf with fixed-size elements",
+                        named.name
+                    ),
                 },
                 context: Box::new(
                     self.context_at(frame.start_offset)
@@ -300,9 +305,10 @@ impl<'a> TreeCursor<'a> {
         self.finish_frame(frame, "leaf payload")?;
 
         Ok(LeafRecord {
+            name: base.name,
             primitive,
             len: base.len,
-            has_count: base.has_count,
+            counter_name: base.counter_name,
         })
     }
 
@@ -310,7 +316,7 @@ impl<'a> TreeCursor<'a> {
         let frame = self.read_frame(section, "TLeaf")?;
         self.expect_version("TLeaf", frame, 2)?;
 
-        let _named = self.read_tnamed(section)?;
+        let named = self.read_tnamed(section)?;
         let raw_len = self.read_i32(section)?;
         let len_type = self.read_i32(section)?;
         let _offset = self.read_i32(section)?;
@@ -344,10 +350,28 @@ impl<'a> TreeCursor<'a> {
             })?
         };
 
+        let counter_name = match leaf_count {
+            Some(ParsedObject::Leaf(leaf)) => Some(leaf.name),
+            Some(ParsedObject::Branch(_)) | Some(ParsedObject::List) => {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::BranchShape {
+                        description: format!("leaf `{}` uses a non-leaf count object", named.name),
+                    },
+                    context: Box::new(
+                        self.context_at(frame.start_offset)
+                            .with_class_name("TLeaf")
+                            .with_class_version(frame.version),
+                    ),
+                });
+            }
+            None => None,
+        };
+
         Ok(LeafBase {
+            name: named.name,
             len,
             is_unsigned,
-            has_count: leaf_count.is_some(),
+            counter_name,
         })
     }
 
@@ -1031,18 +1055,31 @@ struct NamedFields {
 
 impl BranchRecord {
     fn into_public(self, state: Rc<FileState>, tree_path: &str) -> Branch {
-        Branch::from_primitive(
-            state,
-            BranchHeader::new(
-                format!("{tree_path}/{}", self.name),
-                self.name,
-                self.title,
-                self.class_name,
-            ),
-            self.leaf.primitive,
-            self.leaf.len,
-            self.entry_count,
-            self.baskets,
-        )
+        let header = BranchHeader::new(
+            format!("{tree_path}/{}", self.name),
+            self.name,
+            self.title,
+            self.class_name,
+        );
+
+        if let Some(counter_name) = self.leaf.counter_name {
+            Branch::from_jagged(
+                state,
+                header,
+                self.leaf.primitive,
+                counter_name,
+                self.entry_count,
+                self.baskets,
+            )
+        } else {
+            Branch::from_primitive(
+                state,
+                header,
+                self.leaf.primitive,
+                self.leaf.len,
+                self.entry_count,
+                self.baskets,
+            )
+        }
     }
 }
