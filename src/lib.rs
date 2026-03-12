@@ -11,6 +11,7 @@ mod error;
 mod file;
 mod key;
 mod object;
+mod plan;
 mod raw;
 mod row;
 mod selection;
@@ -24,6 +25,7 @@ pub use crate::error::{
 pub use crate::file::File;
 pub use crate::key::Key;
 pub use crate::object::{NamedObject, Object};
+pub use crate::plan::{PlannedBatch, PlannedBatches, SelectionPlan};
 pub use crate::row::{FromEntry, Rows};
 pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::tree::{Branch, BranchItem, BranchIter, JaggedBranchIter, Tree};

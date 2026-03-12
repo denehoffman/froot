@@ -1,13 +1,14 @@
 use std::array;
+use std::cell::RefCell;
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::rc::Rc;
 #[cfg(feature = "rayon")]
-use std::{cell::RefCell, path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
 use crate::selection::Selection;
-#[cfg(feature = "rayon")]
 use crate::source::Source;
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
@@ -550,7 +551,6 @@ impl Branch {
         Ok(BranchCursor::new(self.clone()))
     }
 
-    #[cfg(feature = "rayon")]
     pub(crate) fn snapshot(&self) -> BranchSnapshot {
         BranchSnapshot {
             path: self.path.clone(),
@@ -780,7 +780,6 @@ pub(crate) struct BranchCursor {
     failed: bool,
 }
 
-#[cfg(feature = "rayon")]
 #[derive(Clone, Debug)]
 pub(crate) struct BranchSnapshot {
     path: String,
@@ -790,7 +789,6 @@ pub(crate) struct BranchSnapshot {
     kind: BranchSnapshotKind,
 }
 
-#[cfg(feature = "rayon")]
 impl BranchSnapshot {
     pub(crate) fn into_branch(self, state: Rc<FileState>) -> Branch {
         Branch {
@@ -836,7 +834,6 @@ impl BranchSnapshot {
     }
 }
 
-#[cfg(feature = "rayon")]
 #[derive(Clone, Debug)]
 pub(crate) enum BranchSnapshotKind {
     Primitive {
@@ -869,7 +866,6 @@ impl BranchCursor {
         }
     }
 
-    #[cfg(feature = "rayon")]
     pub(crate) fn from_entry(branch: Branch, next_entry: u64) -> Self {
         Self {
             branch,
@@ -1325,7 +1321,6 @@ fn branch_name_matches_lookup(candidate: &str, lookup: &str) -> bool {
     candidate.ends_with(lookup) && candidate.as_bytes()[prefix_len] == b'.'
 }
 
-#[cfg(feature = "rayon")]
 pub(crate) fn open_state(path: PathBuf) -> Result<Rc<FileState>> {
     let source = Source::open(path.as_path())?;
     Ok(Rc::new(FileState {
