@@ -56,7 +56,13 @@ fn selection_supports_standard_iterator_adapters() {
 fn entry_get_reports_missing_paths_and_schema_mismatches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();
-    let entry = tree.select(["x"]).unwrap().next().transpose().unwrap().unwrap();
+    let entry = tree
+        .select(["x"])
+        .unwrap()
+        .next()
+        .transpose()
+        .unwrap()
+        .unwrap();
 
     let missing = entry.get::<f32>("missing").unwrap_err();
     match missing {
@@ -102,11 +108,17 @@ fn selects_jagged_entries_and_borrows_slices() {
         entries[1].get_slice::<f32>("values").unwrap(),
         &[20.25, 21.25, 22.25]
     );
-    assert_eq!(entries[1].get_slice::<i32>("tags").unwrap(), &[200, 201, 202]);
+    assert_eq!(
+        entries[1].get_slice::<i32>("tags").unwrap(),
+        &[200, 201, 202]
+    );
 
     assert_eq!(entries[2].entry_index(), 3);
     assert_eq!(entries[2].get::<i32>("n").unwrap(), 2);
-    assert_eq!(entries[2].get_slice::<f32>("values").unwrap(), &[30.25, 31.25]);
+    assert_eq!(
+        entries[2].get_slice::<f32>("values").unwrap(),
+        &[30.25, 31.25]
+    );
     assert_eq!(entries[2].get_slice::<i32>("tags").unwrap(), &[300, 301]);
 }
 

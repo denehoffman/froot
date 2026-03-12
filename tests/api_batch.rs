@@ -37,7 +37,11 @@ fn batches_flat_columns_and_fixed_arrays() {
     assert_eq!(second.entry_start(), 2);
     assert_eq!(second.entry_count(), 1);
     assert_eq!(
-        second.column::<[i32; 2]>("arr").unwrap().iter().collect::<Vec<_>>(),
+        second
+            .column::<[i32; 2]>("arr")
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
         vec![[2, 12]]
     );
 
@@ -49,7 +53,11 @@ fn batches_jagged_columns_with_borrowed_rows() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();
 
-    let mut batches = tree.select(["n", "values", "tags"]).unwrap().batches(3).unwrap();
+    let mut batches = tree
+        .select(["n", "values", "tags"])
+        .unwrap()
+        .batches(3)
+        .unwrap();
 
     let first = batches.next().unwrap().unwrap();
     assert_eq!(first.entry_start(), 0);
@@ -61,7 +69,10 @@ fn batches_jagged_columns_with_borrowed_rows() {
     let values = first.column_slice::<f32>("values").unwrap();
     assert_eq!(values.len(), 3);
     assert!(values.row(0).unwrap().is_empty());
-    assert_eq!(values.row(1).unwrap().iter().collect::<Vec<_>>(), vec![10.25]);
+    assert_eq!(
+        values.row(1).unwrap().iter().collect::<Vec<_>>(),
+        vec![10.25]
+    );
     assert_eq!(
         values.row(2).unwrap().iter().collect::<Vec<_>>(),
         vec![20.25, 21.25, 22.25]

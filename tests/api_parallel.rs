@@ -33,7 +33,11 @@ fn par_batches_reads_path_backed_batches() {
 
     assert_eq!(batches[0].entry_start(), 0);
     assert_eq!(
-        batches[0].column::<i32>("n").unwrap().iter().collect::<Vec<_>>(),
+        batches[0]
+            .column::<i32>("n")
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
         vec![0, 1]
     );
     assert_eq!(
@@ -48,13 +52,21 @@ fn par_batches_reads_path_backed_batches() {
 
     assert_eq!(batches[1].entry_start(), 2);
     assert_eq!(
-        batches[1].column::<i32>("n").unwrap().iter().collect::<Vec<_>>(),
+        batches[1]
+            .column::<i32>("n")
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
         vec![3, 2]
     );
 
     assert_eq!(batches[2].entry_start(), 4);
     assert_eq!(
-        batches[2].column::<i32>("n").unwrap().iter().collect::<Vec<_>>(),
+        batches[2]
+            .column::<i32>("n")
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
         vec![4]
     );
 }

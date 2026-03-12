@@ -225,7 +225,11 @@ impl BasketRecord {
     }
 }
 
-pub(crate) fn read_basket_record<R>(reader: &mut R, offset: u64, nbytes: u32) -> Result<BasketRecord>
+pub(crate) fn read_basket_record<R>(
+    reader: &mut R,
+    offset: u64,
+    nbytes: u32,
+) -> Result<BasketRecord>
 where
     R: Read + Seek + ?Sized,
 {
