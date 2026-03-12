@@ -93,6 +93,30 @@ fn navigates_nested_directories_and_relative_keys() {
 }
 
 #[test]
+fn reads_relative_objects_and_trees_from_directories() {
+    let file = File::open(fixture_path("directories_keys.root")).unwrap();
+    let dir = file.directory("dir").unwrap();
+
+    let inside = dir.object("inside").unwrap();
+    assert_eq!(inside.class_name(), "TNamed");
+    assert_eq!(inside.name(), "inside");
+    assert_eq!(inside.title(), "inside dir");
+
+    let deep = dir.object("sub/deep").unwrap();
+    assert_eq!(deep.class_name(), "TNamed");
+    assert_eq!(deep.name(), "deep");
+    assert_eq!(deep.title(), "deep value");
+
+    let flat_file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let root = flat_file.root_dir().unwrap();
+    let tree = root.tree("Events").unwrap();
+    assert_eq!(tree.path(), "Events");
+    assert_eq!(tree.name(), "Events");
+    assert_eq!(tree.entry_count(), 3);
+    assert_eq!(tree.branch("arr").unwrap().fixed_len(), Some(2));
+}
+
+#[test]
 fn directory_lookup_reports_missing_paths_and_type_mismatches() {
     let file = File::open(fixture_path("directories_keys.root")).unwrap();
     let root = file.root_dir().unwrap();
@@ -114,6 +138,21 @@ fn directory_lookup_reports_missing_paths_and_type_mismatches() {
                 expected,
                 ExpectedType::RootClass("TDirectoryFile".to_owned())
             );
+            assert_eq!(found, FoundType::RootClass("TNamed".to_owned()));
+            assert_eq!(context.object_path.as_deref(), Some("top"));
+            assert_eq!(context.class_name.as_deref(), Some("TNamed"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let tree_mismatch = root.tree("top").unwrap_err();
+    match tree_mismatch {
+        Error::SchemaMismatch {
+            expected,
+            found,
+            context,
+        } => {
+            assert_eq!(expected, ExpectedType::RootClass("TTree".to_owned()));
             assert_eq!(found, FoundType::RootClass("TNamed".to_owned()));
             assert_eq!(context.object_path.as_deref(), Some("top"));
             assert_eq!(context.class_name.as_deref(), Some("TNamed"));

@@ -33,6 +33,28 @@ fn reads_tnamed_object_from_key() {
 }
 
 #[test]
+fn reads_tnamed_object_from_file_convenience_helper() {
+    let file = File::open(fixture_path("keys.root")).unwrap();
+
+    let object = file.object("dup;1").unwrap();
+
+    assert_eq!(object.class_name(), "TNamed");
+    assert_eq!(object.name(), "dup");
+    assert_eq!(object.title(), "first cycle");
+}
+
+#[test]
+fn reads_nested_tnamed_object_from_file_convenience_helper() {
+    let file = File::open(fixture_path("directories_keys.root")).unwrap();
+
+    let object = file.object("dir/sub/deep").unwrap();
+
+    assert_eq!(object.class_name(), "TNamed");
+    assert_eq!(object.name(), "deep");
+    assert_eq!(object.title(), "deep value");
+}
+
+#[test]
 fn reads_latest_cycle_tnamed_object() {
     let file = File::open(fixture_path("keys.root")).unwrap();
 

@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::directory::Directory;
 use crate::key::Key;
+use crate::object::Object;
 use crate::raw::file::{
     DirectoryHeader, FileHeader, read_directory_header, read_root_directory_header,
 };
@@ -203,6 +204,21 @@ impl File {
             path: path.to_owned(),
             context: Box::new(self.lookup_context(path)),
         })
+    }
+
+    /// Reads one object by canonical path.
+    ///
+    /// This is a convenience wrapper over [`File::key`] followed by
+    /// [`crate::Key::read`].
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let object = file.object("name")?;
+    /// # let _ = object;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn object(&self, path: &str) -> Result<Object> {
+        self.key(path)?.read()
     }
 
     /// Reads the initial `TTree` surface stored at the given key path.
