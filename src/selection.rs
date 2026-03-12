@@ -19,8 +19,8 @@ use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Resul
 /// branches requested when the selection was constructed, and values are only
 /// read from the file as iteration advances.
 ///
-/// This initial implementation supports flat primitive branches, top-level
-/// `TLeafC` string branches, fixed-size primitive arrays, and top-level
+/// This initial implementation supports flat primitive branches, supported
+/// ROOT string branches, fixed-size primitive arrays, and top-level
 /// count-based jagged primitive branches. Batches can be produced with
 /// [`Selection::batches`], and path-backed files support parallel batches with
 /// [`Selection::par_batches`] when the `rayon` cargo feature is enabled.
@@ -273,7 +273,7 @@ impl Entry {
     ///
     /// Only branches included in the originating selection can be retrieved.
     /// Supported output types include numeric primitives, fixed-size arrays,
-    /// and `String` for top-level `TLeafC` branches.
+    /// and `String` for supported ROOT string branches.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;

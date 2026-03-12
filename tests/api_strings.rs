@@ -23,18 +23,24 @@ fn expected_labels() -> Vec<String> {
     ]
 }
 
-#[test]
-fn reads_string_branch_metadata_and_iterates_values() {
-    let file = File::open(fixture_path("strings.root")).unwrap();
+fn assert_string_branch_metadata_and_iterates_values(
+    fixture: &str,
+    expected_title: &str,
+    expected_branch_class: &str,
+    expected_leaf_class: &str,
+    expected_type_name: &str,
+) {
+    let file = File::open(fixture_path(fixture)).unwrap();
     let tree = file.tree("Events").unwrap();
 
     assert_eq!(tree.entry_count(), 4);
 
     let label = tree.branch("label").unwrap();
     assert_eq!(label.path(), "Events/label");
-    assert_eq!(label.title(), "label/C");
-    assert_eq!(label.leaf_class_name(), "TLeafC");
-    assert_eq!(label.type_name(), "Char_t");
+    assert_eq!(label.title(), expected_title);
+    assert_eq!(label.class_name(), expected_branch_class);
+    assert_eq!(label.leaf_class_name(), expected_leaf_class);
+    assert_eq!(label.type_name(), expected_type_name);
     assert_eq!(label.fixed_len(), None);
     assert_eq!(label.counter_name(), None);
 
@@ -46,9 +52,8 @@ fn reads_string_branch_metadata_and_iterates_values() {
     assert_eq!(labels, expected_labels());
 }
 
-#[test]
-fn selects_string_entries_and_decodes_values_by_name() {
-    let file = File::open(fixture_path("strings.root")).unwrap();
+fn assert_selects_string_entries_and_decodes_values_by_name(fixture: &str) {
+    let file = File::open(fixture_path(fixture)).unwrap();
     let tree = file.tree("Events").unwrap();
 
     let entries = tree
@@ -69,9 +74,8 @@ fn selects_string_entries_and_decodes_values_by_name() {
     assert_eq!(entries[1].get::<String>("label").unwrap(), long_label());
 }
 
-#[test]
-fn batches_string_columns_as_borrowed_strs() {
-    let file = File::open(fixture_path("strings.root")).unwrap();
+fn assert_batches_string_columns_as_borrowed_strs(fixture: &str) {
+    let file = File::open(fixture_path(fixture)).unwrap();
     let tree = file.tree("Events").unwrap();
     let long_label = long_label();
 
@@ -113,9 +117,8 @@ fn batches_string_columns_as_borrowed_strs() {
     assert!(batches.next().is_none());
 }
 
-#[test]
-fn string_access_reports_schema_mismatches() {
-    let file = File::open(fixture_path("strings.root")).unwrap();
+fn assert_string_access_reports_schema_mismatches(fixture: &str) {
+    let file = File::open(fixture_path(fixture)).unwrap();
     let tree = file.tree("Events").unwrap();
 
     let entry = tree.select(["label"]).unwrap().next().unwrap().unwrap();
@@ -148,4 +151,56 @@ fn string_access_reports_schema_mismatches() {
         }
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+#[test]
+fn reads_cstring_branch_metadata_and_iterates_values() {
+    assert_string_branch_metadata_and_iterates_values(
+        "strings.root",
+        "label/C",
+        "TBranch",
+        "TLeafC",
+        "Char_t",
+    );
+}
+
+#[test]
+fn reads_tstring_branch_metadata_and_iterates_values() {
+    assert_string_branch_metadata_and_iterates_values(
+        "tstring.root",
+        "label",
+        "TBranchElement",
+        "TLeafElement",
+        "TString",
+    );
+}
+
+#[test]
+fn selects_cstring_entries_and_decodes_values_by_name() {
+    assert_selects_string_entries_and_decodes_values_by_name("strings.root");
+}
+
+#[test]
+fn selects_tstring_entries_and_decodes_values_by_name() {
+    assert_selects_string_entries_and_decodes_values_by_name("tstring.root");
+}
+
+#[test]
+fn batches_cstring_columns_as_borrowed_strs() {
+    assert_batches_string_columns_as_borrowed_strs("strings.root");
+}
+
+#[test]
+fn batches_tstring_columns_as_borrowed_strs() {
+    assert_batches_string_columns_as_borrowed_strs("tstring.root");
+}
+
+#[test]
+fn cstring_access_reports_schema_mismatches() {
+    assert_string_access_reports_schema_mismatches("strings.root");
+}
+
+#[test]
+fn tstring_access_reports_schema_mismatches() {
+    assert_string_access_reports_schema_mismatches("tstring.root");
 }

@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::error::unsupported_root_class;
 use crate::file::FileState;
-use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, Tree};
+use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind, Tree};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
 const BYTE_COUNT_MASK: u32 = 0x4000_0000;
@@ -11,6 +11,8 @@ const CLASS_MASK: u32 = 0x8000_0000;
 const NEW_CLASS_TAG: u32 = 0xffff_ffff;
 const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
 const MAP_OFFSET: u32 = 2;
+const ROOT_STREAMER_TSTRING: i32 = 65;
+const ROOT_STREAMER_OBJECT: i32 = -1;
 
 pub(crate) fn decode_tree(
     payload: &[u8],
@@ -59,7 +61,7 @@ struct LeafRecord {
 #[derive(Clone, Copy, Debug)]
 enum LeafKind {
     Primitive(PrimitiveKind),
-    String,
+    String(StringKind),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -175,6 +177,18 @@ impl<'a> TreeCursor<'a> {
         let _offset = self.read_i32(section)?;
         let max_baskets = self.read_len_i32("TBranch::fMaxBaskets", section)?;
         let split_level = self.read_i32(section)?;
+
+        if split_level != 0 {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::SplitObjectLayout,
+                context: Box::new(
+                    self.context_at(frame.start_offset)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
         let entries = self.read_u64_from_i64("TBranch::fEntries", section)?;
         let _first_entry = self.read_i64(section)?;
         let _tot_bytes = self.read_i64(section)?;
@@ -193,7 +207,7 @@ impl<'a> TreeCursor<'a> {
 
         self.finish_frame(frame, "TBranch payload")?;
 
-        if split_level != 0 || subbranches.iter().any(Option::is_some) {
+        if subbranches.iter().any(Option::is_some) {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::SplitObjectLayout,
                 context: Box::new(
@@ -254,7 +268,7 @@ impl<'a> TreeCursor<'a> {
             });
         }
 
-        if leaf.counter_name.is_some() && matches!(leaf.kind, LeafKind::String) {
+        if leaf.counter_name.is_some() && matches!(leaf.kind, LeafKind::String(_)) {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::BranchShape {
                     description: format!(
@@ -289,11 +303,83 @@ impl<'a> TreeCursor<'a> {
         })
     }
 
+    fn read_branch_element(&mut self, section: &'static str) -> Result<BranchRecord> {
+        let frame = self.read_frame(section, "TBranchElement")?;
+        self.expect_version("TBranchElement", frame, 10)?;
+
+        let branch = self.read_branch(section)?;
+
+        let element_class_name = self.read_tstring(section)?;
+        let _parent_name = self.read_tstring(section)?;
+        let _clones_name = self.read_tstring(section)?;
+        let _checksum = self.read_u32(section)?;
+        let _class_version = self.read_i16(section)?;
+        let _id = self.read_i32(section)?;
+        let _branch_type = self.read_i32(section)?;
+        let _streamer_type = self.read_i32(section)?;
+        let _maximum = self.read_i32(section)?;
+        let branch_count = self.read_object_any(section)?;
+        let branch_count2 = self.read_object_any(section)?;
+
+        self.finish_frame(frame, "TBranchElement payload")?;
+
+        if branch_count.is_some() || branch_count2.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "branch `{}` uses branch-count metadata we do not support",
+                        branch.name
+                    ),
+                },
+                context: Box::new(
+                    self.context_at(frame.start_offset)
+                        .with_class_name("TBranchElement")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if branch.leaf.counter_name.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "branch `{}` uses a count leaf on an object-style branch",
+                        branch.name
+                    ),
+                },
+                context: Box::new(
+                    self.context_at(frame.start_offset)
+                        .with_class_name("TBranchElement")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if !matches!(branch.leaf.kind, LeafKind::String(StringKind::TString))
+            || element_class_name != "TString"
+        {
+            return Err(unsupported_root_class(
+                &element_class_name,
+                self.context_at(frame.start_offset)
+                    .with_class_version(frame.version),
+            ));
+        }
+
+        Ok(BranchRecord {
+            name: branch.name,
+            title: branch.title,
+            class_name: "TBranchElement".to_owned(),
+            leaf: branch.leaf,
+            entry_count: branch.entry_count,
+            baskets: branch.baskets,
+        })
+    }
+
     fn read_leaf(&mut self, class_name: &str, section: &'static str) -> Result<LeafRecord> {
         let frame = self.read_frame(section, "leaf class buffer")?;
         self.expect_version(class_name, frame, 1)?;
 
-        let base = self.read_leaf_base(section)?;
+        let base = self.read_leaf_base(section, false)?;
         let kind = match class_name {
             "TLeafI" => {
                 let _minimum = self.read_i32(section)?;
@@ -317,7 +403,7 @@ impl<'a> TreeCursor<'a> {
             "TLeafC" => {
                 let _minimum = self.read_i32(section)?;
                 let _maximum = self.read_i32(section)?;
-                LeafKind::String
+                LeafKind::String(StringKind::CString)
             }
             other => {
                 return Err(Error::Unsupported {
@@ -343,7 +429,47 @@ impl<'a> TreeCursor<'a> {
         })
     }
 
-    fn read_leaf_base(&mut self, section: &'static str) -> Result<LeafBase> {
+    fn read_leaf_element(&mut self, section: &'static str) -> Result<LeafRecord> {
+        let frame = self.read_frame(section, "leaf class buffer")?;
+        self.expect_version("TLeafElement", frame, 1)?;
+
+        let base = self.read_leaf_base(section, true)?;
+        let _id = self.read_i32(section)?;
+        let leaf_type = self.read_i32(section)?;
+
+        self.finish_frame(frame, "leaf payload")?;
+
+        let kind = match leaf_type {
+            // `TLeafElement` may report `-1` for unsplit object-style branches and rely
+            // on the enclosing `TBranchElement` class name to identify the concrete type.
+            ROOT_STREAMER_OBJECT | ROOT_STREAMER_TSTRING => LeafKind::String(StringKind::TString),
+            other => {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::LeafType {
+                        root_type: format!("TLeafElement type {other}"),
+                    },
+                    context: Box::new(
+                        self.context_at(frame.start_offset)
+                            .with_class_name("TLeafElement")
+                            .with_class_version(frame.version),
+                    ),
+                });
+            }
+        };
+
+        Ok(LeafRecord {
+            name: base.name,
+            kind,
+            len: base.len,
+            counter_name: base.counter_name,
+        })
+    }
+
+    fn read_leaf_base(
+        &mut self,
+        section: &'static str,
+        allow_zero_len_type: bool,
+    ) -> Result<LeafBase> {
         let frame = self.read_frame(section, "TLeaf")?;
         self.expect_version("TLeaf", frame, 2)?;
 
@@ -357,7 +483,7 @@ impl<'a> TreeCursor<'a> {
 
         self.finish_frame(frame, "TLeaf payload")?;
 
-        if len_type <= 0 {
+        if len_type < 0 || (!allow_zero_len_type && len_type == 0) {
             return Err(Error::format(
                 FormatErrorKind::InvalidLength {
                     field: "TLeaf::fLenType",
@@ -718,13 +844,15 @@ impl<'a> TreeCursor<'a> {
     ) -> Result<ParsedObject> {
         match class_name {
             "TBranch" => self.read_branch(section).map(ParsedObject::Branch),
-            "TBranchElement" | "TBranchObject" => Err(Error::Unsupported {
+            "TBranchElement" => self.read_branch_element(section).map(ParsedObject::Branch),
+            "TBranchObject" => Err(Error::Unsupported {
                 kind: UnsupportedKind::SplitObjectLayout,
                 context: Box::new(self.context_now().with_class_name(class_name)),
             }),
             "TLeafI" | "TLeafF" | "TLeafD" | "TLeafC" => {
                 self.read_leaf(class_name, section).map(ParsedObject::Leaf)
             }
+            "TLeafElement" => self.read_leaf_element(section).map(ParsedObject::Leaf),
             "TList" => {
                 self.read_tlist(section)?;
                 Ok(ParsedObject::List)
@@ -1112,10 +1240,12 @@ impl BranchRecord {
                 self.entry_count,
                 self.baskets,
             ),
-            (LeafKind::String, None) => {
-                Branch::from_string(state, header, self.entry_count, self.baskets)
+            (LeafKind::String(kind), None) => {
+                Branch::from_string(state, header, kind, self.entry_count, self.baskets)
             }
-            (LeafKind::String, Some(_)) => unreachable!("string count leaves are rejected earlier"),
+            (LeafKind::String(_), Some(_)) => {
+                unreachable!("string count leaves are rejected earlier")
+            }
         }
     }
 }

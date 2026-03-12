@@ -14,9 +14,8 @@ use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Resul
 /// Metadata for a decoded `TTree`.
 ///
 /// This initial tree surface exposes tree metadata together with lazy
-/// iteration over flat primitive branches, top-level `TLeafC` string
-/// branches, fixed-size primitive arrays, and count-based jagged primitive
-/// branches.
+/// iteration over flat primitive branches, supported ROOT string branches,
+/// fixed-size primitive arrays, and count-based jagged primitive branches.
 #[derive(Clone, Debug)]
 pub struct Tree {
     path: String,
@@ -216,6 +215,7 @@ impl Branch {
     pub(crate) fn from_string(
         state: Rc<FileState>,
         header: BranchHeader,
+        string_kind: StringKind,
         entry_count: u64,
         baskets: Vec<BasketMetadata>,
     ) -> Self {
@@ -226,6 +226,7 @@ impl Branch {
             title: header.title,
             class_name: header.class_name,
             kind: BranchKind::String(StringBranch {
+                kind: string_kind,
                 entry_count,
                 baskets,
             }),
@@ -570,6 +571,7 @@ impl Branch {
                     baskets: branch.baskets.clone(),
                 },
                 BranchKind::String(branch) => BranchSnapshotKind::String {
+                    kind: branch.kind,
                     entry_count: branch.entry_count,
                     baskets: branch.baskets.clone(),
                 },
@@ -821,9 +823,11 @@ impl BranchSnapshot {
                     baskets,
                 }),
                 BranchSnapshotKind::String {
+                    kind,
                     entry_count,
                     baskets,
                 } => BranchKind::String(StringBranch {
+                    kind,
                     entry_count,
                     baskets,
                 }),
@@ -848,6 +852,7 @@ pub(crate) enum BranchSnapshotKind {
         baskets: Vec<BasketMetadata>,
     },
     String {
+        kind: StringKind,
         entry_count: u64,
         baskets: Vec<BasketMetadata>,
     },
@@ -1380,7 +1385,7 @@ impl BranchKind {
         match self {
             Self::Primitive(branch) => branch.primitive.type_name(),
             Self::Jagged(branch) => branch.primitive.type_name(),
-            Self::String(_) => "Char_t",
+            Self::String(branch) => branch.kind.type_name(),
         }
     }
 
@@ -1388,7 +1393,7 @@ impl BranchKind {
         match self {
             Self::Primitive(branch) => branch.primitive.leaf_class_name(),
             Self::Jagged(branch) => branch.primitive.leaf_class_name(),
-            Self::String(_) => "TLeafC",
+            Self::String(branch) => branch.kind.leaf_class_name(),
         }
     }
 
@@ -1427,8 +1432,15 @@ struct JaggedBranch {
 
 #[derive(Clone, Debug)]
 struct StringBranch {
+    kind: StringKind,
     entry_count: u64,
     baskets: Vec<BasketMetadata>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StringKind {
+    CString,
+    TString,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1461,6 +1473,22 @@ impl PrimitiveKind {
         match self {
             Self::Int32 | Self::UInt32 | Self::Float32 => 4,
             Self::Float64 => 8,
+        }
+    }
+}
+
+impl StringKind {
+    pub(crate) fn type_name(self) -> &'static str {
+        match self {
+            Self::CString => "Char_t",
+            Self::TString => "TString",
+        }
+    }
+
+    pub(crate) fn leaf_class_name(self) -> &'static str {
+        match self {
+            Self::CString => "TLeafC",
+            Self::TString => "TLeafElement",
         }
     }
 }
