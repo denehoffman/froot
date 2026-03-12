@@ -67,6 +67,23 @@ fn reads_flat_tree_metadata_from_reader_and_key() {
 }
 
 #[test]
+fn reads_zlib_compressed_tree_metadata() {
+    let file = File::open(fixture_path("codec_zlib.root")).unwrap();
+
+    let keys = file.keys().unwrap();
+    let key = keys.iter().find(|key| key.path() == "Events").unwrap();
+    assert!(key.uncompressed_bytes() > key.compressed_bytes());
+
+    let tree = file.tree("Events").unwrap();
+
+    assert_eq!(tree.path(), "Events");
+    assert_eq!(tree.name(), "Events");
+    assert_eq!(tree.entry_count(), 256);
+    assert_eq!(tree.branches().len(), 4);
+    assert_eq!(tree.branch("arr").unwrap().fixed_len(), Some(2));
+}
+
+#[test]
 fn iterates_flat_primitive_scalar_branches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();
@@ -115,6 +132,44 @@ fn iterates_fixed_size_primitive_arrays() {
         .unwrap();
 
     assert_eq!(arr, vec![[0, 10], [1, 11], [2, 12]]);
+}
+
+#[test]
+fn iterates_zlib_compressed_flat_tree_branches() {
+    let file = File::open(fixture_path("codec_zlib.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let i = tree
+        .branch("i")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .take(3)
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(i, vec![1, 2, 3]);
+
+    let y = tree
+        .branch("y")
+        .unwrap()
+        .iter::<f64>()
+        .unwrap()
+        .skip(254)
+        .take(2)
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(y, vec![264.0, 265.0]);
+
+    let arr = tree
+        .branch("arr")
+        .unwrap()
+        .iter::<[i32; 2]>()
+        .unwrap()
+        .skip(42)
+        .take(2)
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(arr, vec![[42, 52], [43, 53]]);
 }
 
 #[test]
