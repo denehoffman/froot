@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use froot::{Error, File, FoundType, Result as FrootResult, UnsupportedKind};
+use froot::{Error, File, FoundType, Result as FrootResult};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -77,20 +77,69 @@ fn entry_get_reports_missing_paths_and_schema_mismatches() {
 }
 
 #[test]
-fn select_rejects_jagged_branches_for_now() {
+fn selects_jagged_entries_and_borrows_slices() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();
 
-    let error = tree.select(["values"]).unwrap_err();
+    let entries = tree
+        .select(["n", "values", "tags"])
+        .unwrap()
+        .skip(1)
+        .take(3)
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
 
-    match error {
-        Error::Unsupported { kind, .. } => {
-            assert_eq!(
-                kind,
-                UnsupportedKind::Feature {
-                    name: "jagged branches in selections",
-                }
-            );
+    assert_eq!(entries.len(), 3);
+
+    assert_eq!(entries[0].entry_index(), 1);
+    assert_eq!(entries[0].get::<i32>("n").unwrap(), 1);
+    assert_eq!(entries[0].get_slice::<f32>("values").unwrap(), &[10.25]);
+    assert_eq!(entries[0].get_slice::<i32>("tags").unwrap(), &[100]);
+
+    assert_eq!(entries[1].entry_index(), 2);
+    assert_eq!(entries[1].get::<i32>("n").unwrap(), 3);
+    assert_eq!(
+        entries[1].get_slice::<f32>("values").unwrap(),
+        &[20.25, 21.25, 22.25]
+    );
+    assert_eq!(entries[1].get_slice::<i32>("tags").unwrap(), &[200, 201, 202]);
+
+    assert_eq!(entries[2].entry_index(), 3);
+    assert_eq!(entries[2].get::<i32>("n").unwrap(), 2);
+    assert_eq!(entries[2].get_slice::<f32>("values").unwrap(), &[30.25, 31.25]);
+    assert_eq!(entries[2].get_slice::<i32>("tags").unwrap(), &[300, 301]);
+}
+
+#[test]
+fn entry_get_slice_reports_schema_mismatches() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+    let entry = tree
+        .select(["n", "values"])
+        .unwrap()
+        .next()
+        .transpose()
+        .unwrap()
+        .unwrap();
+
+    let scalar = entry.get_slice::<i32>("n").unwrap_err();
+    match scalar {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected.to_string(), "i32");
+            assert_eq!(found, FoundType::Primitive("Int_t".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let mismatch = entry.get_slice::<f64>("values").unwrap_err();
+    match mismatch {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected.to_string(), "f64");
+            assert_eq!(found, FoundType::Primitive("Float_t[]".to_owned()));
         }
         other => panic!("unexpected error: {other:?}"),
     }

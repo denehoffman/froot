@@ -87,11 +87,13 @@ impl Tree {
             })
     }
 
-    /// Returns a lazy projection over a subset of flat primitive branches.
+    /// Returns a lazy projection over a subset of supported primitive
+    /// branches.
     ///
-    /// The returned iterator yields owned [`crate::Entry`] values. This
-    /// initial implementation supports flat primitive branches and fixed-size
-    /// primitive arrays only.
+    /// The returned iterator yields owned [`crate::Entry`] values. Scalars and
+    /// fixed-size arrays are accessed with [`crate::Entry::get`], while
+    /// count-based jagged primitive branches are accessed with
+    /// [`crate::Entry::get_slice`].
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
@@ -334,8 +336,16 @@ impl Branch {
         self.kind.primitive()
     }
 
+    pub(crate) fn primitive_kind(&self) -> PrimitiveKind {
+        self.kind.primitive()
+    }
+
     pub(crate) fn storage_len(&self) -> usize {
         self.kind.storage_len()
+    }
+
+    pub(crate) fn is_jagged(&self) -> bool {
+        self.kind.is_jagged()
     }
 
     fn entry_count_internal(&self) -> u64 {
@@ -379,15 +389,6 @@ impl Branch {
     }
 
     pub(crate) fn selection_cursor(&self) -> Result<BranchCursor> {
-        if self.kind.is_jagged() {
-            return Err(Error::Unsupported {
-                kind: crate::UnsupportedKind::Feature {
-                    name: "jagged branches in selections",
-                },
-                context: Box::new(self.context()),
-            });
-        }
-
         Ok(BranchCursor::new(self.clone()))
     }
 }
@@ -582,6 +583,23 @@ impl BranchCursor {
     where
         T: BranchItem,
     {
+        self.next_jagged_value(|bytes, width| {
+            if bytes.len() % width != 0 {
+                return Err(Error::format(
+                    FormatErrorKind::InvalidBasketLayout,
+                    ErrorContext::default(),
+                ));
+            }
+
+            Ok(bytes.chunks_exact(width).map(T::decode).collect())
+        })
+    }
+
+    pub(crate) fn next_jagged_bytes(&mut self) -> Result<Vec<u8>> {
+        self.next_jagged_value(|bytes, _width| Ok(bytes.to_vec()))
+    }
+
+    fn next_jagged_value<T>(&mut self, decode: impl FnOnce(&[u8], usize) -> Result<T>) -> Result<T> {
         let entry = self.next_entry;
         let basket_index = self.locate_basket(entry)?;
         self.ensure_basket_loaded(basket_index)?;
@@ -662,16 +680,13 @@ impl BranchCursor {
             )
         })?;
         let width = self.branch.jagged_item_width();
-        if bytes.len() % width != 0 {
-            return Err(Error::format(
-                FormatErrorKind::InvalidBasketLayout,
+        self.next_entry = self.next_entry.saturating_add(1);
+        decode(bytes, width).map_err(|error| {
+            error.with_context(
                 self.branch
                     .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
-            ));
-        }
-
-        self.next_entry = self.next_entry.saturating_add(1);
-        Ok(bytes.chunks_exact(width).map(T::decode).collect())
+            )
+        })
     }
 
     fn locate_basket(&mut self, entry: u64) -> Result<usize> {

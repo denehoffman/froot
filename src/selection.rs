@@ -1,15 +1,18 @@
-use crate::tree::{Branch, BranchCursor, BranchItem, Tree};
-use crate::{Error, ErrorContext, FoundType, Result};
+use std::any::Any;
+use std::fmt;
 
-/// Lazy projection iterator over a subset of flat tree branches.
+use crate::tree::{Branch, BranchCursor, BranchItem, PrimitiveKind, Tree};
+use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
+
+/// Lazy projection iterator over a subset of supported tree branches.
 ///
 /// A `Selection` yields owned [`Entry`] values. Each `Entry` contains the
 /// branches requested when the selection was constructed, and values are only
 /// read from the file as iteration advances.
 ///
-/// This initial implementation supports flat primitive branches and fixed-size
-/// primitive arrays. Count-based jagged branches, batching, and parallel
-/// selection APIs will be added later.
+/// This initial implementation supports flat primitive branches, fixed-size
+/// primitive arrays, and top-level count-based jagged primitive branches.
+/// Batching and parallel selection APIs will be added later.
 ///
 /// ```no_run
 /// let file = froot::File::open("data.root")?;
@@ -115,8 +118,9 @@ impl Iterator for Selection {
 /// Owned projected row returned by [`Selection`].
 ///
 /// Entries only contain the branches named in the originating selection.
-/// Values are decoded on demand by [`Entry::get`].
-#[derive(Clone, Debug)]
+/// Flat values are decoded on demand by [`Entry::get`]. Variable-length
+/// primitive branches can be accessed with [`Entry::get_slice`].
+#[derive(Debug)]
 pub struct Entry {
     entry_index: u64,
     context: ErrorContext,
@@ -149,24 +153,65 @@ impl Entry {
     where
         T: BranchItem,
     {
-        let field = self.fields.iter().find(|field| field.name == name).ok_or_else(|| {
-            Error::MissingPath {
-                path: name.to_owned(),
-                context: Box::new(self.context.clone()),
+        let field = self.find_field(name)?;
+
+        match &field.value {
+            EntryFieldValue::Flat(bytes)
+                if field.type_name == T::root_type_name()
+                    && field.layout == FieldLayout::Flat(T::len()) =>
+            {
+                Ok(T::decode(bytes))
             }
-        })?;
-
-        if field.type_name == T::root_type_name() && field.len == T::len() {
-            return Ok(T::decode(&field.bytes));
+            _ => Err(self.schema_mismatch(field, T::expected_type())),
         }
+    }
 
+    /// Borrows a selected variable-length primitive branch by name.
+    ///
+    /// This accessor is intended for count-based jagged primitive branches
+    /// selected through [`crate::Tree::select`].
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    /// let mut rows = tree.select(["tracks_pt"])?;
+    /// let first = rows.next().transpose()?.unwrap();
+    ///
+    /// let tracks_pt: &[f32] = first.get_slice("tracks_pt")?;
+    /// # let _ = tracks_pt;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn get_slice<T>(&self, name: &str) -> Result<&[T]>
+    where
+        T: SliceItem,
+    {
+        let field = self.find_field(name)?;
+
+        match &field.value {
+            EntryFieldValue::Jagged(values) if field.type_name == T::root_type_name() => {
+                values
+                    .as_slice::<T>()
+                    .ok_or_else(|| self.schema_mismatch(field, T::expected_type()))
+            }
+            _ => Err(self.schema_mismatch(field, T::expected_type())),
+        }
+    }
+
+    fn find_field(&self, name: &str) -> Result<&EntryField> {
+        self.fields.iter().find(|field| field.name == name).ok_or_else(|| Error::MissingPath {
+            path: name.to_owned(),
+            context: Box::new(self.context.clone()),
+        })
+    }
+
+    fn schema_mismatch(&self, field: &EntryField, expected: ExpectedType) -> Error {
         let mut context = field.context.clone();
         context.entry = Some(self.entry_index);
-        Err(Error::SchemaMismatch {
-            expected: T::expected_type(),
-            found: found_type(field.type_name, field.len),
+        Error::SchemaMismatch {
+            expected,
+            found: found_type(field.type_name, field.layout),
             context: Box::new(context),
-        })
+        }
     }
 }
 
@@ -174,7 +219,8 @@ impl Entry {
 struct SelectionColumn {
     name: String,
     type_name: &'static str,
-    len: usize,
+    layout: FieldLayout,
+    primitive: PrimitiveKind,
     context: ErrorContext,
     cursor: BranchCursor,
 }
@@ -182,52 +228,171 @@ struct SelectionColumn {
 impl SelectionColumn {
     fn new(branch: Branch) -> Result<Self> {
         let type_name = branch.type_name();
-        let len = branch.storage_len();
+        let layout = if branch.is_jagged() {
+            FieldLayout::Jagged
+        } else {
+            FieldLayout::Flat(branch.storage_len())
+        };
+        let primitive = branch.primitive_kind();
         let context = branch.error_context();
         let cursor = branch.selection_cursor()?;
 
         Ok(Self {
             name: branch.name().to_owned(),
             type_name,
-            len,
+            layout,
+            primitive,
             context,
             cursor,
         })
     }
 
     fn next_field(&mut self, entry_index: u64) -> Result<EntryField> {
-        let bytes = self
-            .cursor
-            .next_flat_bytes()
-            .map_err(|error| self.cursor.fail(error))?;
+        let value = match self.layout {
+            FieldLayout::Flat(_) => EntryFieldValue::Flat(
+                self.cursor
+                    .next_flat_bytes()
+                    .map_err(|error| self.cursor.fail(error))?,
+            ),
+            FieldLayout::Jagged => EntryFieldValue::Jagged(
+                decode_jagged_values(
+                    self.primitive,
+                    self.cursor
+                        .next_jagged_bytes()
+                        .map_err(|error| self.cursor.fail(error))?,
+                ),
+            ),
+        };
 
         Ok(EntryField {
             name: self.name.clone(),
             type_name: self.type_name,
-            len: self.len,
+            layout: self.layout,
             context: {
                 let mut context = self.context.clone();
                 context.entry = Some(entry_index);
                 context
             },
-            bytes,
+            value,
         })
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct EntryField {
     name: String,
     type_name: &'static str,
-    len: usize,
+    layout: FieldLayout,
     context: ErrorContext,
-    bytes: Vec<u8>,
+    value: EntryFieldValue,
 }
 
-fn found_type(type_name: &'static str, len: usize) -> FoundType {
-    if len == 1 {
-        FoundType::Primitive(type_name.to_owned())
-    } else {
-        FoundType::Primitive(format!("{type_name}[{len}]"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldLayout {
+    Flat(usize),
+    Jagged,
+}
+
+#[derive(Debug)]
+enum EntryFieldValue {
+    Flat(Vec<u8>),
+    Jagged(JaggedValues),
+}
+
+fn decode_jagged_values(primitive: PrimitiveKind, bytes: Vec<u8>) -> JaggedValues {
+    match primitive {
+        PrimitiveKind::Int32 => JaggedValues::new(bytes.chunks_exact(4).map(decode_i32).collect()),
+        PrimitiveKind::UInt32 => JaggedValues::new(bytes.chunks_exact(4).map(decode_u32).collect()),
+        PrimitiveKind::Float32 => JaggedValues::new(bytes.chunks_exact(4).map(decode_f32).collect()),
+        PrimitiveKind::Float64 => JaggedValues::new(bytes.chunks_exact(8).map(decode_f64).collect()),
     }
+}
+
+fn found_type(type_name: &'static str, layout: FieldLayout) -> FoundType {
+    match layout {
+        FieldLayout::Flat(1) => FoundType::Primitive(type_name.to_owned()),
+        FieldLayout::Flat(len) => FoundType::Primitive(format!("{type_name}[{len}]")),
+        FieldLayout::Jagged => FoundType::Primitive(format!("{type_name}[]")),
+    }
+}
+
+fn decode_i32(bytes: &[u8]) -> i32 {
+    let mut array = [0_u8; 4];
+    array.copy_from_slice(bytes);
+    i32::from_be_bytes(array)
+}
+
+fn decode_u32(bytes: &[u8]) -> u32 {
+    let mut array = [0_u8; 4];
+    array.copy_from_slice(bytes);
+    u32::from_be_bytes(array)
+}
+
+fn decode_f32(bytes: &[u8]) -> f32 {
+    f32::from_bits(decode_u32(bytes))
+}
+
+fn decode_f64(bytes: &[u8]) -> f64 {
+    let mut array = [0_u8; 8];
+    array.copy_from_slice(bytes);
+    f64::from_bits(u64::from_be_bytes(array))
+}
+
+struct JaggedValues(Box<dyn Any>);
+
+impl JaggedValues {
+    fn new<T>(values: Vec<T>) -> Self
+    where
+        T: 'static,
+    {
+        Self(Box::new(values))
+    }
+
+    fn as_slice<T>(&self) -> Option<&[T]>
+    where
+        T: 'static,
+    {
+        self.0.downcast_ref::<Vec<T>>().map(Vec::as_slice)
+    }
+}
+
+impl fmt::Debug for JaggedValues {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("JaggedValues(..)")
+    }
+}
+
+/// Marker trait for primitive item types that can be borrowed as slices from
+/// selected jagged branch values.
+pub trait SliceItem: private::Sealed + Sized + 'static {
+    #[doc(hidden)]
+    fn root_type_name() -> &'static str;
+
+    #[doc(hidden)]
+    fn expected_type() -> ExpectedType;
+}
+
+macro_rules! impl_slice_item {
+    ($ty:ty, $root_type:literal) => {
+        impl private::Sealed for $ty {}
+
+        impl SliceItem for $ty {
+            fn root_type_name() -> &'static str {
+                $root_type
+            }
+
+            fn expected_type() -> ExpectedType {
+                ExpectedType::Rust(stringify!($ty))
+            }
+        }
+    };
+}
+
+impl_slice_item!(i32, "Int_t");
+impl_slice_item!(u32, "UInt_t");
+impl_slice_item!(f32, "Float_t");
+impl_slice_item!(f64, "Double_t");
+
+mod private {
+    pub trait Sealed {}
 }
