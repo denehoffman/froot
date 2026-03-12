@@ -72,6 +72,106 @@ fn par_batches_reads_path_backed_batches() {
 }
 
 #[test]
+fn par_iter_reads_path_backed_flat_branches() {
+    let file = File::open(fixture_path("codec_zlib.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let ints = tree
+        .branch("i")
+        .unwrap()
+        .par_iter::<i32>()
+        .unwrap()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(ints[..5], [1, 2, 3, 4, 5]);
+    assert_eq!(ints[255], 256);
+
+    let arrays = tree
+        .branch("arr")
+        .unwrap()
+        .par_iter::<[i32; 2]>()
+        .unwrap()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(arrays[42], [42, 52]);
+    assert_eq!(arrays[255], [255, 265]);
+}
+
+#[test]
+fn par_iter_reads_path_backed_string_branches() {
+    let file = File::open(fixture_path("strings.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let labels = tree
+        .branch("label")
+        .unwrap()
+        .par_iter::<String>()
+        .unwrap()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(labels[0], "");
+    assert_eq!(labels[1], "alpha");
+    assert_eq!(labels[2], "L".repeat(300));
+    assert_eq!(labels[3], "omega value");
+}
+
+#[test]
+fn par_iter_reads_path_backed_jagged_branches() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let values = tree
+        .branch("values")
+        .unwrap()
+        .par_iter_jagged::<f32>()
+        .unwrap()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        values,
+        vec![
+            vec![],
+            vec![10.25],
+            vec![20.25, 21.25, 22.25],
+            vec![30.25, 31.25],
+            vec![40.25, 41.25, 42.25, 43.25],
+        ]
+    );
+}
+
+#[test]
+fn par_iter_rejects_reader_sources() {
+    let reader = FsFile::open(fixture_path("flat_primitives.root")).unwrap();
+    let file = File::from_reader(reader).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let result = tree.branch("i").unwrap().par_iter::<i32>();
+    let error = result.err().unwrap();
+
+    match error {
+        Error::Unsupported { kind, .. } => {
+            assert_eq!(
+                kind,
+                UnsupportedKind::Feature {
+                    name: "parallel iteration requires File::open(path)",
+                }
+            );
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
 fn par_batches_rejects_reader_sources() {
     let reader = FsFile::open(fixture_path("flat_primitives.root")).unwrap();
     let file = File::from_reader(reader).unwrap();

@@ -22,7 +22,8 @@ use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Resul
 /// This initial implementation supports flat primitive branches, top-level
 /// `TLeafC` string branches, fixed-size primitive arrays, and top-level
 /// count-based jagged primitive branches. Batches can be produced with
-/// [`Selection::batches`]. Parallel selection APIs will be added later.
+/// [`Selection::batches`], and path-backed files support parallel batches with
+/// [`Selection::par_batches`] when the `rayon` cargo feature is enabled.
 ///
 /// ```no_run
 /// let file = froot::File::open("data.root")?;

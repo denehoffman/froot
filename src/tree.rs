@@ -2,7 +2,7 @@ use std::array;
 use std::marker::PhantomData;
 use std::rc::Rc;
 #[cfg(feature = "rayon")]
-use std::{cell::RefCell, path::PathBuf};
+use std::{cell::RefCell, path::PathBuf, sync::Arc};
 
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
@@ -307,6 +307,50 @@ impl Branch {
         Ok(BranchIter::new(self.clone()))
     }
 
+    /// Returns a parallel iterator over a supported scalar-like branch.
+    ///
+    /// This API is available with the `rayon` cargo feature and is only
+    /// supported for files opened with [`crate::File::open`].
+    ///
+    /// Supported item types are `i32`, `u32`, `f32`, `f64`, `String`, and
+    /// fixed-size arrays of numeric primitives such as `[i32; 2]`.
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "rayon")] {
+    /// use rayon::prelude::*;
+    ///
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    /// let values = tree
+    ///     .branch("px")?
+    ///     .par_iter::<f64>()?
+    ///     .collect::<Vec<_>>()
+    ///     .into_iter()
+    ///     .collect::<froot::Result<Vec<_>>>()?;
+    /// # let _ = values;
+    /// # }
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    #[cfg(feature = "rayon")]
+    pub fn par_iter<T>(&self) -> Result<impl rayon::iter::IndexedParallelIterator<Item = Result<T>>>
+    where
+        T: BranchItem + Send,
+    {
+        use rayon::prelude::*;
+
+        self.validate_flat_item::<T>()?;
+        let plan = Arc::new(ParallelBranchPlan::new(self)?);
+        let entry_count = self.parallel_entry_count()?;
+
+        Ok((0..entry_count).into_par_iter().map_init(
+            {
+                let plan = Arc::clone(&plan);
+                move || ParallelBranchWorker::new(Arc::clone(&plan))
+            },
+            |worker, entry| worker.read_flat::<T>(u64::try_from(entry).unwrap_or(u64::MAX)),
+        ))
+    }
+
     /// Returns a lazy iterator over a count-based jagged primitive branch.
     ///
     /// Each yielded item corresponds to one entry and contains an owned
@@ -328,6 +372,52 @@ impl Branch {
     {
         self.validate_jagged_item::<T>()?;
         Ok(JaggedBranchIter::new(self.clone()))
+    }
+
+    /// Returns a parallel iterator over a count-based jagged primitive branch.
+    ///
+    /// This API is available with the `rayon` cargo feature and is only
+    /// supported for files opened with [`crate::File::open`].
+    ///
+    /// Each yielded item corresponds to one entry and contains an owned
+    /// `Vec<T>` of that entry's variable-length values.
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "rayon")] {
+    /// use rayon::prelude::*;
+    ///
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    /// let tracks = tree
+    ///     .branch("tracks_pt")?
+    ///     .par_iter_jagged::<f32>()?
+    ///     .collect::<Vec<_>>()
+    ///     .into_iter()
+    ///     .collect::<froot::Result<Vec<_>>>()?;
+    /// # let _ = tracks;
+    /// # }
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    #[cfg(feature = "rayon")]
+    pub fn par_iter_jagged<T>(
+        &self,
+    ) -> Result<impl rayon::iter::IndexedParallelIterator<Item = Result<Vec<T>>>>
+    where
+        T: BranchItem + Send,
+    {
+        use rayon::prelude::*;
+
+        self.validate_jagged_item::<T>()?;
+        let plan = Arc::new(ParallelBranchPlan::new(self)?);
+        let entry_count = self.parallel_entry_count()?;
+
+        Ok((0..entry_count).into_par_iter().map_init(
+            {
+                let plan = Arc::clone(&plan);
+                move || ParallelBranchWorker::new(Arc::clone(&plan))
+            },
+            |worker, entry| worker.read_jagged::<T>(u64::try_from(entry).unwrap_or(u64::MAX)),
+        ))
     }
 
     fn validate_flat_item<T>(&self) -> Result<()>
@@ -485,6 +575,97 @@ impl Branch {
                 },
             },
         }
+    }
+
+    #[cfg(feature = "rayon")]
+    fn parallel_entry_count(&self) -> Result<usize> {
+        usize::try_from(self.entry_count_internal()).map_err(|_| Error::Unsupported {
+            kind: crate::UnsupportedKind::Feature {
+                name: "parallel iteration on this platform requires entry counts that fit in usize",
+            },
+            context: Box::new(self.context()),
+        })
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[derive(Debug)]
+struct ParallelBranchPlan {
+    file_path: PathBuf,
+    snapshot: BranchSnapshot,
+    context: ErrorContext,
+}
+
+#[cfg(feature = "rayon")]
+impl ParallelBranchPlan {
+    fn new(branch: &Branch) -> Result<Self> {
+        let file_path = branch
+            .state
+            .path
+            .clone()
+            .ok_or_else(|| Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "parallel iteration requires File::open(path)",
+                },
+                context: Box::new(branch.context()),
+            })?;
+
+        Ok(Self {
+            file_path,
+            snapshot: branch.snapshot(),
+            context: branch.context(),
+        })
+    }
+
+    fn reopen_cursor(&self, entry: u64) -> Result<BranchCursor> {
+        let state = open_state(self.file_path.clone())
+            .map_err(|error| error.with_context(self.context.clone()))?;
+        Ok(BranchCursor::from_entry(
+            self.snapshot.clone().into_branch(state),
+            entry,
+        ))
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[derive(Debug)]
+struct ParallelBranchWorker {
+    plan: Arc<ParallelBranchPlan>,
+    cursor: Option<BranchCursor>,
+}
+
+#[cfg(feature = "rayon")]
+impl ParallelBranchWorker {
+    fn new(plan: Arc<ParallelBranchPlan>) -> Self {
+        Self { plan, cursor: None }
+    }
+
+    fn cursor_at(&mut self, entry: u64) -> Result<&mut BranchCursor> {
+        if self.cursor.is_none() {
+            self.cursor = Some(self.plan.reopen_cursor(entry)?);
+        }
+
+        let cursor = self.cursor.as_mut().expect("cursor should be initialized");
+        cursor.seek_to_entry(entry)?;
+        Ok(cursor)
+    }
+
+    fn read_flat<T>(&mut self, entry: u64) -> Result<T>
+    where
+        T: BranchItem,
+    {
+        let cursor = self.cursor_at(entry)?;
+        cursor.next_flat::<T>().map_err(|error| cursor.fail(error))
+    }
+
+    fn read_jagged<T>(&mut self, entry: u64) -> Result<Vec<T>>
+    where
+        T: BranchItem,
+    {
+        let cursor = self.cursor_at(entry)?;
+        cursor
+            .next_jagged::<T>()
+            .map_err(|error| cursor.fail(error))
     }
 }
 
