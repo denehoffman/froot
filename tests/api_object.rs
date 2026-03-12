@@ -56,6 +56,29 @@ fn propagates_missing_key_before_read() {
 }
 
 #[test]
+fn rejects_non_tnamed_object_read_with_context() {
+    let path = fixture_path("flat_primitives.root");
+    let file = File::open(&path).unwrap();
+    let key = file.key("Events").unwrap();
+
+    let error = key.read().unwrap_err();
+    match error {
+        Error::Unsupported {
+            kind: UnsupportedKind::RootClass { class_name },
+            context,
+        } => {
+            assert_eq!(class_name, "TTree");
+            assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
+            assert_eq!(context.object_path.as_deref(), Some("Events"));
+            assert_eq!(context.branch_path, None);
+            assert_eq!(context.class_name.as_deref(), Some("TTree"));
+            assert_eq!(context.offset, Some(key.seek_key()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
 fn reads_zlib_compressed_tnamed_object() {
     let file = File::open(fixture_path("compressed_named.root")).unwrap();
 
@@ -106,7 +129,8 @@ fn lz4_title() -> String {
 
 #[test]
 fn rejects_custom_streamer_object_with_specific_error() {
-    let file = File::open(fixture_path("unsupported_custom_streamer.root")).unwrap();
+    let path = fixture_path("unsupported_custom_streamer.root");
+    let file = File::open(&path).unwrap();
     let key = file.key("stamp").unwrap();
 
     assert_eq!(key.class_name(), "TDatime");
@@ -115,8 +139,15 @@ fn rejects_custom_streamer_object_with_specific_error() {
     match error {
         Error::Unsupported {
             kind: UnsupportedKind::CustomStreamer { class_name },
-            ..
-        } => assert_eq!(class_name, "TDatime"),
+            context,
+        } => {
+            assert_eq!(class_name, "TDatime");
+            assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
+            assert_eq!(context.object_path.as_deref(), Some("stamp"));
+            assert_eq!(context.branch_path, None);
+            assert_eq!(context.class_name.as_deref(), Some("TDatime"));
+            assert_eq!(context.offset, Some(key.seek_key()));
+        }
         other => panic!("unexpected error: {other:?}"),
     }
 }

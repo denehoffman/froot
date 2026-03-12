@@ -21,8 +21,8 @@ pub(crate) fn decode_tree(
     path: String,
     state: Rc<FileState>,
 ) -> Result<Tree> {
-    let mut cursor = TreeCursor::new(payload, offset, displacement);
-    cursor.read_tree(path, state)
+    let mut cursor = TreeCursor::new(payload, offset, displacement, path);
+    cursor.read_tree(state)
 }
 
 #[derive(Clone, Debug)]
@@ -76,23 +76,25 @@ struct TreeCursor<'a> {
     position: usize,
     base_offset: u64,
     displacement: u32,
+    object_path: String,
     class_map: HashMap<u32, String>,
     object_map: HashMap<u32, ParsedObject>,
 }
 
 impl<'a> TreeCursor<'a> {
-    fn new(bytes: &'a [u8], base_offset: u64, displacement: u32) -> Self {
+    fn new(bytes: &'a [u8], base_offset: u64, displacement: u32, object_path: String) -> Self {
         Self {
             bytes,
             position: 0,
             base_offset,
             displacement,
+            object_path,
             class_map: HashMap::new(),
             object_map: HashMap::new(),
         }
     }
 
-    fn read_tree(&mut self, path: String, state: Rc<FileState>) -> Result<Tree> {
+    fn read_tree(&mut self, state: Rc<FileState>) -> Result<Tree> {
         let frame = self.read_frame("TTree payload", "TTree")?;
         self.expect_version("TTree", frame, 20)?;
 
@@ -149,11 +151,11 @@ impl<'a> TreeCursor<'a> {
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
-            .map(|branch| branch.into_public(Rc::clone(&state), &path))
+            .map(|branch| branch.into_public(Rc::clone(&state), &self.object_path))
             .collect();
 
         Ok(Tree::new(
-            path,
+            self.object_path.clone(),
             named.name,
             named.title,
             entry_count,
@@ -182,7 +184,7 @@ impl<'a> TreeCursor<'a> {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::SplitObjectLayout,
                 context: Box::new(
-                    self.context_at(frame.start_offset)
+                    self.branch_context_at(frame.start_offset, &named.name)
                         .with_class_name("TBranch")
                         .with_class_version(frame.version),
                 ),
@@ -211,7 +213,7 @@ impl<'a> TreeCursor<'a> {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::SplitObjectLayout,
                 context: Box::new(
-                    self.context_at(frame.start_offset)
+                    self.branch_context_at(frame.start_offset, &named.name)
                         .with_class_name("TBranch")
                         .with_class_version(frame.version),
                 ),
@@ -232,7 +234,7 @@ impl<'a> TreeCursor<'a> {
                     description: format!("branch `{}` without a leaf", named.name),
                 },
                 context: Box::new(
-                    self.context_at(frame.start_offset)
+                    self.branch_context_at(frame.start_offset, &named.name)
                         .with_class_name("TBranch")
                         .with_class_version(frame.version),
                 ),
@@ -245,7 +247,7 @@ impl<'a> TreeCursor<'a> {
                     description: format!("branch `{}` with multiple leaves", named.name),
                 },
                 context: Box::new(
-                    self.context_at(frame.start_offset)
+                    self.branch_context_at(frame.start_offset, &named.name)
                         .with_class_name("TBranch")
                         .with_class_version(frame.version),
                 ),
@@ -261,7 +263,7 @@ impl<'a> TreeCursor<'a> {
                     ),
                 },
                 context: Box::new(
-                    self.context_at(frame.start_offset)
+                    self.branch_context_at(frame.start_offset, &named.name)
                         .with_class_name("TBranch")
                         .with_class_version(frame.version),
                 ),
@@ -277,7 +279,7 @@ impl<'a> TreeCursor<'a> {
                     ),
                 },
                 context: Box::new(
-                    self.context_at(frame.start_offset)
+                    self.branch_context_at(frame.start_offset, &named.name)
                         .with_class_name("TBranch")
                         .with_class_version(frame.version),
                 ),
@@ -332,7 +334,7 @@ impl<'a> TreeCursor<'a> {
                     ),
                 },
                 context: Box::new(
-                    self.context_at(frame.start_offset)
+                    self.branch_context_at(frame.start_offset, &branch.name)
                         .with_class_name("TBranchElement")
                         .with_class_version(frame.version),
                 ),
@@ -348,7 +350,7 @@ impl<'a> TreeCursor<'a> {
                     ),
                 },
                 context: Box::new(
-                    self.context_at(frame.start_offset)
+                    self.branch_context_at(frame.start_offset, &branch.name)
                         .with_class_name("TBranchElement")
                         .with_class_version(frame.version),
                 ),
@@ -360,7 +362,7 @@ impl<'a> TreeCursor<'a> {
         {
             return Err(unsupported_root_class(
                 &element_class_name,
-                self.context_at(frame.start_offset)
+                self.branch_context_at(frame.start_offset, &branch.name)
                     .with_class_version(frame.version),
             ));
         }
@@ -449,7 +451,7 @@ impl<'a> TreeCursor<'a> {
                         root_type: format!("TLeafElement type {other}"),
                     },
                     context: Box::new(
-                        self.context_at(frame.start_offset)
+                        self.branch_context_at(frame.start_offset, &base.name)
                             .with_class_name("TLeafElement")
                             .with_class_version(frame.version),
                     ),
@@ -515,7 +517,7 @@ impl<'a> TreeCursor<'a> {
                         description: format!("leaf `{}` uses a non-leaf count object", named.name),
                     },
                     context: Box::new(
-                        self.context_at(frame.start_offset)
+                        self.branch_context_at(frame.start_offset, &named.name)
                             .with_class_name("TLeaf")
                             .with_class_version(frame.version),
                     ),
@@ -1185,7 +1187,14 @@ impl<'a> TreeCursor<'a> {
     }
 
     fn context_at(&self, offset: u64) -> ErrorContext {
-        ErrorContext::default().with_offset(offset)
+        ErrorContext::default()
+            .with_object_path(self.object_path.clone())
+            .with_offset(offset)
+    }
+
+    fn branch_context_at(&self, offset: u64, branch_name: &str) -> ErrorContext {
+        self.context_at(offset)
+            .with_branch_path(format!("{}/{}", self.object_path, branch_name))
     }
 
     fn unsupported_feature(&self, name: &'static str, offset: u64) -> Error {
@@ -1193,18 +1202,6 @@ impl<'a> TreeCursor<'a> {
             kind: UnsupportedKind::Feature { name },
             context: Box::new(self.context_at(offset)),
         }
-    }
-}
-
-impl ErrorContext {
-    fn with_class_name(mut self, class_name: impl Into<String>) -> Self {
-        self.class_name = Some(class_name.into());
-        self
-    }
-
-    fn with_class_version(mut self, class_version: i16) -> Self {
-        self.class_version = Some(class_version);
-        self
     }
 }
 

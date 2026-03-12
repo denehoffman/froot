@@ -279,7 +279,8 @@ fn handles_lz4_compressed_tree_reads() {
 
 #[test]
 fn rejects_split_object_tree_with_specific_error() {
-    let file = File::open(fixture_path("unsupported_split_object.root")).unwrap();
+    let path = fixture_path("unsupported_split_object.root");
+    let file = File::open(&path).unwrap();
     let key = file.key("Events").unwrap();
 
     assert_eq!(key.class_name(), "TTree");
@@ -288,8 +289,15 @@ fn rejects_split_object_tree_with_specific_error() {
     match error {
         Error::Unsupported {
             kind: UnsupportedKind::SplitObjectLayout,
-            ..
-        } => {}
+            context,
+        } => {
+            assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
+            assert_eq!(context.object_path.as_deref(), Some("Events"));
+            assert_eq!(context.branch_path.as_deref(), Some("Events/value"));
+            assert_eq!(context.class_name.as_deref(), Some("TBranch"));
+            assert_eq!(context.class_version, Some(13));
+            assert!(context.offset.is_some());
+        }
         other => panic!("unexpected error: {other:?}"),
     }
 }

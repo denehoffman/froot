@@ -142,10 +142,10 @@ impl Key {
     }
 
     fn object_context(&self) -> ErrorContext {
-        let mut context = self.state.path_context();
-        context.object_path = Some(self.path.clone());
-        context.class_name = Some(self.raw.class_name().to_owned());
-        context.offset = Some(self.raw.seek_key());
-        context
+        self.state
+            .path_context()
+            .with_object_path(self.path.clone())
+            .with_class_name(self.raw.class_name().to_owned())
+            .with_offset(self.raw.seek_key())
     }
 }

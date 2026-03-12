@@ -35,6 +35,30 @@ impl ErrorContext {
         self
     }
 
+    #[must_use]
+    pub(crate) fn with_object_path(mut self, path: impl Into<String>) -> Self {
+        self.object_path = Some(path.into());
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_branch_path(mut self, path: impl Into<String>) -> Self {
+        self.branch_path = Some(path.into());
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_class_name(mut self, class_name: impl Into<String>) -> Self {
+        self.class_name = Some(class_name.into());
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_class_version(mut self, class_version: i16) -> Self {
+        self.class_version = Some(class_version);
+        self
+    }
+
     /// Returns a new context tagged with a byte offset.
     #[must_use]
     pub fn with_offset(mut self, offset: u64) -> Self {
