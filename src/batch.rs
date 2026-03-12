@@ -52,6 +52,19 @@ impl Iterator for BatchIter {
         let batches = remaining.saturating_add(self.entries_per_batch - 1) / self.entries_per_batch;
         (batches, Some(batches))
     }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if self.selection.remaining_entries() == 0 {
+            return None;
+        }
+
+        let skip_entries = n.saturating_mul(self.entries_per_batch);
+        if let Err(error) = self.selection.advance_entries(skip_entries) {
+            return Some(Err(error));
+        }
+
+        self.next()
+    }
 }
 
 /// Owned bounded-memory batch of projected tree data.

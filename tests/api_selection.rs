@@ -53,6 +53,45 @@ fn selection_supports_standard_iterator_adapters() {
 }
 
 #[test]
+fn selection_supports_nth_across_large_skips() {
+    let file = File::open(fixture_path("codec_zlib.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entry = tree
+        .select(["i", "y", "arr"])
+        .unwrap()
+        .nth(200)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(entry.entry_index(), 200);
+    assert_eq!(entry.get::<i32>("i").unwrap(), 201);
+    assert_eq!(entry.get::<f64>("y").unwrap(), 210.0);
+    assert_eq!(entry.get::<[i32; 2]>("arr").unwrap(), [200, 210]);
+}
+
+#[test]
+fn selection_nth_supports_jagged_entries() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entry = tree
+        .select(["n", "values", "tags"])
+        .unwrap()
+        .nth(2)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(entry.entry_index(), 2);
+    assert_eq!(entry.get::<i32>("n").unwrap(), 3);
+    assert_eq!(
+        entry.get_slice::<f32>("values").unwrap(),
+        &[20.25, 21.25, 22.25]
+    );
+    assert_eq!(entry.get_slice::<i32>("tags").unwrap(), &[200, 201, 202]);
+}
+
+#[test]
 fn entry_get_reports_missing_paths_and_schema_mismatches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();

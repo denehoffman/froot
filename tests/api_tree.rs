@@ -230,6 +230,48 @@ fn iterates_count_leaf_jagged_branches() {
 }
 
 #[test]
+fn branch_iters_support_nth_across_baskets() {
+    let file = File::open(fixture_path("codec_zlib.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let value = tree
+        .branch("y")
+        .unwrap()
+        .iter::<f64>()
+        .unwrap()
+        .nth(200)
+        .unwrap()
+        .unwrap();
+    assert_eq!(value, 210.0);
+
+    let arr = tree
+        .branch("arr")
+        .unwrap()
+        .iter::<[i32; 2]>()
+        .unwrap()
+        .nth(127)
+        .unwrap()
+        .unwrap();
+    assert_eq!(arr, [127, 137]);
+}
+
+#[test]
+fn jagged_branch_iter_supports_nth() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let values = tree
+        .branch("values")
+        .unwrap()
+        .iter_jagged::<f32>()
+        .unwrap()
+        .nth(3)
+        .unwrap()
+        .unwrap();
+    assert_eq!(values, vec![30.25, 31.25]);
+}
+
+#[test]
 fn jagged_branch_iter_reports_schema_mismatch() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();

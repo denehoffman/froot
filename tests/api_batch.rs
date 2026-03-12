@@ -122,6 +122,63 @@ fn batch_iter_supports_standard_iterator_adapters() {
 }
 
 #[test]
+fn batch_iter_supports_large_nth_skips() {
+    let file = File::open(fixture_path("codec_zlib.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let batch = tree
+        .select(["i", "arr"])
+        .unwrap()
+        .batches(64)
+        .unwrap()
+        .nth(2)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(batch.entry_start(), 128);
+    assert_eq!(batch.entry_count(), 64);
+
+    let i = batch.column::<i32>("i").unwrap();
+    assert_eq!(i.get(0), Some(129));
+    assert_eq!(i.get(63), Some(192));
+
+    let arr = batch.column::<[i32; 2]>("arr").unwrap();
+    assert_eq!(arr.get(0), Some([128, 138]));
+    assert_eq!(arr.get(63), Some([191, 201]));
+}
+
+#[test]
+fn batch_iter_nth_supports_jagged_batches() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let batch = tree
+        .select(["n", "values"])
+        .unwrap()
+        .batches(2)
+        .unwrap()
+        .nth(1)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(batch.entry_start(), 2);
+    assert_eq!(batch.entry_count(), 2);
+    assert_eq!(
+        batch.column::<i32>("n").unwrap().iter().collect::<Vec<_>>(),
+        vec![3, 2]
+    );
+    assert_eq!(
+        batch
+            .column_slice::<f32>("values")
+            .unwrap()
+            .iter()
+            .map(|row| row.iter().collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        vec![vec![20.25, 21.25, 22.25], vec![30.25, 31.25]]
+    );
+}
+
+#[test]
 fn batch_column_reports_missing_paths_and_schema_mismatches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();

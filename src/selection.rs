@@ -91,6 +91,25 @@ impl Selection {
         usize::try_from(remaining).unwrap_or(usize::MAX)
     }
 
+    pub(crate) fn advance_entries(&mut self, count: usize) -> Result<()> {
+        if self.failed || count == 0 {
+            return Ok(());
+        }
+
+        let remaining = self.remaining_entries();
+        let advance = count.min(remaining);
+        for column in &mut self.columns {
+            if let Err(error) = column.advance_entries(advance) {
+                return Err(self.fail(error));
+            }
+        }
+
+        self.next_entry = self
+            .next_entry
+            .saturating_add(u64::try_from(advance).unwrap_or(u64::MAX));
+        Ok(())
+    }
+
     /// Groups the remaining selected entries into bounded-memory batches.
     ///
     /// ```no_run
@@ -214,6 +233,18 @@ impl Iterator for Selection {
     fn size_hint(&self) -> (usize, Option<usize>) {
         let remaining = self.remaining_entries();
         (remaining, Some(remaining))
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if self.failed || self.next_entry >= self.entry_count {
+            return None;
+        }
+
+        if let Err(error) = self.advance_entries(n) {
+            return Some(Err(error));
+        }
+
+        self.next()
     }
 }
 
@@ -397,6 +428,12 @@ impl SelectionColumn {
             },
             value,
         })
+    }
+
+    fn advance_entries(&mut self, count: usize) -> Result<()> {
+        self.cursor
+            .advance_entries(count)
+            .map_err(|error| self.cursor.fail(error))
     }
 
     fn next_batch_column(&mut self, entry_start: u64, entry_count: usize) -> Result<BatchColumn> {

@@ -496,6 +496,18 @@ where
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.cursor.size_hint()
     }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if self.cursor.is_finished() {
+            return None;
+        }
+
+        if let Err(error) = self.cursor.advance_entries(n) {
+            return Some(Err(self.cursor.fail(error)));
+        }
+
+        self.next()
+    }
 }
 
 /// Lazy iterator over values from a count-based jagged primitive ROOT branch.
@@ -533,6 +545,18 @@ where
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.cursor.size_hint()
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if self.cursor.is_finished() {
+            return None;
+        }
+
+        if let Err(error) = self.cursor.advance_entries(n) {
+            return Some(Err(self.cursor.fail(error)));
+        }
+
+        self.next()
     }
 }
 
@@ -649,6 +673,16 @@ impl BranchCursor {
     pub(crate) fn fail(&mut self, error: Error) -> Error {
         self.failed = true;
         error
+    }
+
+    pub(crate) fn advance_entries(&mut self, count: usize) -> Result<()> {
+        if self.failed || count == 0 {
+            return Ok(());
+        }
+
+        let delta = u64::try_from(count).unwrap_or(u64::MAX);
+        let target = self.next_entry.saturating_add(delta);
+        self.seek_to_entry(target)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -835,29 +869,18 @@ impl BranchCursor {
     }
 
     fn locate_basket(&mut self, entry: u64) -> Result<usize> {
-        while self.current_basket < self.branch.baskets().len() {
-            let basket = &self.branch.baskets()[self.current_basket];
-            if entry < basket.first_entry() {
-                return Err(Error::format(
-                    FormatErrorKind::InvalidBasketLayout,
-                    self.branch.basket_context(
-                        self.current_basket,
-                        basket.first_entry(),
-                        basket.seek_key(),
-                    ),
-                ));
-            }
-            if entry < basket.end_entry() {
-                return Ok(self.current_basket);
-            }
-            self.current_basket += 1;
+        let basket_index = self.basket_index_for_entry(entry)?;
+        if self.current_basket != basket_index {
+            self.current_basket = basket_index;
+        }
+        if self
+            .loaded_basket
+            .as_ref()
+            .is_some_and(|basket| basket.index != basket_index)
+        {
             self.loaded_basket = None;
         }
-
-        Err(Error::format(
-            FormatErrorKind::InvalidBasketLayout,
-            self.branch.context(),
-        ))
+        Ok(basket_index)
     }
 
     fn ensure_basket_loaded(&mut self, basket_index: usize) -> Result<()> {
@@ -986,6 +1009,51 @@ impl BranchCursor {
                     .basket_context(loaded.index, basket.first_entry(), basket.seek_key()),
             )
         })
+    }
+
+    fn seek_to_entry(&mut self, entry: u64) -> Result<()> {
+        let entry_count = self.branch.entry_count_internal();
+        let target = entry.min(entry_count);
+        self.next_entry = target;
+
+        if target >= entry_count {
+            self.current_basket = self.branch.baskets().len();
+            self.loaded_basket = None;
+            return Ok(());
+        }
+
+        let basket_index = self.basket_index_for_entry(target)?;
+        self.current_basket = basket_index;
+        if self
+            .loaded_basket
+            .as_ref()
+            .is_some_and(|basket| basket.index != basket_index)
+        {
+            self.loaded_basket = None;
+        }
+
+        Ok(())
+    }
+
+    fn basket_index_for_entry(&self, entry: u64) -> Result<usize> {
+        let baskets = self.branch.baskets();
+        let basket_index = baskets.partition_point(|basket| basket.end_entry() <= entry);
+        let Some(basket) = baskets.get(basket_index) else {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch.context(),
+            ));
+        };
+
+        if entry < basket.first_entry() {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            ));
+        }
+
+        Ok(basket_index)
     }
 }
 
