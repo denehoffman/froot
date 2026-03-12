@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::error::unsupported_root_class;
 use crate::file::FileState;
 use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, Tree};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
@@ -717,6 +718,10 @@ impl<'a> TreeCursor<'a> {
     ) -> Result<ParsedObject> {
         match class_name {
             "TBranch" => self.read_branch(section).map(ParsedObject::Branch),
+            "TBranchElement" | "TBranchObject" => Err(Error::Unsupported {
+                kind: UnsupportedKind::SplitObjectLayout,
+                context: Box::new(self.context_now().with_class_name(class_name)),
+            }),
             "TLeafI" | "TLeafF" | "TLeafD" | "TLeafC" => {
                 self.read_leaf(class_name, section).map(ParsedObject::Leaf)
             }
@@ -724,12 +729,10 @@ impl<'a> TreeCursor<'a> {
                 self.read_tlist(section)?;
                 Ok(ParsedObject::List)
             }
-            other => Err(Error::Unsupported {
-                kind: UnsupportedKind::RootClass {
-                    class_name: other.to_owned(),
-                },
-                context: Box::new(self.context_now().with_class_name(other)),
-            }),
+            other => Err(unsupported_root_class(
+                other,
+                self.context_now().with_class_name(other),
+            )),
         }
     }
 

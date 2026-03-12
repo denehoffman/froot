@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-#[cfg(not(feature = "lz4"))]
 use froot::UnsupportedKind;
 use froot::{Error, File, Object};
 
@@ -103,4 +102,21 @@ fn handles_lz4_compressed_tnamed_object() {
 #[cfg(feature = "lz4")]
 fn lz4_title() -> String {
     "lz4 payload ".repeat(COMPRESSED_TITLE_REPETITIONS)
+}
+
+#[test]
+fn rejects_custom_streamer_object_with_specific_error() {
+    let file = File::open(fixture_path("unsupported_custom_streamer.root")).unwrap();
+    let key = file.key("stamp").unwrap();
+
+    assert_eq!(key.class_name(), "TDatime");
+
+    let error = key.read().unwrap_err();
+    match error {
+        Error::Unsupported {
+            kind: UnsupportedKind::CustomStreamer { class_name },
+            ..
+        } => assert_eq!(class_name, "TDatime"),
+        other => panic!("unexpected error: {other:?}"),
+    }
 }

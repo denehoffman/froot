@@ -1,7 +1,6 @@
 use std::fs::File as FsFile;
 use std::path::PathBuf;
 
-#[cfg(not(feature = "lz4"))]
 use froot::UnsupportedKind;
 use froot::{Error, ExpectedType, File, FoundType, Result as FrootResult};
 
@@ -275,6 +274,23 @@ fn handles_lz4_compressed_tree_reads() {
             } => assert_eq!(codec, "lz4"),
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn rejects_split_object_tree_with_specific_error() {
+    let file = File::open(fixture_path("unsupported_split_object.root")).unwrap();
+    let key = file.key("Events").unwrap();
+
+    assert_eq!(key.class_name(), "TTree");
+
+    let error = file.tree("Events").unwrap_err();
+    match error {
+        Error::Unsupported {
+            kind: UnsupportedKind::SplitObjectLayout,
+            ..
+        } => {}
+        other => panic!("unexpected error: {other:?}"),
     }
 }
 

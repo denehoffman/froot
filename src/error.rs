@@ -184,6 +184,31 @@ impl From<io::Error> for Error {
     }
 }
 
+pub(crate) fn unsupported_root_class(class_name: &str, mut context: ErrorContext) -> Error {
+    if context.class_name.is_none() {
+        context.class_name = Some(class_name.to_owned());
+    }
+
+    let kind = if has_known_custom_streamer(class_name) {
+        UnsupportedKind::CustomStreamer {
+            class_name: class_name.to_owned(),
+        }
+    } else {
+        UnsupportedKind::RootClass {
+            class_name: class_name.to_owned(),
+        }
+    };
+
+    Error::Unsupported {
+        kind,
+        context: Box::new(context),
+    }
+}
+
+fn has_known_custom_streamer(class_name: &str) -> bool {
+    matches!(class_name, "TDatime")
+}
+
 /// Detailed description of a format-level failure.
 #[derive(Debug, Clone, PartialEq, Eq, ThisError)]
 #[non_exhaustive]

@@ -1,11 +1,12 @@
 use std::rc::Rc;
 
+use crate::error::unsupported_root_class;
 use crate::file::FileState;
 use crate::object::{Object, decode_tnamed};
 use crate::raw::key::{RawKey, read_object_payload};
 use crate::raw::tree::decode_tree;
 use crate::tree::Tree;
-use crate::{Error, ErrorContext, ExpectedType, FoundType, Result, UnsupportedKind};
+use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
 /// Cheap metadata handle for an object stored in a ROOT file.
 #[derive(Clone, Debug)]
@@ -92,12 +93,10 @@ impl Key {
     /// ```
     pub fn read(&self) -> Result<Object> {
         if self.class_name() != "TNamed" {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::RootClass {
-                    class_name: self.class_name().to_owned(),
-                },
-                context: Box::new(self.object_context()),
-            });
+            return Err(unsupported_root_class(
+                self.class_name(),
+                self.object_context(),
+            ));
         }
 
         let mut source = self.state.source.borrow_mut();
