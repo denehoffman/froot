@@ -7,6 +7,7 @@
 //! will reuse.
 
 mod batch;
+mod directory;
 mod error;
 mod file;
 mod key;
@@ -19,6 +20,7 @@ mod source;
 mod tree;
 
 pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow, StringColumn};
+pub use crate::directory::Directory;
 pub use crate::error::{
     Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
 };

@@ -4,6 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::directory::Directory;
 use crate::key::Key;
 use crate::raw::file::{
     DirectoryHeader, FileHeader, read_directory_header, read_root_directory_header,
@@ -100,6 +101,46 @@ impl File {
     #[must_use]
     pub fn format_version(&self) -> u32 {
         self.header.version()
+    }
+
+    /// Returns metadata for the root directory.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let root = file.root_dir()?;
+    /// # let _ = root;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn root_dir(&self) -> Result<Directory> {
+        let mut source = self.state.source.borrow_mut();
+        let path_context = self.state.path_context();
+        let directory = read_root_directory_header(source.reader_mut(), &self.header)
+            .map_err(|error| error.with_context(path_context))?;
+
+        Ok(Directory::root(
+            Rc::clone(&self.state),
+            self.header.version(),
+            directory,
+        ))
+    }
+
+    /// Returns metadata for one directory by canonical path.
+    ///
+    /// Empty paths and `/` return the root directory.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let dir = file.directory("dir/sub")?;
+    /// # let _ = dir;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn directory(&self, path: &str) -> Result<Directory> {
+        let lookup_path = path.trim_matches('/');
+        if lookup_path.is_empty() {
+            return self.root_dir();
+        }
+
+        self.root_dir()?.directory(lookup_path)
     }
 
     /// Returns metadata for the keys stored in the file.
@@ -248,7 +289,7 @@ where
     Ok(())
 }
 
-fn parse_key_path(path: &str) -> (&str, Option<u16>) {
+pub(crate) fn parse_key_path(path: &str) -> (&str, Option<u16>) {
     match path.rsplit_once(';') {
         Some((name, cycle)) if !name.is_empty() => match cycle.parse::<u16>() {
             Ok(cycle) => (name, Some(cycle)),
@@ -297,7 +338,7 @@ where
     Ok(keys)
 }
 
-fn join_key_path(parent_path: Option<&str>, name: &str) -> String {
+pub(crate) fn join_key_path(parent_path: Option<&str>, name: &str) -> String {
     match parent_path {
         Some(parent) if !parent.is_empty() => format!("{parent}/{name}"),
         _ => name.to_owned(),
