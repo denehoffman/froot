@@ -1,0 +1,206 @@
+use std::path::PathBuf;
+
+use froot::{Entry, Error, ExpectedType, File, FoundType, FromEntry, Result as FrootResult};
+
+fn fixture_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("data")
+        .join(name)
+}
+
+#[derive(Debug, PartialEq)]
+struct FlatRow {
+    i: i32,
+    arr: [i32; 2],
+}
+
+impl FromEntry for FlatRow {
+    fn projection() -> &'static [&'static str] {
+        &["i", "arr"]
+    }
+
+    fn from_entry(entry: &Entry) -> FrootResult<Self> {
+        Ok(Self {
+            i: entry.get("i")?,
+            arr: entry.get("arr")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct JaggedRow {
+    n: i32,
+    values: Vec<f32>,
+}
+
+impl FromEntry for JaggedRow {
+    fn projection() -> &'static [&'static str] {
+        &["n", "values"]
+    }
+
+    fn from_entry(entry: &Entry) -> FrootResult<Self> {
+        Ok(Self {
+            n: entry.get("n")?,
+            values: entry.get_slice::<f32>("values")?.to_vec(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct StringRow {
+    id: i32,
+    label: String,
+}
+
+impl FromEntry for StringRow {
+    fn projection() -> &'static [&'static str] {
+        &["id", "label"]
+    }
+
+    fn from_entry(entry: &Entry) -> FrootResult<Self> {
+        Ok(Self {
+            id: entry.get("id")?,
+            label: entry.get("label")?,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct MissingProjectionRow;
+
+impl FromEntry for MissingProjectionRow {
+    fn projection() -> &'static [&'static str] {
+        &["missing"]
+    }
+
+    fn from_entry(_entry: &Entry) -> FrootResult<Self> {
+        unreachable!("projection should fail before iteration")
+    }
+}
+
+#[derive(Debug)]
+struct MismatchRow;
+
+impl FromEntry for MismatchRow {
+    fn projection() -> &'static [&'static str] {
+        &["x"]
+    }
+
+    fn from_entry(entry: &Entry) -> FrootResult<Self> {
+        let _: i32 = entry.get("x")?;
+        Ok(Self)
+    }
+}
+
+#[test]
+fn rows_decode_flat_owned_values() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let rows = tree
+        .rows::<FlatRow>()
+        .unwrap()
+        .skip(1)
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        rows,
+        vec![
+            FlatRow { i: 2, arr: [1, 11] },
+            FlatRow { i: 3, arr: [2, 12] },
+        ]
+    );
+}
+
+#[test]
+fn rows_decode_jagged_owned_values() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let rows = tree
+        .rows::<JaggedRow>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        rows,
+        vec![
+            JaggedRow {
+                n: 0,
+                values: vec![],
+            },
+            JaggedRow {
+                n: 1,
+                values: vec![10.25],
+            },
+            JaggedRow {
+                n: 3,
+                values: vec![20.25, 21.25, 22.25],
+            },
+            JaggedRow {
+                n: 2,
+                values: vec![30.25, 31.25],
+            },
+            JaggedRow {
+                n: 4,
+                values: vec![40.25, 41.25, 42.25, 43.25],
+            },
+        ]
+    );
+}
+
+#[test]
+fn rows_decode_string_values() {
+    let file = File::open(fixture_path("strings.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let third = tree.rows::<StringRow>().unwrap().nth(2).unwrap().unwrap();
+
+    assert_eq!(
+        third,
+        StringRow {
+            id: 2,
+            label: "L".repeat(300),
+        }
+    );
+}
+
+#[test]
+fn rows_report_missing_projection_paths() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let error = tree.rows::<MissingProjectionRow>().unwrap_err();
+
+    match error {
+        Error::MissingPath { path, .. } => assert_eq!(path, "missing"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn rows_report_schema_mismatches_from_entry_decoding() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let error = tree
+        .rows::<MismatchRow>()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap_err();
+
+    match error {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected, ExpectedType::Rust("i32"));
+            assert_eq!(found, FoundType::Primitive("Float_t".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
