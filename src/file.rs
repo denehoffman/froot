@@ -18,6 +18,16 @@ use crate::{Error, ErrorContext, FormatErrorKind, Result};
 /// The initial implementation validates the file header and stores the source
 /// for later key and object decoding. Higher-level directory, key, and tree
 /// APIs will build on top of this type.
+///
+/// `File::open(path)` is the preferred full-capability constructor. It enables
+/// sequential reads together with path-backed features that reopen the file for
+/// deferred or parallel work, such as [`crate::Selection::plan_batches`],
+/// [`crate::Selection::par_batches`], [`crate::Branch::par_iter`], and
+/// [`crate::Branch::par_iter_jagged`].
+///
+/// `File::from_reader(reader)` supports the same sequential metadata, branch,
+/// selection, row, and bounded-memory batch APIs, but it does not expose
+/// features that require reopening the underlying source by path.
 pub struct File {
     state: Rc<FileState>,
     header: FileHeader,
@@ -41,6 +51,10 @@ impl FileState {
 impl File {
     /// Opens a ROOT file from a local filesystem path.
     ///
+    /// This is the preferred full-capability constructor. In addition to the
+    /// sequential read APIs, path-backed files support deferred batch planning
+    /// and feature-gated parallel reads that reopen the file as needed.
+    ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
     /// # Ok::<(), froot::Error>(())
@@ -54,6 +68,14 @@ impl File {
     ///
     /// This is the lower-capability constructor for callers that manage their
     /// own I/O.
+    ///
+    /// Reader-backed files support the same sequential metadata lookup,
+    /// branch iteration, selections, typed rows, and bounded-memory batches
+    /// as path-backed files. Features that require reopening the source by
+    /// path are not available from this constructor. In the current API that
+    /// includes [`crate::Selection::plan_batches`] and, when the `rayon`
+    /// feature is enabled, [`crate::Selection::par_batches`],
+    /// [`crate::Branch::par_iter`], and [`crate::Branch::par_iter_jagged`].
     ///
     /// ```no_run
     /// let reader = std::fs::File::open("data.root")?;

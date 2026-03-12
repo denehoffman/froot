@@ -103,6 +103,9 @@ impl Selection {
 
     /// Groups the remaining selected entries into bounded-memory batches.
     ///
+    /// This sequential batch API is supported for both [`crate::File::open`]
+    /// and [`crate::File::from_reader`].
+    ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
     /// let tree = file.tree("Events")?;
@@ -120,6 +123,9 @@ impl Selection {
     /// This API is intended for user-managed scheduling. Planned batches do
     /// not read any entry data until [`crate::PlannedBatch::read`] is called.
     /// Planning is supported for files opened with [`crate::File::open`].
+    /// Reader-backed files opened with [`crate::File::from_reader`] return a
+    /// structured unsupported error because planned batches may need to reopen
+    /// the file later by path.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
@@ -150,7 +156,10 @@ impl Selection {
     /// Processes the remaining selected entries in parallel batches.
     ///
     /// This API is available with the `rayon` cargo feature and is only
-    /// supported for files opened with [`crate::File::open`].
+    /// supported for files opened with [`crate::File::open`]. Reader-backed
+    /// files opened with [`crate::File::from_reader`] return a structured
+    /// unsupported error because parallel workers need to reopen the file by
+    /// path.
     #[cfg(feature = "rayon")]
     pub fn par_batches(
         self,

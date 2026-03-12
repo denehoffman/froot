@@ -291,6 +291,9 @@ impl Branch {
     /// Supported item types are `i32`, `u32`, `f32`, `f64`, `String`, and
     /// fixed-size arrays of numeric primitives such as `[i32; 2]`.
     ///
+    /// This sequential branch iterator is supported for both
+    /// [`crate::File::open`] and [`crate::File::from_reader`].
+    ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
     /// let tree = file.tree("Events")?;
@@ -357,6 +360,9 @@ impl Branch {
     ///
     /// Each yielded item corresponds to one entry and contains an owned
     /// `Vec<T>` of that entry's variable-length values.
+    ///
+    /// This sequential jagged iterator is supported for both
+    /// [`crate::File::open`] and [`crate::File::from_reader`].
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;

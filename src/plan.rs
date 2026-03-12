@@ -16,7 +16,9 @@ use crate::{ErrorContext, Result};
 ///
 /// This API is intended for user-managed scheduling, including custom thread
 /// pools or work queues. Planned batches require a path-backed file opened
-/// with [`crate::File::open`].
+/// with [`crate::File::open`]. Reader-backed files opened with
+/// [`crate::File::from_reader`] cannot use this API because each planned
+/// batch may need to reopen the file later by path.
 #[derive(Clone, Debug)]
 pub struct SelectionPlan {
     inner: Arc<SelectionPlanInner>,
