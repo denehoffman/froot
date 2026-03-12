@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
+use crate::selection::Selection;
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
 /// Metadata for a decoded `TTree`.
@@ -84,6 +85,31 @@ impl Tree {
                 path: name.to_owned(),
                 context: Box::new(self.branch_context(name)),
             })
+    }
+
+    /// Returns a lazy projection over a subset of flat primitive branches.
+    ///
+    /// The returned iterator yields owned [`crate::Entry`] values. This
+    /// initial implementation supports flat primitive branches and fixed-size
+    /// primitive arrays only.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    ///
+    /// let mut rows = tree.select(["px", "py"])?;
+    /// let first = rows.next().transpose()?.unwrap();
+    /// let px: f32 = first.get("px")?;
+    /// let py: f64 = first.get("py")?;
+    /// # let _ = (px, py);
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn select<I, S>(&self, names: I) -> Result<Selection>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Selection::new(self, names)
     }
 
     fn branch_context(&self, name: &str) -> ErrorContext {
@@ -308,6 +334,10 @@ impl Branch {
         self.kind.primitive()
     }
 
+    pub(crate) fn storage_len(&self) -> usize {
+        self.kind.storage_len()
+    }
+
     fn entry_count_internal(&self) -> u64 {
         self.kind.entry_count()
     }
@@ -342,6 +372,23 @@ impl Branch {
         context.entry = Some(entry);
         context.offset = Some(offset);
         context
+    }
+
+    pub(crate) fn error_context(&self) -> ErrorContext {
+        self.context()
+    }
+
+    pub(crate) fn selection_cursor(&self) -> Result<BranchCursor> {
+        if self.kind.is_jagged() {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "jagged branches in selections",
+                },
+                context: Box::new(self.context()),
+            });
+        }
+
+        Ok(BranchCursor::new(self.clone()))
     }
 }
 
@@ -422,7 +469,7 @@ where
 }
 
 #[derive(Debug)]
-struct BranchCursor {
+pub(crate) struct BranchCursor {
     branch: Branch,
     next_entry: u64,
     current_basket: usize,
@@ -431,7 +478,7 @@ struct BranchCursor {
 }
 
 impl BranchCursor {
-    fn new(branch: Branch) -> Self {
+    pub(crate) fn new(branch: Branch) -> Self {
         Self {
             branch,
             next_entry: 0,
@@ -445,7 +492,7 @@ impl BranchCursor {
         self.failed || self.next_entry >= self.branch.entry_count_internal()
     }
 
-    fn fail(&mut self, error: Error) -> Error {
+    pub(crate) fn fail(&mut self, error: Error) -> Error {
         self.failed = true;
         error
     }
@@ -463,6 +510,14 @@ impl BranchCursor {
     where
         T: BranchItem,
     {
+        self.next_flat_value(T::decode)
+    }
+
+    pub(crate) fn next_flat_bytes(&mut self) -> Result<Vec<u8>> {
+        self.next_flat_value(|bytes| bytes.to_vec())
+    }
+
+    fn next_flat_value<T>(&mut self, decode: impl FnOnce(&[u8]) -> T) -> Result<T> {
         let entry = self.next_entry;
         let basket_index = self.locate_basket(entry)?;
         self.ensure_basket_loaded(basket_index)?;
@@ -520,7 +575,7 @@ impl BranchCursor {
         })?;
 
         self.next_entry = self.next_entry.saturating_add(1);
-        Ok(T::decode(bytes))
+        Ok(decode(bytes))
     }
 
     fn next_jagged<T>(&mut self) -> Result<Vec<T>>

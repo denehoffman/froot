@@ -11,6 +11,7 @@ mod file;
 mod key;
 mod object;
 mod raw;
+mod selection;
 mod source;
 mod tree;
 
@@ -20,4 +21,5 @@ pub use crate::error::{
 pub use crate::file::File;
 pub use crate::key::Key;
 pub use crate::object::{NamedObject, Object};
+pub use crate::selection::{Entry, Selection};
 pub use crate::tree::{Branch, BranchItem, BranchIter, JaggedBranchIter, Tree};
