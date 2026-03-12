@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+#[cfg(not(feature = "lz4"))]
+use froot::UnsupportedKind;
 use froot::{Error, File, Object};
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
@@ -70,4 +72,35 @@ fn reads_zlib_compressed_tnamed_object() {
 
 fn compressed_title() -> String {
     "zlib payload ".repeat(COMPRESSED_TITLE_REPETITIONS)
+}
+
+#[test]
+fn handles_lz4_compressed_tnamed_object() {
+    let file = File::open(fixture_path("codec_lz4.root")).unwrap();
+    let key = file.key("compressed").unwrap();
+
+    #[cfg(feature = "lz4")]
+    {
+        let object = key.read().unwrap();
+        assert_eq!(object.class_name(), "TNamed");
+        assert_eq!(object.name(), "compressed");
+        assert_eq!(object.title(), lz4_title());
+    }
+
+    #[cfg(not(feature = "lz4"))]
+    {
+        let error = key.read().unwrap_err();
+        match error {
+            Error::Unsupported {
+                kind: UnsupportedKind::CompressionCodec { codec },
+                ..
+            } => assert_eq!(codec, "lz4"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+}
+
+#[cfg(feature = "lz4")]
+fn lz4_title() -> String {
+    "lz4 payload ".repeat(COMPRESSED_TITLE_REPETITIONS)
 }

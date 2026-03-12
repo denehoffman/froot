@@ -1,6 +1,8 @@
 use std::fs::File as FsFile;
 use std::path::PathBuf;
 
+#[cfg(not(feature = "lz4"))]
+use froot::UnsupportedKind;
 use froot::{Error, ExpectedType, File, FoundType, Result as FrootResult};
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -239,6 +241,41 @@ fn iterates_zlib_compressed_flat_tree_branches() {
         .collect::<FrootResult<Vec<_>>>()
         .unwrap();
     assert_eq!(arr, vec![[42, 52], [43, 53]]);
+}
+
+#[test]
+fn handles_lz4_compressed_tree_reads() {
+    let file = File::open(fixture_path("codec_lz4.root")).unwrap();
+
+    #[cfg(feature = "lz4")]
+    {
+        let tree = file.tree("Events").unwrap();
+        assert_eq!(tree.entry_count(), 256);
+        assert_eq!(tree.branch("arr").unwrap().fixed_len(), Some(2));
+
+        let values = tree
+            .branch("y")
+            .unwrap()
+            .iter::<f64>()
+            .unwrap()
+            .skip(254)
+            .take(2)
+            .collect::<FrootResult<Vec<_>>>()
+            .unwrap();
+        assert_eq!(values, vec![264.0, 265.0]);
+    }
+
+    #[cfg(not(feature = "lz4"))]
+    {
+        let error = file.tree("Events").unwrap_err();
+        match error {
+            Error::Unsupported {
+                kind: UnsupportedKind::CompressionCodec { codec },
+                ..
+            } => assert_eq!(codec, "lz4"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
 }
 
 #[test]

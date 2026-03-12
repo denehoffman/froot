@@ -1,8 +1,14 @@
+#[cfg(feature = "lz4")]
+use lz4_flex::block::decompress_into;
 use miniz_oxide::inflate::decompress_to_vec_zlib;
+#[cfg(feature = "lz4")]
+use xxhash_rust::xxh64::xxh64;
 
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
 const ROOT_COMPRESSION_HEADER_LEN: usize = 9;
+#[cfg(feature = "lz4")]
+const ROOT_LZ4_CHECKSUM_LEN: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompressionCodec {
@@ -107,7 +113,7 @@ pub(crate) fn decompress_root_payload(
         }
 
         let block = &bytes[position + ROOT_COMPRESSION_HEADER_LEN..next];
-        let decompressed = decompress_block(header.codec, block, header_offset)?;
+        let decompressed = decompress_block(header, block, header_offset)?;
         if decompressed.len() != header.uncompressed_len {
             return Err(Error::format(
                 FormatErrorKind::InvalidCompression,
@@ -138,21 +144,68 @@ pub(crate) fn decompress_root_payload(
     Ok(payload)
 }
 
-fn decompress_block(codec: CompressionCodec, block: &[u8], offset: u64) -> Result<Vec<u8>> {
-    match codec {
+fn decompress_block(header: CompressionBlockHeader, block: &[u8], offset: u64) -> Result<Vec<u8>> {
+    match header.codec {
         CompressionCodec::Zlib => decompress_to_vec_zlib(block).map_err(|_| {
             Error::format(
                 FormatErrorKind::InvalidCompression,
                 ErrorContext::default().with_offset(offset),
             )
         }),
+        CompressionCodec::Lz4 => decompress_lz4_block(block, header.uncompressed_len, offset),
         _ => Err(Error::Unsupported {
             kind: UnsupportedKind::CompressionCodec {
-                codec: codec.name().to_owned(),
+                codec: header.codec.name().to_owned(),
             },
             context: Box::new(ErrorContext::default().with_offset(offset)),
         }),
     }
+}
+
+#[cfg(feature = "lz4")]
+fn decompress_lz4_block(block: &[u8], uncompressed_len: usize, offset: u64) -> Result<Vec<u8>> {
+    let Some((checksum_bytes, payload)) = block.split_first_chunk::<ROOT_LZ4_CHECKSUM_LEN>() else {
+        return Err(Error::format(
+            FormatErrorKind::InvalidCompression,
+            ErrorContext::default().with_offset(offset),
+        ));
+    };
+
+    let expected_checksum = u64::from_be_bytes(*checksum_bytes);
+    let actual_checksum = xxh64(payload, 0);
+    if actual_checksum != expected_checksum {
+        return Err(Error::format(
+            FormatErrorKind::InvalidCompression,
+            ErrorContext::default().with_offset(offset),
+        ));
+    }
+
+    let mut output = vec![0_u8; uncompressed_len];
+    let written = decompress_into(payload, &mut output).map_err(|_| {
+        Error::format(
+            FormatErrorKind::InvalidCompression,
+            ErrorContext::default().with_offset(offset),
+        )
+    })?;
+    if written != uncompressed_len {
+        return Err(Error::format(
+            FormatErrorKind::InvalidCompression,
+            ErrorContext::default().with_offset(offset),
+        ));
+    }
+
+    Ok(output)
+}
+
+#[cfg(not(feature = "lz4"))]
+fn decompress_lz4_block(block: &[u8], uncompressed_len: usize, offset: u64) -> Result<Vec<u8>> {
+    let _ = (block, uncompressed_len);
+    Err(Error::Unsupported {
+        kind: UnsupportedKind::CompressionCodec {
+            codec: CompressionCodec::Lz4.name().to_owned(),
+        },
+        context: Box::new(ErrorContext::default().with_offset(offset)),
+    })
 }
 
 fn read_u24(bytes: &[u8]) -> usize {

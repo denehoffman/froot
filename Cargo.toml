@@ -5,9 +5,12 @@ edition = "2024"
 
 [features]
 default = []
+lz4 = ["dep:lz4_flex", "dep:xxhash-rust"]
 rayon = ["dep:rayon"]
 
 [dependencies]
+lz4_flex = { version = "0.12", default-features = false, features = ["safe-decode"], optional = true }
 miniz_oxide = "0.8"
 rayon = { version = "1.10", optional = true }
 thiserror = "2"
+xxhash-rust = { version = "0.8", features = ["xxh64"], optional = true }

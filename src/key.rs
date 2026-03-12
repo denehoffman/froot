@@ -80,7 +80,8 @@ impl Key {
     /// Reads and decodes the object referenced by this key.
     ///
     /// The initial implementation supports uncompressed and zlib-compressed
-    /// `TNamed` payloads and returns structured `Unsupported` errors for
+    /// `TNamed` payloads, plus LZ4-compressed payloads when the `lz4` cargo
+    /// feature is enabled. It returns structured `Unsupported` errors for
     /// other classes or compression codecs.
     ///
     /// ```no_run
