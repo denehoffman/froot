@@ -107,11 +107,10 @@ impl Key {
             .map_err(|error| error.with_context(self.object_context()))
     }
 
-    /// Reads and decodes tree metadata for a `TTree` key.
+    /// Reads and decodes the initial tree surface for a `TTree` key.
     ///
-    /// This metadata-only entry point exposes the tree name, title, entry
-    /// count, and flat primitive branch metadata without decoding basket
-    /// payloads.
+    /// This entry point exposes the tree name, title, entry count, branch
+    /// metadata, and flat primitive branch iteration.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
@@ -137,6 +136,7 @@ impl Key {
             self.raw.payload_offset(),
             u32::from(self.raw.key_len()),
             self.path.clone(),
+            Rc::clone(&self.state),
         )
         .map_err(|error| error.with_context(self.object_context()))
     }

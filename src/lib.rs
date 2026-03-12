@@ -20,4 +20,4 @@ pub use crate::error::{
 pub use crate::file::File;
 pub use crate::key::Key;
 pub use crate::object::{NamedObject, Object};
-pub use crate::tree::{Branch, Tree};
+pub use crate::tree::{Branch, BranchItem, BranchIter, Tree};

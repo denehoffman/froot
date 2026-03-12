@@ -199,6 +199,62 @@ where
     Ok(payload)
 }
 
+pub(crate) fn read_object_record<R>(
+    reader: &mut R,
+    offset: u64,
+    nbytes: u32,
+) -> Result<(RawKey, Vec<u8>)>
+where
+    R: Read + Seek + ?Sized,
+{
+    let size = usize::try_from(nbytes).map_err(|_| {
+        Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "record size",
+                value: i64::from(nbytes),
+            },
+            ErrorContext::default().with_offset(offset),
+        )
+    })?;
+    let mut buffer = vec![0_u8; size];
+
+    reader
+        .seek(SeekFrom::Start(offset))
+        .map_err(|source| Error::io(source, ErrorContext::default().with_offset(offset)))?;
+    read_exact(reader, &mut buffer, offset, "object record")?;
+
+    let mut cursor = BufferCursor::new(&buffer, offset);
+    let key = RawKey::read_from(&mut cursor)?;
+    if key.nbytes() != nbytes {
+        return Err(Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "TKey::fNbytes",
+                value: i64::from(key.nbytes()),
+            },
+            ErrorContext::default().with_offset(offset),
+        ));
+    }
+
+    let payload_start = usize::from(key.key_len());
+    let payload = &buffer[payload_start..];
+    let payload = if key.is_payload_compressed() {
+        let size = usize::try_from(key.objlen()).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "TKey::fObjlen",
+                    value: i64::from(key.objlen()),
+                },
+                ErrorContext::default().with_offset(key.payload_offset()),
+            )
+        })?;
+        decompress_root_payload(payload, size, key.payload_offset())?
+    } else {
+        payload.to_vec()
+    };
+
+    Ok((key, payload))
+}
+
 fn normalize_class_name(class_name: String) -> String {
     if class_name == "TDirectory" {
         "TDirectoryFile".to_owned()

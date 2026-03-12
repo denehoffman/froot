@@ -142,7 +142,7 @@ impl File {
         })
     }
 
-    /// Reads metadata for a `TTree` stored at the given key path.
+    /// Reads the initial `TTree` surface stored at the given key path.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;

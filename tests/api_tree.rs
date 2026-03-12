@@ -1,7 +1,7 @@
 use std::fs::File as FsFile;
 use std::path::PathBuf;
 
-use froot::{Error, ExpectedType, File, FoundType};
+use froot::{Error, ExpectedType, File, FoundType, Result as FrootResult};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -64,6 +64,75 @@ fn reads_flat_tree_metadata_from_reader_and_key() {
     assert_eq!(tree.entry_count(), 3);
     assert_eq!(tree.branches().len(), 4);
     assert_eq!(tree.branch("arr").unwrap().fixed_len(), Some(2));
+}
+
+#[test]
+fn iterates_flat_primitive_scalar_branches() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let i = tree
+        .branch("i")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(i, vec![1, 2, 3]);
+
+    let x = tree
+        .branch("x")
+        .unwrap()
+        .iter::<f32>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(x, vec![0.5, 1.5, 2.5]);
+
+    let y = tree
+        .branch("y")
+        .unwrap()
+        .iter::<f64>()
+        .unwrap()
+        .skip(1)
+        .take(1)
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(y, vec![11.0]);
+}
+
+#[test]
+fn iterates_fixed_size_primitive_arrays() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let arr = tree
+        .branch("arr")
+        .unwrap()
+        .iter::<[i32; 2]>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(arr, vec![[0, 10], [1, 11], [2, 12]]);
+}
+
+#[test]
+fn branch_iter_reports_schema_mismatch() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let error = tree.branch("x").unwrap().iter::<f64>().unwrap_err();
+
+    match error {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected, ExpectedType::Rust("f64"));
+            assert_eq!(found, FoundType::Primitive("Float_t".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }
 
 #[test]

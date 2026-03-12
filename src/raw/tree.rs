@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use crate::tree::{Branch, Tree};
+use crate::file::FileState;
+use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, Tree};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
 const BYTE_COUNT_MASK: u32 = 0x4000_0000;
@@ -14,9 +16,10 @@ pub(crate) fn decode_tree(
     offset: u64,
     displacement: u32,
     path: String,
+    state: Rc<FileState>,
 ) -> Result<Tree> {
     let mut cursor = TreeCursor::new(payload, offset, displacement);
-    cursor.read_tree(path)
+    cursor.read_tree(path, state)
 }
 
 #[derive(Clone, Debug)]
@@ -32,6 +35,8 @@ struct BranchRecord {
     title: String,
     class_name: String,
     leaf: LeafRecord,
+    entry_count: u64,
+    baskets: Vec<BasketMetadata>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,8 +48,7 @@ struct LeafBase {
 
 #[derive(Clone, Debug)]
 struct LeafRecord {
-    class_name: String,
-    type_name: String,
+    primitive: PrimitiveKind,
     len: usize,
     has_count: bool,
 }
@@ -77,7 +81,7 @@ impl<'a> TreeCursor<'a> {
         }
     }
 
-    fn read_tree(&mut self, path: String) -> Result<Tree> {
+    fn read_tree(&mut self, path: String, state: Rc<FileState>) -> Result<Tree> {
         let frame = self.read_frame("TTree payload", "TTree")?;
         self.expect_version("TTree", frame, 20)?;
 
@@ -134,7 +138,7 @@ impl<'a> TreeCursor<'a> {
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
-            .map(|branch| branch.into_public(&path))
+            .map(|branch| branch.into_public(Rc::clone(&state), &path))
             .collect();
 
         Ok(Tree::new(
@@ -156,13 +160,13 @@ impl<'a> TreeCursor<'a> {
         let _compress = self.read_i32(section)?;
         let _basket_size = self.read_i32(section)?;
         let _entry_offset_len = self.read_i32(section)?;
-        let _write_basket = self.read_i32(section)?;
+        let write_basket = self.read_len_i32("TBranch::fWriteBasket", section)?;
         let _entry_number = self.read_i64(section)?;
         self.read_tio_features(section)?;
         let _offset = self.read_i32(section)?;
         let max_baskets = self.read_len_i32("TBranch::fMaxBaskets", section)?;
         let split_level = self.read_i32(section)?;
-        let _entries = self.read_i64(section)?;
+        let entries = self.read_u64_from_i64("TBranch::fEntries", section)?;
         let _first_entry = self.read_i64(section)?;
         let _tot_bytes = self.read_i64(section)?;
         let _zip_bytes = self.read_i64(section)?;
@@ -170,12 +174,9 @@ impl<'a> TreeCursor<'a> {
         let subbranches = self.read_obj_array(section)?;
         let leaves = self.read_obj_array(section)?;
         let baskets = self.read_obj_array(section)?;
-        self.read_array_flag("TBranch::fBasketBytes", section)?;
-        self.skip_i32_array(max_baskets, section)?;
-        self.read_array_flag("TBranch::fBasketEntry", section)?;
-        self.skip_i64_array(max_baskets, section)?;
-        self.read_array_flag("TBranch::fBasketSeek", section)?;
-        self.skip_i64_array(max_baskets, section)?;
+        let basket_bytes = self.read_u32_array_field("TBranch::fBasketBytes", max_baskets, section)?;
+        let basket_entry = self.read_u64_array_field("TBranch::fBasketEntry", max_baskets, section)?;
+        let basket_seek = self.read_u64_array_field("TBranch::fBasketSeek", max_baskets, section)?;
         let _file_name = self.read_tstring(section)?;
 
         self.finish_frame(frame, "TBranch payload")?;
@@ -238,11 +239,22 @@ impl<'a> TreeCursor<'a> {
             });
         }
 
+        let baskets = self.build_baskets(
+            frame,
+            write_basket,
+            entries,
+            &basket_bytes,
+            &basket_entry,
+            &basket_seek,
+        )?;
+
         Ok(BranchRecord {
             name: named.name,
             title: named.title,
             class_name: "TBranch".to_owned(),
             leaf,
+            entry_count: entries,
+            baskets,
         })
     }
 
@@ -251,21 +263,25 @@ impl<'a> TreeCursor<'a> {
         self.expect_version(class_name, frame, 1)?;
 
         let base = self.read_leaf_base(section)?;
-        let type_name = match class_name {
+        let primitive = match class_name {
             "TLeafI" => {
                 let _minimum = self.read_i32(section)?;
                 let _maximum = self.read_i32(section)?;
-                if base.is_unsigned { "UInt_t" } else { "Int_t" }
+                if base.is_unsigned {
+                    PrimitiveKind::UInt32
+                } else {
+                    PrimitiveKind::Int32
+                }
             }
             "TLeafF" => {
                 let _minimum = self.read_f32(section)?;
                 let _maximum = self.read_f32(section)?;
-                "Float_t"
+                PrimitiveKind::Float32
             }
             "TLeafD" => {
                 let _minimum = self.read_f64(section)?;
                 let _maximum = self.read_f64(section)?;
-                "Double_t"
+                PrimitiveKind::Float64
             }
             other => {
                 return Err(Error::Unsupported {
@@ -284,8 +300,7 @@ impl<'a> TreeCursor<'a> {
         self.finish_frame(frame, "leaf payload")?;
 
         Ok(LeafRecord {
-            class_name: class_name.to_owned(),
-            type_name: type_name.to_owned(),
+            primitive,
             len: base.len,
             has_count: base.has_count,
         })
@@ -334,6 +349,72 @@ impl<'a> TreeCursor<'a> {
             is_unsigned,
             has_count: leaf_count.is_some(),
         })
+    }
+
+    fn build_baskets(
+        &self,
+        frame: Frame,
+        write_basket: usize,
+        entries: u64,
+        basket_bytes: &[u32],
+        basket_entry: &[u64],
+        basket_seek: &[u64],
+    ) -> Result<Vec<BasketMetadata>> {
+        if write_basket > basket_bytes.len()
+            || write_basket >= basket_entry.len()
+            || write_basket > basket_seek.len()
+        {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.context_at(frame.start_offset),
+            ));
+        }
+
+        if entries == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut baskets = Vec::with_capacity(write_basket);
+        for index in 0..write_basket {
+            let compressed_bytes = basket_bytes[index];
+            let first_entry = basket_entry[index];
+            let next_entry = basket_entry
+                .get(index + 1)
+                .copied()
+                .filter(|entry| *entry != 0 || index + 1 == write_basket)
+                .unwrap_or(entries);
+            let seek_key = basket_seek[index];
+
+            if compressed_bytes == 0
+                || seek_key == 0
+                || next_entry <= first_entry
+                || next_entry > entries
+            {
+                return Err(Error::format(
+                    FormatErrorKind::InvalidBasketLayout,
+                    self.context_at(frame.start_offset),
+                ));
+            }
+
+            baskets.push(BasketMetadata::new(
+                seek_key,
+                compressed_bytes,
+                first_entry,
+                next_entry - first_entry,
+            ));
+        }
+
+        if baskets
+            .last()
+            .is_none_or(|basket| basket.end_entry() != entries)
+        {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.context_at(frame.start_offset),
+            ));
+        }
+
+        Ok(baskets)
     }
 
     fn read_tnamed(&mut self, section: &'static str) -> Result<NamedFields> {
@@ -692,7 +773,7 @@ impl<'a> TreeCursor<'a> {
         Ok(self.read_u8(section)? != 0)
     }
 
-    fn read_array_flag(&mut self, field: &'static str, section: &'static str) -> Result<()> {
+    fn read_array_flag(&mut self, field: &'static str, section: &'static str) -> Result<bool> {
         let flag = self.read_u8(section)?;
         if flag > 1 {
             return Err(Error::format(
@@ -703,7 +784,41 @@ impl<'a> TreeCursor<'a> {
                 self.context_now(),
             ));
         }
-        Ok(())
+        Ok(flag != 0)
+    }
+
+    fn read_u32_array_field(
+        &mut self,
+        field: &'static str,
+        len: usize,
+        section: &'static str,
+    ) -> Result<Vec<u32>> {
+        if !self.read_array_flag(field, section)? {
+            return Ok(vec![0; len]);
+        }
+
+        let mut values = Vec::with_capacity(len);
+        for _ in 0..len {
+            values.push(self.read_u32(section)?);
+        }
+        Ok(values)
+    }
+
+    fn read_u64_array_field(
+        &mut self,
+        field: &'static str,
+        len: usize,
+        section: &'static str,
+    ) -> Result<Vec<u64>> {
+        if !self.read_array_flag(field, section)? {
+            return Ok(vec![0; len]);
+        }
+
+        let mut values = Vec::with_capacity(len);
+        for _ in 0..len {
+            values.push(self.read_u64_from_i64(field, section)?);
+        }
+        Ok(values)
     }
 
     fn read_u8(&mut self, section: &'static str) -> Result<u8> {
@@ -915,16 +1030,19 @@ struct NamedFields {
 }
 
 impl BranchRecord {
-    fn into_public(self, tree_path: &str) -> Branch {
-        let fixed_len = (self.leaf.len > 1).then_some(self.leaf.len);
-        Branch::new(
-            format!("{tree_path}/{}", self.name),
-            self.name,
-            self.title,
-            self.class_name,
-            self.leaf.class_name,
-            self.leaf.type_name,
-            fixed_len,
+    fn into_public(self, state: Rc<FileState>, tree_path: &str) -> Branch {
+        Branch::from_primitive(
+            state,
+            BranchHeader::new(
+                format!("{tree_path}/{}", self.name),
+                self.name,
+                self.title,
+                self.class_name,
+            ),
+            self.leaf.primitive,
+            self.leaf.len,
+            self.entry_count,
+            self.baskets,
         )
     }
 }
