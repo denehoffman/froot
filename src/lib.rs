@@ -12,6 +12,7 @@ mod key;
 mod object;
 mod raw;
 mod source;
+mod tree;
 
 pub use crate::error::{
     Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
@@ -19,3 +20,4 @@ pub use crate::error::{
 pub use crate::file::File;
 pub use crate::key::Key;
 pub use crate::object::{NamedObject, Object};
+pub use crate::tree::{Branch, Tree};

@@ -1,0 +1,930 @@
+use std::collections::HashMap;
+
+use crate::tree::{Branch, Tree};
+use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
+
+const BYTE_COUNT_MASK: u32 = 0x4000_0000;
+const CLASS_MASK: u32 = 0x8000_0000;
+const NEW_CLASS_TAG: u32 = 0xffff_ffff;
+const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
+const MAP_OFFSET: u32 = 2;
+
+pub(crate) fn decode_tree(
+    payload: &[u8],
+    offset: u64,
+    displacement: u32,
+    path: String,
+) -> Result<Tree> {
+    let mut cursor = TreeCursor::new(payload, offset, displacement);
+    cursor.read_tree(path)
+}
+
+#[derive(Clone, Debug)]
+enum ParsedObject {
+    Branch(BranchRecord),
+    Leaf(LeafRecord),
+    List,
+}
+
+#[derive(Clone, Debug)]
+struct BranchRecord {
+    name: String,
+    title: String,
+    class_name: String,
+    leaf: LeafRecord,
+}
+
+#[derive(Clone, Debug)]
+struct LeafBase {
+    len: usize,
+    is_unsigned: bool,
+    has_count: bool,
+}
+
+#[derive(Clone, Debug)]
+struct LeafRecord {
+    class_name: String,
+    type_name: String,
+    len: usize,
+    has_count: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    end: usize,
+    version: i16,
+    start_offset: u64,
+}
+
+struct TreeCursor<'a> {
+    bytes: &'a [u8],
+    position: usize,
+    base_offset: u64,
+    displacement: u32,
+    class_map: HashMap<u32, String>,
+    object_map: HashMap<u32, ParsedObject>,
+}
+
+impl<'a> TreeCursor<'a> {
+    fn new(bytes: &'a [u8], base_offset: u64, displacement: u32) -> Self {
+        Self {
+            bytes,
+            position: 0,
+            base_offset,
+            displacement,
+            class_map: HashMap::new(),
+            object_map: HashMap::new(),
+        }
+    }
+
+    fn read_tree(&mut self, path: String) -> Result<Tree> {
+        let frame = self.read_frame("TTree payload", "TTree")?;
+        self.expect_version("TTree", frame, 20)?;
+
+        let named = self.read_tnamed("TTree payload")?;
+        self.read_att_line("TTree payload")?;
+        self.read_att_fill("TTree payload")?;
+        self.read_att_marker("TTree payload")?;
+
+        let entry_count = self.read_u64_from_i64("TTree::fEntries", "TTree payload")?;
+        let _tot_bytes = self.read_i64("TTree payload")?;
+        let _zip_bytes = self.read_i64("TTree payload")?;
+        let _saved_bytes = self.read_i64("TTree payload")?;
+        let _flushed_bytes = self.read_i64("TTree payload")?;
+        let _weight = self.read_f64("TTree payload")?;
+        let _timer_interval = self.read_i32("TTree payload")?;
+        let _scan_field = self.read_i32("TTree payload")?;
+        let _update = self.read_i32("TTree payload")?;
+        let _default_entry_offset_len = self.read_i32("TTree payload")?;
+        let n_cluster_range = self.read_len_i32("TTree::fNClusterRange", "TTree payload")?;
+        let _max_entries = self.read_i64("TTree payload")?;
+        let _max_entry_loop = self.read_i64("TTree payload")?;
+        let _max_virtual_size = self.read_i64("TTree payload")?;
+        let _auto_save = self.read_i64("TTree payload")?;
+        let _auto_flush = self.read_i64("TTree payload")?;
+        let _estimate = self.read_i64("TTree payload")?;
+        self.skip_i64_array(n_cluster_range, "TTree payload")?;
+        self.skip_i64_array(n_cluster_range, "TTree payload")?;
+        self.read_tio_features("TTree payload")?;
+
+        let branch_objects = self.read_obj_array("TTree payload")?;
+        let _leaf_objects = self.read_obj_array("TTree payload")?;
+        let _aliases = self.read_object_any("TTree payload")?;
+        self.skip_tarray_d("TTree payload")?;
+        self.skip_tarray_i("TTree payload")?;
+        let _tree_index = self.read_object_any("TTree payload")?;
+        let _friends = self.read_object_any("TTree payload")?;
+        let _user_info = self.read_object_any("TTree payload")?;
+        let _branch_ref = self.read_object_any("TTree payload")?;
+
+        self.finish_frame(frame, "TTree payload")?;
+
+        let branches = branch_objects
+            .into_iter()
+            .filter_map(|object| match object {
+                Some(ParsedObject::Branch(branch)) => Some(Ok(branch)),
+                Some(ParsedObject::Leaf(_)) => Some(Err(self.unsupported_feature(
+                    "direct leaf object in TTree::fBranches",
+                    frame.start_offset,
+                ))),
+                Some(ParsedObject::List) => Some(Err(
+                    self.unsupported_feature("TList in TTree::fBranches", frame.start_offset)
+                )),
+                None => None,
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .map(|branch| branch.into_public(&path))
+            .collect();
+
+        Ok(Tree::new(
+            path,
+            named.name,
+            named.title,
+            entry_count,
+            branches,
+        ))
+    }
+
+    fn read_branch(&mut self, section: &'static str) -> Result<BranchRecord> {
+        let frame = self.read_frame(section, "TBranch")?;
+        self.expect_version("TBranch", frame, 13)?;
+
+        let named = self.read_tnamed(section)?;
+        self.read_att_fill(section)?;
+
+        let _compress = self.read_i32(section)?;
+        let _basket_size = self.read_i32(section)?;
+        let _entry_offset_len = self.read_i32(section)?;
+        let _write_basket = self.read_i32(section)?;
+        let _entry_number = self.read_i64(section)?;
+        self.read_tio_features(section)?;
+        let _offset = self.read_i32(section)?;
+        let max_baskets = self.read_len_i32("TBranch::fMaxBaskets", section)?;
+        let split_level = self.read_i32(section)?;
+        let _entries = self.read_i64(section)?;
+        let _first_entry = self.read_i64(section)?;
+        let _tot_bytes = self.read_i64(section)?;
+        let _zip_bytes = self.read_i64(section)?;
+
+        let subbranches = self.read_obj_array(section)?;
+        let leaves = self.read_obj_array(section)?;
+        let baskets = self.read_obj_array(section)?;
+        self.read_array_flag("TBranch::fBasketBytes", section)?;
+        self.skip_i32_array(max_baskets, section)?;
+        self.read_array_flag("TBranch::fBasketEntry", section)?;
+        self.skip_i64_array(max_baskets, section)?;
+        self.read_array_flag("TBranch::fBasketSeek", section)?;
+        self.skip_i64_array(max_baskets, section)?;
+        let _file_name = self.read_tstring(section)?;
+
+        self.finish_frame(frame, "TBranch payload")?;
+
+        if split_level != 0 || subbranches.iter().any(Option::is_some) {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::SplitObjectLayout,
+                context: Box::new(
+                    self.context_at(frame.start_offset)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if baskets.iter().any(Option::is_some) {
+            return Err(self.unsupported_feature(
+                "in-memory basket objects in TBranch::fBaskets",
+                frame.start_offset,
+            ));
+        }
+
+        let mut leaf_objects = leaves.into_iter().flatten();
+        let Some(ParsedObject::Leaf(leaf)) = leaf_objects.next() else {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!("branch `{}` without a leaf", named.name),
+                },
+                context: Box::new(
+                    self.context_at(frame.start_offset)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        };
+
+        if leaf_objects.next().is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!("branch `{}` with multiple leaves", named.name),
+                },
+                context: Box::new(
+                    self.context_at(frame.start_offset)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if leaf.has_count {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!("branch `{}` uses a count leaf", named.name),
+                },
+                context: Box::new(
+                    self.context_at(frame.start_offset)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        Ok(BranchRecord {
+            name: named.name,
+            title: named.title,
+            class_name: "TBranch".to_owned(),
+            leaf,
+        })
+    }
+
+    fn read_leaf(&mut self, class_name: &str, section: &'static str) -> Result<LeafRecord> {
+        let frame = self.read_frame(section, "leaf class buffer")?;
+        self.expect_version(class_name, frame, 1)?;
+
+        let base = self.read_leaf_base(section)?;
+        let type_name = match class_name {
+            "TLeafI" => {
+                let _minimum = self.read_i32(section)?;
+                let _maximum = self.read_i32(section)?;
+                if base.is_unsigned { "UInt_t" } else { "Int_t" }
+            }
+            "TLeafF" => {
+                let _minimum = self.read_f32(section)?;
+                let _maximum = self.read_f32(section)?;
+                "Float_t"
+            }
+            "TLeafD" => {
+                let _minimum = self.read_f64(section)?;
+                let _maximum = self.read_f64(section)?;
+                "Double_t"
+            }
+            other => {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::LeafType {
+                        root_type: other.to_owned(),
+                    },
+                    context: Box::new(
+                        self.context_at(frame.start_offset)
+                            .with_class_name(other)
+                            .with_class_version(frame.version),
+                    ),
+                });
+            }
+        };
+
+        self.finish_frame(frame, "leaf payload")?;
+
+        Ok(LeafRecord {
+            class_name: class_name.to_owned(),
+            type_name: type_name.to_owned(),
+            len: base.len,
+            has_count: base.has_count,
+        })
+    }
+
+    fn read_leaf_base(&mut self, section: &'static str) -> Result<LeafBase> {
+        let frame = self.read_frame(section, "TLeaf")?;
+        self.expect_version("TLeaf", frame, 2)?;
+
+        let _named = self.read_tnamed(section)?;
+        let raw_len = self.read_i32(section)?;
+        let len_type = self.read_i32(section)?;
+        let _offset = self.read_i32(section)?;
+        let _is_range = self.read_bool(section)?;
+        let is_unsigned = self.read_bool(section)?;
+        let leaf_count = self.read_object_any(section)?;
+
+        self.finish_frame(frame, "TLeaf payload")?;
+
+        if len_type <= 0 {
+            return Err(Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "TLeaf::fLenType",
+                    value: i64::from(len_type),
+                },
+                self.context_at(frame.start_offset),
+            ));
+        }
+
+        let len = if raw_len == 0 {
+            1
+        } else {
+            usize::try_from(raw_len).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "TLeaf::fLen",
+                        value: i64::from(raw_len),
+                    },
+                    self.context_at(frame.start_offset),
+                )
+            })?
+        };
+
+        Ok(LeafBase {
+            len,
+            is_unsigned,
+            has_count: leaf_count.is_some(),
+        })
+    }
+
+    fn read_tnamed(&mut self, section: &'static str) -> Result<NamedFields> {
+        let frame = self.read_frame(section, "TNamed")?;
+        self.expect_version("TNamed", frame, 1)?;
+        self.read_tobject(section)?;
+        let name = self.read_tstring(section)?;
+        let title = self.read_tstring(section)?;
+        self.finish_frame(frame, "TNamed payload")?;
+        Ok(NamedFields { name, title })
+    }
+
+    fn read_tobject(&mut self, section: &'static str) -> Result<()> {
+        let _version = self.read_u16(section)?;
+        let _unique_id = self.read_u32(section)?;
+        let bits = self.read_u32(section)?;
+        if bits & OBJECT_REFERENCED_BIT != 0 {
+            let _pid = self.read_u16(section)?;
+        }
+        Ok(())
+    }
+
+    fn read_att_line(&mut self, section: &'static str) -> Result<()> {
+        let frame = self.read_frame(section, "TAttLine")?;
+        self.expect_version("TAttLine", frame, 2)?;
+        let _color = self.read_i16(section)?;
+        let _style = self.read_i16(section)?;
+        let _width = self.read_i16(section)?;
+        self.finish_frame(frame, "TAttLine payload")
+    }
+
+    fn read_att_fill(&mut self, section: &'static str) -> Result<()> {
+        let frame = self.read_frame(section, "TAttFill")?;
+        self.expect_version("TAttFill", frame, 2)?;
+        let _color = self.read_i16(section)?;
+        let _style = self.read_i16(section)?;
+        self.finish_frame(frame, "TAttFill payload")
+    }
+
+    fn read_att_marker(&mut self, section: &'static str) -> Result<()> {
+        let frame = self.read_frame(section, "TAttMarker")?;
+        self.expect_version("TAttMarker", frame, 3)?;
+        let _color = self.read_i16(section)?;
+        let _style = self.read_i16(section)?;
+        let _size = self.read_f32(section)?;
+        self.finish_frame(frame, "TAttMarker payload")
+    }
+
+    fn read_tio_features(&mut self, section: &'static str) -> Result<()> {
+        let next = self.peek_u32(section)?;
+        if next & BYTE_COUNT_MASK == 0 {
+            let version_offset = self.offset();
+            let version = self.read_i16(section)?;
+            if version != 0 {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::RootClassVersion {
+                        class_name: "ROOT::TIOFeatures".to_owned(),
+                        version,
+                    },
+                    context: Box::new(
+                        self.context_at(version_offset)
+                            .with_class_name("ROOT::TIOFeatures")
+                            .with_class_version(version),
+                    ),
+                });
+            }
+        }
+
+        let frame = self.read_frame(section, "ROOT::TIOFeatures")?;
+        self.expect_version("ROOT::TIOFeatures", frame, 0)?;
+        let _checksum = self.read_u32(section)?;
+        let _bits = self.read_u8(section)?;
+        self.finish_frame(frame, "ROOT::TIOFeatures payload")
+    }
+
+    fn read_obj_array(&mut self, section: &'static str) -> Result<Vec<Option<ParsedObject>>> {
+        let frame = self.read_frame(section, "TObjArray")?;
+        self.expect_version("TObjArray", frame, 3)?;
+        self.read_tobject(section)?;
+        let _name = self.read_tstring(section)?;
+        let nobjects = self.read_len_i32("TObjArray::nobjects", section)?;
+        let _lower_bound = self.read_i32(section)?;
+        let mut objects = Vec::with_capacity(nobjects);
+        for _ in 0..nobjects {
+            objects.push(self.read_object_any(section)?);
+        }
+        self.finish_frame(frame, "TObjArray payload")?;
+        Ok(objects)
+    }
+
+    fn read_tlist(&mut self, section: &'static str) -> Result<()> {
+        let frame = self.read_frame(section, "TList")?;
+        self.expect_version("TList", frame, 5)?;
+        self.read_tobject(section)?;
+        let _name = self.read_tstring(section)?;
+        let nobjects = self.read_len_i32("TList::nobjects", section)?;
+        for _ in 0..nobjects {
+            let _object = self.read_object_any(section)?;
+            let nch = self.read_u8(section)?;
+            let option_len = if nch == u8::MAX {
+                self.read_len_i32("TList option length", section)?
+            } else {
+                usize::from(nch)
+            };
+            self.skip(option_len, section)?;
+        }
+        self.finish_frame(frame, "TList payload")
+    }
+
+    fn skip_tarray_i(&mut self, section: &'static str) -> Result<()> {
+        let len = self.read_len_i32("TArrayI::fN", section)?;
+        self.skip_i32_array(len, section)
+    }
+
+    fn skip_tarray_d(&mut self, section: &'static str) -> Result<()> {
+        let len = self.read_len_i32("TArrayD::fN", section)?;
+        self.skip_f64_array(len, section)
+    }
+
+    fn read_object_any(&mut self, section: &'static str) -> Result<Option<ParsedObject>> {
+        let wrapper_start = self.relative_offset()?;
+        let first = self.read_u32(section)?;
+        let (frame_end, tag) = if first & BYTE_COUNT_MASK != 0 && first != NEW_CLASS_TAG {
+            let remaining = usize::try_from(first & !BYTE_COUNT_MASK).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "object byte count",
+                        value: i64::MAX,
+                    },
+                    self.context_now(),
+                )
+            })?;
+            let end = self.position.checked_add(remaining).ok_or_else(|| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "object byte count",
+                        value: i64::MAX,
+                    },
+                    self.context_now(),
+                )
+            })?;
+            if end > self.bytes.len() {
+                return Err(Error::format(
+                    FormatErrorKind::Truncated { section },
+                    self.context_now(),
+                ));
+            }
+            (Some(end), self.read_u32(section)?)
+        } else {
+            (None, first)
+        };
+
+        if tag == 0 {
+            if let Some(end) = frame_end {
+                self.position = end;
+            }
+            return Ok(None);
+        }
+
+        if tag & CLASS_MASK == 0 {
+            let object = self.object_map.get(&tag).cloned().ok_or_else(|| {
+                Error::format(
+                    FormatErrorKind::InvalidOffset {
+                        field: "object reference tag",
+                        value: u64::from(tag),
+                    },
+                    self.context_now(),
+                )
+            })?;
+            if let Some(end) = frame_end
+                && self.position != end
+            {
+                return Err(Error::format(
+                    FormatErrorKind::ImpossibleRange {
+                        what: "object reference payload length",
+                    },
+                    self.context_now(),
+                ));
+            }
+            return Ok(Some(object));
+        }
+
+        let class_name = if tag == NEW_CLASS_TAG {
+            let class_name = self.read_cstring(section)?;
+            let class_tag = wrapper_start
+                .checked_add(self.displacement)
+                .and_then(|start| start.checked_add(4))
+                .and_then(|start| start.checked_add(MAP_OFFSET))
+                .ok_or_else(|| {
+                    Error::format(
+                        FormatErrorKind::InvalidOffset {
+                            field: "class reference tag",
+                            value: u64::from(wrapper_start),
+                        },
+                        self.context_now(),
+                    )
+                })?;
+            self.class_map.insert(class_tag, class_name.clone());
+            class_name
+        } else {
+            let class_tag = tag & !CLASS_MASK;
+            self.class_map.get(&class_tag).cloned().ok_or_else(|| {
+                Error::format(
+                    FormatErrorKind::InvalidOffset {
+                        field: "class reference tag",
+                        value: u64::from(class_tag),
+                    },
+                    self.context_now(),
+                )
+            })?
+        };
+
+        let object = self.read_object_by_class(&class_name, section)?;
+        let object_tag = wrapper_start
+            .checked_add(self.displacement)
+            .and_then(|start| start.checked_add(MAP_OFFSET))
+            .ok_or_else(|| {
+                Error::format(
+                    FormatErrorKind::InvalidOffset {
+                        field: "object reference tag",
+                        value: u64::from(wrapper_start),
+                    },
+                    self.context_now(),
+                )
+            })?;
+        self.object_map.insert(object_tag, object.clone());
+
+        if let Some(end) = frame_end
+            && self.position != end
+        {
+            return Err(Error::format(
+                FormatErrorKind::ImpossibleRange {
+                    what: "object payload length",
+                },
+                self.context_now(),
+            ));
+        }
+
+        Ok(Some(object))
+    }
+
+    fn read_object_by_class(
+        &mut self,
+        class_name: &str,
+        section: &'static str,
+    ) -> Result<ParsedObject> {
+        match class_name {
+            "TBranch" => self.read_branch(section).map(ParsedObject::Branch),
+            "TLeafI" | "TLeafF" | "TLeafD" => {
+                self.read_leaf(class_name, section).map(ParsedObject::Leaf)
+            }
+            "TList" => {
+                self.read_tlist(section)?;
+                Ok(ParsedObject::List)
+            }
+            other => Err(Error::Unsupported {
+                kind: UnsupportedKind::RootClass {
+                    class_name: other.to_owned(),
+                },
+                context: Box::new(self.context_now().with_class_name(other)),
+            }),
+        }
+    }
+
+    fn read_frame(&mut self, section: &'static str, field: &'static str) -> Result<Frame> {
+        let start_offset = self.offset();
+        let byte_count = self.read_u32(section)?;
+        if byte_count & BYTE_COUNT_MASK == 0 {
+            return Err(Error::format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::from(byte_count),
+                },
+                self.context_at(start_offset),
+            ));
+        }
+
+        let remaining = usize::try_from(byte_count & !BYTE_COUNT_MASK).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::MAX,
+                },
+                self.context_at(start_offset),
+            )
+        })?;
+        let end = self.position.checked_add(remaining).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::MAX,
+                },
+                self.context_at(start_offset),
+            )
+        })?;
+        if end > self.bytes.len() {
+            return Err(Error::format(
+                FormatErrorKind::Truncated { section },
+                self.context_at(start_offset),
+            ));
+        }
+
+        let version = self.read_i16(section)?;
+        Ok(Frame {
+            end,
+            version,
+            start_offset,
+        })
+    }
+
+    fn finish_frame(&mut self, frame: Frame, what: &'static str) -> Result<()> {
+        if self.position != frame.end {
+            return Err(Error::format(
+                FormatErrorKind::ImpossibleRange { what },
+                self.context_at(frame.start_offset),
+            ));
+        }
+        Ok(())
+    }
+
+    fn expect_version(&self, class_name: &str, frame: Frame, expected: i16) -> Result<()> {
+        if frame.version != expected {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::RootClassVersion {
+                    class_name: class_name.to_owned(),
+                    version: frame.version,
+                },
+                context: Box::new(
+                    self.context_at(frame.start_offset)
+                        .with_class_name(class_name)
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn skip(&mut self, len: usize, section: &'static str) -> Result<()> {
+        let _bytes = self.read_bytes(len, section)?;
+        Ok(())
+    }
+
+    fn skip_i32_array(&mut self, len: usize, section: &'static str) -> Result<()> {
+        self.skip(len.saturating_mul(std::mem::size_of::<i32>()), section)
+    }
+
+    fn skip_i64_array(&mut self, len: usize, section: &'static str) -> Result<()> {
+        self.skip(len.saturating_mul(std::mem::size_of::<i64>()), section)
+    }
+
+    fn skip_f64_array(&mut self, len: usize, section: &'static str) -> Result<()> {
+        self.skip(len.saturating_mul(std::mem::size_of::<f64>()), section)
+    }
+
+    fn read_bool(&mut self, section: &'static str) -> Result<bool> {
+        Ok(self.read_u8(section)? != 0)
+    }
+
+    fn read_array_flag(&mut self, field: &'static str, section: &'static str) -> Result<()> {
+        let flag = self.read_u8(section)?;
+        if flag > 1 {
+            return Err(Error::format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::from(flag),
+                },
+                self.context_now(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_u8(&mut self, section: &'static str) -> Result<u8> {
+        let bytes = self.read_array::<1>(section)?;
+        Ok(bytes[0])
+    }
+
+    fn read_i16(&mut self, section: &'static str) -> Result<i16> {
+        Ok(self.read_u16(section)? as i16)
+    }
+
+    fn read_u16(&mut self, section: &'static str) -> Result<u16> {
+        let bytes = self.read_array::<2>(section)?;
+        Ok(u16::from_be_bytes(bytes))
+    }
+
+    fn read_i32(&mut self, section: &'static str) -> Result<i32> {
+        let bytes = self.read_array::<4>(section)?;
+        Ok(i32::from_be_bytes(bytes))
+    }
+
+    fn read_u32(&mut self, section: &'static str) -> Result<u32> {
+        let bytes = self.read_array::<4>(section)?;
+        Ok(u32::from_be_bytes(bytes))
+    }
+
+    fn peek_u32(&self, section: &'static str) -> Result<u32> {
+        let end = self.position.checked_add(4).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "buffer cursor position",
+                    value: i64::MAX,
+                },
+                self.context_now(),
+            )
+        })?;
+        if end > self.bytes.len() {
+            return Err(Error::format(
+                FormatErrorKind::Truncated { section },
+                self.context_now(),
+            ));
+        }
+        let mut array = [0_u8; 4];
+        array.copy_from_slice(&self.bytes[self.position..end]);
+        Ok(u32::from_be_bytes(array))
+    }
+
+    fn read_i64(&mut self, section: &'static str) -> Result<i64> {
+        let bytes = self.read_array::<8>(section)?;
+        Ok(i64::from_be_bytes(bytes))
+    }
+
+    fn read_f32(&mut self, section: &'static str) -> Result<f32> {
+        Ok(f32::from_bits(self.read_u32(section)?))
+    }
+
+    fn read_f64(&mut self, section: &'static str) -> Result<f64> {
+        let bytes = self.read_array::<8>(section)?;
+        Ok(f64::from_bits(u64::from_be_bytes(bytes)))
+    }
+
+    fn read_u64_from_i64(&mut self, field: &'static str, section: &'static str) -> Result<u64> {
+        let value = self.read_i64(section)?;
+        u64::try_from(value).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidLength { field, value },
+                self.context_now(),
+            )
+        })
+    }
+
+    fn read_len_i32(&mut self, field: &'static str, section: &'static str) -> Result<usize> {
+        let value = self.read_i32(section)?;
+        usize::try_from(value).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::from(value),
+                },
+                self.context_now(),
+            )
+        })
+    }
+
+    fn read_tstring(&mut self, section: &'static str) -> Result<String> {
+        let len = self.read_u8(section)?;
+        let len = if len == u8::MAX {
+            usize::try_from(self.read_u32(section)?).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "TString length",
+                        value: i64::MAX,
+                    },
+                    self.context_now(),
+                )
+            })?
+        } else {
+            usize::from(len)
+        };
+
+        if len == 0 {
+            return Ok(String::new());
+        }
+
+        let bytes = self.read_bytes(len, section)?;
+        let end = bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes.len());
+        std::str::from_utf8(&bytes[..end])
+            .map(str::to_owned)
+            .map_err(|_| Error::format(FormatErrorKind::InvalidUtf8, self.context_now()))
+    }
+
+    fn read_cstring(&mut self, section: &'static str) -> Result<String> {
+        let start = self.position;
+        let end = self.bytes[start..]
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or_else(|| {
+                Error::format(FormatErrorKind::Truncated { section }, self.context_now())
+            })?;
+        let end = start + end;
+        let bytes = &self.bytes[start..end];
+        self.position = end + 1;
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| Error::format(FormatErrorKind::InvalidUtf8, self.context_now()))
+    }
+
+    fn read_bytes(&mut self, len: usize, section: &'static str) -> Result<&'a [u8]> {
+        let end = self.position.checked_add(len).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "buffer cursor position",
+                    value: i64::MAX,
+                },
+                self.context_now(),
+            )
+        })?;
+
+        if end > self.bytes.len() {
+            return Err(Error::format(
+                FormatErrorKind::Truncated { section },
+                self.context_now(),
+            ));
+        }
+
+        let bytes = &self.bytes[self.position..end];
+        self.position = end;
+        Ok(bytes)
+    }
+
+    fn read_array<const N: usize>(&mut self, section: &'static str) -> Result<[u8; N]> {
+        let bytes = self.read_bytes(N, section)?;
+        let mut array = [0_u8; N];
+        array.copy_from_slice(bytes);
+        Ok(array)
+    }
+
+    fn offset(&self) -> u64 {
+        self.base_offset + u64::try_from(self.position).unwrap_or(u64::MAX)
+    }
+
+    fn relative_offset(&self) -> Result<u32> {
+        u32::try_from(self.position).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidOffset {
+                    field: "buffer cursor position",
+                    value: u64::MAX,
+                },
+                self.context_now(),
+            )
+        })
+    }
+
+    fn context_now(&self) -> ErrorContext {
+        self.context_at(self.offset())
+    }
+
+    fn context_at(&self, offset: u64) -> ErrorContext {
+        ErrorContext::default().with_offset(offset)
+    }
+
+    fn unsupported_feature(&self, name: &'static str, offset: u64) -> Error {
+        Error::Unsupported {
+            kind: UnsupportedKind::Feature { name },
+            context: Box::new(self.context_at(offset)),
+        }
+    }
+}
+
+impl ErrorContext {
+    fn with_class_name(mut self, class_name: impl Into<String>) -> Self {
+        self.class_name = Some(class_name.into());
+        self
+    }
+
+    fn with_class_version(mut self, class_version: i16) -> Self {
+        self.class_version = Some(class_version);
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+struct NamedFields {
+    name: String,
+    title: String,
+}
+
+impl BranchRecord {
+    fn into_public(self, tree_path: &str) -> Branch {
+        let fixed_len = (self.leaf.len > 1).then_some(self.leaf.len);
+        Branch::new(
+            format!("{tree_path}/{}", self.name),
+            self.name,
+            self.title,
+            self.class_name,
+            self.leaf.class_name,
+            self.leaf.type_name,
+            fixed_len,
+        )
+    }
+}

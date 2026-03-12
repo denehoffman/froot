@@ -3,7 +3,9 @@ use std::rc::Rc;
 use crate::file::FileState;
 use crate::object::{Object, decode_tnamed};
 use crate::raw::key::{RawKey, read_object_payload};
-use crate::{Error, ErrorContext, Result, UnsupportedKind};
+use crate::raw::tree::decode_tree;
+use crate::tree::Tree;
+use crate::{Error, ErrorContext, ExpectedType, FoundType, Result, UnsupportedKind};
 
 /// Cheap metadata handle for an object stored in a ROOT file.
 #[derive(Clone, Debug)]
@@ -103,6 +105,40 @@ impl Key {
 
         decode_tnamed(&payload, self.raw.payload_offset())
             .map_err(|error| error.with_context(self.object_context()))
+    }
+
+    /// Reads and decodes tree metadata for a `TTree` key.
+    ///
+    /// This metadata-only entry point exposes the tree name, title, entry
+    /// count, and flat primitive branch metadata without decoding basket
+    /// payloads.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.key("Events")?.read_tree()?;
+    /// # let _ = tree;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn read_tree(&self) -> Result<Tree> {
+        if self.class_name() != "TTree" {
+            return Err(Error::SchemaMismatch {
+                expected: ExpectedType::RootClass("TTree".to_owned()),
+                found: FoundType::RootClass(self.class_name().to_owned()),
+                context: Box::new(self.object_context()),
+            });
+        }
+
+        let mut source = self.state.source.borrow_mut();
+        let payload = read_object_payload(source.reader_mut(), &self.raw)
+            .map_err(|error| error.with_context(self.object_context()))?;
+
+        decode_tree(
+            &payload,
+            self.raw.payload_offset(),
+            u32::from(self.raw.key_len()),
+            self.path.clone(),
+        )
+        .map_err(|error| error.with_context(self.object_context()))
     }
 
     fn object_context(&self) -> ErrorContext {

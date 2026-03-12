@@ -10,6 +10,7 @@ use crate::raw::file::{
 };
 use crate::raw::key::read_keys_list;
 use crate::source::Source;
+use crate::tree::Tree;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
 /// Opened ROOT file handle.
@@ -139,6 +140,18 @@ impl File {
             path: path.to_owned(),
             context: Box::new(self.lookup_context(path)),
         })
+    }
+
+    /// Reads metadata for a `TTree` stored at the given key path.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    /// # let _ = tree;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn tree(&self, path: &str) -> Result<Tree> {
+        self.key(path)?.read_tree()
     }
 
     fn from_source(mut source: Source) -> Result<Self> {
