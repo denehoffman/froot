@@ -33,6 +33,8 @@ fn reads_flat_tree_metadata_from_path() {
     assert_eq!(i.leaf_class_name(), "TLeafI");
     assert_eq!(i.type_name(), "Int_t");
     assert_eq!(i.kind(), &BranchKind::Primitive(PrimitiveKind::Int32));
+    assert_eq!(i.entry_count(), 3);
+    assert_eq!(i.basket_count(), 1);
     assert_eq!(i.fixed_len(), None);
 
     let x = tree.branch("x").unwrap();
@@ -41,6 +43,8 @@ fn reads_flat_tree_metadata_from_path() {
     assert_eq!(x.leaf_class_name(), "TLeafF");
     assert_eq!(x.type_name(), "Float_t");
     assert_eq!(x.kind(), &BranchKind::Primitive(PrimitiveKind::Float32));
+    assert_eq!(x.entry_count(), 3);
+    assert_eq!(x.basket_count(), 1);
     assert_eq!(x.fixed_len(), None);
 
     let y = tree.branch("y").unwrap();
@@ -49,6 +53,8 @@ fn reads_flat_tree_metadata_from_path() {
     assert_eq!(y.leaf_class_name(), "TLeafD");
     assert_eq!(y.type_name(), "Double_t");
     assert_eq!(y.kind(), &BranchKind::Primitive(PrimitiveKind::Float64));
+    assert_eq!(y.entry_count(), 3);
+    assert_eq!(y.basket_count(), 1);
     assert_eq!(y.fixed_len(), None);
 
     let arr = tree.branch("arr").unwrap();
@@ -63,6 +69,8 @@ fn reads_flat_tree_metadata_from_path() {
             len: 2,
         }
     );
+    assert_eq!(arr.entry_count(), 3);
+    assert_eq!(arr.basket_count(), 1);
     assert_eq!(arr.fixed_len(), Some(2));
 }
 
@@ -106,6 +114,8 @@ fn reads_jagged_branch_metadata() {
     let n = tree.branch("n").unwrap();
     assert_eq!(n.type_name(), "Int_t");
     assert_eq!(n.kind(), &BranchKind::Primitive(PrimitiveKind::Int32));
+    assert_eq!(n.entry_count(), 5);
+    assert_eq!(n.basket_count(), 1);
     assert_eq!(n.fixed_len(), None);
     assert_eq!(n.counter_name(), None);
 
@@ -118,6 +128,8 @@ fn reads_jagged_branch_metadata() {
             counter_name: "n".to_owned(),
         }
     );
+    assert_eq!(values.entry_count(), 5);
+    assert_eq!(values.basket_count(), 1);
     assert_eq!(values.fixed_len(), None);
     assert_eq!(values.counter_name(), Some("n"));
 
@@ -130,6 +142,8 @@ fn reads_jagged_branch_metadata() {
             counter_name: "n".to_owned(),
         }
     );
+    assert_eq!(tags.entry_count(), 5);
+    assert_eq!(tags.basket_count(), 1);
     assert_eq!(tags.counter_name(), Some("n"));
 }
 

@@ -309,6 +309,23 @@ impl Branch {
         self.kind.counter_name()
     }
 
+    /// Returns the total number of entries addressable through this branch.
+    ///
+    /// For the currently supported top-level tree layouts, this matches the
+    /// parent tree entry count.
+    #[must_use]
+    pub fn entry_count(&self) -> u64 {
+        self.entry_count_internal()
+    }
+
+    /// Returns the number of decoded basket metadata records for this branch.
+    ///
+    /// This is a cheap metadata query. It does not read any basket payloads.
+    #[must_use]
+    pub fn basket_count(&self) -> usize {
+        self.baskets().len()
+    }
+
     /// Returns a lazy iterator over a supported scalar-like branch.
     ///
     /// Supported item types are `i32`, `u32`, `f32`, `f64`, `String`, and
