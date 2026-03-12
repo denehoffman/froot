@@ -892,7 +892,7 @@ impl PrimitiveKind {
         }
     }
 
-    fn byte_width(self) -> usize {
+    pub(crate) fn byte_width(self) -> usize {
         match self {
             Self::Int32 | Self::UInt32 | Self::Float32 => 4,
             Self::Float64 => 8,

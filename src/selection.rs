@@ -1,6 +1,7 @@
 use std::any::Any;
 use std::fmt;
 
+use crate::batch::{Batch, BatchColumn, BatchIter};
 use crate::tree::{Branch, BranchCursor, BranchItem, PrimitiveKind, Tree};
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
@@ -12,7 +13,8 @@ use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 ///
 /// This initial implementation supports flat primitive branches, fixed-size
 /// primitive arrays, and top-level count-based jagged primitive branches.
-/// Batching and parallel selection APIs will be added later.
+/// Batches can be produced with [`Selection::batches`]. Parallel selection APIs
+/// will be added later.
 ///
 /// ```no_run
 /// let file = froot::File::open("data.root")?;
@@ -62,9 +64,47 @@ impl Selection {
         error
     }
 
-    fn remaining_entries(&self) -> usize {
+    pub(crate) fn remaining_entries(&self) -> usize {
         let remaining = self.entry_count.saturating_sub(self.next_entry);
         usize::try_from(remaining).unwrap_or(usize::MAX)
+    }
+
+    /// Groups the remaining selected entries into bounded-memory batches.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    /// let mut batches = tree.select(["px", "tracks_pt"])?.batches(1024)?;
+    /// let batch = batches.next().unwrap()?;
+    /// # let _ = batch;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn batches(self, entries_per_batch: usize) -> Result<BatchIter> {
+        BatchIter::new(self, entries_per_batch)
+    }
+
+    pub(crate) fn next_batch(&mut self, entries_per_batch: usize) -> Result<Option<Batch>> {
+        if self.failed || self.next_entry >= self.entry_count {
+            return Ok(None);
+        }
+
+        let entry_start = self.next_entry;
+        let batch_len = self.remaining_entries().min(entries_per_batch);
+        let mut columns = Vec::with_capacity(self.columns.len());
+        for column in &mut self.columns {
+            match column.next_batch_column(batch_len) {
+                Ok(batch_column) => columns.push(batch_column),
+                Err(error) => return Err(self.fail(error)),
+            }
+        }
+
+        self.next_entry = self.next_entry.saturating_add(batch_len as u64);
+        Ok(Some(Batch::new(
+            entry_start,
+            batch_len,
+            self.batch_context(entry_start),
+            columns,
+        )))
     }
 
     fn entry_context(&self, entry_index: u64) -> ErrorContext {
@@ -80,6 +120,12 @@ impl Selection {
         context.offset = None;
         context.basket = None;
         context.entry = Some(entry_index);
+        context
+    }
+
+    fn batch_context(&self, entry_start: u64) -> ErrorContext {
+        let mut context = self.entry_context(entry_start);
+        context.entry = None;
         context
     }
 }
@@ -142,7 +188,7 @@ impl Entry {
     /// let file = froot::File::open("data.root")?;
     /// let tree = file.tree("Events")?;
     /// let mut rows = tree.select(["px", "arr"])?;
-    /// let first = rows.next().transpose()?.unwrap();
+    /// let first = rows.next().unwrap()?;
     ///
     /// let px: f32 = first.get("px")?;
     /// let arr: [i32; 2] = first.get("arr")?;
@@ -175,7 +221,7 @@ impl Entry {
     /// let file = froot::File::open("data.root")?;
     /// let tree = file.tree("Events")?;
     /// let mut rows = tree.select(["tracks_pt"])?;
-    /// let first = rows.next().transpose()?.unwrap();
+    /// let first = rows.next().unwrap()?;
     ///
     /// let tracks_pt: &[f32] = first.get_slice("tracks_pt")?;
     /// # let _ = tracks_pt;
@@ -276,6 +322,58 @@ impl SelectionColumn {
             value,
         })
     }
+
+    fn next_batch_column(&mut self, entry_count: usize) -> Result<BatchColumn> {
+        match self.layout {
+            FieldLayout::Flat(len) => {
+                let width = self.flat_item_width();
+                let mut bytes = Vec::with_capacity(entry_count.saturating_mul(width));
+                for _ in 0..entry_count {
+                    bytes.extend(
+                        self.cursor
+                            .next_flat_bytes()
+                            .map_err(|error| self.cursor.fail(error))?,
+                    );
+                }
+
+                Ok(BatchColumn::flat(
+                    self.name.clone(),
+                    self.type_name,
+                    self.context.clone(),
+                    len,
+                    bytes,
+                ))
+            }
+            FieldLayout::Jagged => {
+                let mut bytes = Vec::new();
+                let mut offsets = Vec::with_capacity(entry_count.saturating_add(1));
+                offsets.push(0);
+                for _ in 0..entry_count {
+                    let row = self
+                        .cursor
+                        .next_jagged_bytes()
+                        .map_err(|error| self.cursor.fail(error))?;
+                    bytes.extend(row);
+                    offsets.push(bytes.len());
+                }
+
+                Ok(BatchColumn::jagged(
+                    self.name.clone(),
+                    self.type_name,
+                    self.context.clone(),
+                    bytes,
+                    offsets,
+                ))
+            }
+        }
+    }
+
+    fn flat_item_width(&self) -> usize {
+        match self.layout {
+            FieldLayout::Flat(len) => len.saturating_mul(self.primitive.byte_width()),
+            FieldLayout::Jagged => 0,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -370,6 +468,12 @@ pub trait SliceItem: private::Sealed + Sized + 'static {
 
     #[doc(hidden)]
     fn expected_type() -> ExpectedType;
+
+    #[doc(hidden)]
+    fn byte_width() -> usize;
+
+    #[doc(hidden)]
+    fn decode(bytes: &[u8]) -> Self;
 }
 
 macro_rules! impl_slice_item {
@@ -384,6 +488,14 @@ macro_rules! impl_slice_item {
             fn expected_type() -> ExpectedType {
                 ExpectedType::Rust(stringify!($ty))
             }
+
+            fn byte_width() -> usize {
+                std::mem::size_of::<$ty>()
+            }
+
+            fn decode(bytes: &[u8]) -> Self {
+                decode_value::<$ty>(bytes)
+            }
         }
     };
 }
@@ -392,6 +504,41 @@ impl_slice_item!(i32, "Int_t");
 impl_slice_item!(u32, "UInt_t");
 impl_slice_item!(f32, "Float_t");
 impl_slice_item!(f64, "Double_t");
+
+fn decode_value<T>(bytes: &[u8]) -> T
+where
+    T: DecodeValue,
+{
+    T::decode(bytes)
+}
+
+trait DecodeValue: Sized {
+    fn decode(bytes: &[u8]) -> Self;
+}
+
+impl DecodeValue for i32 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_i32(bytes)
+    }
+}
+
+impl DecodeValue for u32 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_u32(bytes)
+    }
+}
+
+impl DecodeValue for f32 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_f32(bytes)
+    }
+}
+
+impl DecodeValue for f64 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_f64(bytes)
+    }
+}
 
 mod private {
     pub trait Sealed {}

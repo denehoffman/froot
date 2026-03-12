@@ -6,6 +6,7 @@
 //! header, and establishing the public error model that higher-level readers
 //! will reuse.
 
+mod batch;
 mod error;
 mod file;
 mod key;
@@ -15,6 +16,7 @@ mod selection;
 mod source;
 mod tree;
 
+pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow};
 pub use crate::error::{
     Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
 };
