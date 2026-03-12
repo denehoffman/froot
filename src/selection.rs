@@ -1,8 +1,16 @@
 use std::any::Any;
 use std::fmt;
 
+#[cfg(feature = "rayon")]
+use std::path::PathBuf;
+
+#[cfg(feature = "rayon")]
+use std::sync::Arc;
+
 use crate::batch::{Batch, BatchColumn, BatchIter};
 use crate::tree::{Branch, BranchCursor, BranchItem, PrimitiveKind, Tree};
+#[cfg(feature = "rayon")]
+use crate::tree::{BranchSnapshot, open_state};
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
 /// Lazy projection iterator over a subset of supported tree branches.
@@ -32,6 +40,8 @@ use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 #[derive(Debug)]
 pub struct Selection {
     tree_path: String,
+    #[cfg(feature = "rayon")]
+    source_path: Option<PathBuf>,
     entry_count: u64,
     next_entry: u64,
     columns: Vec<SelectionColumn>,
@@ -50,8 +60,20 @@ impl Selection {
             columns.push(SelectionColumn::new(branch)?);
         }
 
+        #[cfg(feature = "rayon")]
+        let source_path = columns
+            .first()
+            .and_then(|column| column.context.file_path.clone())
+            .or_else(|| {
+                tree.branches()
+                    .first()
+                    .and_then(|branch| branch.error_context().file_path.clone())
+            });
+
         Ok(Self {
             tree_path: tree.path().to_owned(),
+            #[cfg(feature = "rayon")]
+            source_path,
             entry_count: tree.entry_count(),
             next_entry: 0,
             columns,
@@ -83,6 +105,24 @@ impl Selection {
         BatchIter::new(self, entries_per_batch)
     }
 
+    /// Processes the remaining selected entries in parallel batches.
+    ///
+    /// This API is available with the `rayon` cargo feature and is only
+    /// supported for files opened with [`crate::File::open`].
+    #[cfg(feature = "rayon")]
+    pub fn par_batches(
+        self,
+        entries_per_batch: usize,
+    ) -> Result<impl rayon::prelude::ParallelIterator<Item = Result<Batch>>> {
+        use rayon::prelude::*;
+
+        let plan = Arc::new(ParallelSelectionPlan::new(self, entries_per_batch)?);
+        let batch_count = plan.batch_count();
+        Ok((0..batch_count)
+            .into_par_iter()
+            .map(move |batch_index| plan.read_batch(batch_index)))
+    }
+
     pub(crate) fn next_batch(&mut self, entries_per_batch: usize) -> Result<Option<Batch>> {
         if self.failed || self.next_entry >= self.entry_count {
             return Ok(None);
@@ -102,7 +142,7 @@ impl Selection {
         Ok(Some(Batch::new(
             entry_start,
             batch_len,
-            self.batch_context(entry_start),
+            self.batch_context(),
             columns,
         )))
     }
@@ -123,8 +163,24 @@ impl Selection {
         context
     }
 
-    fn batch_context(&self, entry_start: u64) -> ErrorContext {
-        let mut context = self.entry_context(entry_start);
+    fn batch_context(&self) -> ErrorContext {
+        let mut context = self.selection_context();
+        context.entry = None;
+        context
+    }
+
+    fn selection_context(&self) -> ErrorContext {
+        let mut context = self
+            .columns
+            .first()
+            .map(|column| column.context.clone())
+            .unwrap_or_default();
+        context.object_path = Some(self.tree_path.clone());
+        context.branch_path = None;
+        context.class_name = None;
+        context.class_version = None;
+        context.offset = None;
+        context.basket = None;
         context.entry = None;
         context
     }
@@ -268,6 +324,8 @@ struct SelectionColumn {
     layout: FieldLayout,
     primitive: PrimitiveKind,
     context: ErrorContext,
+    #[cfg(feature = "rayon")]
+    snapshot: BranchSnapshot,
     cursor: BranchCursor,
 }
 
@@ -281,6 +339,8 @@ impl SelectionColumn {
         };
         let primitive = branch.primitive_kind();
         let context = branch.error_context();
+        #[cfg(feature = "rayon")]
+        let snapshot = branch.snapshot();
         let cursor = branch.selection_cursor()?;
 
         Ok(Self {
@@ -289,6 +349,8 @@ impl SelectionColumn {
             layout,
             primitive,
             context,
+            #[cfg(feature = "rayon")]
+            snapshot,
             cursor,
         })
     }
@@ -537,6 +599,141 @@ impl DecodeValue for f32 {
 impl DecodeValue for f64 {
     fn decode(bytes: &[u8]) -> Self {
         decode_f64(bytes)
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[derive(Debug)]
+struct ParallelSelectionPlan {
+    tree_path: String,
+    file_path: PathBuf,
+    next_entry: u64,
+    remaining_entries: usize,
+    entries_per_batch: usize,
+    columns: Vec<ParallelColumnSpec>,
+}
+
+#[cfg(feature = "rayon")]
+impl ParallelSelectionPlan {
+    fn new(selection: Selection, entries_per_batch: usize) -> Result<Self> {
+        if entries_per_batch == 0 {
+            return Err(Error::format(
+                crate::FormatErrorKind::InvalidLength {
+                    field: "Selection::par_batches entries_per_batch",
+                    value: 0,
+                },
+                ErrorContext::default(),
+            ));
+        }
+
+        let remaining_entries = selection.remaining_entries();
+        let file_path = selection.source_path.clone().ok_or_else(|| Error::Unsupported {
+            kind: crate::UnsupportedKind::Feature {
+                name: "parallel batches require File::open(path)",
+            },
+            context: Box::new(selection.selection_context()),
+        })?;
+
+        let columns = selection
+            .columns
+            .into_iter()
+            .map(ParallelColumnSpec::from_column)
+            .collect();
+
+        Ok(Self {
+            tree_path: selection.tree_path,
+            file_path,
+            next_entry: selection.next_entry,
+            remaining_entries,
+            entries_per_batch,
+            columns,
+        })
+    }
+
+    fn batch_count(&self) -> usize {
+        if self.remaining_entries == 0 {
+            0
+        } else {
+            self.remaining_entries.saturating_add(self.entries_per_batch - 1) / self.entries_per_batch
+        }
+    }
+
+    fn read_batch(&self, batch_index: usize) -> Result<Batch> {
+        let entry_start = self.next_entry.saturating_add(
+            u64::try_from(batch_index.saturating_mul(self.entries_per_batch)).unwrap_or(u64::MAX),
+        );
+        let consumed = batch_index.saturating_mul(self.entries_per_batch);
+        let batch_len = self
+            .remaining_entries
+            .saturating_sub(consumed)
+            .min(self.entries_per_batch);
+
+        let mut columns = Vec::with_capacity(self.columns.len());
+        for column in &self.columns {
+            let mut reopened = column.reopen_at(self.file_path.clone(), entry_start)?;
+            columns.push(reopened.next_batch_column(batch_len)?);
+        }
+
+        Ok(Batch::new(
+            entry_start,
+            batch_len,
+            self.batch_context(),
+            columns,
+        ))
+    }
+
+    fn batch_context(&self) -> ErrorContext {
+        let mut context = self
+            .columns
+            .first()
+            .map(|column| column.context.clone())
+            .unwrap_or_default();
+        context.object_path = Some(self.tree_path.clone());
+        context.branch_path = None;
+        context.class_name = None;
+        context.class_version = None;
+        context.offset = None;
+        context.basket = None;
+        context.entry = None;
+        context
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[derive(Clone, Debug)]
+struct ParallelColumnSpec {
+    name: String,
+    type_name: &'static str,
+    layout: FieldLayout,
+    primitive: PrimitiveKind,
+    context: ErrorContext,
+    snapshot: BranchSnapshot,
+}
+
+#[cfg(feature = "rayon")]
+impl ParallelColumnSpec {
+    fn from_column(column: SelectionColumn) -> Self {
+        Self {
+            name: column.name,
+            type_name: column.type_name,
+            layout: column.layout,
+            primitive: column.primitive,
+            context: column.context,
+            snapshot: column.snapshot,
+        }
+    }
+
+    fn reopen_at(&self, path: PathBuf, entry_start: u64) -> Result<SelectionColumn> {
+        let state = open_state(path)?;
+        Ok(SelectionColumn {
+            name: self.name.clone(),
+            type_name: self.type_name,
+            layout: self.layout,
+            primitive: self.primitive,
+            context: self.context.clone(),
+            snapshot: self.snapshot.clone(),
+            cursor: BranchCursor::from_entry(self.snapshot.clone().into_branch(state), entry_start),
+        })
     }
 }
 

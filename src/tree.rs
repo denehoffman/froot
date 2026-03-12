@@ -1,11 +1,15 @@
 use std::array;
 use std::marker::PhantomData;
 use std::rc::Rc;
+#[cfg(feature = "rayon")]
+use std::{cell::RefCell, path::PathBuf};
 
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
 use crate::selection::Selection;
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
+#[cfg(feature = "rayon")]
+use crate::source::Source;
 
 /// Metadata for a decoded `TTree`.
 ///
@@ -100,7 +104,7 @@ impl Tree {
     /// let tree = file.tree("Events")?;
     ///
     /// let mut rows = tree.select(["px", "py"])?;
-    /// let first = rows.next().transpose()?.unwrap();
+    /// let first = rows.next().unwrap()?;
     /// let px: f32 = first.get("px")?;
     /// let py: f64 = first.get("py")?;
     /// # let _ = (px, py);
@@ -391,6 +395,30 @@ impl Branch {
     pub(crate) fn selection_cursor(&self) -> Result<BranchCursor> {
         Ok(BranchCursor::new(self.clone()))
     }
+
+    #[cfg(feature = "rayon")]
+    pub(crate) fn snapshot(&self) -> BranchSnapshot {
+        BranchSnapshot {
+            path: self.path.clone(),
+            name: self.name.clone(),
+            title: self.title.clone(),
+            class_name: self.class_name.clone(),
+            kind: match &self.kind {
+                BranchKind::Primitive(branch) => BranchSnapshotKind::Primitive {
+                    primitive: branch.primitive,
+                    len: branch.len,
+                    entry_count: branch.entry_count,
+                    baskets: branch.baskets.clone(),
+                },
+                BranchKind::Jagged(branch) => BranchSnapshotKind::Jagged {
+                    primitive: branch.primitive,
+                    counter_name: branch.counter_name.clone(),
+                    entry_count: branch.entry_count,
+                    baskets: branch.baskets.clone(),
+                },
+            },
+        }
+    }
 }
 
 /// Lazy iterator over values from a flat primitive ROOT branch.
@@ -478,11 +506,86 @@ pub(crate) struct BranchCursor {
     failed: bool,
 }
 
+#[cfg(feature = "rayon")]
+#[derive(Clone, Debug)]
+pub(crate) struct BranchSnapshot {
+    path: String,
+    name: String,
+    title: String,
+    class_name: String,
+    kind: BranchSnapshotKind,
+}
+
+#[cfg(feature = "rayon")]
+impl BranchSnapshot {
+    pub(crate) fn into_branch(self, state: Rc<FileState>) -> Branch {
+        Branch {
+            state,
+            path: self.path,
+            name: self.name,
+            title: self.title,
+            class_name: self.class_name,
+            kind: match self.kind {
+                BranchSnapshotKind::Primitive {
+                    primitive,
+                    len,
+                    entry_count,
+                    baskets,
+                } => BranchKind::Primitive(PrimitiveBranch {
+                    primitive,
+                    len,
+                    entry_count,
+                    baskets,
+                }),
+                BranchSnapshotKind::Jagged {
+                    primitive,
+                    counter_name,
+                    entry_count,
+                    baskets,
+                } => BranchKind::Jagged(JaggedBranch {
+                    primitive,
+                    counter_name,
+                    entry_count,
+                    baskets,
+                }),
+            },
+        }
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[derive(Clone, Debug)]
+pub(crate) enum BranchSnapshotKind {
+    Primitive {
+        primitive: PrimitiveKind,
+        len: usize,
+        entry_count: u64,
+        baskets: Vec<BasketMetadata>,
+    },
+    Jagged {
+        primitive: PrimitiveKind,
+        counter_name: String,
+        entry_count: u64,
+        baskets: Vec<BasketMetadata>,
+    },
+}
+
 impl BranchCursor {
     pub(crate) fn new(branch: Branch) -> Self {
         Self {
             branch,
             next_entry: 0,
+            current_basket: 0,
+            loaded_basket: None,
+            failed: false,
+        }
+    }
+
+    #[cfg(feature = "rayon")]
+    pub(crate) fn from_entry(branch: Branch, next_entry: u64) -> Self {
+        Self {
+            branch,
+            next_entry,
             current_basket: 0,
             loaded_basket: None,
             failed: false,
@@ -796,6 +899,15 @@ impl BranchHeader {
             class_name,
         }
     }
+}
+
+#[cfg(feature = "rayon")]
+pub(crate) fn open_state(path: PathBuf) -> Result<Rc<FileState>> {
+    let source = Source::open(path.as_path())?;
+    Ok(Rc::new(FileState {
+        path: Some(path),
+        source: RefCell::new(source),
+    }))
 }
 
 impl BranchKind {

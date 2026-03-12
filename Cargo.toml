@@ -3,6 +3,11 @@ name = "froot"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+rayon = ["dep:rayon"]
+
 [dependencies]
 miniz_oxide = "0.8"
+rayon = { version = "1.10", optional = true }
 thiserror = "2"
