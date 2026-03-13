@@ -21,6 +21,7 @@ mod row;
 mod selection;
 mod source;
 mod streamer;
+mod support;
 mod tree;
 mod writer;
 
@@ -38,6 +39,7 @@ pub use crate::root_object::{CollectionObject, ListObject, MapObject, ObjStringO
 pub use crate::row::{FromEntry, Rows};
 pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::streamer::{StreamerElement, StreamerElementKind, StreamerInfo};
+pub use crate::support::{ClassSupport, SupportMode, UnsupportedSupportReason};
 pub use crate::tree::{
     Branch, BranchItem, BranchIter, BranchKind, JaggedBranchIter, PrimitiveKind, StringKind, Tree,
 };

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use froot::{File, StreamerElementKind};
+use froot::{File, StreamerElementKind, SupportMode, UnsupportedSupportReason};
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -113,4 +113,71 @@ fn lists_writer_generated_streamers() {
     }));
 
     remove_if_exists(&path);
+}
+
+#[test]
+fn reports_class_support_modes_for_root_generated_files() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let support = file.class_support().unwrap();
+
+    let tree = support
+        .iter()
+        .find(|entry| entry.class_name() == "TTree" && entry.version() == 20)
+        .unwrap();
+    assert_eq!(tree.mode(), &SupportMode::BuiltIn);
+
+    let branch = support
+        .iter()
+        .find(|entry| entry.class_name() == "TBranch" && entry.version() == 13)
+        .unwrap();
+    assert_eq!(branch.mode(), &SupportMode::BuiltIn);
+}
+
+#[test]
+fn reports_class_support_modes_for_dynamic_and_unsupported_classes() {
+    let file = File::open(fixture_path("unsupported_auto_streamed.root")).unwrap();
+    let support = file.class_support().unwrap();
+
+    let auto = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoAuto")
+        .unwrap();
+    assert_eq!(auto.mode(), &SupportMode::Dynamic);
+
+    let composite = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoComposite")
+        .unwrap();
+    assert_eq!(composite.mode(), &SupportMode::Dynamic);
+
+    let nested = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoNested")
+        .unwrap();
+    assert_eq!(
+        nested.mode(),
+        &SupportMode::Unsupported(UnsupportedSupportReason::UnsupportedSchema)
+    );
+}
+
+#[test]
+fn reports_class_support_modes_from_reader_sources() {
+    let reader = fs::File::open(fixture_path("unsupported_auto_streamed.root")).unwrap();
+    let file = File::from_reader(reader).unwrap();
+    let support = file.class_support().unwrap();
+
+    let auto = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoAuto")
+        .unwrap();
+    assert_eq!(auto.mode(), &SupportMode::Dynamic);
+
+    let nested = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoNested")
+        .unwrap();
+    assert_eq!(
+        nested.mode(),
+        &SupportMode::Unsupported(UnsupportedSupportReason::UnsupportedSchema)
+    );
 }

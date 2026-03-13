@@ -15,6 +15,7 @@ use crate::raw::key::{read_key_record, read_keys_list, read_object_payload};
 use crate::rootio::streamer::StreamerRegistry;
 use crate::source::Source;
 use crate::streamer::StreamerInfo;
+use crate::support::ClassSupport;
 use crate::tree::Tree;
 use crate::writer::{PendingWriter, TreeWriter};
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
@@ -268,6 +269,31 @@ impl File {
     pub fn streamers(&self) -> Result<Vec<StreamerInfo>> {
         let (state, _) = self.read_state()?;
         Ok(StreamerInfo::from_registry(
+            state.streamer_registry()?.as_ref(),
+        ))
+    }
+
+    /// Returns file-local class support metadata derived from `TStreamerInfo`.
+    ///
+    /// This complements [`File::streamers`]: it reports whether each class
+    /// version advertised by the file is handled through a built-in decoder,
+    /// the current dynamic schema-driven decoder, or neither.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// for support in file.class_support()? {
+    ///     println!(
+    ///         "{} v{} {:?}",
+    ///         support.class_name(),
+    ///         support.version(),
+    ///         support.mode(),
+    ///     );
+    /// }
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn class_support(&self) -> Result<Vec<ClassSupport>> {
+        let (state, _) = self.read_state()?;
+        Ok(ClassSupport::from_registry(
             state.streamer_registry()?.as_ref(),
         ))
     }
