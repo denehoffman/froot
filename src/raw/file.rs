@@ -32,20 +32,30 @@ pub(crate) struct FileHeader {
 }
 
 impl FileHeader {
-    pub(crate) fn for_empty_file(end: u64, nbytes_name: u32) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_empty_file(
+        end: u64,
+        seek_free: u64,
+        nbytes_free: u32,
+        nfree: u32,
+        nbytes_name: u32,
+        seek_info: u64,
+        nbytes_info: u32,
+        uuid: [u8; 18],
+    ) -> Self {
         Self {
             version: DEFAULT_FILE_VERSION,
             begin: DEFAULT_FILE_BEGIN,
             end,
-            seek_free: 0,
-            nbytes_free: 0,
-            nfree: 0,
+            seek_free,
+            nbytes_free,
+            nfree,
             nbytes_name,
             units: SMALL_POINTER_WIDTH,
             compression: 101,
-            seek_info: 0,
-            nbytes_info: 0,
-            uuid: [0; 18],
+            seek_info,
+            nbytes_info,
+            uuid,
         }
     }
 
