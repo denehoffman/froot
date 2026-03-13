@@ -2,17 +2,23 @@ use crate::rootio::classes::common::{
     TAttFillV2, TAttLineV2, TAttMarkerV3, TNamedV1, TObjArrayV3, TObjectV1, TioFeaturesV0,
 };
 use crate::rootio::refs::WriteClassRef;
-use crate::rootio::write::{WriteBuffer, WriteContext, frame_bytes, wrap_object_any_new_class};
+use crate::rootio::write::{
+    WriteBuffer, WriteContext, frame_bytes, wrap_object_any_existing_class,
+    wrap_object_any_new_class,
+};
 use crate::rootio::{RootObjectCodec, encode_framed_object};
 use crate::tree::PrimitiveKind;
 
 pub(crate) const DEFAULT_TREE_BASKET_SIZE: i32 = 32_000;
-pub(crate) const DEFAULT_TREE_TIMER_INTERVAL: i32 = 25;
-pub(crate) const DEFAULT_TREE_SCAN_FIELD: i32 = 1_000;
+pub(crate) const DEFAULT_TREE_TIMER_INTERVAL: i32 = 0;
+pub(crate) const DEFAULT_TREE_SCAN_FIELD: i32 = 25;
+pub(crate) const DEFAULT_TREE_ENTRY_OFFSET_LEN: i32 = 1_000;
 pub(crate) const DEFAULT_TREE_ESTIMATE: i64 = 1_000_000;
 pub(crate) const DEFAULT_TREE_AUTO_SAVE: i64 = -300_000_000;
 pub(crate) const DEFAULT_TREE_AUTO_FLUSH: i64 = -30_000_000;
-pub(crate) const DEFAULT_BRANCH_COMPRESS: i32 = 100;
+pub(crate) const DEFAULT_TREE_MAX_ENTRIES: i64 = 1_000_000_000_000;
+pub(crate) const DEFAULT_TREE_MAX_ENTRY_LOOP: i64 = 1_000_000_000_000;
+pub(crate) const DEFAULT_BRANCH_COMPRESS: i32 = 0;
 pub(crate) const DEFAULT_BRANCH_MAX_BASKETS: usize = 10;
 
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +65,12 @@ pub(crate) struct TBranchV13<'a> {
     pub(crate) basket: Option<BranchBasketInfo>,
 }
 
+#[derive(Clone, Debug)]
+struct EncodedBranch {
+    payload: Vec<u8>,
+    leaf_wrapper_offset: usize,
+}
+
 impl<'a> TBranchV13<'a> {
     fn basket_total_bytes(self) -> u64 {
         self.basket.map_or(0, |basket| u64::from(basket.nbytes))
@@ -67,16 +79,14 @@ impl<'a> TBranchV13<'a> {
     fn write_basket_count(self) -> usize {
         usize::from(self.basket.is_some())
     }
-}
 
-impl RootObjectCodec for TBranchV13<'_> {
-    const CLASS_NAME: &'static str = "TBranch";
-    const VERSION: i16 = 13;
+    fn encode_body_with_leaf_offset(self) -> (Vec<u8>, usize) {
+        const TOBJ_ARRAY_HEADER_LEN: usize = 6 + 10 + 1 + 4 + 4;
 
-    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
         let write_basket = self.write_basket_count();
         let basket_total_bytes = self.basket_total_bytes();
 
+        let mut buffer = WriteBuffer::new();
         buffer.extend_from_slice(&encode_framed_object(
             &TNamedV1::new(self.spec.name, self.spec.title).with_bits(0x0040_0000),
         ));
@@ -95,28 +105,63 @@ impl RootObjectCodec for TBranchV13<'_> {
         buffer.write_i64(i64::try_from(basket_total_bytes).unwrap_or(i64::MAX));
         buffer.write_i64(i64::try_from(basket_total_bytes).unwrap_or(i64::MAX));
         buffer.extend_from_slice(&encode_framed_object(&TObjArrayV3::new(Vec::new())));
+
         let leaf = wrap_object_any_new_class(
             self.spec.primitive.leaf_class_name(),
             &encode_primitive_leaf_payload(self.spec),
         );
+        let leaf_wrapper_offset = buffer.len().saturating_add(TOBJ_ARRAY_HEADER_LEN);
         buffer.extend_from_slice(&encode_framed_object(&TObjArrayV3::new(vec![leaf])));
+
         buffer.extend_from_slice(&encode_null_object_array(write_basket.saturating_add(1)));
-        write_u32_array(buffer, DEFAULT_BRANCH_MAX_BASKETS, |index| match index {
-            0 => self.basket.map_or(0, |basket| basket.nbytes),
-            _ => 0,
-        });
-        write_i64_array(buffer, DEFAULT_BRANCH_MAX_BASKETS, |index| match index {
-            0 => 0,
-            1 if self.basket.is_some() => i64::try_from(self.entry_count).unwrap_or(i64::MAX),
-            _ => 0,
-        });
-        write_i64_array(buffer, DEFAULT_BRANCH_MAX_BASKETS, |index| match index {
-            0 => self.basket.map_or(0, |basket| {
-                i64::try_from(basket.seek_key).unwrap_or(i64::MAX)
-            }),
-            _ => 0,
-        });
+        write_u32_array(
+            &mut buffer,
+            DEFAULT_BRANCH_MAX_BASKETS,
+            |index| match index {
+                0 => self.basket.map_or(0, |basket| basket.nbytes),
+                _ => 0,
+            },
+        );
+        write_i64_array(
+            &mut buffer,
+            DEFAULT_BRANCH_MAX_BASKETS,
+            |index| match index {
+                0 => 0,
+                1 if self.basket.is_some() => i64::try_from(self.entry_count).unwrap_or(i64::MAX),
+                _ => 0,
+            },
+        );
+        write_i64_array(
+            &mut buffer,
+            DEFAULT_BRANCH_MAX_BASKETS,
+            |index| match index {
+                0 => self.basket.map_or(0, |basket| {
+                    i64::try_from(basket.seek_key).unwrap_or(i64::MAX)
+                }),
+                _ => 0,
+            },
+        );
         buffer.write_tstring(b"");
+
+        (buffer.into_bytes(), leaf_wrapper_offset)
+    }
+
+    fn encode_framed_with_leaf_offset(self) -> EncodedBranch {
+        let (body, leaf_wrapper_offset) = self.encode_body_with_leaf_offset();
+        EncodedBranch {
+            payload: frame_bytes(Self::VERSION, &body),
+            leaf_wrapper_offset: leaf_wrapper_offset.saturating_add(6),
+        }
+    }
+}
+
+impl RootObjectCodec for TBranchV13<'_> {
+    const CLASS_NAME: &'static str = "TBranch";
+    const VERSION: i16 = 13;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        let (body, _) = (*self).encode_body_with_leaf_offset();
+        buffer.extend_from_slice(&body);
     }
 }
 
@@ -153,19 +198,20 @@ impl RootObjectCodec for TTreeV20<'_> {
         buffer.write_i32(DEFAULT_TREE_TIMER_INTERVAL);
         buffer.write_i32(DEFAULT_TREE_SCAN_FIELD);
         buffer.write_i32(0);
+        buffer.write_i32(DEFAULT_TREE_ENTRY_OFFSET_LEN);
         buffer.write_i32(0);
-        buffer.write_i32(0);
-        buffer.write_i64(DEFAULT_TREE_ESTIMATE);
-        buffer.write_i64(0);
+        buffer.write_i64(DEFAULT_TREE_MAX_ENTRIES);
+        buffer.write_i64(DEFAULT_TREE_MAX_ENTRY_LOOP);
         buffer.write_i64(0);
         buffer.write_i64(DEFAULT_TREE_AUTO_SAVE);
         buffer.write_i64(DEFAULT_TREE_AUTO_FLUSH);
         buffer.write_i64(DEFAULT_TREE_ESTIMATE);
-        buffer.extend_from_slice(&encode_framed_object(&TioFeaturesV0::default()));
+        // fClusterRangeEnd and fClusterSize are count-based raw arrays.
+        // With fNClusterRange == 0, ROOT writes no array payload for either.
+        buffer.extend_from_slice(&encode_tio_features_member());
 
         let array_offset_in_tree = buffer.len().saturating_add(6);
         buffer.extend_from_slice(&encode_branch_array(self, array_offset_in_tree));
-        buffer.extend_from_slice(&encode_framed_object(&TObjArrayV3::new(Vec::new())));
         buffer.write_u32(0);
         buffer.write_i32(0);
         buffer.write_i32(0);
@@ -179,6 +225,7 @@ impl RootObjectCodec for TTreeV20<'_> {
 fn encode_branch_array(tree: &TTreeV20<'_>, array_offset_in_tree: usize) -> Vec<u8> {
     let mut body = WriteBuffer::new();
     let mut context = WriteContext;
+    let mut leaf_refs = Vec::with_capacity(tree.branches.len());
 
     TObjectV1::new(0x0000_4000).encode_into(&mut body, &mut context);
     body.write_tstring(b"");
@@ -187,15 +234,36 @@ fn encode_branch_array(tree: &TTreeV20<'_>, array_offset_in_tree: usize) -> Vec<
 
     let mut branch_class_ref: Option<WriteClassRef> = None;
     for branch in tree.branches {
-        let payload = encode_framed_object(branch);
+        let encoded_branch = branch.encode_framed_with_leaf_offset();
         let wrapper_start = body.len();
         if let Some(class_ref) = branch_class_ref {
-            body.write_u32(class_ref.object_any_tag());
-            body.extend_from_slice(&payload);
+            let wrapper =
+                wrap_object_any_existing_class(class_ref.object_any_tag(), &encoded_branch.payload);
+            let leaf_wrapper_start = wrapper_start
+                .saturating_add(8)
+                .saturating_add(encoded_branch.leaf_wrapper_offset);
+            leaf_refs.push(leaf_object_ref(
+                tree,
+                array_offset_in_tree,
+                leaf_wrapper_start,
+            ));
+            body.extend_from_slice(&wrapper);
             continue;
         }
 
-        body.extend_from_slice(&wrap_object_any_new_class(TBranchV13::CLASS_NAME, &payload));
+        let wrapper = wrap_object_any_new_class(TBranchV13::CLASS_NAME, &encoded_branch.payload);
+        let leaf_wrapper_start = wrapper_start
+            .saturating_add(4)
+            .saturating_add(4)
+            .saturating_add(TBranchV13::CLASS_NAME.len())
+            .saturating_add(1)
+            .saturating_add(encoded_branch.leaf_wrapper_offset);
+        leaf_refs.push(leaf_object_ref(
+            tree,
+            array_offset_in_tree,
+            leaf_wrapper_start,
+        ));
+        body.extend_from_slice(&wrapper);
         let wrapper_offset_in_key = usize::from(tree.tree_key_len)
             .saturating_add(array_offset_in_tree)
             .saturating_add(6)
@@ -205,12 +273,45 @@ fn encode_branch_array(tree: &TTreeV20<'_>, array_offset_in_tree: usize) -> Vec<
         ));
     }
 
-    frame_bytes(TObjArrayV3::VERSION, &body.into_bytes())
+    let branches = frame_bytes(TObjArrayV3::VERSION, &body.into_bytes());
+    let leaves = encode_fleaf_refs(leaf_refs);
+
+    [branches, leaves].concat()
 }
 
 fn encode_null_object_array(nobjects: usize) -> Vec<u8> {
     let objects = vec![vec![0_u8; 4]; nobjects];
     encode_framed_object(&TObjArrayV3::new(objects))
+}
+
+fn encode_fleaf_refs(leaf_refs: Vec<u32>) -> Vec<u8> {
+    let objects = leaf_refs
+        .into_iter()
+        .map(|tag| tag.to_be_bytes().to_vec())
+        .collect();
+    encode_framed_object(&TObjArrayV3::new(objects))
+}
+
+fn encode_tio_features_member() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&0_i16.to_be_bytes());
+    bytes.extend_from_slice(&encode_framed_object(&TioFeaturesV0::default()));
+    bytes
+}
+
+fn leaf_object_ref(
+    tree: &TTreeV20<'_>,
+    array_offset_in_tree: usize,
+    leaf_wrapper_start: usize,
+) -> u32 {
+    u32::try_from(
+        usize::from(tree.tree_key_len)
+            .saturating_add(array_offset_in_tree)
+            .saturating_add(6)
+            .saturating_add(leaf_wrapper_start)
+            .saturating_add(2),
+    )
+    .unwrap_or(u32::MAX)
 }
 
 fn write_u32_array<F>(buffer: &mut WriteBuffer, len: usize, mut value: F)
@@ -243,7 +344,10 @@ fn encode_primitive_leaf_payload(spec: BranchSpec<'_>) -> Vec<u8> {
 
 fn encode_leaf_base(spec: BranchSpec<'_>) -> Vec<u8> {
     let mut body = WriteBuffer::new();
-    body.extend_from_slice(&encode_framed_object(&TNamedV1::new(spec.name, spec.name)));
+    body.extend_from_slice(&encode_framed_object(&TNamedV1::new(
+        spec.name,
+        leaf_title(spec),
+    )));
     body.write_i32(i32::try_from(spec.len).unwrap_or(i32::MAX));
     body.write_i32(i32::try_from(spec.primitive.byte_width()).unwrap_or(i32::MAX));
     body.write_i32(0);
@@ -251,6 +355,14 @@ fn encode_leaf_base(spec: BranchSpec<'_>) -> Vec<u8> {
     body.push_u8(u8::from(is_unsigned(spec.primitive)));
     body.write_u32(0);
     frame_bytes(2, &body.into_bytes())
+}
+
+fn leaf_title(spec: BranchSpec<'_>) -> String {
+    if spec.len == 1 {
+        spec.name.to_owned()
+    } else {
+        format!("{}[{}]", spec.name, spec.len)
+    }
 }
 
 fn append_primitive_zero(buffer: &mut WriteBuffer, primitive: PrimitiveKind) {

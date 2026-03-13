@@ -740,13 +740,29 @@ impl<'a> TreeCursor<'a> {
     }
 
     fn skip_tarray_i(&mut self, section: &'static str) -> Result<()> {
+        if self.peek_u32(section)? & BYTE_COUNT_MASK == 0 {
+            let len = self.read_len_i32("TArrayI::fN", section)?;
+            return self.skip_i32_array(len, section);
+        }
+
+        let frame = self.read_frame(section, "TArrayI")?;
+        self.expect_version("TArrayI", frame, 1)?;
         let len = self.read_len_i32("TArrayI::fN", section)?;
-        self.skip_i32_array(len, section)
+        self.skip_i32_array(len, section)?;
+        self.finish_frame(frame, "TArrayI payload")
     }
 
     fn skip_tarray_d(&mut self, section: &'static str) -> Result<()> {
+        if self.peek_u32(section)? & BYTE_COUNT_MASK == 0 {
+            let len = self.read_len_i32("TArrayD::fN", section)?;
+            return self.skip_f64_array(len, section);
+        }
+
+        let frame = self.read_frame(section, "TArrayD")?;
+        self.expect_version("TArrayD", frame, 1)?;
         let len = self.read_len_i32("TArrayD::fN", section)?;
-        self.skip_f64_array(len, section)
+        self.skip_f64_array(len, section)?;
+        self.finish_frame(frame, "TArrayD payload")
     }
 
     fn read_object_any(&mut self, section: &'static str) -> Result<Option<ParsedObject>> {

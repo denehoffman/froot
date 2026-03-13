@@ -89,7 +89,7 @@ pub(crate) struct TAttLineV2 {
 impl Default for TAttLineV2 {
     fn default() -> Self {
         Self {
-            color: 1,
+            color: 602,
             style: 1,
             width: 1,
         }

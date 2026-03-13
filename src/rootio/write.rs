@@ -96,6 +96,18 @@ pub(crate) fn wrap_object_any_new_class(class_name: &str, payload: &[u8]) -> Vec
     bytes
 }
 
+pub(crate) fn wrap_object_any_existing_class(tag: u32, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let wrapper_len = 4usize.saturating_add(payload.len());
+    write_u32(
+        &mut bytes,
+        BYTE_COUNT_MASK | u32::try_from(wrapper_len).unwrap_or(u32::MAX),
+    );
+    write_u32(&mut bytes, tag);
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
 pub(crate) fn append_tstring(buffer: &mut Vec<u8>, bytes: &[u8]) {
     match u8::try_from(bytes.len()) {
         Ok(len) if len < u8::MAX => buffer.push(len),
