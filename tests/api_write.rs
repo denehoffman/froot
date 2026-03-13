@@ -97,3 +97,58 @@ fn close_finalizes_pending_empty_file_without_reads() {
 
     remove_if_exists(&path);
 }
+
+#[test]
+fn writes_flat_tree_that_reopens_through_froot() {
+    let path = output_path("tree-write");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch::<i32>("run").unwrap();
+        tree.branch::<f64>("px").unwrap();
+        tree.branch::<[f32; 2]>("cov").unwrap();
+
+        tree.write_entry((&1_i32, &1.5_f64, &[1.0_f32, 0.0]))
+            .unwrap();
+        tree.write_entry((&2_i32, &2.5_f64, &[2.0_f32, 0.5]))
+            .unwrap();
+        tree.write_entry((&3_i32, &3.5_f64, &[3.0_f32, 1.0]))
+            .unwrap();
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let tree = reopened.tree("Events").unwrap();
+    assert_eq!(tree.entry_count(), 3);
+
+    let runs = tree
+        .branch("run")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(runs, vec![1, 2, 3]);
+
+    let px = tree
+        .branch("px")
+        .unwrap()
+        .iter::<f64>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(px, vec![1.5, 2.5, 3.5]);
+
+    let cov = tree
+        .branch("cov")
+        .unwrap()
+        .iter::<[f32; 2]>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(cov, vec![[1.0, 0.0], [2.0, 0.5], [3.0, 1.0]]);
+
+    remove_if_exists(&path);
+}

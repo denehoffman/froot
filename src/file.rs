@@ -14,7 +14,7 @@ use crate::raw::file::{
 use crate::raw::key::read_keys_list;
 use crate::source::Source;
 use crate::tree::Tree;
-use crate::writer::write_empty_root_file;
+use crate::writer::{PendingWriter, TreeWriter};
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
 /// Opened ROOT file handle.
@@ -44,11 +44,6 @@ pub struct File {
 pub(crate) struct FileState {
     pub(crate) path: Option<PathBuf>,
     pub(crate) source: RefCell<Source>,
-}
-
-#[derive(Debug)]
-struct PendingWriter {
-    path: PathBuf,
 }
 
 impl FileState {
@@ -90,7 +85,7 @@ impl File {
             path: Some(path.clone()),
             state: RefCell::new(None),
             header: RefCell::new(None),
-            pending_writer: RefCell::new(Some(PendingWriter { path })),
+            pending_writer: RefCell::new(Some(PendingWriter::new(path))),
             is_closed: Cell::new(false),
         })
     }
@@ -274,6 +269,25 @@ impl File {
         self.key(path)?.read_tree()
     }
 
+    /// Starts writing one top-level `TTree` in a file created with
+    /// [`File::create`].
+    ///
+    /// The initial writer surface is schema-first: callers declare branches on
+    /// the returned [`crate::TreeWriter`] and then write entries in branch
+    /// order.
+    pub fn create_tree<'a>(&'a mut self, name: &str) -> Result<TreeWriter<'a>> {
+        if self.pending_writer.borrow().is_none() {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "tree writing requires File::create(path) before finalization",
+                },
+                context: Box::new(self.path_context()),
+            });
+        }
+
+        TreeWriter::new(self.pending_writer.borrow_mut(), name)
+    }
+
     /// Closes the file handle.
     ///
     /// For files opened through [`File::create`], `close()` finalizes the
@@ -343,8 +357,8 @@ impl File {
             return Ok(());
         };
 
-        write_empty_root_file(pending_writer.path.as_path())?;
-        let source = Source::open(pending_writer.path.as_path())?;
+        pending_writer.finalize()?;
+        let source = Source::open(pending_writer.path())?;
         let (state, header) = Self::open_reader_state(source)?;
         *self.state.borrow_mut() = Some(state);
         *self.header.borrow_mut() = Some(header);

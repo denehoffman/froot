@@ -14,6 +14,7 @@ mod key;
 mod object;
 mod plan;
 mod raw;
+mod rootio;
 mod row;
 mod selection;
 mod source;
@@ -34,3 +35,4 @@ pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::tree::{
     Branch, BranchItem, BranchIter, BranchKind, JaggedBranchIter, PrimitiveKind, StringKind, Tree,
 };
+pub use crate::writer::{TreeBranchType, TreeEntry, TreeWriter};

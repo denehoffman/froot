@@ -1,14 +1,28 @@
+use std::cell::RefMut;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::raw::file::{DEFAULT_FILE_BEGIN, FileHeader};
-use crate::{Error, ErrorContext, Result};
+use crate::rootio::classes::tree::{
+    BranchBasketInfo, BranchSpec, TBasketHeaderV3, TBranchV13, TTreeV20,
+};
+use crate::rootio::encode_framed_object;
+use crate::rootio::streamer::tree_writer_streamer_info_payload;
+use crate::rootio::write::{
+    append_tstring, tstring_size, tstring_size_bytes, write_f32, write_f64, write_i16, write_i32,
+    write_i64, write_u16, write_u32, write_u64,
+};
+use crate::tree::PrimitiveKind;
+use crate::{Error, ErrorContext, ExpectedType, FoundType, Result, UnsupportedKind};
 
 const SMALL_KEY_VERSION: u16 = 4;
+const LARGE_KEY_VERSION: u16 = 1004;
 const EMPTY_ROOT_DIRECTORY_VERSION: u16 = 5;
 const SMALL_KEY_FIXED_BYTES: u16 = 26;
+const LARGE_KEY_FIXED_BYTES: u16 = 34;
+const TBASKET_FIXED_BYTES: u16 = 19;
 const EMPTY_STREAMER_INFO_KEY_LEN: u16 = 64;
 const EMPTY_STREAMER_INFO_PAYLOAD_LEN: u32 = 21;
 const EMPTY_STREAMER_INFO_NBYTES: u32 = 85;
@@ -25,17 +39,246 @@ const EMPTY_STREAMER_INFO_PAYLOAD: [u8; 21] = [
 ];
 const UUID_PREFIX: [u8; 2] = [0x00, 0x01];
 
+#[derive(Debug)]
+pub(crate) struct PendingWriter {
+    path: PathBuf,
+    tree: Option<PendingTree>,
+}
+
+#[derive(Debug)]
+struct PendingTree {
+    name: String,
+    title: String,
+    branches: Vec<PendingBranch>,
+    entry_count: u64,
+}
+
+#[derive(Debug)]
+struct PendingBranch {
+    name: String,
+    primitive: PrimitiveKind,
+    len: usize,
+    title: String,
+    data: Vec<u8>,
+}
+
+/// Declares a supported branch type for the schema-first tree writer.
+pub trait TreeBranchType: private::Sealed {
+    #[doc(hidden)]
+    fn primitive_kind() -> PrimitiveKind;
+
+    #[doc(hidden)]
+    fn storage_len() -> usize;
+
+    #[doc(hidden)]
+    fn expected_type() -> ExpectedType;
+}
+
+/// One entry passed to [`TreeWriter::write_entry`].
+pub trait TreeEntry: private::Sealed {
+    #[doc(hidden)]
+    fn write_into(self, writer: &mut TreeWriter<'_>) -> Result<()>;
+}
+
+/// Writer for one pending top-level `TTree`.
+pub struct TreeWriter<'a> {
+    pending_writer: RefMut<'a, Option<PendingWriter>>,
+}
+
 struct KeyRecord<'a> {
     nbytes: u32,
+    version: u16,
     objlen: u32,
     key_len: u16,
-    seek_key: u32,
-    seek_pdir: u32,
+    seek_key: u64,
+    seek_pdir: u64,
     class_name: &'a str,
     name: &'a [u8],
     title: &'a [u8],
+    extra_header: &'a [u8],
     payload: &'a [u8],
     datime: u32,
+}
+
+impl PendingWriter {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path, tree: None }
+    }
+
+    pub(crate) fn finalize(&self) -> Result<()> {
+        match &self.tree {
+            Some(tree) => write_tree_root_file(self.path.as_path(), tree),
+            None => write_empty_root_file(self.path.as_path()),
+        }
+    }
+
+    fn create_tree(&mut self, name: &str) -> Result<()> {
+        if self.tree.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "multiple writable trees in one file",
+                },
+                context: Box::new(file_context(self.path.as_path())),
+            });
+        }
+
+        self.tree = Some(PendingTree::new(name));
+        Ok(())
+    }
+
+    fn tree_mut(&mut self) -> &mut PendingTree {
+        self.tree
+            .as_mut()
+            .expect("tree writer should only exist for pending trees")
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.path.as_path()
+    }
+}
+
+impl PendingTree {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            title: String::new(),
+            branches: Vec::new(),
+            entry_count: 0,
+        }
+    }
+
+    fn branch<T>(&mut self, name: &str, path: &Path) -> Result<()>
+    where
+        T: TreeBranchType,
+    {
+        if self.entry_count != 0 {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "declaring branches after writing entries",
+                },
+                context: Box::new(tree_context(path, &self.name)),
+            });
+        }
+
+        if self.branches.iter().any(|branch| branch.name == name) {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "duplicate branch names in a write session",
+                },
+                context: Box::new(tree_context(path, &self.name)),
+            });
+        }
+
+        let primitive = T::primitive_kind();
+        let len = T::storage_len();
+        self.branches.push(PendingBranch {
+            name: name.to_owned(),
+            primitive,
+            len,
+            title: branch_title(name, primitive, len),
+            data: Vec::new(),
+        });
+        Ok(())
+    }
+
+    fn validate_branch_value<V>(&self, index: usize, _value: V, path: &Path) -> Result<()>
+    where
+        V: EntryValue,
+    {
+        let branch = &self.branches[index];
+        if branch.primitive == V::primitive_kind() && branch.len == V::storage_len() {
+            return Ok(());
+        }
+
+        Err(Error::SchemaMismatch {
+            expected: branch.expected_type(),
+            found: V::found_type(),
+            context: Box::new(branch_context(path, &self.name, &branch.name)),
+        })
+    }
+
+    fn write_branch_value<V>(&mut self, index: usize, value: V)
+    where
+        V: EntryValue,
+    {
+        value.encode(&mut self.branches[index].data);
+    }
+
+    fn validate_entry_arity(&self, arity: usize, path: &Path) -> Result<()> {
+        if self.branches.len() == arity {
+            return Ok(());
+        }
+
+        Err(Error::SchemaMismatch {
+            expected: ExpectedType::Description(format!(
+                "{} declared branches",
+                self.branches.len()
+            )),
+            found: FoundType::Description(format!("{arity} entry values")),
+            context: Box::new(tree_context(path, &self.name)),
+        })
+    }
+}
+
+impl PendingBranch {
+    fn expected_type(&self) -> ExpectedType {
+        if self.len == 1 {
+            ExpectedType::Description(self.primitive.type_name().to_owned())
+        } else {
+            ExpectedType::Description(format!("{}[{}]", self.primitive.type_name(), self.len))
+        }
+    }
+}
+
+impl<'a> TreeWriter<'a> {
+    pub(crate) fn new(
+        mut pending_writer: RefMut<'a, Option<PendingWriter>>,
+        name: &str,
+    ) -> Result<Self> {
+        pending_writer
+            .as_mut()
+            .expect("tree writer requires a pending file writer")
+            .create_tree(name)?;
+        Ok(Self { pending_writer })
+    }
+
+    /// Declares one flat primitive or fixed-array branch.
+    ///
+    /// Supported types are Rust primitives such as `i32`, `u64`, `bool`,
+    /// `f32`, and `f64`, plus fixed-size arrays of those primitive types such
+    /// as `[f32; 4]`.
+    pub fn branch<T>(&mut self, name: &str) -> Result<()>
+    where
+        T: TreeBranchType,
+    {
+        let path = self.path().to_path_buf();
+        self.tree_mut().branch::<T>(name, path.as_path())
+    }
+
+    /// Writes one entry in declared branch order.
+    ///
+    /// Each tuple item is passed by reference and must match the declared
+    /// branch schema exactly.
+    pub fn write_entry<T>(&mut self, entry: T) -> Result<()>
+    where
+        T: TreeEntry,
+    {
+        entry.write_into(self)
+    }
+
+    fn tree_mut(&mut self) -> &mut PendingTree {
+        self.pending_writer
+            .as_mut()
+            .expect("tree writer requires a pending file writer")
+            .tree_mut()
+    }
+
+    fn path(&self) -> &Path {
+        self.pending_writer
+            .as_ref()
+            .expect("tree writer requires a pending file writer")
+            .path()
+    }
 }
 
 pub(crate) fn write_empty_root_file(path: &Path) -> Result<()> {
@@ -106,13 +349,15 @@ pub(crate) fn write_empty_root_file(path: &Path) -> Result<()> {
         &mut file,
         KeyRecord {
             nbytes: file_nbytes,
+            version: SMALL_KEY_VERSION,
             objlen: file_objlen,
             key_len: file_key_len,
-            seek_key: DEFAULT_FILE_BEGIN,
+            seek_key: u64::from(DEFAULT_FILE_BEGIN),
             seek_pdir: 0,
             class_name: FILE_CLASS_NAME,
             name: name_bytes,
             title: b"",
+            extra_header: b"",
             payload: &file_payload,
             datime,
         },
@@ -123,13 +368,15 @@ pub(crate) fn write_empty_root_file(path: &Path) -> Result<()> {
         &mut file,
         KeyRecord {
             nbytes: EMPTY_STREAMER_INFO_NBYTES,
+            version: SMALL_KEY_VERSION,
             objlen: EMPTY_STREAMER_INFO_PAYLOAD_LEN,
             key_len: EMPTY_STREAMER_INFO_KEY_LEN,
-            seek_key: u32::try_from(seek_info).unwrap_or(u32::MAX),
-            seek_pdir: DEFAULT_FILE_BEGIN,
+            seek_key: seek_info,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
             class_name: STREAMER_LIST_CLASS_NAME,
             name: STREAMER_LIST_NAME.as_bytes(),
             title: STREAMER_LIST_TITLE.as_bytes(),
+            extra_header: b"",
             payload: &EMPTY_STREAMER_INFO_PAYLOAD,
             datime,
         },
@@ -141,13 +388,15 @@ pub(crate) fn write_empty_root_file(path: &Path) -> Result<()> {
         &mut file,
         KeyRecord {
             nbytes: keys_nbytes,
+            version: SMALL_KEY_VERSION,
             objlen: EMPTY_KEYS_PAYLOAD_LEN,
             key_len: keys_key_len,
-            seek_key: u32::try_from(seek_keys).unwrap_or(u32::MAX),
-            seek_pdir: DEFAULT_FILE_BEGIN,
+            seek_key: seek_keys,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
             class_name: FILE_CLASS_NAME,
             name: name_bytes,
             title: b"",
+            extra_header: b"",
             payload: &zero_keys,
             datime,
         },
@@ -159,13 +408,15 @@ pub(crate) fn write_empty_root_file(path: &Path) -> Result<()> {
         &mut file,
         KeyRecord {
             nbytes: nbytes_free,
+            version: SMALL_KEY_VERSION,
             objlen: EMPTY_FREE_PAYLOAD_LEN,
             key_len: free_key_len,
-            seek_key: u32::try_from(seek_free).unwrap_or(u32::MAX),
-            seek_pdir: DEFAULT_FILE_BEGIN,
+            seek_key: seek_free,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
             class_name: FILE_CLASS_NAME,
             name: name_bytes,
             title: b"",
+            extra_header: b"",
             payload: &free_payload,
             datime,
         },
@@ -176,6 +427,356 @@ pub(crate) fn write_empty_root_file(path: &Path) -> Result<()> {
         .map_err(|source| Error::io(source, file_context(path)))?;
 
     Ok(())
+}
+
+fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
+    if tree.branches.is_empty() {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing trees without declared branches",
+            },
+            context: Box::new(tree_context(path, &tree.name)),
+        });
+    }
+
+    let name = path.to_string_lossy();
+    let name_bytes = name.as_bytes();
+    let name_len = u16::try_from(name_bytes.len()).unwrap_or(u16::MAX);
+    let datime = packed_root_datetime_now();
+
+    let file_key_len = SMALL_KEY_FIXED_BYTES
+        .checked_add(tstring_size(FILE_CLASS_NAME))
+        .and_then(|size| size.checked_add(tstring_size_bytes(name_bytes.len())))
+        .and_then(|size| size.checked_add(tstring_size("")))
+        .unwrap_or(u16::MAX);
+    let file_objlen = 62_u32.saturating_add(u32::from(name_len));
+    let file_nbytes = u32::from(file_key_len).saturating_add(file_objlen);
+    let nbytes_name = 36_u32.saturating_add(u32::from(name_len).saturating_mul(2));
+
+    let mut next_offset = u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes));
+    let mut branch_baskets = Vec::with_capacity(tree.branches.len());
+    for branch in &tree.branches {
+        let basket = if tree.entry_count == 0 {
+            BranchBasket::empty()
+        } else {
+            BranchBasket::new(branch, &tree.name, tree.entry_count, next_offset)?
+        };
+        next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
+        branch_baskets.push(basket);
+    }
+
+    let tree_key_len = key_header_len(
+        SMALL_KEY_VERSION,
+        "TTree",
+        tree.name.as_bytes(),
+        tree.title.as_bytes(),
+        b"",
+    );
+    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len)?;
+    let tree_record = KeyRecord {
+        nbytes: key_record_nbytes(
+            SMALL_KEY_VERSION,
+            "TTree",
+            tree.name.as_bytes(),
+            tree.title.as_bytes(),
+            b"",
+            &tree_payload,
+        ),
+        version: SMALL_KEY_VERSION,
+        objlen: u32::try_from(tree_payload.len()).unwrap_or(u32::MAX),
+        key_len: tree_key_len,
+        seek_key: next_offset,
+        seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+        class_name: "TTree",
+        name: tree.name.as_bytes(),
+        title: tree.title.as_bytes(),
+        extra_header: b"",
+        payload: &tree_payload,
+        datime,
+    };
+    let tree_header = serialize_key_header(&tree_record);
+    let tree_key_offset = next_offset;
+    next_offset = next_offset.saturating_add(u64::from(tree_record.nbytes));
+
+    let streamer_info_key_len = key_header_len(
+        SMALL_KEY_VERSION,
+        STREAMER_LIST_CLASS_NAME,
+        STREAMER_LIST_NAME.as_bytes(),
+        STREAMER_LIST_TITLE.as_bytes(),
+        b"",
+    );
+    let tree_streamer_info_payload = tree_writer_streamer_info_payload();
+    let streamer_info_nbytes = key_record_nbytes(
+        SMALL_KEY_VERSION,
+        STREAMER_LIST_CLASS_NAME,
+        STREAMER_LIST_NAME.as_bytes(),
+        STREAMER_LIST_TITLE.as_bytes(),
+        b"",
+        tree_streamer_info_payload,
+    );
+    let seek_info = next_offset;
+    next_offset = next_offset.saturating_add(u64::from(streamer_info_nbytes));
+
+    let keys_key_len = file_key_len;
+    let keys_payload_len =
+        EMPTY_KEYS_PAYLOAD_LEN.saturating_add(u32::try_from(tree_header.len()).unwrap_or(u32::MAX));
+    let keys_nbytes = u32::from(keys_key_len).saturating_add(keys_payload_len);
+    let seek_keys = next_offset;
+    next_offset = next_offset.saturating_add(u64::from(keys_nbytes));
+
+    let free_key_len = file_key_len;
+    let nbytes_free = u32::from(free_key_len).saturating_add(EMPTY_FREE_PAYLOAD_LEN);
+    let seek_free = next_offset;
+    let end = seek_free.saturating_add(u64::from(nbytes_free));
+
+    let uuid = make_uuid(path);
+    let header = FileHeader::for_empty_file(
+        end,
+        seek_free,
+        nbytes_free,
+        1,
+        nbytes_name,
+        seek_info,
+        streamer_info_nbytes,
+        uuid,
+    );
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|source| Error::io(source, file_context(path)))?;
+
+    header
+        .write_to(&mut file)
+        .map_err(|source| Error::io(source, file_context(path)))?;
+
+    let header_size = 63usize;
+    let begin = usize::try_from(DEFAULT_FILE_BEGIN).unwrap_or(0);
+    if begin > header_size {
+        write_zeros(&mut file, begin - header_size, path)?;
+    }
+
+    let file_payload = file_payload(
+        name_bytes,
+        keys_nbytes,
+        nbytes_name,
+        u32::try_from(seek_keys).unwrap_or(u32::MAX),
+        uuid,
+        file_objlen,
+        datime,
+    );
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: file_nbytes,
+            version: SMALL_KEY_VERSION,
+            objlen: file_objlen,
+            key_len: file_key_len,
+            seek_key: u64::from(DEFAULT_FILE_BEGIN),
+            seek_pdir: 0,
+            class_name: FILE_CLASS_NAME,
+            name: name_bytes,
+            title: b"",
+            extra_header: b"",
+            payload: &file_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    for basket in &branch_baskets {
+        if tree.entry_count == 0 {
+            continue;
+        }
+
+        write_key_record(
+            &mut file,
+            KeyRecord {
+                nbytes: basket.nbytes,
+                version: LARGE_KEY_VERSION,
+                objlen: u32::try_from(basket.payload.len()).unwrap_or(u32::MAX),
+                key_len: basket.key_len,
+                seek_key: basket.seek_key,
+                seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+                class_name: "TBasket",
+                name: basket.name.as_bytes(),
+                title: tree.name.as_bytes(),
+                extra_header: &basket.header,
+                payload: &basket.payload,
+                datime,
+            },
+            path,
+        )?;
+    }
+
+    let tree_nbytes = tree_record.nbytes;
+    write_key_record(&mut file, tree_record, path)?;
+
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: streamer_info_nbytes,
+            version: SMALL_KEY_VERSION,
+            objlen: u32::try_from(tree_streamer_info_payload.len()).unwrap_or(u32::MAX),
+            key_len: streamer_info_key_len,
+            seek_key: seek_info,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            class_name: STREAMER_LIST_CLASS_NAME,
+            name: STREAMER_LIST_NAME.as_bytes(),
+            title: STREAMER_LIST_TITLE.as_bytes(),
+            extra_header: b"",
+            payload: tree_streamer_info_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    let mut keys_payload = Vec::with_capacity(usize::try_from(keys_payload_len).unwrap_or(0));
+    keys_payload.extend_from_slice(&1_u32.to_be_bytes());
+    keys_payload.extend_from_slice(&tree_header);
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: keys_nbytes,
+            version: SMALL_KEY_VERSION,
+            objlen: keys_payload_len,
+            key_len: keys_key_len,
+            seek_key: seek_keys,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            class_name: FILE_CLASS_NAME,
+            name: name_bytes,
+            title: b"",
+            extra_header: b"",
+            payload: &keys_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    let free_payload = free_payload(end);
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: nbytes_free,
+            version: SMALL_KEY_VERSION,
+            objlen: EMPTY_FREE_PAYLOAD_LEN,
+            key_len: free_key_len,
+            seek_key: seek_free,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            class_name: FILE_CLASS_NAME,
+            name: name_bytes,
+            title: b"",
+            extra_header: b"",
+            payload: &free_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    debug_assert_eq!(
+        seek_keys,
+        tree_key_offset
+            .saturating_add(u64::from(tree_nbytes))
+            .saturating_add(u64::from(streamer_info_nbytes))
+    );
+
+    file.flush()
+        .map_err(|source| Error::io(source, file_context(path)))?;
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct BranchBasket {
+    name: String,
+    key_len: u16,
+    nbytes: u32,
+    seek_key: u64,
+    header: Vec<u8>,
+    payload: Vec<u8>,
+}
+
+impl BranchBasket {
+    fn empty() -> Self {
+        Self {
+            name: String::new(),
+            key_len: 0,
+            nbytes: 0,
+            seek_key: 0,
+            header: Vec::new(),
+            payload: Vec::new(),
+        }
+    }
+
+    fn new(
+        branch: &PendingBranch,
+        tree_name: &str,
+        entry_count: u64,
+        seek_key: u64,
+    ) -> Result<Self> {
+        let payload = branch.data.clone();
+        let key_len = key_header_len(
+            LARGE_KEY_VERSION,
+            "TBasket",
+            branch.name.as_bytes(),
+            tree_name.as_bytes(),
+            &[0_u8; TBASKET_FIXED_BYTES as usize],
+        );
+        let header = TBasketHeaderV3 {
+            entry_size: u32::try_from(branch.primitive.byte_width().saturating_mul(branch.len))
+                .unwrap_or(u32::MAX),
+            entry_count,
+            key_len,
+            payload_len: payload.len(),
+        }
+        .encode();
+        let nbytes =
+            u32::from(key_len).saturating_add(u32::try_from(payload.len()).unwrap_or(u32::MAX));
+
+        Ok(Self {
+            name: branch.name.clone(),
+            key_len,
+            nbytes,
+            seek_key,
+            header,
+            payload,
+        })
+    }
+}
+
+fn serialize_tree_payload(
+    tree: &PendingTree,
+    baskets: &[BranchBasket],
+    tree_key_len: u16,
+) -> Result<Vec<u8>> {
+    let branches = tree
+        .branches
+        .iter()
+        .zip(baskets)
+        .map(|(branch, basket)| TBranchV13 {
+            spec: BranchSpec {
+                name: &branch.name,
+                title: &branch.title,
+                primitive: branch.primitive,
+                len: branch.len,
+            },
+            entry_count: tree.entry_count,
+            basket: (tree.entry_count != 0).then_some(BranchBasketInfo {
+                nbytes: basket.nbytes,
+                seek_key: basket.seek_key,
+            }),
+        })
+        .collect::<Vec<_>>();
+
+    Ok(encode_framed_object(&TTreeV20 {
+        name: &tree.name,
+        title: &tree.title,
+        entry_count: tree.entry_count,
+        tree_key_len,
+        branches: &branches,
+    }))
 }
 
 fn file_payload(
@@ -218,54 +819,10 @@ fn free_payload(end: u64) -> [u8; 10] {
 
 fn write_key_record(writer: &mut impl Write, record: KeyRecord<'_>, path: &Path) -> Result<()> {
     writer
-        .write_all(&record.nbytes.to_be_bytes())
-        .and_then(|_| writer.write_all(&SMALL_KEY_VERSION.to_be_bytes()))
-        .and_then(|_| writer.write_all(&record.objlen.to_be_bytes()))
-        .and_then(|_| writer.write_all(&record.datime.to_be_bytes()))
-        .and_then(|_| writer.write_all(&record.key_len.to_be_bytes()))
-        .and_then(|_| writer.write_all(&1_u16.to_be_bytes()))
-        .and_then(|_| writer.write_all(&record.seek_key.to_be_bytes()))
-        .and_then(|_| writer.write_all(&record.seek_pdir.to_be_bytes()))
-        .and_then(|_| write_tstring(writer, record.class_name.as_bytes()))
-        .and_then(|_| write_tstring(writer, record.name))
-        .and_then(|_| write_tstring(writer, record.title))
+        .write_all(&serialize_key_header(&record))
+        .and_then(|_| writer.write_all(record.extra_header))
         .and_then(|_| writer.write_all(record.payload))
         .map_err(|source| Error::io(source, file_context(path)))
-}
-
-fn write_tstring(writer: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
-    match u8::try_from(bytes.len()) {
-        Ok(len) if len < u8::MAX => writer.write_all(&[len])?,
-        _ => {
-            writer.write_all(&[u8::MAX])?;
-            writer.write_all(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes())?;
-        }
-    }
-    writer.write_all(bytes)
-}
-
-fn append_tstring(buffer: &mut Vec<u8>, bytes: &[u8]) {
-    match u8::try_from(bytes.len()) {
-        Ok(len) if len < u8::MAX => buffer.push(len),
-        _ => {
-            buffer.push(u8::MAX);
-            buffer.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes());
-        }
-    }
-    buffer.extend_from_slice(bytes);
-}
-
-fn tstring_size(value: &str) -> u16 {
-    tstring_size_bytes(value.len())
-}
-
-fn tstring_size_bytes(len: usize) -> u16 {
-    let prefix = if u8::try_from(len).is_ok_and(|value| value < u8::MAX) {
-        1usize
-    } else {
-        5usize
-    };
-    u16::try_from(prefix.saturating_add(len)).unwrap_or(u16::MAX)
 }
 
 fn write_zeros(writer: &mut impl Write, len: usize, path: &Path) -> Result<()> {
@@ -337,3 +894,338 @@ fn civil_from_days(days_since_unix_epoch: i64) -> (i32, u32, u32) {
 fn file_context(path: &Path) -> ErrorContext {
     ErrorContext::default().with_file_path(path.to_path_buf())
 }
+
+fn tree_context(path: &Path, tree_name: &str) -> ErrorContext {
+    ErrorContext::default()
+        .with_file_path(path.to_path_buf())
+        .with_object_path(tree_name.to_owned())
+}
+
+fn branch_context(path: &Path, tree_name: &str, branch_name: &str) -> ErrorContext {
+    tree_context(path, tree_name).with_branch_path(format!("{tree_name}/{branch_name}"))
+}
+
+fn branch_title(name: &str, primitive: PrimitiveKind, len: usize) -> String {
+    if len == 1 {
+        format!("{name}/{}", leaflist_code(primitive))
+    } else {
+        format!("{name}[{len}]/{}", leaflist_code(primitive))
+    }
+}
+
+fn leaflist_code(kind: PrimitiveKind) -> char {
+    match kind {
+        PrimitiveKind::Int8 => 'B',
+        PrimitiveKind::UInt8 => 'b',
+        PrimitiveKind::Int16 => 'S',
+        PrimitiveKind::UInt16 => 's',
+        PrimitiveKind::Int32 => 'I',
+        PrimitiveKind::UInt32 => 'i',
+        PrimitiveKind::Int64 => 'L',
+        PrimitiveKind::UInt64 => 'l',
+        PrimitiveKind::Bool => 'O',
+        PrimitiveKind::Float32 => 'F',
+        PrimitiveKind::Float64 => 'D',
+    }
+}
+
+fn key_record_nbytes(
+    version: u16,
+    class_name: &str,
+    name: &[u8],
+    title: &[u8],
+    extra_header: &[u8],
+    payload: &[u8],
+) -> u32 {
+    u32::from(key_header_len(
+        version,
+        class_name,
+        name,
+        title,
+        extra_header,
+    ))
+    .saturating_add(u32::try_from(payload.len()).unwrap_or(u32::MAX))
+}
+
+fn key_header_len(
+    version: u16,
+    class_name: &str,
+    name: &[u8],
+    title: &[u8],
+    extra_header: &[u8],
+) -> u16 {
+    let fixed = if version > 1000 {
+        LARGE_KEY_FIXED_BYTES
+    } else {
+        SMALL_KEY_FIXED_BYTES
+    };
+
+    fixed
+        .checked_add(tstring_size(class_name))
+        .and_then(|size| size.checked_add(tstring_size_bytes(name.len())))
+        .and_then(|size| size.checked_add(tstring_size_bytes(title.len())))
+        .and_then(|size| size.checked_add(u16::try_from(extra_header.len()).unwrap_or(u16::MAX)))
+        .unwrap_or(u16::MAX)
+}
+
+fn serialize_key_header(record: &KeyRecord<'_>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(usize::from(record.key_len));
+    write_u32(&mut bytes, record.nbytes);
+    write_u16(&mut bytes, record.version);
+    write_u32(&mut bytes, record.objlen);
+    write_u32(&mut bytes, record.datime);
+    write_u16(&mut bytes, record.key_len);
+    write_u16(&mut bytes, 1);
+    if record.version > 1000 {
+        write_u64(&mut bytes, record.seek_key);
+        write_u64(&mut bytes, record.seek_pdir);
+    } else {
+        write_u32(
+            &mut bytes,
+            u32::try_from(record.seek_key).unwrap_or(u32::MAX),
+        );
+        write_u32(
+            &mut bytes,
+            u32::try_from(record.seek_pdir).unwrap_or(u32::MAX),
+        );
+    }
+    append_tstring(&mut bytes, record.class_name.as_bytes());
+    append_tstring(&mut bytes, record.name);
+    append_tstring(&mut bytes, record.title);
+    bytes
+}
+
+trait EntryValue: Copy {
+    fn primitive_kind() -> PrimitiveKind;
+    fn storage_len() -> usize;
+    fn found_type() -> FoundType;
+    fn encode(self, buffer: &mut Vec<u8>);
+}
+
+mod private {
+    use super::{ExpectedType, FoundType, PrimitiveKind};
+
+    pub trait Sealed {}
+
+    pub trait ScalarBranchElement: Sealed + Copy {
+        fn primitive_kind() -> PrimitiveKind;
+        fn rust_type_name() -> &'static str;
+        fn expected_type() -> ExpectedType {
+            ExpectedType::Rust(Self::rust_type_name())
+        }
+        fn found_type() -> FoundType {
+            FoundType::Primitive(Self::rust_type_name().to_owned())
+        }
+        fn encode_scalar(self, buffer: &mut Vec<u8>);
+    }
+}
+
+macro_rules! impl_scalar_branch_element {
+    ($ty:ty, $kind:expr, $rust:literal, $encode:expr) => {
+        impl private::Sealed for $ty {}
+        impl private::ScalarBranchElement for $ty {
+            fn primitive_kind() -> PrimitiveKind {
+                $kind
+            }
+
+            fn rust_type_name() -> &'static str {
+                $rust
+            }
+
+            fn encode_scalar(self, buffer: &mut Vec<u8>) {
+                $encode(self, buffer);
+            }
+        }
+
+        impl TreeBranchType for $ty {
+            fn primitive_kind() -> PrimitiveKind {
+                <$ty as private::ScalarBranchElement>::primitive_kind()
+            }
+
+            fn storage_len() -> usize {
+                1
+            }
+
+            fn expected_type() -> ExpectedType {
+                <$ty as private::ScalarBranchElement>::expected_type()
+            }
+        }
+
+        impl EntryValue for &$ty {
+            fn primitive_kind() -> PrimitiveKind {
+                <$ty as private::ScalarBranchElement>::primitive_kind()
+            }
+
+            fn storage_len() -> usize {
+                1
+            }
+
+            fn found_type() -> FoundType {
+                <$ty as private::ScalarBranchElement>::found_type()
+            }
+
+            fn encode(self, buffer: &mut Vec<u8>) {
+                <$ty as private::ScalarBranchElement>::encode_scalar(*self, buffer);
+            }
+        }
+    };
+}
+
+impl_scalar_branch_element!(
+    i8,
+    PrimitiveKind::Int8,
+    "i8",
+    |value: i8, buffer: &mut Vec<u8>| {
+        buffer.push(value as u8);
+    }
+);
+impl_scalar_branch_element!(
+    u8,
+    PrimitiveKind::UInt8,
+    "u8",
+    |value: u8, buffer: &mut Vec<u8>| {
+        buffer.push(value);
+    }
+);
+impl_scalar_branch_element!(
+    i16,
+    PrimitiveKind::Int16,
+    "i16",
+    |value: i16, buffer: &mut Vec<u8>| {
+        write_i16(buffer, value);
+    }
+);
+impl_scalar_branch_element!(
+    u16,
+    PrimitiveKind::UInt16,
+    "u16",
+    |value: u16, buffer: &mut Vec<u8>| {
+        write_u16(buffer, value);
+    }
+);
+impl_scalar_branch_element!(
+    i32,
+    PrimitiveKind::Int32,
+    "i32",
+    |value: i32, buffer: &mut Vec<u8>| {
+        write_i32(buffer, value);
+    }
+);
+impl_scalar_branch_element!(
+    u32,
+    PrimitiveKind::UInt32,
+    "u32",
+    |value: u32, buffer: &mut Vec<u8>| {
+        write_u32(buffer, value);
+    }
+);
+impl_scalar_branch_element!(
+    i64,
+    PrimitiveKind::Int64,
+    "i64",
+    |value: i64, buffer: &mut Vec<u8>| {
+        write_i64(buffer, value);
+    }
+);
+impl_scalar_branch_element!(
+    u64,
+    PrimitiveKind::UInt64,
+    "u64",
+    |value: u64, buffer: &mut Vec<u8>| {
+        write_u64(buffer, value);
+    }
+);
+impl_scalar_branch_element!(
+    bool,
+    PrimitiveKind::Bool,
+    "bool",
+    |value: bool, buffer: &mut Vec<u8>| {
+        buffer.push(u8::from(value));
+    }
+);
+impl_scalar_branch_element!(f32, PrimitiveKind::Float32, "f32", |value: f32,
+                                                                 buffer: &mut Vec<
+    u8,
+>| {
+    write_f32(buffer, value);
+});
+impl_scalar_branch_element!(f64, PrimitiveKind::Float64, "f64", |value: f64,
+                                                                 buffer: &mut Vec<
+    u8,
+>| {
+    write_f64(buffer, value);
+});
+
+impl<T, const N: usize> private::Sealed for [T; N] where T: private::ScalarBranchElement {}
+
+impl<T, const N: usize> TreeBranchType for [T; N]
+where
+    T: private::ScalarBranchElement,
+{
+    fn primitive_kind() -> PrimitiveKind {
+        T::primitive_kind()
+    }
+
+    fn storage_len() -> usize {
+        N
+    }
+
+    fn expected_type() -> ExpectedType {
+        ExpectedType::Description(format!("[{}; {}]", T::rust_type_name(), N))
+    }
+}
+
+impl<T, const N: usize> EntryValue for &[T; N]
+where
+    T: private::ScalarBranchElement,
+{
+    fn primitive_kind() -> PrimitiveKind {
+        T::primitive_kind()
+    }
+
+    fn storage_len() -> usize {
+        N
+    }
+
+    fn found_type() -> FoundType {
+        FoundType::Description(format!("[{}; {}]", T::rust_type_name(), N))
+    }
+
+    fn encode(self, buffer: &mut Vec<u8>) {
+        for value in self.iter().copied() {
+            T::encode_scalar(value, buffer);
+        }
+    }
+}
+
+macro_rules! impl_tree_entry_tuple {
+    ($arity:expr; $($index:tt => $ty:ident : $value:ident),+) => {
+        impl<$($ty,)+> private::Sealed for ($($ty,)+)
+        where
+            $($ty: EntryValue,)+
+        {}
+
+        impl<$($ty,)+> TreeEntry for ($($ty,)+)
+        where
+            $($ty: EntryValue,)+
+        {
+            fn write_into(self, writer: &mut TreeWriter<'_>) -> Result<()> {
+                let path = writer.path().to_path_buf();
+                let tree = writer.tree_mut();
+                tree.validate_entry_arity($arity, path.as_path())?;
+                let ($($value,)+) = self;
+                $(tree.validate_branch_value($index, $value, path.as_path())?;)+
+                $(tree.write_branch_value($index, $value);)+
+                tree.entry_count = tree.entry_count.saturating_add(1);
+                Ok(())
+            }
+        }
+    };
+}
+
+impl_tree_entry_tuple!(1; 0 => A: a);
+impl_tree_entry_tuple!(2; 0 => A: a, 1 => B: b);
+impl_tree_entry_tuple!(3; 0 => A: a, 1 => B: b, 2 => C: c);
+impl_tree_entry_tuple!(4; 0 => A: a, 1 => B: b, 2 => C: c, 3 => D: d);
+impl_tree_entry_tuple!(5; 0 => A: a, 1 => B: b, 2 => C: c, 3 => D: d, 4 => E: e);
+impl_tree_entry_tuple!(6; 0 => A: a, 1 => B: b, 2 => C: c, 3 => D: d, 4 => E: e, 5 => F: f);
