@@ -35,7 +35,9 @@ pub use crate::file::File;
 pub use crate::key::Key;
 pub use crate::object::{NamedObject, Object};
 pub use crate::plan::{PlannedBatch, PlannedBatches, SelectionPlan};
-pub use crate::root_object::{CollectionObject, ListObject, MapObject, ObjStringObject};
+pub use crate::root_object::{
+    CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
+};
 pub use crate::row::{FromEntry, Rows};
 pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::streamer::{StreamerElement, StreamerElementKind, StreamerInfo};

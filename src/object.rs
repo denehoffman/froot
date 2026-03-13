@@ -1,6 +1,8 @@
 use crate::directory::Directory;
 use crate::dynamic::DynamicObject;
-use crate::root_object::{CollectionObject, ListObject, MapObject, ObjStringObject};
+use crate::root_object::{
+    CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
+};
 use crate::tree::Tree;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
@@ -22,6 +24,8 @@ pub enum Object {
     Tree(Tree),
     /// Decoded `TObjString`.
     ObjString(ObjStringObject),
+    /// Decoded `TObjArray`.
+    ObjArray(ObjArrayObject),
     /// Decoded `TList`.
     List(ListObject),
     /// Decoded `TMap`.
@@ -39,6 +43,7 @@ impl Object {
             Self::Directory(_) => "TDirectoryFile",
             Self::Tree(_) => "TTree",
             Self::ObjString(_) => "TObjString",
+            Self::ObjArray(_) => "TObjArray",
             Self::List(_) => "TList",
             Self::Map(_) => "TMap",
             Self::Dynamic(object) => object.class_name(),
@@ -53,6 +58,7 @@ impl Object {
             Self::Directory(directory) => directory.name(),
             Self::Tree(tree) => tree.name(),
             Self::ObjString(object) => object.name(),
+            Self::ObjArray(object) => object.name(),
             Self::List(object) => object.name(),
             Self::Map(object) => object.name(),
             Self::Dynamic(object) => object.name(),
@@ -67,6 +73,7 @@ impl Object {
             Self::Directory(directory) => directory.title(),
             Self::Tree(tree) => tree.title(),
             Self::ObjString(object) => object.title(),
+            Self::ObjArray(object) => object.title(),
             Self::List(object) => object.title(),
             Self::Map(object) => object.title(),
             Self::Dynamic(object) => object.title(),
@@ -81,6 +88,7 @@ impl Object {
             Self::Directory(_)
             | Self::Tree(_)
             | Self::ObjString(_)
+            | Self::ObjArray(_)
             | Self::List(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
@@ -94,6 +102,7 @@ impl Object {
             Self::Named(_)
             | Self::Tree(_)
             | Self::ObjString(_)
+            | Self::ObjArray(_)
             | Self::List(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
@@ -108,6 +117,7 @@ impl Object {
             Self::Named(_)
             | Self::Directory(_)
             | Self::ObjString(_)
+            | Self::ObjArray(_)
             | Self::List(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
@@ -123,6 +133,7 @@ impl Object {
             | Self::Directory(_)
             | Self::Tree(_)
             | Self::ObjString(_)
+            | Self::ObjArray(_)
             | Self::List(_)
             | Self::Map(_) => None,
             Self::Dynamic(object) => Some(object),
@@ -137,6 +148,22 @@ impl Object {
             Self::Named(_)
             | Self::Directory(_)
             | Self::Tree(_)
+            | Self::ObjArray(_)
+            | Self::List(_)
+            | Self::Map(_)
+            | Self::Dynamic(_) => None,
+        }
+    }
+
+    /// Returns the decoded `TObjArray` view when the object is a `TObjArray`.
+    #[must_use]
+    pub fn as_obj_array(&self) -> Option<&ObjArrayObject> {
+        match self {
+            Self::ObjArray(object) => Some(object),
+            Self::Named(_)
+            | Self::Directory(_)
+            | Self::Tree(_)
+            | Self::ObjString(_)
             | Self::List(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
@@ -152,6 +179,7 @@ impl Object {
             | Self::Directory(_)
             | Self::Tree(_)
             | Self::ObjString(_)
+            | Self::ObjArray(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
         }
@@ -166,6 +194,7 @@ impl Object {
             | Self::Directory(_)
             | Self::Tree(_)
             | Self::ObjString(_)
+            | Self::ObjArray(_)
             | Self::List(_)
             | Self::Dynamic(_) => None,
         }
@@ -258,6 +287,7 @@ pub(crate) fn decode_collection_object(
     let mut cursor = CollectionCursor::new(payload, offset, displacement);
     match cursor.read_object_by_class(class_name, "collection payload")? {
         CollectionObject::ObjString(object) => Ok(Object::ObjString(object)),
+        CollectionObject::ObjArray(object) => Ok(Object::ObjArray(object)),
         CollectionObject::List(object) => Ok(Object::List(object)),
         CollectionObject::Map(object) => Ok(Object::Map(object)),
     }
@@ -403,6 +433,7 @@ impl<'a> CollectionCursor<'a> {
     ) -> Result<CollectionObject> {
         match class_name {
             "TObjString" => self.read_tobj_string(section),
+            "TObjArray" => self.read_tobj_array(section),
             "TList" => self.read_tlist(section),
             "TMap" => self.read_tmap(section),
             other => Err(Error::Unsupported {
@@ -462,6 +493,21 @@ impl<'a> CollectionCursor<'a> {
         }
         self.finish_frame(frame, "TList payload")?;
         Ok(CollectionObject::list(name, items))
+    }
+
+    fn read_tobj_array(&mut self, section: &'static str) -> Result<CollectionObject> {
+        let frame = self.read_frame(section, "TObjArray")?;
+        expect_version("TObjArray", frame, 3)?;
+        self.read_tobject(section)?;
+        let name = self.read_tstring(section)?;
+        let nobjects = self.read_len_i32("TObjArray::nobjects", section)?;
+        let _lower_bound = self.read_i32(section)?;
+        let mut items = Vec::with_capacity(nobjects);
+        for _ in 0..nobjects {
+            items.push(self.read_object_any(section)?);
+        }
+        self.finish_frame(frame, "TObjArray payload")?;
+        Ok(CollectionObject::obj_array(name, items))
     }
 
     fn read_tmap(&mut self, section: &'static str) -> Result<CollectionObject> {

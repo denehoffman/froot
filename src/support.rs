@@ -78,6 +78,7 @@ fn is_built_in_class(class_name: &str) -> bool {
             | "TDirectoryFile"
             | "TTree"
             | "TObjString"
+            | "TObjArray"
             | "TList"
             | "TMap"
             | "TBranch"

@@ -4,6 +4,8 @@
 pub enum CollectionObject {
     /// Decoded `TObjString`.
     ObjString(ObjStringObject),
+    /// Decoded `TObjArray`.
+    ObjArray(ObjArrayObject),
     /// Decoded `TList`.
     List(ListObject),
     /// Decoded `TMap`.
@@ -16,6 +18,7 @@ impl CollectionObject {
     pub fn class_name(&self) -> &str {
         match self {
             Self::ObjString(_) => "TObjString",
+            Self::ObjArray(_) => "TObjArray",
             Self::List(_) => "TList",
             Self::Map(_) => "TMap",
         }
@@ -26,6 +29,7 @@ impl CollectionObject {
     pub fn name(&self) -> &str {
         match self {
             Self::ObjString(string) => string.name(),
+            Self::ObjArray(array) => array.name(),
             Self::List(list) => list.name(),
             Self::Map(map) => map.name(),
         }
@@ -36,6 +40,7 @@ impl CollectionObject {
     pub fn title(&self) -> &str {
         match self {
             Self::ObjString(string) => string.title(),
+            Self::ObjArray(array) => array.title(),
             Self::List(list) => list.title(),
             Self::Map(map) => map.title(),
         }
@@ -46,7 +51,16 @@ impl CollectionObject {
     pub fn as_obj_string(&self) -> Option<&ObjStringObject> {
         match self {
             Self::ObjString(string) => Some(string),
-            Self::List(_) | Self::Map(_) => None,
+            Self::ObjArray(_) | Self::List(_) | Self::Map(_) => None,
+        }
+    }
+
+    /// Returns the decoded `TObjArray` view when this object is an object array.
+    #[must_use]
+    pub fn as_obj_array(&self) -> Option<&ObjArrayObject> {
+        match self {
+            Self::ObjString(_) | Self::List(_) | Self::Map(_) => None,
+            Self::ObjArray(array) => Some(array),
         }
     }
 
@@ -54,7 +68,7 @@ impl CollectionObject {
     #[must_use]
     pub fn as_list(&self) -> Option<&ListObject> {
         match self {
-            Self::ObjString(_) | Self::Map(_) => None,
+            Self::ObjString(_) | Self::ObjArray(_) | Self::Map(_) => None,
             Self::List(list) => Some(list),
         }
     }
@@ -63,7 +77,7 @@ impl CollectionObject {
     #[must_use]
     pub fn as_map(&self) -> Option<&MapObject> {
         match self {
-            Self::ObjString(_) | Self::List(_) => None,
+            Self::ObjString(_) | Self::ObjArray(_) | Self::List(_) => None,
             Self::Map(map) => Some(map),
         }
     }
@@ -76,6 +90,10 @@ impl CollectionObject {
         Self::List(ListObject { name, items })
     }
 
+    pub(crate) fn obj_array(name: String, items: Vec<Option<CollectionObject>>) -> Self {
+        Self::ObjArray(ObjArrayObject { name, items })
+    }
+
     pub(crate) fn map(name: String, entries: Vec<(CollectionObject, CollectionObject)>) -> Self {
         Self::Map(MapObject { name, entries })
     }
@@ -83,7 +101,7 @@ impl CollectionObject {
     pub(crate) fn into_list_items(self) -> Option<Vec<CollectionObject>> {
         match self {
             Self::List(list) => Some(list.items),
-            Self::ObjString(_) | Self::Map(_) => None,
+            Self::ObjString(_) | Self::ObjArray(_) | Self::Map(_) => None,
         }
     }
 }
@@ -111,6 +129,50 @@ impl ObjStringObject {
     #[must_use]
     pub fn title(&self) -> &str {
         "Collectable string class"
+    }
+}
+
+/// Read-only `TObjArray` object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjArrayObject {
+    name: String,
+    items: Vec<Option<CollectionObject>>,
+}
+
+impl ObjArrayObject {
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        "An array of objects"
+    }
+
+    /// Returns the decoded object slots in on-disk order.
+    #[must_use]
+    pub fn items(&self) -> &[Option<CollectionObject>] {
+        &self.items
+    }
+
+    /// Returns the number of slots in the array.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Returns `true` when the array contains no slots.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Iterates over the decoded object slots in on-disk order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Option<CollectionObject>> {
+        self.items.iter()
     }
 }
 

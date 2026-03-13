@@ -68,6 +68,45 @@ fn reads_top_level_collection_objects() {
     assert_eq!(nested.name(), "Nested");
     assert_eq!(nested.items()[0].as_obj_string().unwrap().value(), "left");
     assert_eq!(nested.items()[1].as_obj_string().unwrap().value(), "right");
+
+    let bundle = file.object("bundle").unwrap();
+    assert_eq!(bundle.class_name(), "TObjArray");
+    let array = bundle.as_obj_array().unwrap();
+    assert_eq!(array.name(), "Bundle");
+    assert_eq!(array.len(), 3);
+    assert_eq!(
+        array.items()[0]
+            .as_ref()
+            .unwrap()
+            .as_obj_string()
+            .unwrap()
+            .value(),
+        "outer"
+    );
+
+    let bundle_labels = array.items()[1].as_ref().unwrap().as_list().unwrap();
+    assert_eq!(bundle_labels.name(), "BundleLabels");
+    assert_eq!(
+        bundle_labels.items()[0].as_obj_string().unwrap().value(),
+        "left"
+    );
+    assert_eq!(
+        bundle_labels.items()[1].as_obj_string().unwrap().value(),
+        "right"
+    );
+
+    let inner = array.items()[2].as_ref().unwrap().as_obj_array().unwrap();
+    assert_eq!(inner.name(), "Inner");
+    assert_eq!(inner.len(), 1);
+    assert_eq!(
+        inner.items()[0]
+            .as_ref()
+            .unwrap()
+            .as_obj_string()
+            .unwrap()
+            .value(),
+        "deep"
+    );
 }
 
 #[test]

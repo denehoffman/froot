@@ -5,4 +5,4 @@
 
 mod collection;
 
-pub use collection::{CollectionObject, ListObject, MapObject, ObjStringObject};
+pub use collection::{CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject};

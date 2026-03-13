@@ -108,6 +108,7 @@ impl Key {
             && self.class_name() != "TTree"
             && self.class_name() != "TDirectoryFile"
             && self.class_name() != "TObjString"
+            && self.class_name() != "TObjArray"
             && self.class_name() != "TList"
             && self.class_name() != "TMap"
         {
@@ -158,7 +159,7 @@ impl Key {
                 decode_tnamed(&payload, self.raw.payload_offset())
                     .map_err(|error| error.with_context(self.object_context()))
             }
-            "TObjString" | "TList" | "TMap" => {
+            "TObjString" | "TObjArray" | "TList" | "TMap" => {
                 let mut source = self.state.source.borrow_mut();
                 let payload = read_object_payload(source.reader_mut(), &self.raw)
                     .map_err(|error| error.with_context(self.object_context()))?;
