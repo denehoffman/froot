@@ -13,6 +13,7 @@ use crate::raw::file::{
 use crate::raw::key::read_keys_list;
 use crate::source::Source;
 use crate::tree::Tree;
+use crate::writer::write_empty_root_file;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
 /// Opened ROOT file handle.
@@ -33,6 +34,7 @@ use crate::{Error, ErrorContext, FormatErrorKind, Result};
 pub struct File {
     state: Rc<FileState>,
     header: FileHeader,
+    is_closed: bool,
 }
 
 #[derive(Debug)]
@@ -51,6 +53,22 @@ impl FileState {
 }
 
 impl File {
+    /// Creates a new empty ROOT file at a local filesystem path.
+    ///
+    /// This initial writer constructor creates or truncates the target path,
+    /// writes a finalized empty ROOT file image, and then reopens it as a
+    /// normal [`File`] handle.
+    ///
+    /// ```no_run
+    /// let file = froot::File::create("out.root")?;
+    /// # let _ = file;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn create(path: impl AsRef<Path>) -> Result<Self> {
+        write_empty_root_file(path.as_ref())?;
+        Self::open(path)
+    }
+
     /// Opens a ROOT file from a local filesystem path.
     ///
     /// This is the preferred full-capability constructor. In addition to the
@@ -233,6 +251,23 @@ impl File {
         self.key(path)?.read_tree()
     }
 
+    /// Closes the file handle.
+    ///
+    /// The current `File::create` path writes a fully finalized empty file
+    /// immediately, so `close()` does not perform additional backpatching yet.
+    /// The method exists now so callers can use the same explicit-finalization
+    /// shape that later writer milestones will rely on.
+    ///
+    /// ```no_run
+    /// let file = froot::File::create("out.root")?;
+    /// file.close()?;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn close(self) -> Result<()> {
+        let mut this = self;
+        this.finish_impl()
+    }
+
     fn from_source(mut source: Source) -> Result<Self> {
         let path = source.path().map(Path::to_path_buf);
         let path_context = path
@@ -252,6 +287,7 @@ impl File {
                 source: RefCell::new(source),
             }),
             header,
+            is_closed: false,
         })
     }
 
@@ -259,6 +295,17 @@ impl File {
         let mut context = self.state.path_context();
         context.object_path = Some(path.to_owned());
         context
+    }
+
+    fn finish_impl(&mut self) -> Result<()> {
+        self.is_closed = true;
+        Ok(())
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        let _ = self.finish_impl();
     }
 }
 

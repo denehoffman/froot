@@ -1,4 +1,4 @@
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
@@ -12,6 +12,8 @@ const SMALL_HEADER_UNITS_OFFSET: u64 = 32;
 const LARGE_HEADER_END_OFFSET: u64 = 12;
 const LARGE_HEADER_SEEK_FREE_OFFSET: u64 = 20;
 const LARGE_HEADER_UNITS_OFFSET: u64 = 40;
+pub(crate) const DEFAULT_FILE_VERSION: u32 = 63_301;
+pub(crate) const DEFAULT_FILE_BEGIN: u32 = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileHeader {
@@ -30,6 +32,23 @@ pub(crate) struct FileHeader {
 }
 
 impl FileHeader {
+    pub(crate) fn for_empty_file(end: u64, nbytes_name: u32) -> Self {
+        Self {
+            version: DEFAULT_FILE_VERSION,
+            begin: DEFAULT_FILE_BEGIN,
+            end,
+            seek_free: 0,
+            nbytes_free: 0,
+            nfree: 0,
+            nbytes_name,
+            units: SMALL_POINTER_WIDTH,
+            compression: 101,
+            seek_info: 0,
+            nbytes_info: 0,
+            uuid: [0; 18],
+        }
+    }
+
     pub(crate) fn read_from<R>(reader: &mut R) -> Result<Self>
     where
         R: Read + Seek + ?Sized,
@@ -122,6 +141,34 @@ impl FileHeader {
 
     pub(crate) fn nbytes_name(&self) -> u32 {
         self.nbytes_name
+    }
+
+    pub(crate) fn write_to<W>(&self, writer: &mut W) -> io::Result<()>
+    where
+        W: Write + ?Sized,
+    {
+        writer.write_all(&ROOT_MAGIC)?;
+        writer.write_all(&self.version.to_be_bytes())?;
+        writer.write_all(&self.begin.to_be_bytes())?;
+        writer.write_all(&u32::try_from(self.end).unwrap_or(u32::MAX).to_be_bytes())?;
+        writer.write_all(
+            &u32::try_from(self.seek_free)
+                .unwrap_or(u32::MAX)
+                .to_be_bytes(),
+        )?;
+        writer.write_all(&self.nbytes_free.to_be_bytes())?;
+        writer.write_all(&self.nfree.to_be_bytes())?;
+        writer.write_all(&self.nbytes_name.to_be_bytes())?;
+        writer.write_all(&[self.units])?;
+        writer.write_all(&self.compression.to_be_bytes())?;
+        writer.write_all(
+            &u32::try_from(self.seek_info)
+                .unwrap_or(u32::MAX)
+                .to_be_bytes(),
+        )?;
+        writer.write_all(&self.nbytes_info.to_be_bytes())?;
+        writer.write_all(&self.uuid)?;
+        Ok(())
     }
 
     fn validate(&self, is_large_file: bool) -> Result<()> {
@@ -312,7 +359,7 @@ where
     })
 }
 
-fn directory_header_size(file_version: u32) -> usize {
+pub(crate) fn directory_header_size(file_version: u32) -> usize {
     let mut size = 22 + 4 + 4 + 18;
     if file_version >= 40_000 {
         size += 12;
