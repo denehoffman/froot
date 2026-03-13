@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -8,7 +8,8 @@ use crate::directory::Directory;
 use crate::key::Key;
 use crate::object::Object;
 use crate::raw::file::{
-    DirectoryHeader, FileHeader, read_directory_header, read_root_directory_header,
+    DEFAULT_FILE_VERSION, DirectoryHeader, FileHeader, read_directory_header,
+    read_root_directory_header,
 };
 use crate::raw::key::read_keys_list;
 use crate::source::Source;
@@ -32,15 +33,22 @@ use crate::{Error, ErrorContext, FormatErrorKind, Result};
 /// selection, row, and bounded-memory batch APIs, but it does not expose
 /// features that require reopening the underlying source by path.
 pub struct File {
-    state: Rc<FileState>,
-    header: FileHeader,
-    is_closed: bool,
+    path: Option<PathBuf>,
+    state: RefCell<Option<Rc<FileState>>>,
+    header: RefCell<Option<FileHeader>>,
+    pending_writer: RefCell<Option<PendingWriter>>,
+    is_closed: Cell<bool>,
 }
 
 #[derive(Debug)]
 pub(crate) struct FileState {
     pub(crate) path: Option<PathBuf>,
     pub(crate) source: RefCell<Source>,
+}
+
+#[derive(Debug)]
+struct PendingWriter {
+    path: PathBuf,
 }
 
 impl FileState {
@@ -55,9 +63,12 @@ impl FileState {
 impl File {
     /// Creates a new empty ROOT file at a local filesystem path.
     ///
-    /// This initial writer constructor creates or truncates the target path,
-    /// writes a finalized empty ROOT file image, and then reopens it as a
-    /// normal [`File`] handle.
+    /// This initial writer constructor creates or truncates the target path
+    /// and defers final serialization until [`File::close`] or drop.
+    ///
+    /// Read APIs still work before `close()`: if they are used, `froot`
+    /// finalizes the pending empty file image lazily and continues through the
+    /// normal read path.
     ///
     /// ```no_run
     /// let file = froot::File::create("out.root")?;
@@ -65,8 +76,23 @@ impl File {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn create(path: impl AsRef<Path>) -> Result<Self> {
-        write_empty_root_file(path.as_ref())?;
-        Self::open(path)
+        let path = path.as_ref().to_path_buf();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .map_err(|source| {
+                Error::io(source, ErrorContext::default().with_file_path(path.clone()))
+            })?;
+
+        Ok(Self {
+            path: Some(path.clone()),
+            state: RefCell::new(None),
+            header: RefCell::new(None),
+            pending_writer: RefCell::new(Some(PendingWriter { path })),
+            is_closed: Cell::new(false),
+        })
     }
 
     /// Opens a ROOT file from a local filesystem path.
@@ -113,13 +139,16 @@ impl File {
     /// [`File::open`].
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
-        self.state.path.as_deref()
+        self.path.as_deref()
     }
 
     /// Returns the parsed ROOT file format version.
     #[must_use]
     pub fn format_version(&self) -> u32 {
-        self.header.version()
+        self.header
+            .borrow()
+            .as_ref()
+            .map_or(DEFAULT_FILE_VERSION, FileHeader::version)
     }
 
     /// Returns metadata for the root directory.
@@ -131,16 +160,15 @@ impl File {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn root_dir(&self) -> Result<Directory> {
-        let mut source = self.state.source.borrow_mut();
-        let path_context = self.state.path_context();
-        let directory = read_root_directory_header(source.reader_mut(), &self.header)
-            .map_err(|error| error.with_context(path_context))?;
+        let (state, header) = self.read_state()?;
+        let directory = {
+            let mut source = state.source.borrow_mut();
+            let path_context = state.path_context();
+            read_root_directory_header(source.reader_mut(), &header)
+                .map_err(|error| error.with_context(path_context))?
+        };
 
-        Ok(Directory::root(
-            Rc::clone(&self.state),
-            self.header.version(),
-            directory,
-        ))
+        Ok(Directory::root(state, header.version(), directory))
     }
 
     /// Returns metadata for one directory by canonical path.
@@ -176,19 +204,14 @@ impl File {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn keys(&self) -> Result<Vec<Key>> {
-        let mut source = self.state.source.borrow_mut();
-        let path_context = self.state.path_context();
+        let (state, header) = self.read_state()?;
+        let mut source = state.source.borrow_mut();
+        let path_context = state.path_context();
 
-        let directory = read_root_directory_header(source.reader_mut(), &self.header)
+        let directory = read_root_directory_header(source.reader_mut(), &header)
             .map_err(|error| error.with_context(path_context.clone()))?;
-        let keys = collect_directory_keys(
-            source.reader_mut(),
-            &self.state,
-            &self.header,
-            &directory,
-            None,
-        )
-        .map_err(|error| error.with_context(path_context))?;
+        let keys = collect_directory_keys(source.reader_mut(), &state, &header, &directory, None)
+            .map_err(|error| error.with_context(path_context))?;
         Ok(keys)
     }
 
@@ -253,10 +276,10 @@ impl File {
 
     /// Closes the file handle.
     ///
-    /// The current `File::create` path writes a fully finalized empty file
-    /// immediately, so `close()` does not perform additional backpatching yet.
-    /// The method exists now so callers can use the same explicit-finalization
-    /// shape that later writer milestones will rely on.
+    /// For files opened through [`File::create`], `close()` finalizes the
+    /// pending file image and surfaces any serialization or I/O error
+    /// deterministically. Dropping the handle performs the same work
+    /// best-effort.
     ///
     /// ```no_run
     /// let file = froot::File::create("out.root")?;
@@ -264,11 +287,71 @@ impl File {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn close(self) -> Result<()> {
-        let mut this = self;
-        this.finish_impl()
+        self.finish_impl()
     }
 
-    fn from_source(mut source: Source) -> Result<Self> {
+    fn from_source(source: Source) -> Result<Self> {
+        let path = source.path().map(Path::to_path_buf);
+        let (state, header) = Self::open_reader_state(source)?;
+
+        Ok(Self {
+            path,
+            state: RefCell::new(Some(state)),
+            header: RefCell::new(Some(header)),
+            pending_writer: RefCell::new(None),
+            is_closed: Cell::new(false),
+        })
+    }
+
+    fn lookup_context(&self, path: &str) -> ErrorContext {
+        let mut context = self.path_context();
+        context.object_path = Some(path.to_owned());
+        context
+    }
+
+    fn finish_impl(&self) -> Result<()> {
+        if self.is_closed.get() {
+            return Ok(());
+        }
+
+        self.realize_pending_writer()?;
+        self.is_closed.set(true);
+        Ok(())
+    }
+
+    fn read_state(&self) -> Result<(Rc<FileState>, FileHeader)> {
+        self.realize_pending_writer()?;
+
+        let state = self
+            .state
+            .borrow()
+            .as_ref()
+            .cloned()
+            .expect("read state must exist after finalization");
+        let header = self
+            .header
+            .borrow()
+            .as_ref()
+            .cloned()
+            .expect("file header must exist after finalization");
+
+        Ok((state, header))
+    }
+
+    fn realize_pending_writer(&self) -> Result<()> {
+        let Some(pending_writer) = self.pending_writer.borrow_mut().take() else {
+            return Ok(());
+        };
+
+        write_empty_root_file(pending_writer.path.as_path())?;
+        let source = Source::open(pending_writer.path.as_path())?;
+        let (state, header) = Self::open_reader_state(source)?;
+        *self.state.borrow_mut() = Some(state);
+        *self.header.borrow_mut() = Some(header);
+        Ok(())
+    }
+
+    fn open_reader_state(mut source: Source) -> Result<(Rc<FileState>, FileHeader)> {
         let path = source.path().map(Path::to_path_buf);
         let path_context = path
             .clone()
@@ -281,25 +364,19 @@ impl File {
         validate_file_length(source.reader_mut(), &header)
             .map_err(|error| error.with_context(path_context))?;
 
-        Ok(Self {
-            state: Rc::new(FileState {
-                path,
-                source: RefCell::new(source),
-            }),
-            header,
-            is_closed: false,
-        })
+        let state = Rc::new(FileState {
+            path,
+            source: RefCell::new(source),
+        });
+
+        Ok((state, header))
     }
 
-    fn lookup_context(&self, path: &str) -> ErrorContext {
-        let mut context = self.state.path_context();
-        context.object_path = Some(path.to_owned());
-        context
-    }
-
-    fn finish_impl(&mut self) -> Result<()> {
-        self.is_closed = true;
-        Ok(())
+    fn path_context(&self) -> ErrorContext {
+        self.path
+            .clone()
+            .map(|path| ErrorContext::default().with_file_path(path))
+            .unwrap_or_default()
     }
 }
 
