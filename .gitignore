@@ -1,3 +1,7 @@
 /target
 /*.root
+/src/main.rs
+/tests/fixtures/gen/*.d
+/tests/fixtures/gen/*.so
+/tests/fixtures/gen/*.pcm
 rustc-*
