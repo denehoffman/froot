@@ -89,6 +89,86 @@ fn reads_flat_tree_metadata_from_reader_and_key() {
 }
 
 #[test]
+fn reads_extended_integer_tree_metadata() {
+    let file = File::open(fixture_path("integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    assert_eq!(tree.path(), "Events");
+    assert_eq!(tree.name(), "Events");
+    assert_eq!(tree.title(), "integer matrix");
+    assert_eq!(tree.entry_count(), 3);
+    assert_eq!(tree.branches().len(), 10);
+
+    let flag = tree.branch("flag").unwrap();
+    assert_eq!(flag.leaf_class_name(), "TLeafO");
+    assert_eq!(flag.type_name(), "Bool_t");
+    assert_eq!(flag.kind(), &BranchKind::Primitive(PrimitiveKind::Bool));
+
+    let i8v = tree.branch("i8v").unwrap();
+    assert_eq!(i8v.leaf_class_name(), "TLeafB");
+    assert_eq!(i8v.type_name(), "Char_t");
+    assert_eq!(i8v.kind(), &BranchKind::Primitive(PrimitiveKind::Int8));
+
+    let u8v = tree.branch("u8v").unwrap();
+    assert_eq!(u8v.leaf_class_name(), "TLeafB");
+    assert_eq!(u8v.type_name(), "UChar_t");
+    assert_eq!(u8v.kind(), &BranchKind::Primitive(PrimitiveKind::UInt8));
+
+    let i16v = tree.branch("i16v").unwrap();
+    assert_eq!(i16v.leaf_class_name(), "TLeafS");
+    assert_eq!(i16v.type_name(), "Short_t");
+    assert_eq!(i16v.kind(), &BranchKind::Primitive(PrimitiveKind::Int16));
+
+    let u16v = tree.branch("u16v").unwrap();
+    assert_eq!(u16v.leaf_class_name(), "TLeafS");
+    assert_eq!(u16v.type_name(), "UShort_t");
+    assert_eq!(u16v.kind(), &BranchKind::Primitive(PrimitiveKind::UInt16));
+
+    let i64v = tree.branch("i64v").unwrap();
+    assert_eq!(i64v.leaf_class_name(), "TLeafL");
+    assert_eq!(i64v.type_name(), "Long64_t");
+    assert_eq!(i64v.kind(), &BranchKind::Primitive(PrimitiveKind::Int64));
+
+    let u64v = tree.branch("u64v").unwrap();
+    assert_eq!(u64v.leaf_class_name(), "TLeafL");
+    assert_eq!(u64v.type_name(), "ULong64_t");
+    assert_eq!(u64v.kind(), &BranchKind::Primitive(PrimitiveKind::UInt64));
+
+    let bits = tree.branch("bits").unwrap();
+    assert_eq!(bits.leaf_class_name(), "TLeafO");
+    assert_eq!(bits.type_name(), "Bool_t");
+    assert_eq!(
+        bits.kind(),
+        &BranchKind::FixedArray {
+            item: PrimitiveKind::Bool,
+            len: 2,
+        }
+    );
+
+    let shorts = tree.branch("shorts").unwrap();
+    assert_eq!(shorts.leaf_class_name(), "TLeafS");
+    assert_eq!(shorts.type_name(), "Short_t");
+    assert_eq!(
+        shorts.kind(),
+        &BranchKind::FixedArray {
+            item: PrimitiveKind::Int16,
+            len: 3,
+        }
+    );
+
+    let wide = tree.branch("wide").unwrap();
+    assert_eq!(wide.leaf_class_name(), "TLeafL");
+    assert_eq!(wide.type_name(), "ULong64_t");
+    assert_eq!(
+        wide.kind(),
+        &BranchKind::FixedArray {
+            item: PrimitiveKind::UInt64,
+            len: 2,
+        }
+    );
+}
+
+#[test]
 fn reads_zlib_compressed_tree_metadata() {
     let file = File::open(fixture_path("codec_zlib.root")).unwrap();
 
@@ -274,6 +354,109 @@ fn iterates_fixed_size_primitive_arrays() {
         .unwrap();
 
     assert_eq!(arr, vec![[0, 10], [1, 11], [2, 12]]);
+}
+
+#[test]
+fn iterates_extended_integer_and_bool_branches() {
+    let file = File::open(fixture_path("integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let flags = tree
+        .branch("flag")
+        .unwrap()
+        .iter::<bool>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(flags, vec![true, false, true]);
+
+    let i8v = tree
+        .branch("i8v")
+        .unwrap()
+        .iter::<i8>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(i8v, vec![-3, -2, -1]);
+
+    let u8v = tree
+        .branch("u8v")
+        .unwrap()
+        .iter::<u8>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(u8v, vec![10, 11, 12]);
+
+    let i16v = tree
+        .branch("i16v")
+        .unwrap()
+        .iter::<i16>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(i16v, vec![-1000, -999, -998]);
+
+    let u16v = tree
+        .branch("u16v")
+        .unwrap()
+        .iter::<u16>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(u16v, vec![2000, 2001, 2002]);
+
+    let i64v = tree
+        .branch("i64v")
+        .unwrap()
+        .iter::<i64>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(i64v, vec![-10_000_000_000, -9_999_999_999, -9_999_999_998]);
+
+    let u64v = tree
+        .branch("u64v")
+        .unwrap()
+        .iter::<u64>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(u64v, vec![10_000_000_000, 10_000_000_001, 10_000_000_002]);
+
+    let bits = tree
+        .branch("bits")
+        .unwrap()
+        .iter::<[bool; 2]>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(bits, vec![[true, false], [false, false], [true, true]]);
+
+    let shorts = tree
+        .branch("shorts")
+        .unwrap()
+        .iter::<[i16; 3]>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(shorts, vec![[0, 100, -1], [1, 101, -2], [2, 102, -3]]);
+
+    let wide = tree
+        .branch("wide")
+        .unwrap()
+        .iter::<[u64; 2]>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        wide,
+        vec![
+            [20_000_000_000, 30_000_000_000],
+            [20_000_000_001, 30_000_000_001],
+            [20_000_000_002, 30_000_000_002],
+        ]
+    );
 }
 
 #[test]

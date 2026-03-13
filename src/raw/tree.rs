@@ -383,6 +383,24 @@ impl<'a> TreeCursor<'a> {
 
         let base = self.read_leaf_base(section, false)?;
         let kind = match class_name {
+            "TLeafB" => {
+                let _minimum = self.read_u8(section)?;
+                let _maximum = self.read_u8(section)?;
+                if base.is_unsigned {
+                    LeafKind::Primitive(PrimitiveKind::UInt8)
+                } else {
+                    LeafKind::Primitive(PrimitiveKind::Int8)
+                }
+            }
+            "TLeafS" => {
+                let _minimum = self.read_i16(section)?;
+                let _maximum = self.read_i16(section)?;
+                if base.is_unsigned {
+                    LeafKind::Primitive(PrimitiveKind::UInt16)
+                } else {
+                    LeafKind::Primitive(PrimitiveKind::Int16)
+                }
+            }
             "TLeafI" => {
                 let _minimum = self.read_i32(section)?;
                 let _maximum = self.read_i32(section)?;
@@ -391,6 +409,20 @@ impl<'a> TreeCursor<'a> {
                 } else {
                     LeafKind::Primitive(PrimitiveKind::Int32)
                 }
+            }
+            "TLeafL" => {
+                let _minimum = self.read_i64(section)?;
+                let _maximum = self.read_i64(section)?;
+                if base.is_unsigned {
+                    LeafKind::Primitive(PrimitiveKind::UInt64)
+                } else {
+                    LeafKind::Primitive(PrimitiveKind::Int64)
+                }
+            }
+            "TLeafO" => {
+                let _minimum = self.read_bool(section)?;
+                let _maximum = self.read_bool(section)?;
+                LeafKind::Primitive(PrimitiveKind::Bool)
             }
             "TLeafF" => {
                 let _minimum = self.read_f32(section)?;
@@ -851,9 +883,8 @@ impl<'a> TreeCursor<'a> {
                 kind: UnsupportedKind::SplitObjectLayout,
                 context: Box::new(self.context_now().with_class_name(class_name)),
             }),
-            "TLeafI" | "TLeafF" | "TLeafD" | "TLeafC" => {
-                self.read_leaf(class_name, section).map(ParsedObject::Leaf)
-            }
+            "TLeafB" | "TLeafS" | "TLeafI" | "TLeafL" | "TLeafO" | "TLeafF" | "TLeafD"
+            | "TLeafC" => self.read_leaf(class_name, section).map(ParsedObject::Leaf),
             "TLeafElement" => self.read_leaf_element(section).map(ParsedObject::Leaf),
             "TList" => {
                 self.read_tlist(section)?;

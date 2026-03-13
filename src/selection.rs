@@ -666,8 +666,19 @@ enum EntryFieldValue {
 
 fn decode_jagged_values(primitive: PrimitiveKind, bytes: Vec<u8>) -> JaggedValues {
     match primitive {
+        PrimitiveKind::Int8 => {
+            JaggedValues::new(bytes.into_iter().map(|value| value as i8).collect())
+        }
+        PrimitiveKind::UInt8 => JaggedValues::new(bytes),
+        PrimitiveKind::Int16 => JaggedValues::new(bytes.chunks_exact(2).map(decode_i16).collect()),
+        PrimitiveKind::UInt16 => JaggedValues::new(bytes.chunks_exact(2).map(decode_u16).collect()),
         PrimitiveKind::Int32 => JaggedValues::new(bytes.chunks_exact(4).map(decode_i32).collect()),
         PrimitiveKind::UInt32 => JaggedValues::new(bytes.chunks_exact(4).map(decode_u32).collect()),
+        PrimitiveKind::Int64 => JaggedValues::new(bytes.chunks_exact(8).map(decode_i64).collect()),
+        PrimitiveKind::UInt64 => JaggedValues::new(bytes.chunks_exact(8).map(decode_u64).collect()),
+        PrimitiveKind::Bool => {
+            JaggedValues::new(bytes.into_iter().map(|value| value != 0).collect())
+        }
         PrimitiveKind::Float32 => {
             JaggedValues::new(bytes.chunks_exact(4).map(decode_f32).collect())
         }
@@ -686,6 +697,26 @@ fn found_type(type_name: &'static str, layout: FieldLayout) -> FoundType {
     }
 }
 
+fn decode_i8(bytes: &[u8]) -> i8 {
+    bytes[0] as i8
+}
+
+fn decode_u8(bytes: &[u8]) -> u8 {
+    bytes[0]
+}
+
+fn decode_i16(bytes: &[u8]) -> i16 {
+    let mut array = [0_u8; 2];
+    array.copy_from_slice(bytes);
+    i16::from_be_bytes(array)
+}
+
+fn decode_u16(bytes: &[u8]) -> u16 {
+    let mut array = [0_u8; 2];
+    array.copy_from_slice(bytes);
+    u16::from_be_bytes(array)
+}
+
 fn decode_i32(bytes: &[u8]) -> i32 {
     let mut array = [0_u8; 4];
     array.copy_from_slice(bytes);
@@ -702,10 +733,26 @@ fn decode_f32(bytes: &[u8]) -> f32 {
     f32::from_bits(decode_u32(bytes))
 }
 
+fn decode_i64(bytes: &[u8]) -> i64 {
+    let mut array = [0_u8; 8];
+    array.copy_from_slice(bytes);
+    i64::from_be_bytes(array)
+}
+
+fn decode_u64(bytes: &[u8]) -> u64 {
+    let mut array = [0_u8; 8];
+    array.copy_from_slice(bytes);
+    u64::from_be_bytes(array)
+}
+
 fn decode_f64(bytes: &[u8]) -> f64 {
     let mut array = [0_u8; 8];
     array.copy_from_slice(bytes);
     f64::from_bits(u64::from_be_bytes(array))
+}
+
+fn decode_bool(bytes: &[u8]) -> bool {
+    bytes[0] != 0
 }
 
 struct JaggedValues(Box<dyn Any>);
@@ -772,8 +819,15 @@ macro_rules! impl_slice_item {
     };
 }
 
+impl_slice_item!(i8, "Char_t");
+impl_slice_item!(u8, "UChar_t");
+impl_slice_item!(i16, "Short_t");
+impl_slice_item!(u16, "UShort_t");
 impl_slice_item!(i32, "Int_t");
 impl_slice_item!(u32, "UInt_t");
+impl_slice_item!(i64, "Long64_t");
+impl_slice_item!(u64, "ULong64_t");
+impl_slice_item!(bool, "Bool_t");
 impl_slice_item!(f32, "Float_t");
 impl_slice_item!(f64, "Double_t");
 
@@ -786,6 +840,30 @@ where
 
 trait DecodeValue: Sized {
     fn decode(bytes: &[u8]) -> Self;
+}
+
+impl DecodeValue for i8 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_i8(bytes)
+    }
+}
+
+impl DecodeValue for u8 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_u8(bytes)
+    }
+}
+
+impl DecodeValue for i16 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_i16(bytes)
+    }
+}
+
+impl DecodeValue for u16 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_u16(bytes)
+    }
 }
 
 impl DecodeValue for i32 {
@@ -806,9 +884,27 @@ impl DecodeValue for f32 {
     }
 }
 
+impl DecodeValue for i64 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_i64(bytes)
+    }
+}
+
+impl DecodeValue for u64 {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_u64(bytes)
+    }
+}
+
 impl DecodeValue for f64 {
     fn decode(bytes: &[u8]) -> Self {
         decode_f64(bytes)
+    }
+}
+
+impl DecodeValue for bool {
+    fn decode(bytes: &[u8]) -> Self {
+        decode_bool(bytes)
     }
 }
 

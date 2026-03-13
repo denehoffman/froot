@@ -345,8 +345,10 @@ impl Branch {
 
     /// Returns a lazy iterator over a supported scalar-like branch.
     ///
-    /// Supported item types are `i32`, `u32`, `f32`, `f64`, `String`, and
-    /// fixed-size arrays of numeric primitives such as `[i32; 2]`.
+    /// Supported item types are primitive Rust scalars such as `i8`, `u8`,
+    /// `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `bool`, `f32`, and `f64`,
+    /// `String`, and fixed-size arrays of supported primitive scalar types
+    /// such as `[i16; 3]` or `[bool; 2]`.
     ///
     /// This sequential branch iterator is supported for both
     /// [`crate::File::open`] and [`crate::File::from_reader`].
@@ -374,8 +376,10 @@ impl Branch {
     /// This API is available with the `rayon` cargo feature and is only
     /// supported for files opened with [`crate::File::open`].
     ///
-    /// Supported item types are `i32`, `u32`, `f32`, `f64`, `String`, and
-    /// fixed-size arrays of numeric primitives such as `[i32; 2]`.
+    /// Supported item types are primitive Rust scalars such as `i8`, `u8`,
+    /// `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `bool`, `f32`, and `f64`,
+    /// `String`, and fixed-size arrays of supported primitive scalar types
+    /// such as `[i16; 3]` or `[bool; 2]`.
     ///
     /// ```no_run
     /// # #[cfg(feature = "rayon")] {
@@ -1548,8 +1552,15 @@ pub enum StringKind {
 /// Supported primitive scalar element types exposed through the read API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrimitiveKind {
+    Int8,
+    UInt8,
+    Int16,
+    UInt16,
     Int32,
     UInt32,
+    Int64,
+    UInt64,
+    Bool,
     Float32,
     Float64,
 }
@@ -1557,8 +1568,15 @@ pub enum PrimitiveKind {
 impl PrimitiveKind {
     pub(crate) fn type_name(self) -> &'static str {
         match self {
+            Self::Int8 => "Char_t",
+            Self::UInt8 => "UChar_t",
+            Self::Int16 => "Short_t",
+            Self::UInt16 => "UShort_t",
             Self::Int32 => "Int_t",
             Self::UInt32 => "UInt_t",
+            Self::Int64 => "Long64_t",
+            Self::UInt64 => "ULong64_t",
+            Self::Bool => "Bool_t",
             Self::Float32 => "Float_t",
             Self::Float64 => "Double_t",
         }
@@ -1566,7 +1584,11 @@ impl PrimitiveKind {
 
     pub(crate) fn leaf_class_name(self) -> &'static str {
         match self {
+            Self::Int8 | Self::UInt8 => "TLeafB",
+            Self::Int16 | Self::UInt16 => "TLeafS",
             Self::Int32 | Self::UInt32 => "TLeafI",
+            Self::Int64 | Self::UInt64 => "TLeafL",
+            Self::Bool => "TLeafO",
             Self::Float32 => "TLeafF",
             Self::Float64 => "TLeafD",
         }
@@ -1574,8 +1596,10 @@ impl PrimitiveKind {
 
     pub(crate) fn byte_width(self) -> usize {
         match self {
+            Self::Int8 | Self::UInt8 | Self::Bool => 1,
+            Self::Int16 | Self::UInt16 => 2,
             Self::Int32 | Self::UInt32 | Self::Float32 => 4,
-            Self::Float64 => 8,
+            Self::Int64 | Self::UInt64 | Self::Float64 => 8,
         }
     }
 }
@@ -1835,6 +1859,26 @@ fn parse_root_string_bytes(bytes: &[u8]) -> Result<&[u8]> {
     Ok(string)
 }
 
+fn decode_i8(bytes: &[u8]) -> i8 {
+    bytes[0] as i8
+}
+
+fn decode_u8(bytes: &[u8]) -> u8 {
+    bytes[0]
+}
+
+fn decode_i16(bytes: &[u8]) -> i16 {
+    let mut array = [0_u8; 2];
+    array.copy_from_slice(bytes);
+    i16::from_be_bytes(array)
+}
+
+fn decode_u16(bytes: &[u8]) -> u16 {
+    let mut array = [0_u8; 2];
+    array.copy_from_slice(bytes);
+    u16::from_be_bytes(array)
+}
+
 fn decode_i32(bytes: &[u8]) -> i32 {
     let mut array = [0_u8; 4];
     array.copy_from_slice(bytes);
@@ -1851,10 +1895,26 @@ fn decode_f32(bytes: &[u8]) -> f32 {
     f32::from_bits(decode_u32(bytes))
 }
 
+fn decode_i64(bytes: &[u8]) -> i64 {
+    let mut array = [0_u8; 8];
+    array.copy_from_slice(bytes);
+    i64::from_be_bytes(array)
+}
+
+fn decode_u64(bytes: &[u8]) -> u64 {
+    let mut array = [0_u8; 8];
+    array.copy_from_slice(bytes);
+    u64::from_be_bytes(array)
+}
+
 fn decode_f64(bytes: &[u8]) -> f64 {
     let mut array = [0_u8; 8];
     array.copy_from_slice(bytes);
     f64::from_bits(u64::from_be_bytes(array))
+}
+
+fn decode_bool(bytes: &[u8]) -> bool {
+    bytes[0] != 0
 }
 
 macro_rules! impl_branch_item {
@@ -1905,8 +1965,15 @@ macro_rules! impl_branch_item {
     };
 }
 
+impl_branch_item!(i8, "Char_t", 1, decode_i8);
+impl_branch_item!(u8, "UChar_t", 1, decode_u8);
+impl_branch_item!(i16, "Short_t", 2, decode_i16);
+impl_branch_item!(u16, "UShort_t", 2, decode_u16);
 impl_branch_item!(i32, "Int_t", 4, decode_i32);
 impl_branch_item!(u32, "UInt_t", 4, decode_u32);
+impl_branch_item!(i64, "Long64_t", 8, decode_i64);
+impl_branch_item!(u64, "ULong64_t", 8, decode_u64);
+impl_branch_item!(bool, "Bool_t", 1, decode_bool);
 impl_branch_item!(f32, "Float_t", 4, decode_f32);
 impl_branch_item!(f64, "Double_t", 8, decode_f64);
 

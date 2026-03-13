@@ -68,6 +68,29 @@ impl FromEntry for StringRow {
 }
 
 #[derive(Debug)]
+struct IntegerRow {
+    flag: bool,
+    i64v: i64,
+    wide: [u64; 2],
+    bits: [bool; 2],
+}
+
+impl FromEntry for IntegerRow {
+    fn projection() -> &'static [&'static str] {
+        &["flag", "i64v", "wide", "bits"]
+    }
+
+    fn from_entry(entry: &Entry) -> FrootResult<Self> {
+        Ok(Self {
+            flag: entry.get("flag")?,
+            i64v: entry.get("i64v")?,
+            wide: entry.get("wide")?,
+            bits: entry.get("bits")?,
+        })
+    }
+}
+
+#[derive(Debug)]
 struct MissingProjectionRow;
 
 impl FromEntry for MissingProjectionRow {
@@ -192,6 +215,34 @@ fn rows_decode_string_values() {
             label: "L".repeat(300),
         }
     );
+}
+
+#[test]
+fn rows_decode_extended_integer_values() {
+    let file = File::open(fixture_path("integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let rows = tree
+        .rows::<IntegerRow>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].flag);
+    assert_eq!(rows[0].i64v, -10_000_000_000);
+    assert_eq!(rows[0].wide, [20_000_000_000, 30_000_000_000]);
+    assert_eq!(rows[0].bits, [true, false]);
+
+    assert!(!rows[1].flag);
+    assert_eq!(rows[1].i64v, -9_999_999_999);
+    assert_eq!(rows[1].wide, [20_000_000_001, 30_000_000_001]);
+    assert_eq!(rows[1].bits, [false, false]);
+
+    assert!(rows[2].flag);
+    assert_eq!(rows[2].i64v, -9_999_999_998);
+    assert_eq!(rows[2].wide, [20_000_000_002, 30_000_000_002]);
+    assert_eq!(rows[2].bits, [true, true]);
 }
 
 #[test]

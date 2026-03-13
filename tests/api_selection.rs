@@ -53,6 +53,38 @@ fn selection_supports_standard_iterator_adapters() {
 }
 
 #[test]
+fn selects_extended_integer_and_bool_entries() {
+    let file = File::open(fixture_path("integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["flag", "i16v", "u64v", "bits", "wide"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+
+    assert!(entries[0].get::<bool>("flag").unwrap());
+    assert_eq!(entries[0].get::<i16>("i16v").unwrap(), -1000);
+    assert_eq!(entries[0].get::<u64>("u64v").unwrap(), 10_000_000_000);
+    assert_eq!(entries[0].get::<[bool; 2]>("bits").unwrap(), [true, false]);
+    assert_eq!(
+        entries[0].get::<[u64; 2]>("wide").unwrap(),
+        [20_000_000_000, 30_000_000_000]
+    );
+
+    assert!(entries[2].get::<bool>("flag").unwrap());
+    assert_eq!(entries[2].get::<i16>("i16v").unwrap(), -998);
+    assert_eq!(entries[2].get::<u64>("u64v").unwrap(), 10_000_000_002);
+    assert_eq!(entries[2].get::<[bool; 2]>("bits").unwrap(), [true, true]);
+    assert_eq!(
+        entries[2].get::<[u64; 2]>("wide").unwrap(),
+        [20_000_000_002, 30_000_000_002]
+    );
+}
+
+#[test]
 fn selection_size_hint_tracks_remaining_entries() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();

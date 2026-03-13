@@ -101,6 +101,52 @@ fn batches_jagged_columns_with_borrowed_rows() {
 }
 
 #[test]
+fn batches_extended_integer_and_bool_columns() {
+    let file = File::open(fixture_path("integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let mut batches = tree
+        .select(["flag", "u16v", "bits", "wide"])
+        .unwrap()
+        .batches(2)
+        .unwrap();
+
+    let first = batches.next().unwrap().unwrap();
+    assert_eq!(first.entry_start(), 0);
+    assert_eq!(first.entry_count(), 2);
+
+    let flag = first.column::<bool>("flag").unwrap();
+    assert_eq!(flag.iter().collect::<Vec<_>>(), vec![true, false]);
+
+    let u16v = first.column::<u16>("u16v").unwrap();
+    assert_eq!(u16v.iter().collect::<Vec<_>>(), vec![2000, 2001]);
+
+    let bits = first.column::<[bool; 2]>("bits").unwrap();
+    assert_eq!(
+        bits.iter().collect::<Vec<_>>(),
+        vec![[true, false], [false, false]]
+    );
+
+    let wide = first.column::<[u64; 2]>("wide").unwrap();
+    assert_eq!(
+        wide.iter().collect::<Vec<_>>(),
+        vec![
+            [20_000_000_000, 30_000_000_000],
+            [20_000_000_001, 30_000_000_001],
+        ]
+    );
+
+    let second = batches.next().unwrap().unwrap();
+    assert_eq!(second.entry_start(), 2);
+    assert_eq!(second.entry_count(), 1);
+    assert_eq!(second.column::<bool>("flag").unwrap().get(0), Some(true));
+    assert_eq!(
+        second.column::<[bool; 2]>("bits").unwrap().get(0),
+        Some([true, true])
+    );
+}
+
+#[test]
 fn batch_iter_supports_standard_iterator_adapters() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();
