@@ -199,6 +199,42 @@ where
     Ok(payload)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn read_key_record<R>(reader: &mut R, offset: u64, nbytes: u32) -> Result<RawKey>
+where
+    R: Read + Seek + ?Sized,
+{
+    let size = usize::try_from(nbytes).map_err(|_| {
+        Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "record size",
+                value: i64::from(nbytes),
+            },
+            ErrorContext::default().with_offset(offset),
+        )
+    })?;
+    let mut buffer = vec![0_u8; size];
+
+    reader
+        .seek(SeekFrom::Start(offset))
+        .map_err(|source| Error::io(source, ErrorContext::default().with_offset(offset)))?;
+    read_exact(reader, &mut buffer, offset, "key record")?;
+
+    let mut cursor = BufferCursor::new(&buffer, offset);
+    let key = RawKey::read_from(&mut cursor)?;
+    if key.nbytes() != nbytes {
+        return Err(Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "TKey::fNbytes",
+                value: i64::from(key.nbytes()),
+            },
+            ErrorContext::default().with_offset(offset),
+        ));
+    }
+
+    Ok(key)
+}
+
 #[derive(Debug)]
 pub(crate) struct BasketRecord {
     key_len: u16,

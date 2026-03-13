@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use crate::directory::Directory;
-use crate::error::unsupported_root_class;
+use crate::error::unsupported_root_class_with_streamers;
 use crate::file::FileState;
 use crate::object::{Object, decode_tnamed};
 use crate::raw::file::read_directory_header;
@@ -104,8 +104,9 @@ impl Key {
             && self.class_name() != "TTree"
             && self.class_name() != "TDirectoryFile"
         {
-            return Err(unsupported_root_class(
+            return Err(unsupported_root_class_with_streamers(
                 self.class_name(),
+                self.state.streamer_versions(self.class_name()),
                 self.object_context(),
             ));
         }

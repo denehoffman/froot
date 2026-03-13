@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::error::unsupported_root_class;
+use crate::error::{unsupported_root_class_version, unsupported_root_class_with_streamers};
 use crate::file::FileState;
 use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind, Tree};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
@@ -21,8 +21,8 @@ pub(crate) fn decode_tree(
     path: String,
     state: Rc<FileState>,
 ) -> Result<Tree> {
-    let mut cursor = TreeCursor::new(payload, offset, displacement, path);
-    cursor.read_tree(state)
+    let mut cursor = TreeCursor::new(payload, offset, displacement, path, state);
+    cursor.read_tree()
 }
 
 #[derive(Clone, Debug)]
@@ -77,24 +77,32 @@ struct TreeCursor<'a> {
     base_offset: u64,
     displacement: u32,
     object_path: String,
+    state: Rc<FileState>,
     class_map: HashMap<u32, String>,
     object_map: HashMap<u32, ParsedObject>,
 }
 
 impl<'a> TreeCursor<'a> {
-    fn new(bytes: &'a [u8], base_offset: u64, displacement: u32, object_path: String) -> Self {
+    fn new(
+        bytes: &'a [u8],
+        base_offset: u64,
+        displacement: u32,
+        object_path: String,
+        state: Rc<FileState>,
+    ) -> Self {
         Self {
             bytes,
             position: 0,
             base_offset,
             displacement,
             object_path,
+            state,
             class_map: HashMap::new(),
             object_map: HashMap::new(),
         }
     }
 
-    fn read_tree(&mut self, state: Rc<FileState>) -> Result<Tree> {
+    fn read_tree(&mut self) -> Result<Tree> {
         let frame = self.read_frame("TTree payload", "TTree")?;
         self.expect_version("TTree", frame, 20)?;
 
@@ -151,7 +159,7 @@ impl<'a> TreeCursor<'a> {
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
-            .map(|branch| branch.into_public(Rc::clone(&state), &self.object_path))
+            .map(|branch| branch.into_public(Rc::clone(&self.state), &self.object_path))
             .collect();
 
         Ok(Tree::new(
@@ -360,8 +368,9 @@ impl<'a> TreeCursor<'a> {
         if !matches!(branch.leaf.kind, LeafKind::String(StringKind::TString))
             || element_class_name != "TString"
         {
-            return Err(unsupported_root_class(
+            return Err(unsupported_root_class_with_streamers(
                 &element_class_name,
+                self.state.streamer_versions(&element_class_name),
                 self.branch_context_at(frame.start_offset, &branch.name)
                     .with_class_version(frame.version),
             ));
@@ -684,17 +693,14 @@ impl<'a> TreeCursor<'a> {
             let version_offset = self.offset();
             let version = self.read_i16(section)?;
             if version != 0 {
-                return Err(Error::Unsupported {
-                    kind: UnsupportedKind::RootClassVersion {
-                        class_name: "ROOT::TIOFeatures".to_owned(),
-                        version,
-                    },
-                    context: Box::new(
-                        self.context_at(version_offset)
-                            .with_class_name("ROOT::TIOFeatures")
-                            .with_class_version(version),
-                    ),
-                });
+                return Err(unsupported_root_class_version(
+                    "ROOT::TIOFeatures",
+                    version,
+                    self.state.streamer_versions("ROOT::TIOFeatures"),
+                    self.context_at(version_offset)
+                        .with_class_name("ROOT::TIOFeatures")
+                        .with_class_version(version),
+                ));
             }
         }
 
@@ -906,8 +912,9 @@ impl<'a> TreeCursor<'a> {
                 self.read_tlist(section)?;
                 Ok(ParsedObject::List)
             }
-            other => Err(unsupported_root_class(
+            other => Err(unsupported_root_class_with_streamers(
                 other,
+                self.state.streamer_versions(other),
                 self.context_now().with_class_name(other),
             )),
         }
@@ -971,17 +978,14 @@ impl<'a> TreeCursor<'a> {
 
     fn expect_version(&self, class_name: &str, frame: Frame, expected: i16) -> Result<()> {
         if frame.version != expected {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::RootClassVersion {
-                    class_name: class_name.to_owned(),
-                    version: frame.version,
-                },
-                context: Box::new(
-                    self.context_at(frame.start_offset)
-                        .with_class_name(class_name)
-                        .with_class_version(frame.version),
-                ),
-            });
+            return Err(unsupported_root_class_version(
+                class_name,
+                frame.version,
+                self.state.streamer_versions(class_name),
+                self.context_at(frame.start_offset)
+                    .with_class_name(class_name)
+                    .with_class_version(frame.version),
+            ));
         }
         Ok(())
     }

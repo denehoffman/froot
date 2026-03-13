@@ -1,5 +1,4 @@
 use std::array;
-use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom};
 use std::marker::PhantomData;
 use std::path::PathBuf;
@@ -10,7 +9,6 @@ use std::sync::Arc;
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
 use crate::selection::Selection;
-use crate::source::Source;
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
 /// Metadata for a decoded `TTree`.
@@ -1422,11 +1420,7 @@ fn branch_name_matches_lookup(candidate: &str, lookup: &str) -> bool {
 }
 
 pub(crate) fn open_state(path: PathBuf) -> Result<Rc<FileState>> {
-    let source = Source::open(path.as_path())?;
-    Ok(Rc::new(FileState {
-        path: Some(path),
-        source: RefCell::new(source),
-    }))
+    FileState::open(path)
 }
 
 impl BranchKind {

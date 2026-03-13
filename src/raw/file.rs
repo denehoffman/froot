@@ -153,6 +153,16 @@ impl FileHeader {
         self.nbytes_name
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn seek_info(&self) -> u64 {
+        self.seek_info
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn nbytes_info(&self) -> u32 {
+        self.nbytes_info
+    }
+
     pub(crate) fn write_to<W>(&self, writer: &mut W) -> io::Result<()>
     where
         W: Write + ?Sized,

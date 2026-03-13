@@ -1,8 +1,11 @@
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use crate::rootio::classes::common::{TNamedV1, TObjArrayV3};
+use crate::rootio::refs::{BYTE_COUNT_MASK, CLASS_MASK, MAP_OFFSET, NEW_CLASS_TAG};
 use crate::rootio::write::{WriteBuffer, WriteContext, wrap_object_any_new_class};
 use crate::rootio::{RootObjectCodec, encode_framed_object};
+use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -11,11 +14,898 @@ pub(crate) struct StreamerDesc {
     pub(crate) version: i16,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StreamerRegistry {
+    classes: BTreeMap<String, BTreeMap<i32, StreamerSchema>>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl StreamerRegistry {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.classes.is_empty()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.classes.values().map(BTreeMap::len).sum()
+    }
+
+    pub(crate) fn get_exact(&self, class_name: &str, version: i32) -> Option<&StreamerSchema> {
+        self.classes.get(class_name)?.get(&version)
+    }
+
+    pub(crate) fn versions(&self, class_name: &str) -> Option<Vec<i16>> {
+        self.classes.get(class_name).map(|versions| {
+            versions
+                .keys()
+                .filter_map(|version| i16::try_from(*version).ok())
+                .collect()
+        })
+    }
+
+    fn insert(&mut self, schema: StreamerSchema) {
+        self.classes
+            .entry(schema.class_name.clone())
+            .or_default()
+            .insert(schema.version, schema);
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StreamerSchema {
+    class_name: String,
+    version: i32,
+    checksum: u32,
+    elements: Vec<StreamerElementSchema>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl StreamerSchema {
+    pub(crate) fn class_name(&self) -> &str {
+        &self.class_name
+    }
+
+    pub(crate) fn version(&self) -> i32 {
+        self.version
+    }
+
+    pub(crate) fn checksum(&self) -> u32 {
+        self.checksum
+    }
+
+    pub(crate) fn elements(&self) -> &[StreamerElementSchema] {
+        &self.elements
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StreamerElementSchema {
+    class_name: String,
+    name: String,
+    title: String,
+    type_code: i32,
+    type_name: String,
+    size: i32,
+    array_length: i32,
+    array_dim: i32,
+    max_index: [i32; 5],
+    kind: StreamerElementSchemaKind,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl StreamerElementSchema {
+    pub(crate) fn class_name(&self) -> &str {
+        &self.class_name
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub(crate) fn type_code(&self) -> i32 {
+        self.type_code
+    }
+
+    pub(crate) fn type_name(&self) -> &str {
+        &self.type_name
+    }
+
+    pub(crate) fn kind(&self) -> &StreamerElementSchemaKind {
+        &self.kind
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StreamerElementSchemaKind {
+    Base {
+        base_version: i32,
+    },
+    BasicType,
+    BasicPointer {
+        count_name: String,
+        count_class: String,
+        count_version: i32,
+    },
+    Object,
+    ObjectAny,
+    ObjectPointer,
+    String,
+    Stl {
+        stl_type: i32,
+        c_type: i32,
+    },
+}
+
 pub(crate) fn tree_writer_streamer_info_payload() -> &'static [u8] {
     static PAYLOAD: OnceLock<Vec<u8>> = OnceLock::new();
     PAYLOAD
         .get_or_init(build_tree_writer_streamer_info_payload)
         .as_slice()
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn decode_streamer_registry(
+    payload: &[u8],
+    offset: u64,
+    displacement: u32,
+) -> Result<StreamerRegistry> {
+    StreamerCursor::new(payload, offset, displacement).read_streamer_registry()
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ParsedStreamerObject {
+    StreamerInfo(StreamerSchema),
+    StreamerElement(StreamerElementSchema),
+    ObjArray(Vec<Option<ParsedStreamerObject>>),
+    List(Vec<Option<ParsedStreamerObject>>),
+    Ignored,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug)]
+struct NamedFields {
+    name: String,
+    title: String,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug)]
+struct StreamerElementFields {
+    named: NamedFields,
+    type_code: i32,
+    size: i32,
+    array_length: i32,
+    array_dim: i32,
+    max_index: [i32; 5],
+    type_name: String,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    end: usize,
+    version: i16,
+    start_offset: u64,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+struct StreamerCursor<'a> {
+    bytes: &'a [u8],
+    position: usize,
+    base_offset: u64,
+    displacement: u32,
+    class_map: HashMap<u32, String>,
+    object_map: HashMap<u32, ParsedStreamerObject>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl<'a> StreamerCursor<'a> {
+    fn new(bytes: &'a [u8], base_offset: u64, displacement: u32) -> Self {
+        Self {
+            bytes,
+            position: 0,
+            base_offset,
+            displacement,
+            class_map: HashMap::new(),
+            object_map: HashMap::new(),
+        }
+    }
+
+    fn read_streamer_registry(&mut self) -> Result<StreamerRegistry> {
+        let objects = self.read_tlist("StreamerInfo payload")?;
+        let mut registry = StreamerRegistry::default();
+        for object in objects.into_iter().flatten() {
+            match object {
+                ParsedStreamerObject::StreamerInfo(info) => registry.insert(info),
+                ParsedStreamerObject::StreamerElement(_)
+                | ParsedStreamerObject::ObjArray(_)
+                | ParsedStreamerObject::List(_)
+                | ParsedStreamerObject::Ignored => {}
+            }
+        }
+        Ok(registry)
+    }
+
+    fn read_tlist(&mut self, section: &'static str) -> Result<Vec<Option<ParsedStreamerObject>>> {
+        const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
+
+        let frame = self.read_frame(section, "TList")?;
+        self.expect_version("TList", frame, 5)?;
+
+        let _tobject_version = self.read_u16(section)?;
+        let _unique_id = self.read_u32(section)?;
+        let bits = self.read_u32(section)?;
+        if bits & OBJECT_REFERENCED_BIT != 0 {
+            let _pid = self.read_u16(section)?;
+        }
+
+        let _name = self.read_tstring(section)?;
+        let nobjects = self.read_len_i32("TList::fSize", section)?;
+        let mut objects = Vec::with_capacity(nobjects);
+        for _ in 0..nobjects {
+            objects.push(self.read_object_any(section)?);
+            let _option = self.read_tstring(section)?;
+        }
+
+        self.finish_frame(frame, "TList payload")?;
+        Ok(objects)
+    }
+
+    fn read_tstreamer_info(&mut self, section: &'static str) -> Result<StreamerSchema> {
+        let frame = self.read_frame(section, "TStreamerInfo")?;
+        self.expect_version("TStreamerInfo", frame, 9)?;
+
+        let named = self.read_tnamed(section)?;
+        let checksum = self.read_u32(section)?;
+        let version = self.read_i32(section)?;
+        let elements = self.read_object_any(section)?;
+
+        self.finish_frame(frame, "TStreamerInfo payload")?;
+
+        let elements = match elements {
+            Some(ParsedStreamerObject::ObjArray(objects)) => objects
+                .into_iter()
+                .flatten()
+                .map(|object| match object {
+                    ParsedStreamerObject::StreamerElement(element) => Ok(element),
+                    ParsedStreamerObject::StreamerInfo(_)
+                    | ParsedStreamerObject::ObjArray(_)
+                    | ParsedStreamerObject::List(_)
+                    | ParsedStreamerObject::Ignored => {
+                        Err(self.format(FormatErrorKind::InvalidStreamerInfo, frame.start_offset))
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?,
+            None => Vec::new(),
+            Some(_) => {
+                return Err(self.format(FormatErrorKind::InvalidStreamerInfo, frame.start_offset));
+            }
+        };
+
+        Ok(StreamerSchema {
+            class_name: named.name,
+            version,
+            checksum,
+            elements,
+        })
+    }
+
+    fn read_tstreamer_element_v4(
+        &mut self,
+        section: &'static str,
+    ) -> Result<StreamerElementFields> {
+        let frame = self.read_frame(section, "TStreamerElement")?;
+        self.expect_version("TStreamerElement", frame, 4)?;
+        let named = self.read_tnamed(section)?;
+        let type_code = self.read_i32(section)?;
+        let size = self.read_i32(section)?;
+        let array_length = self.read_i32(section)?;
+        let array_dim = self.read_i32(section)?;
+        let mut max_index = [0_i32; 5];
+        for index in &mut max_index {
+            *index = self.read_i32(section)?;
+        }
+        let type_name = self.read_tstring(section)?;
+        self.finish_frame(frame, "TStreamerElement payload")?;
+        Ok(StreamerElementFields {
+            named,
+            type_code,
+            size,
+            array_length,
+            array_dim,
+            max_index,
+            type_name,
+        })
+    }
+
+    fn read_tstreamer_element_base(
+        &mut self,
+        section: &'static str,
+    ) -> Result<StreamerElementSchema> {
+        let frame = self.read_frame(section, "TStreamerBase")?;
+        self.expect_version("TStreamerBase", frame, 3)?;
+        let fields = self.read_tstreamer_element_v4(section)?;
+        let base_version = self.read_i32(section)?;
+        self.finish_frame(frame, "TStreamerBase payload")?;
+        Ok(StreamerElementSchema {
+            class_name: "TStreamerBase".to_owned(),
+            name: fields.named.name,
+            title: fields.named.title,
+            type_code: fields.type_code,
+            type_name: fields.type_name,
+            size: fields.size,
+            array_length: fields.array_length,
+            array_dim: fields.array_dim,
+            max_index: fields.max_index,
+            kind: StreamerElementSchemaKind::Base { base_version },
+        })
+    }
+
+    fn read_tstreamer_basic_type(
+        &mut self,
+        section: &'static str,
+    ) -> Result<StreamerElementSchema> {
+        let frame = self.read_frame(section, "TStreamerBasicType")?;
+        self.expect_version("TStreamerBasicType", frame, 2)?;
+        let fields = self.read_tstreamer_element_v4(section)?;
+        self.finish_frame(frame, "TStreamerBasicType payload")?;
+        Ok(StreamerElementSchema {
+            class_name: "TStreamerBasicType".to_owned(),
+            name: fields.named.name,
+            title: fields.named.title,
+            type_code: fields.type_code,
+            type_name: fields.type_name,
+            size: fields.size,
+            array_length: fields.array_length,
+            array_dim: fields.array_dim,
+            max_index: fields.max_index,
+            kind: StreamerElementSchemaKind::BasicType,
+        })
+    }
+
+    fn read_tstreamer_basic_pointer(
+        &mut self,
+        section: &'static str,
+    ) -> Result<StreamerElementSchema> {
+        let frame = self.read_frame(section, "TStreamerBasicPointer")?;
+        self.expect_version("TStreamerBasicPointer", frame, 2)?;
+        let fields = self.read_tstreamer_element_v4(section)?;
+        let count_version = self.read_i32(section)?;
+        let count_name = self.read_tstring(section)?;
+        let count_class = self.read_tstring(section)?;
+        self.finish_frame(frame, "TStreamerBasicPointer payload")?;
+        Ok(StreamerElementSchema {
+            class_name: "TStreamerBasicPointer".to_owned(),
+            name: fields.named.name,
+            title: fields.named.title,
+            type_code: fields.type_code,
+            type_name: fields.type_name,
+            size: fields.size,
+            array_length: fields.array_length,
+            array_dim: fields.array_dim,
+            max_index: fields.max_index,
+            kind: StreamerElementSchemaKind::BasicPointer {
+                count_name,
+                count_class,
+                count_version,
+            },
+        })
+    }
+
+    fn read_tstreamer_object_like(
+        &mut self,
+        class_name: &'static str,
+        expected_version: i16,
+        kind: StreamerElementSchemaKind,
+        section: &'static str,
+    ) -> Result<StreamerElementSchema> {
+        let frame = self.read_frame(section, class_name)?;
+        self.expect_version(class_name, frame, expected_version)?;
+        let fields = self.read_tstreamer_element_v4(section)?;
+        self.finish_frame(frame, "streamer element payload")?;
+        Ok(StreamerElementSchema {
+            class_name: class_name.to_owned(),
+            name: fields.named.name,
+            title: fields.named.title,
+            type_code: fields.type_code,
+            type_name: fields.type_name,
+            size: fields.size,
+            array_length: fields.array_length,
+            array_dim: fields.array_dim,
+            max_index: fields.max_index,
+            kind,
+        })
+    }
+
+    fn read_tstreamer_stl(&mut self, section: &'static str) -> Result<StreamerElementSchema> {
+        let frame = self.read_frame(section, "TStreamerSTL")?;
+        self.expect_version("TStreamerSTL", frame, 3)?;
+        let fields = self.read_tstreamer_element_v4(section)?;
+        let stl_type = self.read_i32(section)?;
+        let c_type = self.read_i32(section)?;
+        self.finish_frame(frame, "TStreamerSTL payload")?;
+        Ok(StreamerElementSchema {
+            class_name: "TStreamerSTL".to_owned(),
+            name: fields.named.name,
+            title: fields.named.title,
+            type_code: fields.type_code,
+            type_name: fields.type_name,
+            size: fields.size,
+            array_length: fields.array_length,
+            array_dim: fields.array_dim,
+            max_index: fields.max_index,
+            kind: StreamerElementSchemaKind::Stl { stl_type, c_type },
+        })
+    }
+
+    fn read_tnamed(&mut self, section: &'static str) -> Result<NamedFields> {
+        let frame = self.read_frame(section, "TNamed")?;
+        if !(1..=4).contains(&frame.version) {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::RootClassVersion {
+                    class_name: "TNamed".to_owned(),
+                    version: frame.version,
+                },
+                context: Box::new(
+                    ErrorContext::default()
+                        .with_offset(frame.start_offset)
+                        .with_class_name("TNamed")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+        self.read_tobject(section)?;
+        let name = self.read_tstring(section)?;
+        let title = self.read_tstring(section)?;
+        self.finish_frame(frame, "TNamed payload")?;
+        Ok(NamedFields { name, title })
+    }
+
+    fn read_tobject(&mut self, section: &'static str) -> Result<()> {
+        const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
+
+        let _version = self.read_u16(section)?;
+        let _unique_id = self.read_u32(section)?;
+        let bits = self.read_u32(section)?;
+        if bits & OBJECT_REFERENCED_BIT != 0 {
+            let _pid = self.read_u16(section)?;
+        }
+        Ok(())
+    }
+
+    fn read_tobj_string(&mut self, section: &'static str) -> Result<()> {
+        let frame = self.read_frame(section, "TObjString")?;
+        if frame.version < 1 {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::RootClassVersion {
+                    class_name: "TObjString".to_owned(),
+                    version: frame.version,
+                },
+                context: Box::new(
+                    ErrorContext::default()
+                        .with_offset(frame.start_offset)
+                        .with_class_name("TObjString")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+        self.read_tobject(section)?;
+        let _string = self.read_tstring(section)?;
+        self.finish_frame(frame, "TObjString payload")
+    }
+
+    fn read_obj_array(
+        &mut self,
+        section: &'static str,
+    ) -> Result<Vec<Option<ParsedStreamerObject>>> {
+        let frame = self.read_frame(section, "TObjArray")?;
+        self.expect_version("TObjArray", frame, 3)?;
+        self.read_tobject(section)?;
+        let _name = self.read_tstring(section)?;
+        let nobjects = self.read_len_i32("TObjArray::nobjects", section)?;
+        let _lower_bound = self.read_i32(section)?;
+        let mut objects = Vec::with_capacity(nobjects);
+        for _ in 0..nobjects {
+            objects.push(self.read_object_any(section)?);
+        }
+        self.finish_frame(frame, "TObjArray payload")?;
+        Ok(objects)
+    }
+
+    fn read_object_any(&mut self, section: &'static str) -> Result<Option<ParsedStreamerObject>> {
+        let wrapper_start = self.relative_offset()?;
+        let first = self.read_u32(section)?;
+        let (frame_end, tag) = if first & BYTE_COUNT_MASK != 0 && first != NEW_CLASS_TAG {
+            let remaining = usize::try_from(first & !BYTE_COUNT_MASK).map_err(|_| {
+                self.format(
+                    FormatErrorKind::InvalidLength {
+                        field: "object byte count",
+                        value: i64::MAX,
+                    },
+                    self.offset(),
+                )
+            })?;
+            let end = self.position.checked_add(remaining).ok_or_else(|| {
+                self.format(
+                    FormatErrorKind::InvalidLength {
+                        field: "object byte count",
+                        value: i64::MAX,
+                    },
+                    self.offset(),
+                )
+            })?;
+            if end > self.bytes.len() {
+                return Err(self.format(FormatErrorKind::Truncated { section }, self.offset()));
+            }
+            (Some(end), self.read_u32(section)?)
+        } else {
+            (None, first)
+        };
+
+        if tag == 0 {
+            if let Some(end) = frame_end {
+                self.position = end;
+            }
+            return Ok(None);
+        }
+
+        if tag & CLASS_MASK == 0 {
+            let object = self.object_map.get(&tag).cloned().ok_or_else(|| {
+                self.format(
+                    FormatErrorKind::InvalidOffset {
+                        field: "object reference tag",
+                        value: u64::from(tag),
+                    },
+                    self.offset(),
+                )
+            })?;
+            if let Some(end) = frame_end
+                && self.position != end
+            {
+                return Err(self.format(
+                    FormatErrorKind::ImpossibleRange {
+                        what: "object reference payload length",
+                    },
+                    self.offset(),
+                ));
+            }
+            return Ok(Some(object));
+        }
+
+        let class_name = if tag == NEW_CLASS_TAG {
+            let class_name = self.read_cstring(section)?;
+            let class_tag = wrapper_start
+                .checked_add(self.displacement)
+                .and_then(|start| start.checked_add(4))
+                .and_then(|start| start.checked_add(MAP_OFFSET))
+                .ok_or_else(|| {
+                    self.format(
+                        FormatErrorKind::InvalidOffset {
+                            field: "class reference tag",
+                            value: u64::from(wrapper_start),
+                        },
+                        self.offset(),
+                    )
+                })?;
+            self.class_map.insert(class_tag, class_name.clone());
+            class_name
+        } else {
+            let class_tag = tag & !CLASS_MASK;
+            self.class_map.get(&class_tag).cloned().ok_or_else(|| {
+                self.format(
+                    FormatErrorKind::InvalidOffset {
+                        field: "class reference tag",
+                        value: u64::from(class_tag),
+                    },
+                    self.offset(),
+                )
+            })?
+        };
+
+        let object = self.read_object_by_class(&class_name, section)?;
+        let object_tag = wrapper_start
+            .checked_add(self.displacement)
+            .and_then(|start| start.checked_add(MAP_OFFSET))
+            .ok_or_else(|| {
+                self.format(
+                    FormatErrorKind::InvalidOffset {
+                        field: "object reference tag",
+                        value: u64::from(wrapper_start),
+                    },
+                    self.offset(),
+                )
+            })?;
+        self.object_map.insert(object_tag, object.clone());
+
+        if let Some(end) = frame_end
+            && self.position != end
+        {
+            return Err(self.format(
+                FormatErrorKind::ImpossibleRange {
+                    what: "object payload length",
+                },
+                self.offset(),
+            ));
+        }
+
+        Ok(Some(object))
+    }
+
+    fn read_object_by_class(
+        &mut self,
+        class_name: &str,
+        section: &'static str,
+    ) -> Result<ParsedStreamerObject> {
+        match class_name {
+            "TStreamerInfo" => self
+                .read_tstreamer_info(section)
+                .map(ParsedStreamerObject::StreamerInfo),
+            "TStreamerBase" => self
+                .read_tstreamer_element_base(section)
+                .map(ParsedStreamerObject::StreamerElement),
+            "TStreamerBasicType" => self
+                .read_tstreamer_basic_type(section)
+                .map(ParsedStreamerObject::StreamerElement),
+            "TStreamerBasicPointer" => self
+                .read_tstreamer_basic_pointer(section)
+                .map(ParsedStreamerObject::StreamerElement),
+            "TStreamerObject" => self
+                .read_tstreamer_object_like(
+                    "TStreamerObject",
+                    2,
+                    StreamerElementSchemaKind::Object,
+                    section,
+                )
+                .map(ParsedStreamerObject::StreamerElement),
+            "TStreamerObjectAny" => self
+                .read_tstreamer_object_like(
+                    "TStreamerObjectAny",
+                    2,
+                    StreamerElementSchemaKind::ObjectAny,
+                    section,
+                )
+                .map(ParsedStreamerObject::StreamerElement),
+            "TStreamerObjectPointer" => self
+                .read_tstreamer_object_like(
+                    "TStreamerObjectPointer",
+                    2,
+                    StreamerElementSchemaKind::ObjectPointer,
+                    section,
+                )
+                .map(ParsedStreamerObject::StreamerElement),
+            "TStreamerString" => self
+                .read_tstreamer_object_like(
+                    "TStreamerString",
+                    2,
+                    StreamerElementSchemaKind::String,
+                    section,
+                )
+                .map(ParsedStreamerObject::StreamerElement),
+            "TStreamerSTL" => self
+                .read_tstreamer_stl(section)
+                .map(ParsedStreamerObject::StreamerElement),
+            "TList" => self.read_tlist(section).map(ParsedStreamerObject::List),
+            "TObjString" => self
+                .read_tobj_string(section)
+                .map(|_| ParsedStreamerObject::Ignored),
+            "TObjArray" => self
+                .read_obj_array(section)
+                .map(ParsedStreamerObject::ObjArray),
+            other => Err(Error::Unsupported {
+                kind: UnsupportedKind::RootClass {
+                    class_name: other.to_owned(),
+                },
+                context: Box::new(
+                    ErrorContext::default()
+                        .with_offset(self.offset())
+                        .with_class_name(other),
+                ),
+            }),
+        }
+    }
+
+    fn read_frame(&mut self, section: &'static str, field: &'static str) -> Result<Frame> {
+        let start_offset = self.offset();
+        let byte_count = self.read_u32(section)?;
+        if byte_count & BYTE_COUNT_MASK == 0 {
+            return Err(self.format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::from(byte_count),
+                },
+                start_offset,
+            ));
+        }
+
+        let remaining = usize::try_from(byte_count & !BYTE_COUNT_MASK).map_err(|_| {
+            self.format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::MAX,
+                },
+                start_offset,
+            )
+        })?;
+        let end = self.position.checked_add(remaining).ok_or_else(|| {
+            self.format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::MAX,
+                },
+                start_offset,
+            )
+        })?;
+        if end > self.bytes.len() {
+            return Err(self.format(FormatErrorKind::Truncated { section }, start_offset));
+        }
+
+        let version = self.read_i16(section)?;
+        Ok(Frame {
+            end,
+            version,
+            start_offset,
+        })
+    }
+
+    fn finish_frame(&mut self, frame: Frame, what: &'static str) -> Result<()> {
+        if self.position != frame.end {
+            return Err(self.format(
+                FormatErrorKind::ImpossibleRange { what },
+                frame.start_offset,
+            ));
+        }
+        Ok(())
+    }
+
+    fn expect_version(&self, class_name: &str, frame: Frame, expected: i16) -> Result<()> {
+        if frame.version != expected {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::RootClassVersion {
+                    class_name: class_name.to_owned(),
+                    version: frame.version,
+                },
+                context: Box::new(
+                    ErrorContext::default()
+                        .with_offset(frame.start_offset)
+                        .with_class_name(class_name)
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn read_len_i32(&mut self, field: &'static str, section: &'static str) -> Result<usize> {
+        let value = self.read_i32(section)?;
+        usize::try_from(value).map_err(|_| {
+            self.format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::from(value),
+                },
+                self.offset(),
+            )
+        })
+    }
+
+    fn read_cstring(&mut self, section: &'static str) -> Result<String> {
+        let start = self.position;
+        while self.position < self.bytes.len() && self.bytes[self.position] != 0 {
+            self.position += 1;
+        }
+        if self.position >= self.bytes.len() {
+            return Err(self.format(FormatErrorKind::Truncated { section }, self.offset()));
+        }
+        let bytes = &self.bytes[start..self.position];
+        self.position += 1;
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| self.format(FormatErrorKind::InvalidUtf8, self.offset()))
+    }
+
+    fn read_tstring(&mut self, section: &'static str) -> Result<String> {
+        let len = self.read_u8(section)?;
+        let len = if len == u8::MAX {
+            usize::try_from(self.read_u32(section)?).map_err(|_| {
+                self.format(
+                    FormatErrorKind::InvalidLength {
+                        field: "TString length",
+                        value: i64::MAX,
+                    },
+                    self.offset(),
+                )
+            })?
+        } else {
+            usize::from(len)
+        };
+
+        if len == 0 {
+            return Ok(String::new());
+        }
+
+        let bytes = self.read_bytes(len, section)?;
+        let end = bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes.len());
+        std::str::from_utf8(&bytes[..end])
+            .map(str::to_owned)
+            .map_err(|_| self.format(FormatErrorKind::InvalidUtf8, self.offset()))
+    }
+
+    fn read_u8(&mut self, section: &'static str) -> Result<u8> {
+        Ok(self.read_array::<1>(section)?[0])
+    }
+
+    fn read_u16(&mut self, section: &'static str) -> Result<u16> {
+        Ok(u16::from_be_bytes(self.read_array::<2>(section)?))
+    }
+
+    fn read_u32(&mut self, section: &'static str) -> Result<u32> {
+        Ok(u32::from_be_bytes(self.read_array::<4>(section)?))
+    }
+
+    fn read_i16(&mut self, section: &'static str) -> Result<i16> {
+        Ok(i16::from_be_bytes(self.read_array::<2>(section)?))
+    }
+
+    fn read_i32(&mut self, section: &'static str) -> Result<i32> {
+        Ok(i32::from_be_bytes(self.read_array::<4>(section)?))
+    }
+
+    fn read_array<const N: usize>(&mut self, section: &'static str) -> Result<[u8; N]> {
+        let bytes = self.read_bytes(N, section)?;
+        let mut array = [0_u8; N];
+        array.copy_from_slice(bytes);
+        Ok(array)
+    }
+
+    fn read_bytes(&mut self, len: usize, section: &'static str) -> Result<&'a [u8]> {
+        let end = self.position.checked_add(len).ok_or_else(|| {
+            self.format(
+                FormatErrorKind::InvalidLength {
+                    field: "streamer buffer cursor",
+                    value: i64::MAX,
+                },
+                self.offset(),
+            )
+        })?;
+        if end > self.bytes.len() {
+            return Err(self.format(FormatErrorKind::Truncated { section }, self.offset()));
+        }
+
+        let bytes = &self.bytes[self.position..end];
+        self.position = end;
+        Ok(bytes)
+    }
+
+    fn relative_offset(&self) -> Result<u32> {
+        u32::try_from(self.position).map_err(|_| {
+            self.format(
+                FormatErrorKind::InvalidOffset {
+                    field: "streamer object offset",
+                    value: u64::try_from(self.position).unwrap_or(u64::MAX),
+                },
+                self.offset(),
+            )
+        })
+    }
+
+    fn offset(&self) -> u64 {
+        self.base_offset + u64::try_from(self.position).unwrap_or(u64::MAX)
+    }
+
+    fn format(&self, kind: FormatErrorKind, offset: u64) -> Error {
+        Error::format(kind, ErrorContext::default().with_offset(offset))
+    }
 }
 
 fn build_tree_writer_streamer_info_payload() -> Vec<u8> {

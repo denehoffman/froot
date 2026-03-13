@@ -208,7 +208,11 @@ impl From<io::Error> for Error {
     }
 }
 
-pub(crate) fn unsupported_root_class(class_name: &str, mut context: ErrorContext) -> Error {
+pub(crate) fn unsupported_root_class_with_streamers(
+    class_name: &str,
+    available_versions: Option<Vec<i16>>,
+    mut context: ErrorContext,
+) -> Error {
     if context.class_name.is_none() {
         context.class_name = Some(class_name.to_owned());
     }
@@ -217,9 +221,50 @@ pub(crate) fn unsupported_root_class(class_name: &str, mut context: ErrorContext
         UnsupportedKind::CustomStreamer {
             class_name: class_name.to_owned(),
         }
+    } else if let Some(available_versions) =
+        available_versions.filter(|versions| !versions.is_empty())
+    {
+        UnsupportedKind::RootClassWithStreamer {
+            class_name: class_name.to_owned(),
+            available_versions,
+        }
     } else {
         UnsupportedKind::RootClass {
             class_name: class_name.to_owned(),
+        }
+    };
+
+    Error::Unsupported {
+        kind,
+        context: Box::new(context),
+    }
+}
+
+pub(crate) fn unsupported_root_class_version(
+    class_name: &str,
+    version: i16,
+    available_versions: Option<Vec<i16>>,
+    mut context: ErrorContext,
+) -> Error {
+    if context.class_name.is_none() {
+        context.class_name = Some(class_name.to_owned());
+    }
+    if context.class_version.is_none() {
+        context.class_version = Some(version);
+    }
+
+    let kind = if let Some(available_versions) =
+        available_versions.filter(|versions| !versions.is_empty())
+    {
+        UnsupportedKind::RootClassVersionWithStreamer {
+            class_name: class_name.to_owned(),
+            version,
+            available_versions,
+        }
+    } else {
+        UnsupportedKind::RootClassVersion {
+            class_name: class_name.to_owned(),
+            version,
         }
     };
 
@@ -276,9 +321,25 @@ pub enum UnsupportedKind {
     /// ROOT class not yet implemented.
     #[error("ROOT class `{class_name}`")]
     RootClass { class_name: String },
+    /// ROOT class not yet implemented, but the file provides streamer schema.
+    #[error("ROOT class `{class_name}` (file provides streamer versions {available_versions:?})")]
+    RootClassWithStreamer {
+        class_name: String,
+        available_versions: Vec<i16>,
+    },
     /// Specific version of a ROOT class not yet implemented.
     #[error("ROOT class `{class_name}` version {version}")]
     RootClassVersion { class_name: String, version: i16 },
+    /// Specific version of a ROOT class not yet implemented, but the file
+    /// provides streamer schema for one or more versions.
+    #[error(
+        "ROOT class `{class_name}` version {version} (file provides streamer versions {available_versions:?})"
+    )]
+    RootClassVersionWithStreamer {
+        class_name: String,
+        version: i16,
+        available_versions: Vec<i16>,
+    },
     /// User-defined or custom-streamed class.
     #[error("custom streamer for `{class_name}`")]
     CustomStreamer { class_name: String },

@@ -11,7 +11,8 @@ use crate::raw::file::{
     DEFAULT_FILE_VERSION, DirectoryHeader, FileHeader, read_directory_header,
     read_root_directory_header,
 };
-use crate::raw::key::read_keys_list;
+use crate::raw::key::{read_key_record, read_keys_list, read_object_payload};
+use crate::rootio::streamer::StreamerRegistry;
 use crate::source::Source;
 use crate::tree::Tree;
 use crate::writer::{PendingWriter, TreeWriter};
@@ -44,14 +45,54 @@ pub struct File {
 pub(crate) struct FileState {
     pub(crate) path: Option<PathBuf>,
     pub(crate) source: RefCell<Source>,
+    streamer_record: Option<(u64, u32)>,
+    streamer_registry: RefCell<Option<Rc<StreamerRegistry>>>,
 }
 
 impl FileState {
+    pub(crate) fn open(path: PathBuf) -> Result<Rc<Self>> {
+        let source = Source::open(path.as_path())?;
+        let (state, _header) = File::open_reader_state(source)?;
+        Ok(state)
+    }
+
     pub(crate) fn path_context(&self) -> ErrorContext {
         self.path
             .clone()
             .map(|path| ErrorContext::default().with_file_path(path))
             .unwrap_or_default()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn streamer_registry(&self) -> Result<Rc<StreamerRegistry>> {
+        if let Some(registry) = self.streamer_registry.borrow().as_ref() {
+            return Ok(Rc::clone(registry));
+        }
+
+        let registry = if let Some((seek_info, nbytes_info)) = self.streamer_record {
+            let mut source = self.source.borrow_mut();
+            let key = read_key_record(source.reader_mut(), seek_info, nbytes_info)
+                .map_err(|error| error.with_context(self.path_context()))?;
+            let payload = read_object_payload(source.reader_mut(), &key)
+                .map_err(|error| error.with_context(self.path_context()))?;
+
+            crate::rootio::streamer::decode_streamer_registry(
+                &payload,
+                key.payload_offset(),
+                u32::from(key.key_len()),
+            )
+            .map_err(|error| error.with_context(self.path_context()))?
+        } else {
+            StreamerRegistry::default()
+        };
+
+        let registry = Rc::new(registry);
+        *self.streamer_registry.borrow_mut() = Some(Rc::clone(&registry));
+        Ok(registry)
+    }
+
+    pub(crate) fn streamer_versions(&self, class_name: &str) -> Option<Vec<i16>> {
+        self.streamer_registry().ok()?.versions(class_name)
     }
 }
 
@@ -352,6 +393,12 @@ impl File {
         Ok((state, header))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn streamer_registry(&self) -> Result<StreamerRegistry> {
+        let (state, _) = self.read_state()?;
+        Ok(state.streamer_registry()?.as_ref().clone())
+    }
+
     fn realize_pending_writer(&self) -> Result<()> {
         let Some(pending_writer) = self.pending_writer.borrow_mut().take() else {
             return Ok(());
@@ -381,6 +428,12 @@ impl File {
         let state = Rc::new(FileState {
             path,
             source: RefCell::new(source),
+            streamer_record: if header.seek_info() != 0 && header.nbytes_info() != 0 {
+                Some((header.seek_info(), header.nbytes_info()))
+            } else {
+                None
+            },
+            streamer_registry: RefCell::new(None),
         });
 
         Ok((state, header))
@@ -501,5 +554,97 @@ pub(crate) fn join_key_path(parent_path: Option<&str>, name: &str) -> String {
     match parent_path {
         Some(parent) if !parent.is_empty() => format!("{parent}/{name}"),
         _ => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::File;
+    use crate::rootio::streamer::StreamerElementSchemaKind;
+
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+    fn fixture_path(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("data")
+            .join(name)
+    }
+
+    fn output_path(stem: &str) -> PathBuf {
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-output");
+        fs::create_dir_all(&directory).unwrap();
+
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        directory.join(format!("{stem}-{}-{id}.root", std::process::id()))
+    }
+
+    fn remove_if_exists(path: &Path) {
+        if path.exists() {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn reads_root_generated_streamer_registry() {
+        let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+        let registry = file.streamer_registry().unwrap();
+
+        assert!(!registry.is_empty());
+        assert!(registry.len() >= 10);
+
+        let tree = registry.get_exact("TTree", 20).unwrap();
+        assert_eq!(tree.class_name(), "TTree");
+        assert_eq!(tree.version(), 20);
+        assert_eq!(tree.checksum(), 1_919_213_695);
+        assert_eq!(tree.elements()[0].class_name(), "TStreamerBase");
+        assert_eq!(tree.elements()[0].name(), "TNamed");
+        assert_eq!(
+            tree.elements()[0].title(),
+            "The basis for a named object (name, title)"
+        );
+        assert_eq!(tree.elements()[0].type_code(), 67);
+        assert_eq!(tree.elements()[0].type_name(), "BASE");
+        assert!(matches!(
+            tree.elements()[0].kind(),
+            StreamerElementSchemaKind::Base { base_version: 1 }
+        ));
+
+        let tio = registry.get_exact("ROOT::TIOFeatures", 1).unwrap();
+        assert_eq!(tio.elements().len(), 1);
+        assert_eq!(tio.elements()[0].name(), "fIOBits");
+    }
+
+    #[test]
+    fn reads_writer_generated_streamer_registry() {
+        let path = output_path("streamers-write");
+        remove_if_exists(&path);
+
+        let mut file = File::create(&path).unwrap();
+        {
+            let mut tree = file.create_tree("Events").unwrap();
+            tree.branch::<i32>("run").unwrap();
+            tree.branch::<f64>("px").unwrap();
+            tree.write_entry((&1_i32, &1.5_f64)).unwrap();
+        }
+        file.close().unwrap();
+
+        let reopened = File::open(&path).unwrap();
+        let registry = reopened.streamer_registry().unwrap();
+
+        assert!(registry.get_exact("TTree", 20).is_some());
+        assert!(registry.get_exact("TBranch", 13).is_some());
+        assert!(registry.get_exact("TLeafI", 1).is_some());
+        assert!(registry.get_exact("TLeafD", 1).is_some());
+        assert!(registry.get_exact("ROOT::TIOFeatures", 7).is_some());
+
+        remove_if_exists(&path);
     }
 }

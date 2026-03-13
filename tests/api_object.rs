@@ -202,3 +202,33 @@ fn rejects_custom_streamer_object_with_specific_error() {
         other => panic!("unexpected error: {other:?}"),
     }
 }
+
+#[test]
+fn rejects_auto_streamed_object_with_streamer_schema_details() {
+    let path = fixture_path("unsupported_auto_streamed.root");
+    let file = File::open(&path).unwrap();
+    let key = file.key("value").unwrap();
+
+    assert_eq!(key.class_name(), "DemoAuto");
+
+    let error = key.read().unwrap_err();
+    match error {
+        Error::Unsupported {
+            kind:
+                UnsupportedKind::RootClassWithStreamer {
+                    class_name,
+                    available_versions,
+                },
+            context,
+        } => {
+            assert_eq!(class_name, "DemoAuto");
+            assert!(available_versions.contains(&1));
+            assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
+            assert_eq!(context.object_path.as_deref(), Some("value"));
+            assert_eq!(context.branch_path, None);
+            assert_eq!(context.class_name.as_deref(), Some("DemoAuto"));
+            assert_eq!(context.offset, Some(key.seek_key()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
