@@ -49,6 +49,29 @@ impl FromEntry for JaggedRow {
 }
 
 #[derive(Debug, PartialEq)]
+struct JaggedIntegerRow {
+    n: i32,
+    flags: Vec<bool>,
+    deltas: Vec<i16>,
+    ids: Vec<u64>,
+}
+
+impl FromEntry for JaggedIntegerRow {
+    fn projection() -> &'static [&'static str] {
+        &["n", "flags", "deltas", "ids"]
+    }
+
+    fn from_entry(entry: &Entry) -> FrootResult<Self> {
+        Ok(Self {
+            n: entry.get("n")?,
+            flags: entry.get_slice::<bool>("flags")?.to_vec(),
+            deltas: entry.get_slice::<i16>("deltas")?.to_vec(),
+            ids: entry.get_slice::<u64>("ids")?.to_vec(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct StringRow {
     id: i32,
     label: String,
@@ -196,6 +219,48 @@ fn rows_decode_jagged_owned_values() {
             JaggedRow {
                 n: 4,
                 values: vec![40.25, 41.25, 42.25, 43.25],
+            },
+        ]
+    );
+}
+
+#[test]
+fn rows_decode_jagged_integer_values() {
+    let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let rows = tree
+        .rows::<JaggedIntegerRow>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        rows,
+        vec![
+            JaggedIntegerRow {
+                n: 0,
+                flags: vec![],
+                deltas: vec![],
+                ids: vec![],
+            },
+            JaggedIntegerRow {
+                n: 2,
+                flags: vec![false, true],
+                deltas: vec![9, 8],
+                ids: vec![100_000_000_100, 100_000_000_101],
+            },
+            JaggedIntegerRow {
+                n: 1,
+                flags: vec![true],
+                deltas: vec![19],
+                ids: vec![100_000_000_200],
+            },
+            JaggedIntegerRow {
+                n: 3,
+                flags: vec![false, true, false],
+                deltas: vec![29, 28, 27],
+                ids: vec![100_000_000_300, 100_000_000_301, 100_000_000_302],
             },
         ]
     );

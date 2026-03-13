@@ -230,6 +230,45 @@ fn reads_jagged_branch_metadata() {
 }
 
 #[test]
+fn reads_jagged_integer_branch_metadata() {
+    let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    assert_eq!(tree.entry_count(), 4);
+
+    let flags = tree.branch("flags").unwrap();
+    assert_eq!(flags.type_name(), "Bool_t");
+    assert_eq!(
+        flags.kind(),
+        &BranchKind::Jagged {
+            item: PrimitiveKind::Bool,
+            counter_name: "n".to_owned(),
+        }
+    );
+    assert_eq!(flags.counter_name(), Some("n"));
+
+    let deltas = tree.branch("deltas").unwrap();
+    assert_eq!(deltas.type_name(), "Short_t");
+    assert_eq!(
+        deltas.kind(),
+        &BranchKind::Jagged {
+            item: PrimitiveKind::Int16,
+            counter_name: "n".to_owned(),
+        }
+    );
+
+    let ids = tree.branch("ids").unwrap();
+    assert_eq!(ids.type_name(), "ULong64_t");
+    assert_eq!(
+        ids.kind(),
+        &BranchKind::Jagged {
+            item: PrimitiveKind::UInt64,
+            counter_name: "n".to_owned(),
+        }
+    );
+}
+
+#[test]
 fn resolves_nested_branch_paths() {
     let file = File::open(fixture_path("nested_paths.root")).unwrap();
     let tree = file.tree("Events").unwrap();
@@ -590,6 +629,55 @@ fn iterates_count_leaf_jagged_branches() {
         .collect::<FrootResult<Vec<_>>>()
         .unwrap();
     assert_eq!(tags, vec![vec![100], vec![200, 201, 202], vec![300, 301]]);
+}
+
+#[test]
+fn iterates_extended_jagged_integer_and_bool_branches() {
+    let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let flags = tree
+        .branch("flags")
+        .unwrap()
+        .iter_jagged::<bool>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        flags,
+        vec![
+            vec![],
+            vec![false, true],
+            vec![true],
+            vec![false, true, false],
+        ]
+    );
+
+    let deltas = tree
+        .branch("deltas")
+        .unwrap()
+        .iter_jagged::<i16>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(deltas, vec![vec![], vec![9, 8], vec![19], vec![29, 28, 27]]);
+
+    let ids = tree
+        .branch("ids")
+        .unwrap()
+        .iter_jagged::<u64>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        ids,
+        vec![
+            vec![],
+            vec![100_000_000_100, 100_000_000_101],
+            vec![100_000_000_200],
+            vec![100_000_000_300, 100_000_000_301, 100_000_000_302],
+        ]
+    );
 }
 
 #[test]

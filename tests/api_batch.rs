@@ -147,6 +147,57 @@ fn batches_extended_integer_and_bool_columns() {
 }
 
 #[test]
+fn batches_jagged_integer_columns_with_borrowed_rows() {
+    let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let batch = tree
+        .select(["flags", "deltas", "ids"])
+        .unwrap()
+        .batches(4)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+
+    let flags = batch.column_slice::<bool>("flags").unwrap();
+    assert_eq!(
+        flags
+            .iter()
+            .map(|row| row.iter().collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        vec![
+            vec![],
+            vec![false, true],
+            vec![true],
+            vec![false, true, false],
+        ]
+    );
+
+    let deltas = batch.column_slice::<i16>("deltas").unwrap();
+    assert_eq!(
+        deltas
+            .iter()
+            .map(|row| row.iter().collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        vec![vec![], vec![9, 8], vec![19], vec![29, 28, 27]]
+    );
+
+    let ids = batch.column_slice::<u64>("ids").unwrap();
+    assert_eq!(
+        ids.iter()
+            .map(|row| row.iter().collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        vec![
+            vec![],
+            vec![100_000_000_100, 100_000_000_101],
+            vec![100_000_000_200],
+            vec![100_000_000_300, 100_000_000_301, 100_000_000_302],
+        ]
+    );
+}
+
+#[test]
 fn batch_iter_supports_standard_iterator_adapters() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();

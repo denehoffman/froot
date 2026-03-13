@@ -213,6 +213,50 @@ fn selects_jagged_entries_and_borrows_slices() {
 }
 
 #[test]
+fn selects_jagged_integer_entries_and_borrows_slices() {
+    let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["n", "flags", "deltas", "ids"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 4);
+
+    assert_eq!(entries[0].get::<i32>("n").unwrap(), 0);
+    assert_eq!(entries[0].get_slice::<bool>("flags").unwrap(), &[]);
+    assert_eq!(entries[0].get_slice::<i16>("deltas").unwrap(), &[]);
+    assert_eq!(entries[0].get_slice::<u64>("ids").unwrap(), &[]);
+
+    assert_eq!(entries[1].get::<i32>("n").unwrap(), 2);
+    assert_eq!(
+        entries[1].get_slice::<bool>("flags").unwrap(),
+        &[false, true]
+    );
+    assert_eq!(entries[1].get_slice::<i16>("deltas").unwrap(), &[9, 8]);
+    assert_eq!(
+        entries[1].get_slice::<u64>("ids").unwrap(),
+        &[100_000_000_100, 100_000_000_101]
+    );
+
+    assert_eq!(entries[3].get::<i32>("n").unwrap(), 3);
+    assert_eq!(
+        entries[3].get_slice::<bool>("flags").unwrap(),
+        &[false, true, false]
+    );
+    assert_eq!(
+        entries[3].get_slice::<i16>("deltas").unwrap(),
+        &[29, 28, 27]
+    );
+    assert_eq!(
+        entries[3].get_slice::<u64>("ids").unwrap(),
+        &[100_000_000_300, 100_000_000_301, 100_000_000_302]
+    );
+}
+
+#[test]
 fn entry_get_slice_reports_schema_mismatches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();
