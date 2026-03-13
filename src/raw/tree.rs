@@ -4,7 +4,9 @@ use std::rc::Rc;
 use crate::error::{unsupported_root_class_version, unsupported_root_class_with_streamers};
 use crate::file::FileState;
 use crate::rootio::streamer::{StreamerElementSchemaKind, StreamerSchema};
-use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind, Tree};
+use crate::tree::{
+    BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind, Tree, UserInfoObject,
+};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
 const BYTE_COUNT_MASK: u32 = 0x4000_0000;
@@ -39,9 +41,7 @@ pub(crate) fn decode_tree(
 enum ParsedObject {
     Branch(BranchRecord),
     Leaf(LeafRecord),
-    List,
-    Map,
-    ObjString,
+    UserInfo(UserInfoObject),
 }
 
 #[derive(Clone, Debug)]
@@ -170,7 +170,7 @@ impl<'a> TreeCursor<'a> {
         self.skip_tarray_i("TTree payload")?;
         let _tree_index = self.read_object_any("TTree payload")?;
         let _friends = self.read_object_any("TTree payload")?;
-        let _user_info = self.read_object_any("TTree payload")?;
+        let user_info = self.read_object_any("TTree payload")?;
         let _branch_ref = self.read_object_any("TTree payload")?;
 
         self.finish_frame(frame, "TTree payload")?;
@@ -183,9 +183,7 @@ impl<'a> TreeCursor<'a> {
                     "direct leaf object in TTree::fBranches",
                     frame.start_offset,
                 ))),
-                Some(ParsedObject::List)
-                | Some(ParsedObject::Map)
-                | Some(ParsedObject::ObjString) => Some(Err(self.unsupported_feature(
+                Some(ParsedObject::UserInfo(_)) => Some(Err(self.unsupported_feature(
                     "non-branch object in TTree::fBranches",
                     frame.start_offset,
                 ))),
@@ -196,11 +194,25 @@ impl<'a> TreeCursor<'a> {
             .map(|branch| branch.into_public(Rc::clone(&self.state), &self.object_path))
             .collect();
 
+        let user_info = match user_info {
+            Some(ParsedObject::UserInfo(object)) => object.into_list_items().ok_or_else(|| {
+                self.unsupported_feature("non-list object in TTree::fUserInfo", frame.start_offset)
+            })?,
+            Some(ParsedObject::Branch(_)) | Some(ParsedObject::Leaf(_)) => {
+                return Err(self.unsupported_feature(
+                    "non-user-info object in TTree::fUserInfo",
+                    frame.start_offset,
+                ));
+            }
+            None => Vec::new(),
+        };
+
         Ok(Tree::new(
             self.object_path.clone(),
             named.name,
             named.title,
             entry_count,
+            user_info,
             branches,
         ))
     }
@@ -586,10 +598,7 @@ impl<'a> TreeCursor<'a> {
 
         let counter_name = match leaf_count {
             Some(ParsedObject::Leaf(leaf)) => Some(leaf.name),
-            Some(ParsedObject::Branch(_))
-            | Some(ParsedObject::List)
-            | Some(ParsedObject::Map)
-            | Some(ParsedObject::ObjString) => {
+            Some(ParsedObject::Branch(_)) | Some(ParsedObject::UserInfo(_)) => {
                 return Err(Error::Unsupported {
                     kind: UnsupportedKind::BranchShape {
                         description: format!("leaf `{}` uses a non-leaf count object", named.name),
@@ -781,14 +790,20 @@ impl<'a> TreeCursor<'a> {
         Ok(objects)
     }
 
-    fn read_tlist(&mut self, section: &'static str) -> Result<()> {
+    fn read_tlist(&mut self, section: &'static str) -> Result<UserInfoObject> {
         let frame = self.read_frame(section, "TList")?;
         self.expect_version("TList", frame, 5)?;
         self.read_tobject(section)?;
-        let _name = self.read_tstring(section)?;
+        let name = self.read_tstring(section)?;
         let nobjects = self.read_len_i32("TList::nobjects", section)?;
+        let mut items = Vec::with_capacity(nobjects);
         for _ in 0..nobjects {
-            let _object = self.read_object_any(section)?;
+            let object = self.read_object_any(section)?;
+            if let Some(object) =
+                self.expect_user_info_object(object, "TList entry", frame.start_offset)?
+            {
+                items.push(object);
+            }
             let nch = self.read_u8(section)?;
             let option_len = if nch == u8::MAX {
                 self.read_len_i32("TList option length", section)?
@@ -797,10 +812,11 @@ impl<'a> TreeCursor<'a> {
             };
             self.skip(option_len, section)?;
         }
-        self.finish_frame(frame, "TList payload")
+        self.finish_frame(frame, "TList payload")?;
+        Ok(UserInfoObject::list(name, items))
     }
 
-    fn read_tobj_string(&mut self, section: &'static str) -> Result<()> {
+    fn read_tobj_string(&mut self, section: &'static str) -> Result<UserInfoObject> {
         let frame = self.read_frame(section, "TObjString")?;
         if frame.version < 1 {
             return Err(unsupported_root_class_version(
@@ -814,11 +830,12 @@ impl<'a> TreeCursor<'a> {
         }
 
         self.read_tobject(section)?;
-        let _string = self.read_tstring(section)?;
-        self.finish_frame(frame, "TObjString payload")
+        let string = self.read_tstring(section)?;
+        self.finish_frame(frame, "TObjString payload")?;
+        Ok(UserInfoObject::obj_string(string))
     }
 
-    fn read_tmap(&mut self, section: &'static str) -> Result<()> {
+    fn read_tmap(&mut self, section: &'static str) -> Result<UserInfoObject> {
         let frame = self.read_frame(section, "TMap")?;
         if !(1..=3).contains(&frame.version) {
             return Err(unsupported_root_class_version(
@@ -830,18 +847,28 @@ impl<'a> TreeCursor<'a> {
                     .with_class_version(frame.version),
             ));
         }
+        let mut name = String::from("TMap");
         if frame.version > 2 {
             self.read_tobject(section)?;
         }
         if frame.version > 1 {
-            let _name = self.read_tstring(section)?;
+            name = self.read_tstring(section)?;
         }
         let nobjects = self.read_len_i32("TMap::fNobjects", section)?;
+        let mut entries = Vec::with_capacity(nobjects);
         for _ in 0..nobjects {
-            let _key = self.read_object_any(section)?;
-            let _value = self.read_object_any(section)?;
+            let raw_key = self.read_object_any(section)?;
+            let key = self
+                .expect_user_info_object(raw_key, "TMap key", frame.start_offset)?
+                .ok_or_else(|| self.unsupported_feature("null TMap key", frame.start_offset))?;
+            let raw_value = self.read_object_any(section)?;
+            let value = self
+                .expect_user_info_object(raw_value, "TMap value", frame.start_offset)?
+                .ok_or_else(|| self.unsupported_feature("null TMap value", frame.start_offset))?;
+            entries.push((key, value));
         }
-        self.finish_frame(frame, "TMap payload")
+        self.finish_frame(frame, "TMap payload")?;
+        Ok(UserInfoObject::map(name, entries))
     }
 
     fn skip_tarray_i(&mut self, section: &'static str) -> Result<()> {
@@ -1007,23 +1034,29 @@ impl<'a> TreeCursor<'a> {
             "TLeafB" | "TLeafS" | "TLeafI" | "TLeafL" | "TLeafO" | "TLeafF" | "TLeafD"
             | "TLeafC" => self.read_leaf(class_name, section).map(ParsedObject::Leaf),
             "TLeafElement" => self.read_leaf_element(section).map(ParsedObject::Leaf),
-            "TList" => {
-                self.read_tlist(section)?;
-                Ok(ParsedObject::List)
-            }
-            "TMap" => {
-                self.read_tmap(section)?;
-                Ok(ParsedObject::Map)
-            }
-            "TObjString" => {
-                self.read_tobj_string(section)?;
-                Ok(ParsedObject::ObjString)
-            }
+            "TList" => self.read_tlist(section).map(ParsedObject::UserInfo),
+            "TMap" => self.read_tmap(section).map(ParsedObject::UserInfo),
+            "TObjString" => self.read_tobj_string(section).map(ParsedObject::UserInfo),
             other => Err(unsupported_root_class_with_streamers(
                 other,
                 self.state.streamer_versions(other),
                 self.context_now().with_class_name(other),
             )),
+        }
+    }
+
+    fn expect_user_info_object(
+        &self,
+        object: Option<ParsedObject>,
+        what: &'static str,
+        offset: u64,
+    ) -> Result<Option<UserInfoObject>> {
+        match object {
+            Some(ParsedObject::UserInfo(object)) => Ok(Some(object)),
+            Some(ParsedObject::Branch(_)) | Some(ParsedObject::Leaf(_)) => {
+                Err(self.unsupported_feature(what, offset))
+            }
+            None => Ok(None),
         }
     }
 

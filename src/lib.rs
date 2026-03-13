@@ -38,5 +38,6 @@ pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::streamer::{StreamerElement, StreamerElementKind, StreamerInfo};
 pub use crate::tree::{
     Branch, BranchItem, BranchIter, BranchKind, JaggedBranchIter, PrimitiveKind, StringKind, Tree,
+    UserInfoList, UserInfoMap, UserInfoObject, UserInfoString,
 };
 pub use crate::writer::{TreeBranchType, TreeEntry, TreeWriter};

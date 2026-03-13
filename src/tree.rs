@@ -22,6 +22,7 @@ pub struct Tree {
     name: String,
     title: String,
     entry_count: u64,
+    user_info: Vec<UserInfoObject>,
     branches: Vec<Branch>,
 }
 
@@ -31,6 +32,7 @@ impl Tree {
         name: String,
         title: String,
         entry_count: u64,
+        user_info: Vec<UserInfoObject>,
         branches: Vec<Branch>,
     ) -> Self {
         Self {
@@ -38,6 +40,7 @@ impl Tree {
             name,
             title,
             entry_count,
+            user_info,
             branches,
         }
     }
@@ -64,6 +67,16 @@ impl Tree {
     #[must_use]
     pub fn entry_count(&self) -> u64 {
         self.entry_count
+    }
+
+    /// Returns the decoded `fUserInfo` metadata objects in on-disk order.
+    ///
+    /// This surface is read-only and currently exposes the embedded metadata
+    /// object kinds that `froot` decodes inside tree metadata: `TList`,
+    /// `TMap`, and `TObjString`.
+    #[must_use]
+    pub fn user_info(&self) -> &[UserInfoObject] {
+        &self.user_info
     }
 
     /// Returns the decoded top-level branch metadata in on-disk order.
@@ -151,6 +164,176 @@ impl Tree {
             branch_path: Some(format!("{}/{}", self.path, name)),
             ..ErrorContext::default()
         }
+    }
+}
+
+/// Read-only embedded metadata object decoded from `TTree::fUserInfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UserInfoObject {
+    /// Decoded `TObjString`.
+    ObjString(UserInfoString),
+    /// Decoded `TList`.
+    List(UserInfoList),
+    /// Decoded `TMap`.
+    Map(UserInfoMap),
+}
+
+impl UserInfoObject {
+    /// Returns the ROOT class name of the embedded metadata object.
+    #[must_use]
+    pub fn class_name(&self) -> &str {
+        match self {
+            Self::ObjString(_) => "TObjString",
+            Self::List(_) => "TList",
+            Self::Map(_) => "TMap",
+        }
+    }
+
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::ObjString(string) => string.name(),
+            Self::List(list) => list.name(),
+            Self::Map(map) => map.name(),
+        }
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        match self {
+            Self::ObjString(string) => string.title(),
+            Self::List(list) => list.title(),
+            Self::Map(map) => map.title(),
+        }
+    }
+
+    /// Returns the `TObjString` view when this object is a string entry.
+    #[must_use]
+    pub fn as_obj_string(&self) -> Option<&UserInfoString> {
+        match self {
+            Self::ObjString(string) => Some(string),
+            Self::List(_) | Self::Map(_) => None,
+        }
+    }
+
+    /// Returns the `TList` view when this object is a list entry.
+    #[must_use]
+    pub fn as_list(&self) -> Option<&UserInfoList> {
+        match self {
+            Self::ObjString(_) | Self::Map(_) => None,
+            Self::List(list) => Some(list),
+        }
+    }
+
+    /// Returns the `TMap` view when this object is a map entry.
+    #[must_use]
+    pub fn as_map(&self) -> Option<&UserInfoMap> {
+        match self {
+            Self::ObjString(_) | Self::List(_) => None,
+            Self::Map(map) => Some(map),
+        }
+    }
+
+    pub(crate) fn obj_string(value: String) -> Self {
+        Self::ObjString(UserInfoString { value })
+    }
+
+    pub(crate) fn list(name: String, items: Vec<UserInfoObject>) -> Self {
+        Self::List(UserInfoList { name, items })
+    }
+
+    pub(crate) fn map(name: String, entries: Vec<(UserInfoObject, UserInfoObject)>) -> Self {
+        Self::Map(UserInfoMap { name, entries })
+    }
+
+    pub(crate) fn into_list_items(self) -> Option<Vec<UserInfoObject>> {
+        match self {
+            Self::List(list) => Some(list.items),
+            Self::ObjString(_) | Self::Map(_) => None,
+        }
+    }
+}
+
+/// Read-only `TObjString` metadata entry from `TTree::fUserInfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserInfoString {
+    value: String,
+}
+
+impl UserInfoString {
+    /// Returns the string value stored by the `TObjString`.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.value
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        "Collectable string class"
+    }
+}
+
+/// Read-only `TList` metadata entry from `TTree::fUserInfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserInfoList {
+    name: String,
+    items: Vec<UserInfoObject>,
+}
+
+impl UserInfoList {
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        "Doubly linked list"
+    }
+
+    /// Returns the decoded list entries in on-disk order.
+    #[must_use]
+    pub fn items(&self) -> &[UserInfoObject] {
+        &self.items
+    }
+}
+
+/// Read-only `TMap` metadata entry from `TTree::fUserInfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserInfoMap {
+    name: String,
+    entries: Vec<(UserInfoObject, UserInfoObject)>,
+}
+
+impl UserInfoMap {
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        "A (key,value) map"
+    }
+
+    /// Returns the decoded key/value entries in on-disk order.
+    #[must_use]
+    pub fn entries(&self) -> &[(UserInfoObject, UserInfoObject)] {
+        &self.entries
     }
 }
 
