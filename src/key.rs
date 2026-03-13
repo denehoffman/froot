@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use crate::directory::Directory;
-use crate::error::unsupported_root_class_with_streamers;
+use crate::dynamic::decode_dynamic_object;
+use crate::error::{has_known_custom_streamer, unsupported_root_class_with_streamers};
 use crate::file::FileState;
 use crate::object::{Object, decode_tnamed};
 use crate::raw::file::read_directory_header;
@@ -89,9 +90,11 @@ impl Key {
     /// Reads and decodes the object referenced by this key.
     ///
     /// The initial implementation supports uncompressed and zlib-compressed
-    /// `TNamed`, `TDirectoryFile`, and `TTree` payloads, plus LZ4-compressed
-    /// payloads when the `lz4` cargo feature is enabled. It returns structured
-    /// `Unsupported` errors for other classes or compression codecs.
+    /// `TNamed`, `TDirectoryFile`, `TTree`, and a narrow schema-driven subset
+    /// of auto-streamed classes described by `TStreamerInfo`, plus
+    /// LZ4-compressed payloads when the `lz4` cargo feature is enabled. It
+    /// returns structured `Unsupported` errors for other classes or
+    /// compression codecs.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
@@ -100,15 +103,47 @@ impl Key {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn read(&self) -> Result<Object> {
+        let available_versions = self.state.streamer_versions(self.class_name());
         if self.class_name() != "TNamed"
             && self.class_name() != "TTree"
             && self.class_name() != "TDirectoryFile"
         {
-            return Err(unsupported_root_class_with_streamers(
+            if has_known_custom_streamer(self.class_name()) {
+                return Err(unsupported_root_class_with_streamers(
+                    self.class_name(),
+                    available_versions,
+                    self.object_context(),
+                ));
+            }
+
+            let Some(_available_versions) = available_versions else {
+                return Err(unsupported_root_class_with_streamers(
+                    self.class_name(),
+                    None,
+                    self.object_context(),
+                ));
+            };
+
+            let registry = self
+                .state
+                .streamer_registry()
+                .map_err(|error| error.with_context(self.object_context()))?;
+            let payload = {
+                let mut source = self.state.source.borrow_mut();
+                read_object_payload(source.reader_mut(), &self.raw)
+            }
+            .map_err(|error| error.with_context(self.object_context()))?;
+
+            return decode_dynamic_object(
+                &payload,
                 self.class_name(),
-                self.state.streamer_versions(self.class_name()),
-                self.object_context(),
-            ));
+                self.name(),
+                self.title(),
+                self.raw.payload_offset(),
+                registry.as_ref(),
+            )
+            .map(Object::Dynamic)
+            .map_err(|error| error.with_context(self.object_context()));
         }
 
         match self.class_name() {

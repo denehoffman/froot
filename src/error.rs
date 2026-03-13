@@ -274,7 +274,7 @@ pub(crate) fn unsupported_root_class_version(
     }
 }
 
-fn has_known_custom_streamer(class_name: &str) -> bool {
+pub(crate) fn has_known_custom_streamer(class_name: &str) -> bool {
     matches!(class_name, "TDatime")
 }
 

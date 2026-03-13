@@ -34,6 +34,17 @@ impl StreamerRegistry {
         self.classes.get(class_name)?.get(&version)
     }
 
+    pub(crate) fn get_by_checksum(
+        &self,
+        class_name: &str,
+        checksum: u32,
+    ) -> Option<&StreamerSchema> {
+        self.classes
+            .get(class_name)?
+            .values()
+            .find(|schema| schema.checksum() == checksum)
+    }
+
     pub(crate) fn versions(&self, class_name: &str) -> Option<Vec<i16>> {
         self.classes.get(class_name).map(|versions| {
             versions

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use froot::UnsupportedKind;
-use froot::{Error, File, Object};
+use froot::{DynamicValue, Error, File, Object};
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
 
@@ -204,30 +204,58 @@ fn rejects_custom_streamer_object_with_specific_error() {
 }
 
 #[test]
-fn rejects_auto_streamed_object_with_streamer_schema_details() {
+fn reads_auto_streamed_object_dynamically() {
     let path = fixture_path("unsupported_auto_streamed.root");
     let file = File::open(&path).unwrap();
-    let key = file.key("value").unwrap();
+    let object = file.key("value").unwrap().read().unwrap();
 
-    assert_eq!(key.class_name(), "DemoAuto");
+    assert_eq!(object.class_name(), "DemoAuto");
+    assert_eq!(object.name(), "value");
+
+    let dynamic = object.as_dynamic().expect("dynamic object");
+    assert_eq!(dynamic.class_name(), "DemoAuto");
+    assert_eq!(dynamic.name(), "value");
+    assert_eq!(
+        dynamic.field("count").unwrap().value(),
+        &DynamicValue::Int32(7)
+    );
+    assert_eq!(
+        dynamic.field("weight").unwrap().value(),
+        &DynamicValue::Float32(3.5)
+    );
+    assert_eq!(
+        dynamic.field("coords").unwrap().value(),
+        &DynamicValue::Array(vec![
+            DynamicValue::Float64(1.25),
+            DynamicValue::Float64(2.5),
+        ])
+    );
+    assert_eq!(
+        dynamic.field("label").unwrap().value(),
+        &DynamicValue::String("demo".to_owned())
+    );
+}
+
+#[test]
+fn rejects_nested_auto_streamed_object_with_streamer_schema_details() {
+    let path = fixture_path("unsupported_auto_streamed.root");
+    let file = File::open(&path).unwrap();
+    let key = file.key("nested").unwrap();
+
+    assert_eq!(key.class_name(), "DemoNested");
 
     let error = key.read().unwrap_err();
     match error {
         Error::Unsupported {
-            kind:
-                UnsupportedKind::RootClassWithStreamer {
-                    class_name,
-                    available_versions,
-                },
+            kind: UnsupportedKind::Feature { name },
             context,
         } => {
-            assert_eq!(class_name, "DemoAuto");
-            assert!(available_versions.contains(&1));
+            assert_eq!(name, "dynamic object STL fields");
             assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
-            assert_eq!(context.object_path.as_deref(), Some("value"));
-            assert_eq!(context.branch_path, None);
-            assert_eq!(context.class_name.as_deref(), Some("DemoAuto"));
-            assert_eq!(context.offset, Some(key.seek_key()));
+            assert_eq!(context.object_path.as_deref(), Some("nested"));
+            assert_eq!(context.branch_path.as_deref(), Some("items"));
+            assert_eq!(context.class_name.as_deref(), Some("DemoNested"));
+            assert!(context.offset.is_some());
         }
         other => panic!("unexpected error: {other:?}"),
     }

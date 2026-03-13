@@ -1,4 +1,5 @@
 use crate::directory::Directory;
+use crate::dynamic::DynamicObject;
 use crate::tree::Tree;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
@@ -15,16 +16,19 @@ pub enum Object {
     Directory(Directory),
     /// Decoded `TTree`.
     Tree(Tree),
+    /// Dynamically decoded object described by `TStreamerInfo`.
+    Dynamic(DynamicObject),
 }
 
 impl Object {
     /// Returns the ROOT class name of the decoded object.
     #[must_use]
-    pub fn class_name(&self) -> &'static str {
+    pub fn class_name(&self) -> &str {
         match self {
             Self::Named(_) => "TNamed",
             Self::Directory(_) => "TDirectoryFile",
             Self::Tree(_) => "TTree",
+            Self::Dynamic(object) => object.class_name(),
         }
     }
 
@@ -35,6 +39,7 @@ impl Object {
             Self::Named(named) => named.name(),
             Self::Directory(directory) => directory.name(),
             Self::Tree(tree) => tree.name(),
+            Self::Dynamic(object) => object.name(),
         }
     }
 
@@ -45,6 +50,7 @@ impl Object {
             Self::Named(named) => named.title(),
             Self::Directory(directory) => directory.title(),
             Self::Tree(tree) => tree.title(),
+            Self::Dynamic(object) => object.title(),
         }
     }
 
@@ -53,7 +59,7 @@ impl Object {
     pub fn as_named(&self) -> Option<&NamedObject> {
         match self {
             Self::Named(named) => Some(named),
-            Self::Directory(_) | Self::Tree(_) => None,
+            Self::Directory(_) | Self::Tree(_) | Self::Dynamic(_) => None,
         }
     }
 
@@ -61,7 +67,7 @@ impl Object {
     #[must_use]
     pub fn as_directory(&self) -> Option<&Directory> {
         match self {
-            Self::Named(_) | Self::Tree(_) => None,
+            Self::Named(_) | Self::Tree(_) | Self::Dynamic(_) => None,
             Self::Directory(directory) => Some(directory),
         }
     }
@@ -70,8 +76,17 @@ impl Object {
     #[must_use]
     pub fn as_tree(&self) -> Option<&Tree> {
         match self {
-            Self::Named(_) | Self::Directory(_) => None,
+            Self::Named(_) | Self::Directory(_) | Self::Dynamic(_) => None,
             Self::Tree(tree) => Some(tree),
+        }
+    }
+
+    /// Returns the dynamically decoded view when the object is schema-driven.
+    #[must_use]
+    pub fn as_dynamic(&self) -> Option<&DynamicObject> {
+        match self {
+            Self::Named(_) | Self::Directory(_) | Self::Tree(_) => None,
+            Self::Dynamic(object) => Some(object),
         }
     }
 }

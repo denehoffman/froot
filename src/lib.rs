@@ -8,6 +8,7 @@
 
 mod batch;
 mod directory;
+mod dynamic;
 mod error;
 mod file;
 mod key;
@@ -24,6 +25,7 @@ mod writer;
 
 pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow, StringColumn};
 pub use crate::directory::Directory;
+pub use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
 pub use crate::error::{
     Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
 };
