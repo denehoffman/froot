@@ -4,6 +4,9 @@ use std::rc::Rc;
 use crate::error::{unsupported_root_class_version, unsupported_root_class_with_streamers};
 use crate::file::FileState;
 use crate::root_object::CollectionObject;
+use crate::root_object::decode::{
+    CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
+};
 use crate::rootio::streamer::{StreamerElementSchemaKind, StreamerSchema};
 use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind, Tree};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
@@ -789,87 +792,6 @@ impl<'a> TreeCursor<'a> {
         Ok(objects)
     }
 
-    fn read_tlist(&mut self, section: &'static str) -> Result<CollectionObject> {
-        let frame = self.read_frame(section, "TList")?;
-        self.expect_version("TList", frame, 5)?;
-        self.read_tobject(section)?;
-        let name = self.read_tstring(section)?;
-        let nobjects = self.read_len_i32("TList::nobjects", section)?;
-        let mut items = Vec::with_capacity(nobjects);
-        for _ in 0..nobjects {
-            let object = self.read_object_any(section)?;
-            if let Some(object) =
-                self.expect_user_info_object(object, "TList entry", frame.start_offset)?
-            {
-                items.push(object);
-            }
-            let nch = self.read_u8(section)?;
-            let option_len = if nch == u8::MAX {
-                self.read_len_i32("TList option length", section)?
-            } else {
-                usize::from(nch)
-            };
-            self.skip(option_len, section)?;
-        }
-        self.finish_frame(frame, "TList payload")?;
-        Ok(CollectionObject::list(name, items))
-    }
-
-    fn read_tobj_string(&mut self, section: &'static str) -> Result<CollectionObject> {
-        let frame = self.read_frame(section, "TObjString")?;
-        if frame.version < 1 {
-            return Err(unsupported_root_class_version(
-                "TObjString",
-                frame.version,
-                self.state.streamer_versions("TObjString"),
-                self.context_at(frame.start_offset)
-                    .with_class_name("TObjString")
-                    .with_class_version(frame.version),
-            ));
-        }
-
-        self.read_tobject(section)?;
-        let string = self.read_tstring(section)?;
-        self.finish_frame(frame, "TObjString payload")?;
-        Ok(CollectionObject::obj_string(string))
-    }
-
-    fn read_tmap(&mut self, section: &'static str) -> Result<CollectionObject> {
-        let frame = self.read_frame(section, "TMap")?;
-        if !(1..=3).contains(&frame.version) {
-            return Err(unsupported_root_class_version(
-                "TMap",
-                frame.version,
-                self.state.streamer_versions("TMap"),
-                self.context_at(frame.start_offset)
-                    .with_class_name("TMap")
-                    .with_class_version(frame.version),
-            ));
-        }
-        let mut name = String::from("TMap");
-        if frame.version > 2 {
-            self.read_tobject(section)?;
-        }
-        if frame.version > 1 {
-            name = self.read_tstring(section)?;
-        }
-        let nobjects = self.read_len_i32("TMap::fNobjects", section)?;
-        let mut entries = Vec::with_capacity(nobjects);
-        for _ in 0..nobjects {
-            let raw_key = self.read_object_any(section)?;
-            let key = self
-                .expect_user_info_object(raw_key, "TMap key", frame.start_offset)?
-                .ok_or_else(|| self.unsupported_feature("null TMap key", frame.start_offset))?;
-            let raw_value = self.read_object_any(section)?;
-            let value = self
-                .expect_user_info_object(raw_value, "TMap value", frame.start_offset)?
-                .ok_or_else(|| self.unsupported_feature("null TMap value", frame.start_offset))?;
-            entries.push((key, value));
-        }
-        self.finish_frame(frame, "TMap payload")?;
-        Ok(CollectionObject::map(name, entries))
-    }
-
     fn skip_tarray_i(&mut self, section: &'static str) -> Result<()> {
         if self.peek_u32(section)? & BYTE_COUNT_MASK == 0 {
             let len = self.read_len_i32("TArrayI::fN", section)?;
@@ -1033,9 +955,10 @@ impl<'a> TreeCursor<'a> {
             "TLeafB" | "TLeafS" | "TLeafI" | "TLeafL" | "TLeafO" | "TLeafF" | "TLeafD"
             | "TLeafC" => self.read_leaf(class_name, section).map(ParsedObject::Leaf),
             "TLeafElement" => self.read_leaf_element(section).map(ParsedObject::Leaf),
-            "TList" => self.read_tlist(section).map(ParsedObject::UserInfo),
-            "TMap" => self.read_tmap(section).map(ParsedObject::UserInfo),
-            "TObjString" => self.read_tobj_string(section).map(ParsedObject::UserInfo),
+            "TList" | "TMap" | "TObjString" => {
+                read_collection_object_by_class(self, class_name, section)
+                    .map(ParsedObject::UserInfo)
+            }
             other => Err(unsupported_root_class_with_streamers(
                 other,
                 self.state.streamer_versions(other),
@@ -1464,6 +1387,99 @@ impl<'a> TreeCursor<'a> {
             kind: UnsupportedKind::Feature { name },
             context: Box::new(self.context_at(offset)),
         }
+    }
+}
+
+impl CollectionDecodeBackend for TreeCursor<'_> {
+    fn read_collection_frame(
+        &mut self,
+        section: &'static str,
+        class_name: &'static str,
+    ) -> Result<CollectionFrame> {
+        let frame = TreeCursor::read_frame(self, section, class_name)?;
+        Ok(CollectionFrame {
+            end: frame.end,
+            version: frame.version,
+            start_offset: frame.start_offset,
+        })
+    }
+
+    fn finish_collection_frame(
+        &mut self,
+        frame: CollectionFrame,
+        what: &'static str,
+    ) -> Result<()> {
+        TreeCursor::finish_frame(
+            self,
+            Frame {
+                end: frame.end,
+                version: frame.version,
+                start_offset: frame.start_offset,
+            },
+            what,
+        )
+    }
+
+    fn read_tobject_header(&mut self, section: &'static str) -> Result<()> {
+        TreeCursor::read_tobject(self, section)
+    }
+
+    fn read_tstring(&mut self, section: &'static str) -> Result<String> {
+        TreeCursor::read_tstring(self, section)
+    }
+
+    fn read_len_i32(&mut self, field: &'static str, section: &'static str) -> Result<usize> {
+        TreeCursor::read_len_i32(self, field, section)
+    }
+
+    fn read_i32(&mut self, section: &'static str) -> Result<i32> {
+        TreeCursor::read_i32(self, section)
+    }
+
+    fn read_u8(&mut self, section: &'static str) -> Result<u8> {
+        TreeCursor::read_u8(self, section)
+    }
+
+    fn skip(&mut self, len: usize, section: &'static str) -> Result<()> {
+        TreeCursor::skip(self, len, section)
+    }
+
+    fn read_collection_object_any(
+        &mut self,
+        section: &'static str,
+        what: &'static str,
+        offset: u64,
+    ) -> Result<Option<CollectionObject>> {
+        let object = TreeCursor::read_object_any(self, section)?;
+        TreeCursor::expect_user_info_object(self, object, what, offset)
+    }
+
+    fn unsupported_root_class(&self, class_name: &str) -> Error {
+        unsupported_root_class_with_streamers(
+            class_name,
+            self.state.streamer_versions(class_name),
+            self.context_now().with_class_name(class_name),
+        )
+    }
+
+    fn unsupported_root_class_version(
+        &self,
+        class_name: &'static str,
+        version: i16,
+        offset: u64,
+    ) -> Error {
+        unsupported_root_class_version(
+            class_name,
+            version,
+            self.state.streamer_versions(class_name),
+            self.context_at(offset)
+                .with_class_name(class_name)
+                .with_class_version(version),
+        )
+    }
+
+    fn unsupported_feature(&self, name: &'static str, offset: u64) -> Error {
+        TreeCursor::unsupported_feature(self, name, offset)
     }
 }
 

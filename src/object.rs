@@ -1,5 +1,8 @@
 use crate::directory::Directory;
 use crate::dynamic::{DynamicClonesArrayData, DynamicObject, decode_dynamic_clones_array};
+use crate::root_object::decode::{
+    CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
+};
 use crate::root_object::{
     ClonesArrayObject, CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
 };
@@ -334,7 +337,7 @@ pub(crate) fn decode_collection_object(
     displacement: u32,
 ) -> Result<Object> {
     let mut cursor = CollectionCursor::new(payload, offset, displacement);
-    match cursor.read_object_by_class(class_name, "collection payload")? {
+    match read_collection_object_by_class(&mut cursor, class_name, "collection payload")? {
         CollectionObject::ObjString(object) => Ok(Object::ObjString(object)),
         CollectionObject::ObjArray(object) => Ok(Object::ObjArray(object)),
         CollectionObject::List(object) => Ok(Object::List(object)),
@@ -447,13 +450,6 @@ impl<'a> BufferCursor<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct CollectionFrame {
-    end: usize,
-    version: i16,
-    start_offset: u64,
-}
-
 struct CollectionCursor<'a> {
     bytes: &'a [u8],
     position: usize,
@@ -473,138 +469,6 @@ impl<'a> CollectionCursor<'a> {
             class_map: std::collections::HashMap::new(),
             object_map: std::collections::HashMap::new(),
         }
-    }
-
-    fn read_object_by_class(
-        &mut self,
-        class_name: &str,
-        section: &'static str,
-    ) -> Result<CollectionObject> {
-        match class_name {
-            "TObjString" => self.read_tobj_string(section),
-            "TObjArray" => self.read_tobj_array(section),
-            "TList" => self.read_tlist(section),
-            "TMap" => self.read_tmap(section),
-            other => Err(Error::Unsupported {
-                kind: crate::UnsupportedKind::RootClass {
-                    class_name: other.to_owned(),
-                },
-                context: Box::new(
-                    ErrorContext::default()
-                        .with_class_name(other)
-                        .with_offset(self.offset()),
-                ),
-            }),
-        }
-    }
-
-    fn read_tobj_string(&mut self, section: &'static str) -> Result<CollectionObject> {
-        let frame = self.read_frame(section, "TObjString")?;
-        if frame.version < 1 {
-            return Err(Error::Unsupported {
-                kind: crate::UnsupportedKind::RootClassVersion {
-                    class_name: "TObjString".to_owned(),
-                    version: frame.version,
-                },
-                context: Box::new(
-                    ErrorContext::default()
-                        .with_class_name("TObjString")
-                        .with_class_version(frame.version)
-                        .with_offset(frame.start_offset),
-                ),
-            });
-        }
-        self.read_tobject(section)?;
-        let string = self.read_tstring(section)?;
-        self.finish_frame(frame, "TObjString payload")?;
-        Ok(CollectionObject::obj_string(string))
-    }
-
-    fn read_tlist(&mut self, section: &'static str) -> Result<CollectionObject> {
-        let frame = self.read_frame(section, "TList")?;
-        expect_version("TList", frame, 5)?;
-        self.read_tobject(section)?;
-        let name = self.read_tstring(section)?;
-        let nobjects = self.read_len_i32("TList::nobjects", section)?;
-        let mut items = Vec::with_capacity(nobjects);
-        for _ in 0..nobjects {
-            let object = self.read_object_any(section)?;
-            if let Some(object) = object {
-                items.push(object);
-            }
-            let nch = self.read_u8(section)?;
-            let option_len = if nch == u8::MAX {
-                self.read_len_i32("TList option length", section)?
-            } else {
-                usize::from(nch)
-            };
-            self.skip(option_len, section)?;
-        }
-        self.finish_frame(frame, "TList payload")?;
-        Ok(CollectionObject::list(name, items))
-    }
-
-    fn read_tobj_array(&mut self, section: &'static str) -> Result<CollectionObject> {
-        let frame = self.read_frame(section, "TObjArray")?;
-        expect_version("TObjArray", frame, 3)?;
-        self.read_tobject(section)?;
-        let name = self.read_tstring(section)?;
-        let nobjects = self.read_len_i32("TObjArray::nobjects", section)?;
-        let _lower_bound = self.read_i32(section)?;
-        let mut items = Vec::with_capacity(nobjects);
-        for _ in 0..nobjects {
-            items.push(self.read_object_any(section)?);
-        }
-        self.finish_frame(frame, "TObjArray payload")?;
-        Ok(CollectionObject::obj_array(name, items))
-    }
-
-    fn read_tmap(&mut self, section: &'static str) -> Result<CollectionObject> {
-        let frame = self.read_frame(section, "TMap")?;
-        if !(1..=3).contains(&frame.version) {
-            return Err(Error::Unsupported {
-                kind: crate::UnsupportedKind::RootClassVersion {
-                    class_name: "TMap".to_owned(),
-                    version: frame.version,
-                },
-                context: Box::new(
-                    ErrorContext::default()
-                        .with_class_name("TMap")
-                        .with_class_version(frame.version)
-                        .with_offset(frame.start_offset),
-                ),
-            });
-        }
-        let mut name = String::from("TMap");
-        if frame.version > 2 {
-            self.read_tobject(section)?;
-        }
-        if frame.version > 1 {
-            name = self.read_tstring(section)?;
-        }
-        let nobjects = self.read_len_i32("TMap::fNobjects", section)?;
-        let mut entries = Vec::with_capacity(nobjects);
-        for _ in 0..nobjects {
-            let key = self
-                .read_object_any(section)?
-                .ok_or_else(|| Error::Unsupported {
-                    kind: crate::UnsupportedKind::Feature {
-                        name: "null TMap key",
-                    },
-                    context: Box::new(ErrorContext::default().with_offset(frame.start_offset)),
-                })?;
-            let value = self
-                .read_object_any(section)?
-                .ok_or_else(|| Error::Unsupported {
-                    kind: crate::UnsupportedKind::Feature {
-                        name: "null TMap value",
-                    },
-                    context: Box::new(ErrorContext::default().with_offset(frame.start_offset)),
-                })?;
-            entries.push((key, value));
-        }
-        self.finish_frame(frame, "TMap payload")?;
-        Ok(CollectionObject::map(name, entries))
     }
 
     fn read_object_any(&mut self, section: &'static str) -> Result<Option<CollectionObject>> {
@@ -700,7 +564,7 @@ impl<'a> CollectionCursor<'a> {
             })?
         };
 
-        let object = self.read_object_by_class(&class_name, section)?;
+        let object = read_collection_object_by_class(self, &class_name, section)?;
         let object_tag = wrapper_start
             .checked_add(self.displacement)
             .and_then(|start| start.checked_add(MAP_OFFSET))
@@ -941,20 +805,93 @@ impl<'a> CollectionCursor<'a> {
     }
 }
 
-fn expect_version(class_name: &str, frame: CollectionFrame, expected: i16) -> Result<()> {
-    if frame.version != expected {
-        return Err(Error::Unsupported {
-            kind: crate::UnsupportedKind::RootClassVersion {
+impl CollectionDecodeBackend for CollectionCursor<'_> {
+    fn read_collection_frame(
+        &mut self,
+        section: &'static str,
+        class_name: &'static str,
+    ) -> Result<CollectionFrame> {
+        CollectionCursor::read_frame(self, section, class_name)
+    }
+
+    fn finish_collection_frame(
+        &mut self,
+        frame: CollectionFrame,
+        what: &'static str,
+    ) -> Result<()> {
+        CollectionCursor::finish_frame(self, frame, what)
+    }
+
+    fn read_tobject_header(&mut self, section: &'static str) -> Result<()> {
+        CollectionCursor::read_tobject(self, section)
+    }
+
+    fn read_tstring(&mut self, section: &'static str) -> Result<String> {
+        CollectionCursor::read_tstring(self, section)
+    }
+
+    fn read_len_i32(&mut self, field: &'static str, section: &'static str) -> Result<usize> {
+        CollectionCursor::read_len_i32(self, field, section)
+    }
+
+    fn read_i32(&mut self, section: &'static str) -> Result<i32> {
+        CollectionCursor::read_i32(self, section)
+    }
+
+    fn read_u8(&mut self, section: &'static str) -> Result<u8> {
+        CollectionCursor::read_u8(self, section)
+    }
+
+    fn skip(&mut self, len: usize, section: &'static str) -> Result<()> {
+        CollectionCursor::skip(self, len, section)
+    }
+
+    fn read_collection_object_any(
+        &mut self,
+        section: &'static str,
+        _what: &'static str,
+        _offset: u64,
+    ) -> Result<Option<CollectionObject>> {
+        CollectionCursor::read_object_any(self, section)
+    }
+
+    fn unsupported_root_class(&self, class_name: &str) -> Error {
+        Error::Unsupported {
+            kind: crate::UnsupportedKind::RootClass {
                 class_name: class_name.to_owned(),
-                version: frame.version,
             },
             context: Box::new(
                 ErrorContext::default()
                     .with_class_name(class_name)
-                    .with_class_version(frame.version)
-                    .with_offset(frame.start_offset),
+                    .with_offset(self.offset()),
             ),
-        });
+        }
     }
-    Ok(())
+
+    fn unsupported_root_class_version(
+        &self,
+        class_name: &'static str,
+        version: i16,
+        offset: u64,
+    ) -> Error {
+        Error::Unsupported {
+            kind: crate::UnsupportedKind::RootClassVersion {
+                class_name: class_name.to_owned(),
+                version,
+            },
+            context: Box::new(
+                ErrorContext::default()
+                    .with_class_name(class_name)
+                    .with_class_version(version)
+                    .with_offset(offset),
+            ),
+        }
+    }
+
+    fn unsupported_feature(&self, name: &'static str, offset: u64) -> Error {
+        Error::Unsupported {
+            kind: crate::UnsupportedKind::Feature { name },
+            context: Box::new(ErrorContext::default().with_offset(offset)),
+        }
+    }
 }
