@@ -331,7 +331,12 @@ where
     for raw_key in raw_keys {
         let path = join_key_path(parent_path, raw_key.name());
         let is_directory = raw_key.class_name() == "TDirectoryFile";
-        keys.push(Key::new(Rc::clone(state), raw_key.clone(), path.clone()));
+        keys.push(Key::new(
+            Rc::clone(state),
+            file_header.version(),
+            raw_key.clone(),
+            path.clone(),
+        ));
 
         if is_directory {
             let directory = read_directory_header(

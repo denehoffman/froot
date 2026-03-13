@@ -107,6 +107,13 @@ fn reads_relative_objects_and_trees_from_directories() {
     assert_eq!(deep.name(), "deep");
     assert_eq!(deep.title(), "deep value");
 
+    let sub_object = dir.object("sub").unwrap();
+    assert_eq!(sub_object.class_name(), "TDirectoryFile");
+    let sub_directory = sub_object.as_directory().expect("directory object");
+    assert_eq!(sub_directory.path(), "dir/sub");
+    assert_eq!(sub_directory.name(), "sub");
+    assert_eq!(sub_directory.title(), "subdir title");
+
     let flat_file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let root = flat_file.root_dir().unwrap();
     let object = root.object("Events").unwrap();

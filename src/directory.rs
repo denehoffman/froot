@@ -20,6 +20,7 @@ pub struct Directory {
     header: DirectoryHeader,
     path: String,
     name: String,
+    title: String,
     is_root: bool,
 }
 
@@ -31,6 +32,7 @@ impl Directory {
             header,
             path: "/".to_owned(),
             name: "/".to_owned(),
+            title: "/".to_owned(),
             is_root: true,
         }
     }
@@ -41,6 +43,7 @@ impl Directory {
         header: DirectoryHeader,
         path: String,
         name: String,
+        title: String,
     ) -> Self {
         Self {
             state,
@@ -48,6 +51,7 @@ impl Directory {
             header,
             path,
             name,
+            title,
             is_root: false,
         }
     }
@@ -66,6 +70,12 @@ impl Directory {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Returns the directory title stored in ROOT metadata.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
     }
 
     /// Returns the immediate child keys in on-disk order.
@@ -90,6 +100,7 @@ impl Directory {
             .map(|raw_key| {
                 Key::new(
                     Rc::clone(&self.state),
+                    self.file_version,
                     raw_key.clone(),
                     join_key_path(self.key_parent_path(), raw_key.name()),
                 )
@@ -232,6 +243,7 @@ impl Directory {
             header,
             key.path().to_owned(),
             key.name().to_owned(),
+            key.title().to_owned(),
         ))
     }
 

@@ -1,8 +1,10 @@
 use std::rc::Rc;
 
+use crate::directory::Directory;
 use crate::error::unsupported_root_class;
 use crate::file::FileState;
 use crate::object::{Object, decode_tnamed};
+use crate::raw::file::read_directory_header;
 use crate::raw::key::{RawKey, read_object_payload};
 use crate::raw::tree::decode_tree;
 use crate::tree::Tree;
@@ -12,13 +14,19 @@ use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 #[derive(Clone, Debug)]
 pub struct Key {
     state: Rc<FileState>,
+    file_version: u32,
     raw: RawKey,
     path: String,
 }
 
 impl Key {
-    pub(crate) fn new(state: Rc<FileState>, raw: RawKey, path: String) -> Self {
-        Self { state, raw, path }
+    pub(crate) fn new(state: Rc<FileState>, file_version: u32, raw: RawKey, path: String) -> Self {
+        Self {
+            state,
+            file_version,
+            raw,
+            path,
+        }
     }
 
     /// Returns the canonical object path for this key within its directory.
@@ -81,9 +89,9 @@ impl Key {
     /// Reads and decodes the object referenced by this key.
     ///
     /// The initial implementation supports uncompressed and zlib-compressed
-    /// `TNamed` and `TTree` payloads, plus LZ4-compressed payloads when the
-    /// `lz4` cargo feature is enabled. It returns structured `Unsupported`
-    /// errors for other classes or compression codecs.
+    /// `TNamed`, `TDirectoryFile`, and `TTree` payloads, plus LZ4-compressed
+    /// payloads when the `lz4` cargo feature is enabled. It returns structured
+    /// `Unsupported` errors for other classes or compression codecs.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
@@ -92,29 +100,60 @@ impl Key {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn read(&self) -> Result<Object> {
-        if self.class_name() != "TNamed" && self.class_name() != "TTree" {
+        if self.class_name() != "TNamed"
+            && self.class_name() != "TTree"
+            && self.class_name() != "TDirectoryFile"
+        {
             return Err(unsupported_root_class(
                 self.class_name(),
                 self.object_context(),
             ));
         }
 
-        let mut source = self.state.source.borrow_mut();
-        let payload = read_object_payload(source.reader_mut(), &self.raw)
-            .map_err(|error| error.with_context(self.object_context()))?;
-
         match self.class_name() {
-            "TNamed" => decode_tnamed(&payload, self.raw.payload_offset())
-                .map_err(|error| error.with_context(self.object_context())),
-            "TTree" => decode_tree(
-                &payload,
-                self.raw.payload_offset(),
-                u32::from(self.raw.key_len()),
-                self.path.clone(),
-                Rc::clone(&self.state),
-            )
-            .map(Object::Tree)
-            .map_err(|error| error.with_context(self.object_context())),
+            "TNamed" => {
+                let mut source = self.state.source.borrow_mut();
+                let payload = read_object_payload(source.reader_mut(), &self.raw)
+                    .map_err(|error| error.with_context(self.object_context()))?;
+
+                decode_tnamed(&payload, self.raw.payload_offset())
+                    .map_err(|error| error.with_context(self.object_context()))
+            }
+            "TDirectoryFile" => {
+                let mut source = self.state.source.borrow_mut();
+                let header = read_directory_header(
+                    source.reader_mut(),
+                    self.raw.seek_key(),
+                    u32::from(self.raw.key_len()),
+                    self.file_version,
+                    "directory record",
+                )
+                .map_err(|error| error.with_context(self.object_context()))?;
+
+                Ok(Object::Directory(Directory::nested(
+                    Rc::clone(&self.state),
+                    self.file_version,
+                    header,
+                    self.path.clone(),
+                    self.name().to_owned(),
+                    self.title().to_owned(),
+                )))
+            }
+            "TTree" => {
+                let mut source = self.state.source.borrow_mut();
+                let payload = read_object_payload(source.reader_mut(), &self.raw)
+                    .map_err(|error| error.with_context(self.object_context()))?;
+
+                decode_tree(
+                    &payload,
+                    self.raw.payload_offset(),
+                    u32::from(self.raw.key_len()),
+                    self.path.clone(),
+                    Rc::clone(&self.state),
+                )
+                .map(Object::Tree)
+                .map_err(|error| error.with_context(self.object_context()))
+            }
             _ => unreachable!("unsupported_root_class above already filters classes"),
         }
     }

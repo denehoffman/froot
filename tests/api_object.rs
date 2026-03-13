@@ -55,6 +55,33 @@ fn reads_nested_tnamed_object_from_file_convenience_helper() {
 }
 
 #[test]
+fn reads_directory_object_from_key_and_file_helpers() {
+    let file = File::open(fixture_path("directories_keys.root")).unwrap();
+
+    let object = file.key("dir").unwrap().read().unwrap();
+    assert_eq!(object.class_name(), "TDirectoryFile");
+    assert_eq!(object.name(), "dir");
+    assert_eq!(object.title(), "dir title");
+
+    match object {
+        Object::Directory(directory) => {
+            assert_eq!(directory.path(), "dir");
+            assert_eq!(directory.name(), "dir");
+            assert_eq!(directory.title(), "dir title");
+            assert_eq!(directory.keys().unwrap().len(), 4);
+        }
+        _ => panic!("unexpected object variant"),
+    }
+
+    let object = file.object("dir/sub").unwrap();
+    assert_eq!(object.class_name(), "TDirectoryFile");
+    let directory = object.as_directory().expect("directory object");
+    assert_eq!(directory.path(), "dir/sub");
+    assert_eq!(directory.name(), "sub");
+    assert_eq!(directory.title(), "subdir title");
+}
+
+#[test]
 fn reads_tree_object_from_key_and_file_helpers() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
 

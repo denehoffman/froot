@@ -1,3 +1,4 @@
+use crate::directory::Directory;
 use crate::tree::Tree;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
@@ -10,6 +11,8 @@ const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
 pub enum Object {
     /// Decoded `TNamed`.
     Named(NamedObject),
+    /// Decoded `TDirectoryFile`.
+    Directory(Directory),
     /// Decoded `TTree`.
     Tree(Tree),
 }
@@ -20,6 +23,7 @@ impl Object {
     pub fn class_name(&self) -> &'static str {
         match self {
             Self::Named(_) => "TNamed",
+            Self::Directory(_) => "TDirectoryFile",
             Self::Tree(_) => "TTree",
         }
     }
@@ -29,6 +33,7 @@ impl Object {
     pub fn name(&self) -> &str {
         match self {
             Self::Named(named) => named.name(),
+            Self::Directory(directory) => directory.name(),
             Self::Tree(tree) => tree.name(),
         }
     }
@@ -38,6 +43,7 @@ impl Object {
     pub fn title(&self) -> &str {
         match self {
             Self::Named(named) => named.title(),
+            Self::Directory(directory) => directory.title(),
             Self::Tree(tree) => tree.title(),
         }
     }
@@ -47,7 +53,16 @@ impl Object {
     pub fn as_named(&self) -> Option<&NamedObject> {
         match self {
             Self::Named(named) => Some(named),
-            Self::Tree(_) => None,
+            Self::Directory(_) | Self::Tree(_) => None,
+        }
+    }
+
+    /// Returns the decoded `TDirectoryFile` view when the object is a directory.
+    #[must_use]
+    pub fn as_directory(&self) -> Option<&Directory> {
+        match self {
+            Self::Named(_) | Self::Tree(_) => None,
+            Self::Directory(directory) => Some(directory),
         }
     }
 
@@ -55,7 +70,7 @@ impl Object {
     #[must_use]
     pub fn as_tree(&self) -> Option<&Tree> {
         match self {
-            Self::Named(_) => None,
+            Self::Named(_) | Self::Directory(_) => None,
             Self::Tree(tree) => Some(tree),
         }
     }
