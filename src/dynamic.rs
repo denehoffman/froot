@@ -130,6 +130,23 @@ pub(crate) fn decode_dynamic_object(
     cursor.read_dynamic_object(class_name, name, title, registry)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DynamicClonesArrayData {
+    pub(crate) name: String,
+    pub(crate) element_class_name: String,
+    pub(crate) element_class_version: Option<i32>,
+    pub(crate) items: Vec<DynamicObject>,
+}
+
+pub(crate) fn decode_dynamic_clones_array(
+    payload: &[u8],
+    offset: u64,
+    registry: &StreamerRegistry,
+) -> Result<DynamicClonesArrayData> {
+    let mut cursor = DynamicCursor::new(payload, offset, "TClonesArray".to_owned());
+    cursor.read_dynamic_clones_array(registry)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Frame {
     end: usize,
@@ -175,6 +192,72 @@ impl<'a> DynamicCursor<'a> {
             name: name.to_owned(),
             title: title.to_owned(),
             fields,
+        })
+    }
+
+    fn read_dynamic_clones_array(
+        &mut self,
+        registry: &StreamerRegistry,
+    ) -> Result<DynamicClonesArrayData> {
+        let frame = self.read_frame(
+            "dynamic ROOT object",
+            "dynamic object byte count",
+            "TClonesArray",
+        )?;
+        if !(1..=4).contains(&frame.version) {
+            return Err(unsupported_root_class_version(
+                "TClonesArray",
+                frame.version,
+                Some(vec![1, 2, 3, 4]),
+                self.context_at(frame.start_offset, "TClonesArray"),
+            ));
+        }
+
+        if frame.version > 2 {
+            self.read_tobject("dynamic ROOT object")?;
+        }
+
+        let name = if frame.version > 1 {
+            self.read_tstring("dynamic ROOT object")?
+        } else {
+            String::new()
+        };
+
+        let declared = self.read_tstring("dynamic ROOT object")?;
+        let (element_class_name, element_class_version) = parse_clones_array_element(&declared);
+        let schema = resolve_clones_array_schema(
+            registry,
+            &element_class_name,
+            element_class_version,
+            frame.start_offset,
+        )?;
+
+        let nobjects = self.read_i32("dynamic ROOT object")?;
+        let nobjects = usize::try_from(nobjects.abs()).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "TClonesArray::nobjects",
+                    value: i64::from(nobjects),
+                },
+                self.context_at(frame.start_offset, "TClonesArray"),
+            )
+        })?;
+        let _lower_bound = self.read_i32("dynamic ROOT object")?;
+
+        let mut builders = (0..nobjects)
+            .map(|_| DynamicObjectBuilder::new(&element_class_name))
+            .collect::<Vec<_>>();
+        self.read_memberwise_schema_fields(&element_class_name, schema, registry, &mut builders)?;
+        self.finish_frame(frame, "dynamic ROOT object payload", "TClonesArray")?;
+
+        Ok(DynamicClonesArrayData {
+            name,
+            element_class_name,
+            element_class_version,
+            items: builders
+                .into_iter()
+                .map(DynamicObjectBuilder::finish)
+                .collect(),
         })
     }
 
@@ -260,6 +343,211 @@ impl<'a> DynamicCursor<'a> {
             }
         }
         Ok(fields)
+    }
+
+    fn read_memberwise_schema_fields(
+        &mut self,
+        class_name: &str,
+        schema: &StreamerSchema,
+        registry: &StreamerRegistry,
+        builders: &mut [DynamicObjectBuilder],
+    ) -> Result<()> {
+        for element in schema.elements() {
+            match element.kind() {
+                StreamerElementSchemaKind::BasicType => {
+                    self.read_memberwise_basic_field(class_name, element, builders)?;
+                }
+                StreamerElementSchemaKind::String => {
+                    self.read_memberwise_string_field(class_name, element, builders)?;
+                }
+                StreamerElementSchemaKind::Base { base_version } => {
+                    if element.name() == "TObject" {
+                        self.read_memberwise_tobject_base(builders)?;
+                        continue;
+                    }
+                    let base_schema = registry
+                        .get_exact(element.name(), *base_version)
+                        .ok_or_else(|| {
+                            unsupported_root_class_version(
+                                element.name(),
+                                i16::try_from(*base_version).unwrap_or(i16::MAX),
+                                registry.versions(element.name()),
+                                self.context_now(class_name)
+                                    .with_branch_path(element.name().to_owned()),
+                            )
+                        })?;
+                    self.read_memberwise_schema_fields(
+                        element.name(),
+                        base_schema,
+                        registry,
+                        builders,
+                    )
+                    .map_err(|error| {
+                        error.with_context(
+                            self.context_now(class_name)
+                                .with_branch_path(element.name().to_owned()),
+                        )
+                    })?;
+                }
+                StreamerElementSchemaKind::Object | StreamerElementSchemaKind::ObjectAny => {
+                    self.read_memberwise_object_field(class_name, element, registry, builders)?;
+                }
+                StreamerElementSchemaKind::BasicPointer { .. } => {
+                    return Err(self.unsupported_feature(
+                        "dynamic clones array variable-length arrays",
+                        class_name,
+                        element.name(),
+                    ));
+                }
+                StreamerElementSchemaKind::ObjectPointer => {
+                    return Err(self.unsupported_feature(
+                        "dynamic clones array object-pointer fields",
+                        class_name,
+                        element.name(),
+                    ));
+                }
+                StreamerElementSchemaKind::Stl { .. } => {
+                    return Err(self.unsupported_feature(
+                        "dynamic clones array STL fields",
+                        class_name,
+                        element.name(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_memberwise_tobject_base(
+        &mut self,
+        builders: &mut [DynamicObjectBuilder],
+    ) -> Result<()> {
+        const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
+
+        for builder in builders {
+            let _version = self.read_u16("dynamic ROOT object")?;
+            let unique_id = self.read_u32("dynamic ROOT object")?;
+            let bits = self.read_u32("dynamic ROOT object")?;
+            if bits & OBJECT_REFERENCED_BIT != 0 {
+                let _pid = self.read_u16("dynamic ROOT object")?;
+            }
+
+            builder.fields.push(DynamicField {
+                name: "fUniqueID".to_owned(),
+                title: "object unique identifier".to_owned(),
+                value: DynamicValue::UInt32(unique_id),
+            });
+            builder.fields.push(DynamicField {
+                name: "fBits".to_owned(),
+                title: "status word".to_owned(),
+                value: DynamicValue::UInt32(bits),
+            });
+        }
+        Ok(())
+    }
+
+    fn read_memberwise_basic_field(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+        builders: &mut [DynamicObjectBuilder],
+    ) -> Result<()> {
+        for builder in builders {
+            let value = if fixed_array_len(element) > 1 {
+                let len = fixed_array_len(element);
+                let mut values = Vec::with_capacity(len);
+                for _ in 0..len {
+                    values.push(self.read_scalar_value(class_name, element)?);
+                }
+                DynamicValue::Array(values)
+            } else {
+                self.read_scalar_value(class_name, element)?
+            };
+
+            builder.fields.push(DynamicField {
+                name: element.name().to_owned(),
+                title: element.title().to_owned(),
+                value,
+            });
+        }
+        Ok(())
+    }
+
+    fn read_memberwise_string_field(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+        builders: &mut [DynamicObjectBuilder],
+    ) -> Result<()> {
+        if element.type_name() != "TString" {
+            return Err(self.unsupported_feature(
+                "dynamic clones array string type",
+                class_name,
+                element.name(),
+            ));
+        }
+
+        for builder in builders {
+            builder.fields.push(DynamicField {
+                name: element.name().to_owned(),
+                title: element.title().to_owned(),
+                value: DynamicValue::String(self.read_tstring("dynamic ROOT object")?),
+            });
+        }
+        Ok(())
+    }
+
+    fn read_memberwise_object_field(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+        registry: &StreamerRegistry,
+        builders: &mut [DynamicObjectBuilder],
+    ) -> Result<()> {
+        let nested_class_name = nested_class_name(element).ok_or_else(|| {
+            self.unsupported_feature(
+                "dynamic clones array nested field type",
+                class_name,
+                element.name(),
+            )
+        })?;
+        let nested_schema =
+            resolve_latest_schema(registry, nested_class_name).ok_or_else(|| {
+                unsupported_root_class_version(
+                    nested_class_name,
+                    0,
+                    registry.versions(nested_class_name),
+                    self.context_now(class_name)
+                        .with_branch_path(element.name().to_owned()),
+                )
+            })?;
+
+        let mut nested_builders = (0..builders.len())
+            .map(|_| {
+                DynamicObjectBuilder::named(nested_class_name, element.name(), element.title())
+            })
+            .collect::<Vec<_>>();
+        self.read_memberwise_schema_fields(
+            nested_class_name,
+            nested_schema,
+            registry,
+            &mut nested_builders,
+        )
+        .map_err(|error| {
+            error.with_context(
+                self.context_now(class_name)
+                    .with_branch_path(element.name().to_owned()),
+            )
+        })?;
+
+        for (builder, nested) in builders.iter_mut().zip(nested_builders) {
+            builder.fields.push(DynamicField {
+                name: element.name().to_owned(),
+                title: element.title().to_owned(),
+                value: DynamicValue::Object(Box::new(nested.finish())),
+            });
+        }
+        Ok(())
     }
 
     fn read_base_fields(
@@ -582,6 +870,49 @@ impl<'a> DynamicCursor<'a> {
             ),
         }
     }
+
+    fn read_tobject(&mut self, section: &'static str) -> Result<()> {
+        const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
+
+        let _tobject_version = self.read_u16(section)?;
+        let _unique_id = self.read_u32(section)?;
+        let bits = self.read_u32(section)?;
+        if bits & OBJECT_REFERENCED_BIT != 0 {
+            let _pid = self.read_u16(section)?;
+        }
+        Ok(())
+    }
+}
+
+struct DynamicObjectBuilder {
+    class_name: String,
+    name: String,
+    title: String,
+    fields: Vec<DynamicField>,
+}
+
+impl DynamicObjectBuilder {
+    fn new(class_name: &str) -> Self {
+        Self::named(class_name, "", "")
+    }
+
+    fn named(class_name: &str, name: &str, title: &str) -> Self {
+        Self {
+            class_name: class_name.to_owned(),
+            name: name.to_owned(),
+            title: title.to_owned(),
+            fields: Vec::new(),
+        }
+    }
+
+    fn finish(self) -> DynamicObject {
+        DynamicObject {
+            class_name: self.class_name,
+            name: self.name,
+            title: self.title,
+            fields: self.fields,
+        }
+    }
 }
 
 fn fixed_array_len(element: &StreamerElementSchema) -> usize {
@@ -614,4 +945,53 @@ fn nested_class_name(element: &StreamerElementSchema) -> Option<&str> {
     } else {
         Some(trimmed)
     }
+}
+
+fn parse_clones_array_element(declared: &str) -> (String, Option<i32>) {
+    match declared.rsplit_once(';') {
+        Some((class_name, version)) => (class_name.to_owned(), version.parse::<i32>().ok()),
+        None => (declared.to_owned(), None),
+    }
+}
+
+fn resolve_clones_array_schema<'a>(
+    registry: &'a StreamerRegistry,
+    class_name: &str,
+    version: Option<i32>,
+    offset: u64,
+) -> Result<&'a StreamerSchema> {
+    if let Some(version) = version {
+        return registry.get_exact(class_name, version).ok_or_else(|| {
+            unsupported_root_class_version(
+                class_name,
+                i16::try_from(version).unwrap_or(i16::MAX),
+                registry.versions(class_name),
+                ErrorContext::default()
+                    .with_class_name(class_name.to_owned())
+                    .with_class_version(i16::try_from(version).unwrap_or(i16::MAX))
+                    .with_offset(offset),
+            )
+        });
+    }
+
+    resolve_latest_schema(registry, class_name).ok_or_else(|| {
+        unsupported_root_class_version(
+            class_name,
+            0,
+            registry.versions(class_name),
+            ErrorContext::default()
+                .with_class_name(class_name.to_owned())
+                .with_offset(offset),
+        )
+    })
+}
+
+fn resolve_latest_schema<'a>(
+    registry: &'a StreamerRegistry,
+    class_name: &str,
+) -> Option<&'a StreamerSchema> {
+    registry
+        .versions(class_name)
+        .and_then(|versions| versions.last().copied())
+        .and_then(|version| registry.get_exact(class_name, i32::from(version)))
 }

@@ -1,7 +1,7 @@
 use crate::directory::Directory;
-use crate::dynamic::DynamicObject;
+use crate::dynamic::{DynamicClonesArrayData, DynamicObject, decode_dynamic_clones_array};
 use crate::root_object::{
-    CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
+    ClonesArrayObject, CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
 };
 use crate::tree::Tree;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
@@ -26,6 +26,8 @@ pub enum Object {
     ObjString(ObjStringObject),
     /// Decoded `TObjArray`.
     ObjArray(ObjArrayObject),
+    /// Decoded `TClonesArray`.
+    ClonesArray(ClonesArrayObject),
     /// Decoded `TList`.
     List(ListObject),
     /// Decoded `TMap`.
@@ -44,6 +46,7 @@ impl Object {
             Self::Tree(_) => "TTree",
             Self::ObjString(_) => "TObjString",
             Self::ObjArray(_) => "TObjArray",
+            Self::ClonesArray(_) => "TClonesArray",
             Self::List(_) => "TList",
             Self::Map(_) => "TMap",
             Self::Dynamic(object) => object.class_name(),
@@ -59,6 +62,7 @@ impl Object {
             Self::Tree(tree) => tree.name(),
             Self::ObjString(object) => object.name(),
             Self::ObjArray(object) => object.name(),
+            Self::ClonesArray(object) => object.name(),
             Self::List(object) => object.name(),
             Self::Map(object) => object.name(),
             Self::Dynamic(object) => object.name(),
@@ -74,6 +78,7 @@ impl Object {
             Self::Tree(tree) => tree.title(),
             Self::ObjString(object) => object.title(),
             Self::ObjArray(object) => object.title(),
+            Self::ClonesArray(object) => object.title(),
             Self::List(object) => object.title(),
             Self::Map(object) => object.title(),
             Self::Dynamic(object) => object.title(),
@@ -89,6 +94,7 @@ impl Object {
             | Self::Tree(_)
             | Self::ObjString(_)
             | Self::ObjArray(_)
+            | Self::ClonesArray(_)
             | Self::List(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
@@ -103,6 +109,7 @@ impl Object {
             | Self::Tree(_)
             | Self::ObjString(_)
             | Self::ObjArray(_)
+            | Self::ClonesArray(_)
             | Self::List(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
@@ -118,6 +125,7 @@ impl Object {
             | Self::Directory(_)
             | Self::ObjString(_)
             | Self::ObjArray(_)
+            | Self::ClonesArray(_)
             | Self::List(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
@@ -134,6 +142,7 @@ impl Object {
             | Self::Tree(_)
             | Self::ObjString(_)
             | Self::ObjArray(_)
+            | Self::ClonesArray(_)
             | Self::List(_)
             | Self::Map(_) => None,
             Self::Dynamic(object) => Some(object),
@@ -149,6 +158,7 @@ impl Object {
             | Self::Directory(_)
             | Self::Tree(_)
             | Self::ObjArray(_)
+            | Self::ClonesArray(_)
             | Self::List(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
@@ -164,6 +174,23 @@ impl Object {
             | Self::Directory(_)
             | Self::Tree(_)
             | Self::ObjString(_)
+            | Self::ClonesArray(_)
+            | Self::List(_)
+            | Self::Map(_)
+            | Self::Dynamic(_) => None,
+        }
+    }
+
+    /// Returns the decoded `TClonesArray` view when the object is a `TClonesArray`.
+    #[must_use]
+    pub fn as_clones_array(&self) -> Option<&ClonesArrayObject> {
+        match self {
+            Self::ClonesArray(object) => Some(object),
+            Self::Named(_)
+            | Self::Directory(_)
+            | Self::Tree(_)
+            | Self::ObjString(_)
+            | Self::ObjArray(_)
             | Self::List(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
@@ -180,6 +207,7 @@ impl Object {
             | Self::Tree(_)
             | Self::ObjString(_)
             | Self::ObjArray(_)
+            | Self::ClonesArray(_)
             | Self::Map(_)
             | Self::Dynamic(_) => None,
         }
@@ -195,6 +223,7 @@ impl Object {
             | Self::Tree(_)
             | Self::ObjString(_)
             | Self::ObjArray(_)
+            | Self::ClonesArray(_)
             | Self::List(_)
             | Self::Dynamic(_) => None,
         }
@@ -276,6 +305,26 @@ pub(crate) fn decode_tnamed(payload: &[u8], offset: u64) -> Result<Object> {
     let title = cursor.read_tstring("TNamed payload")?;
 
     Ok(Object::Named(NamedObject { name, title }))
+}
+
+pub(crate) fn decode_tclones_array(
+    payload: &[u8],
+    offset: u64,
+    registry: &crate::rootio::streamer::StreamerRegistry,
+) -> Result<Object> {
+    let DynamicClonesArrayData {
+        name,
+        element_class_name,
+        element_class_version,
+        items,
+    } = decode_dynamic_clones_array(payload, offset, registry)?;
+
+    Ok(Object::ClonesArray(ClonesArrayObject::new(
+        name,
+        element_class_name,
+        element_class_version,
+        items,
+    )))
 }
 
 pub(crate) fn decode_collection_object(

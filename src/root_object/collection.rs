@@ -1,3 +1,5 @@
+use crate::dynamic::DynamicObject;
+
 /// Read-only decoded ROOT collection/string object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -173,6 +175,78 @@ impl ObjArrayObject {
     /// Iterates over the decoded object slots in on-disk order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &Option<CollectionObject>> {
         self.items.iter()
+    }
+}
+
+/// Read-only `TClonesArray` object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClonesArrayObject {
+    name: String,
+    element_class_name: String,
+    element_class_version: Option<i32>,
+    items: Vec<DynamicObject>,
+}
+
+impl ClonesArrayObject {
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        "An array of clone objects"
+    }
+
+    /// Returns the declared ROOT element class name.
+    #[must_use]
+    pub fn element_class_name(&self) -> &str {
+        &self.element_class_name
+    }
+
+    /// Returns the declared ROOT element class version when it was encoded.
+    #[must_use]
+    pub fn element_class_version(&self) -> Option<i32> {
+        self.element_class_version
+    }
+
+    /// Returns the decoded element objects in on-disk order.
+    #[must_use]
+    pub fn items(&self) -> &[DynamicObject] {
+        &self.items
+    }
+
+    /// Returns the number of elements in the array.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Returns `true` when the array contains no elements.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Iterates over the decoded element objects in on-disk order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &DynamicObject> {
+        self.items.iter()
+    }
+
+    pub(crate) fn new(
+        name: String,
+        element_class_name: String,
+        element_class_version: Option<i32>,
+        items: Vec<DynamicObject>,
+    ) -> Self {
+        Self {
+            name,
+            element_class_name,
+            element_class_version,
+            items,
+        }
     }
 }
 

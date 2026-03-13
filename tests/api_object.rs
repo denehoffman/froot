@@ -110,6 +110,51 @@ fn reads_top_level_collection_objects() {
 }
 
 #[test]
+fn reads_top_level_clones_array_object() {
+    let file = File::open(fixture_path("top_level_clones.root")).unwrap();
+
+    let object = file.object("clones").unwrap();
+    assert_eq!(object.class_name(), "TClonesArray");
+    assert_eq!(object.name(), "Clones");
+
+    let clones = object.as_clones_array().expect("clones array object");
+    assert_eq!(clones.name(), "Clones");
+    assert_eq!(clones.element_class_name(), "DemoClone");
+    assert_eq!(clones.element_class_version(), Some(1));
+    assert_eq!(clones.len(), 2);
+
+    let first = &clones.items()[0];
+    assert_eq!(first.class_name(), "DemoClone");
+    assert_eq!(
+        first.field("count").unwrap().value(),
+        &DynamicValue::Int32(1)
+    );
+    assert_eq!(
+        first.field("weight").unwrap().value(),
+        &DynamicValue::Float32(1.5)
+    );
+    assert_eq!(
+        first.field("label").unwrap().value(),
+        &DynamicValue::String("one".to_owned())
+    );
+
+    let second = &clones.items()[1];
+    assert_eq!(second.class_name(), "DemoClone");
+    assert_eq!(
+        second.field("count").unwrap().value(),
+        &DynamicValue::Int32(2)
+    );
+    assert_eq!(
+        second.field("weight").unwrap().value(),
+        &DynamicValue::Float32(2.5)
+    );
+    assert_eq!(
+        second.field("label").unwrap().value(),
+        &DynamicValue::String("two".to_owned())
+    );
+}
+
+#[test]
 fn reads_tnamed_object_from_file_convenience_helper() {
     let file = File::open(fixture_path("keys.root")).unwrap();
 

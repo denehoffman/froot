@@ -5,4 +5,6 @@
 
 mod collection;
 
-pub use collection::{CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject};
+pub use collection::{
+    ClonesArrayObject, CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
+};
