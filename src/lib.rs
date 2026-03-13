@@ -15,6 +15,7 @@ mod key;
 mod object;
 mod plan;
 mod raw;
+mod root_object;
 mod rootio;
 mod row;
 mod selection;
@@ -33,11 +34,11 @@ pub use crate::file::File;
 pub use crate::key::Key;
 pub use crate::object::{NamedObject, Object};
 pub use crate::plan::{PlannedBatch, PlannedBatches, SelectionPlan};
+pub use crate::root_object::{CollectionObject, ListObject, MapObject, ObjStringObject};
 pub use crate::row::{FromEntry, Rows};
 pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::streamer::{StreamerElement, StreamerElementKind, StreamerInfo};
 pub use crate::tree::{
     Branch, BranchItem, BranchIter, BranchKind, JaggedBranchIter, PrimitiveKind, StringKind, Tree,
-    UserInfoList, UserInfoMap, UserInfoObject, UserInfoString,
 };
 pub use crate::writer::{TreeBranchType, TreeEntry, TreeWriter};

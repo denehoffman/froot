@@ -33,6 +33,44 @@ fn reads_tnamed_object_from_key() {
 }
 
 #[test]
+fn reads_top_level_collection_objects() {
+    let file = File::open(fixture_path("top_level_collections.root")).unwrap();
+
+    let greeting = file.key("greeting").unwrap().read().unwrap();
+    assert_eq!(greeting.class_name(), "TObjString");
+    assert_eq!(greeting.name(), "hello");
+    assert_eq!(greeting.title(), "Collectable string class");
+    assert_eq!(greeting.as_obj_string().unwrap().value(), "hello");
+
+    let labels = file.object("labels").unwrap();
+    assert_eq!(labels.class_name(), "TList");
+    let list = labels.as_list().unwrap();
+    assert_eq!(list.name(), "Labels");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list.items()[0].as_obj_string().unwrap().value(), "first");
+    assert_eq!(list.items()[1].as_obj_string().unwrap().value(), "second");
+
+    let lookup = file.object("lookup").unwrap();
+    assert_eq!(lookup.class_name(), "TMap");
+    let map = lookup.as_map().unwrap();
+    assert_eq!(map.name(), "Lookup");
+    assert_eq!(map.len(), 2);
+    assert!(map.contains_str("alpha"));
+    assert_eq!(
+        map.get_str("alpha")
+            .unwrap()
+            .as_obj_string()
+            .unwrap()
+            .value(),
+        "1"
+    );
+    let nested = map.get_str("nested").unwrap().as_list().unwrap();
+    assert_eq!(nested.name(), "Nested");
+    assert_eq!(nested.items()[0].as_obj_string().unwrap().value(), "left");
+    assert_eq!(nested.items()[1].as_obj_string().unwrap().value(), "right");
+}
+
+#[test]
 fn reads_tnamed_object_from_file_convenience_helper() {
     let file = File::open(fixture_path("keys.root")).unwrap();
 

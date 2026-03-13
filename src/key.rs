@@ -4,7 +4,7 @@ use crate::directory::Directory;
 use crate::dynamic::decode_dynamic_object;
 use crate::error::{has_known_custom_streamer, unsupported_root_class_with_streamers};
 use crate::file::FileState;
-use crate::object::{Object, decode_tnamed};
+use crate::object::{Object, decode_collection_object, decode_tnamed};
 use crate::raw::file::read_directory_header;
 use crate::raw::key::{RawKey, read_object_payload};
 use crate::raw::tree::decode_tree;
@@ -107,6 +107,9 @@ impl Key {
         if self.class_name() != "TNamed"
             && self.class_name() != "TTree"
             && self.class_name() != "TDirectoryFile"
+            && self.class_name() != "TObjString"
+            && self.class_name() != "TList"
+            && self.class_name() != "TMap"
         {
             if has_known_custom_streamer(self.class_name()) {
                 return Err(unsupported_root_class_with_streamers(
@@ -154,6 +157,19 @@ impl Key {
 
                 decode_tnamed(&payload, self.raw.payload_offset())
                     .map_err(|error| error.with_context(self.object_context()))
+            }
+            "TObjString" | "TList" | "TMap" => {
+                let mut source = self.state.source.borrow_mut();
+                let payload = read_object_payload(source.reader_mut(), &self.raw)
+                    .map_err(|error| error.with_context(self.object_context()))?;
+
+                decode_collection_object(
+                    &payload,
+                    self.class_name(),
+                    self.raw.payload_offset(),
+                    u32::from(self.raw.key_len()),
+                )
+                .map_err(|error| error.with_context(self.object_context()))
             }
             "TDirectoryFile" => {
                 let mut source = self.state.source.borrow_mut();

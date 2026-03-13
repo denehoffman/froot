@@ -3,10 +3,9 @@ use std::rc::Rc;
 
 use crate::error::{unsupported_root_class_version, unsupported_root_class_with_streamers};
 use crate::file::FileState;
+use crate::root_object::CollectionObject;
 use crate::rootio::streamer::{StreamerElementSchemaKind, StreamerSchema};
-use crate::tree::{
-    BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind, Tree, UserInfoObject,
-};
+use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind, Tree};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
 const BYTE_COUNT_MASK: u32 = 0x4000_0000;
@@ -41,7 +40,7 @@ pub(crate) fn decode_tree(
 enum ParsedObject {
     Branch(BranchRecord),
     Leaf(LeafRecord),
-    UserInfo(UserInfoObject),
+    UserInfo(CollectionObject),
 }
 
 #[derive(Clone, Debug)]
@@ -790,7 +789,7 @@ impl<'a> TreeCursor<'a> {
         Ok(objects)
     }
 
-    fn read_tlist(&mut self, section: &'static str) -> Result<UserInfoObject> {
+    fn read_tlist(&mut self, section: &'static str) -> Result<CollectionObject> {
         let frame = self.read_frame(section, "TList")?;
         self.expect_version("TList", frame, 5)?;
         self.read_tobject(section)?;
@@ -813,10 +812,10 @@ impl<'a> TreeCursor<'a> {
             self.skip(option_len, section)?;
         }
         self.finish_frame(frame, "TList payload")?;
-        Ok(UserInfoObject::list(name, items))
+        Ok(CollectionObject::list(name, items))
     }
 
-    fn read_tobj_string(&mut self, section: &'static str) -> Result<UserInfoObject> {
+    fn read_tobj_string(&mut self, section: &'static str) -> Result<CollectionObject> {
         let frame = self.read_frame(section, "TObjString")?;
         if frame.version < 1 {
             return Err(unsupported_root_class_version(
@@ -832,10 +831,10 @@ impl<'a> TreeCursor<'a> {
         self.read_tobject(section)?;
         let string = self.read_tstring(section)?;
         self.finish_frame(frame, "TObjString payload")?;
-        Ok(UserInfoObject::obj_string(string))
+        Ok(CollectionObject::obj_string(string))
     }
 
-    fn read_tmap(&mut self, section: &'static str) -> Result<UserInfoObject> {
+    fn read_tmap(&mut self, section: &'static str) -> Result<CollectionObject> {
         let frame = self.read_frame(section, "TMap")?;
         if !(1..=3).contains(&frame.version) {
             return Err(unsupported_root_class_version(
@@ -868,7 +867,7 @@ impl<'a> TreeCursor<'a> {
             entries.push((key, value));
         }
         self.finish_frame(frame, "TMap payload")?;
-        Ok(UserInfoObject::map(name, entries))
+        Ok(CollectionObject::map(name, entries))
     }
 
     fn skip_tarray_i(&mut self, section: &'static str) -> Result<()> {
@@ -1050,7 +1049,7 @@ impl<'a> TreeCursor<'a> {
         object: Option<ParsedObject>,
         what: &'static str,
         offset: u64,
-    ) -> Result<Option<UserInfoObject>> {
+    ) -> Result<Option<CollectionObject>> {
         match object {
             Some(ParsedObject::UserInfo(object)) => Ok(Some(object)),
             Some(ParsedObject::Branch(_)) | Some(ParsedObject::Leaf(_)) => {

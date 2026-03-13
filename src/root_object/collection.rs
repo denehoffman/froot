@@ -1,0 +1,222 @@
+/// Read-only decoded ROOT collection/string object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CollectionObject {
+    /// Decoded `TObjString`.
+    ObjString(ObjStringObject),
+    /// Decoded `TList`.
+    List(ListObject),
+    /// Decoded `TMap`.
+    Map(MapObject),
+}
+
+impl CollectionObject {
+    /// Returns the ROOT class name of the decoded object.
+    #[must_use]
+    pub fn class_name(&self) -> &str {
+        match self {
+            Self::ObjString(_) => "TObjString",
+            Self::List(_) => "TList",
+            Self::Map(_) => "TMap",
+        }
+    }
+
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::ObjString(string) => string.name(),
+            Self::List(list) => list.name(),
+            Self::Map(map) => map.name(),
+        }
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        match self {
+            Self::ObjString(string) => string.title(),
+            Self::List(list) => list.title(),
+            Self::Map(map) => map.title(),
+        }
+    }
+
+    /// Returns the decoded `TObjString` view when this object is a string.
+    #[must_use]
+    pub fn as_obj_string(&self) -> Option<&ObjStringObject> {
+        match self {
+            Self::ObjString(string) => Some(string),
+            Self::List(_) | Self::Map(_) => None,
+        }
+    }
+
+    /// Returns the decoded `TList` view when this object is a list.
+    #[must_use]
+    pub fn as_list(&self) -> Option<&ListObject> {
+        match self {
+            Self::ObjString(_) | Self::Map(_) => None,
+            Self::List(list) => Some(list),
+        }
+    }
+
+    /// Returns the decoded `TMap` view when this object is a map.
+    #[must_use]
+    pub fn as_map(&self) -> Option<&MapObject> {
+        match self {
+            Self::ObjString(_) | Self::List(_) => None,
+            Self::Map(map) => Some(map),
+        }
+    }
+
+    pub(crate) fn obj_string(value: String) -> Self {
+        Self::ObjString(ObjStringObject { value })
+    }
+
+    pub(crate) fn list(name: String, items: Vec<CollectionObject>) -> Self {
+        Self::List(ListObject { name, items })
+    }
+
+    pub(crate) fn map(name: String, entries: Vec<(CollectionObject, CollectionObject)>) -> Self {
+        Self::Map(MapObject { name, entries })
+    }
+
+    pub(crate) fn into_list_items(self) -> Option<Vec<CollectionObject>> {
+        match self {
+            Self::List(list) => Some(list.items),
+            Self::ObjString(_) | Self::Map(_) => None,
+        }
+    }
+}
+
+/// Read-only `TObjString` object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjStringObject {
+    value: String,
+}
+
+impl ObjStringObject {
+    /// Returns the string value stored by the `TObjString`.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.value
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        "Collectable string class"
+    }
+}
+
+/// Read-only `TList` object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListObject {
+    name: String,
+    items: Vec<CollectionObject>,
+}
+
+impl ListObject {
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        "Doubly linked list"
+    }
+
+    /// Returns the decoded list entries in on-disk order.
+    #[must_use]
+    pub fn items(&self) -> &[CollectionObject] {
+        &self.items
+    }
+
+    /// Returns the number of list entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Returns `true` when the list contains no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Iterates over the decoded list entries in on-disk order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &CollectionObject> {
+        self.items.iter()
+    }
+}
+
+/// Read-only `TMap` object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapObject {
+    name: String,
+    entries: Vec<(CollectionObject, CollectionObject)>,
+}
+
+impl MapObject {
+    /// Returns the ROOT object name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the ROOT object title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        "A (key,value) map"
+    }
+
+    /// Returns the decoded key/value entries in on-disk order.
+    #[must_use]
+    pub fn entries(&self) -> &[(CollectionObject, CollectionObject)] {
+        &self.entries
+    }
+
+    /// Returns the number of key/value entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when the map contains no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Iterates over the decoded key/value entries in on-disk order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &(CollectionObject, CollectionObject)> {
+        self.entries.iter()
+    }
+
+    /// Returns the value for a `TObjString` key when the map contains one.
+    ///
+    /// This is a convenience helper for the common `TObjString -> ...` case.
+    /// Maps with non-string keys remain fully accessible through [`Self::entries`]
+    /// and [`Self::iter`].
+    #[must_use]
+    pub fn get_str(&self, key: &str) -> Option<&CollectionObject> {
+        self.entries.iter().find_map(|(entry_key, value)| {
+            let string = entry_key.as_obj_string()?;
+            (string.value() == key).then_some(value)
+        })
+    }
+
+    /// Returns `true` when the map contains a matching `TObjString` key.
+    #[must_use]
+    pub fn contains_str(&self, key: &str) -> bool {
+        self.get_str(key).is_some()
+    }
+}

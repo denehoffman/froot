@@ -99,35 +99,41 @@ fn reads_tree_user_info_metadata() {
     let first = tree.user_info()[0].as_map().unwrap();
     assert_eq!(tree.user_info()[0].class_name(), "TMap");
     assert_eq!(first.name(), "NameToValue");
-    assert_eq!(first.entries().len(), 2);
+    assert_eq!(first.len(), 2);
+    assert!(first.contains_str("alpha"));
     assert_eq!(
-        first.entries()[0].0.as_obj_string().unwrap().value(),
-        "alpha"
+        first
+            .get_str("alpha")
+            .unwrap()
+            .as_obj_string()
+            .unwrap()
+            .value(),
+        "1"
     );
-    assert_eq!(first.entries()[0].1.as_obj_string().unwrap().value(), "1");
     assert_eq!(
-        first.entries()[1].0.as_obj_string().unwrap().value(),
-        "beta"
+        first
+            .get_str("beta")
+            .unwrap()
+            .as_obj_string()
+            .unwrap()
+            .value(),
+        "2"
     );
-    assert_eq!(first.entries()[1].1.as_obj_string().unwrap().value(), "2");
+    assert!(first.get_str("missing").is_none());
 
     let second = tree.user_info()[1].as_list().unwrap();
     assert_eq!(tree.user_info()[1].class_name(), "TList");
     assert_eq!(second.name(), "Names");
-    assert_eq!(second.items().len(), 2);
+    assert_eq!(second.len(), 2);
     assert_eq!(second.items()[0].as_obj_string().unwrap().value(), "first");
     assert_eq!(second.items()[1].as_obj_string().unwrap().value(), "second");
 
     let third = tree.user_info()[2].as_map().unwrap();
     assert_eq!(third.name(), "Mixed");
-    assert_eq!(third.entries().len(), 1);
-    assert_eq!(
-        third.entries()[0].0.as_obj_string().unwrap().value(),
-        "labels"
-    );
-    let nested = third.entries()[0].1.as_list().unwrap();
+    assert_eq!(third.len(), 1);
+    let nested = third.get_str("labels").unwrap().as_list().unwrap();
     assert_eq!(nested.name(), "Labels");
-    assert_eq!(nested.items().len(), 2);
+    assert_eq!(nested.len(), 2);
     assert_eq!(nested.items()[0].as_obj_string().unwrap().value(), "left");
     assert_eq!(nested.items()[1].as_obj_string().unwrap().value(), "right");
 
