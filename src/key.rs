@@ -2,12 +2,14 @@ use std::rc::Rc;
 
 use crate::directory::Directory;
 use crate::dynamic::decode_dynamic_object;
-use crate::error::{has_known_custom_streamer, unsupported_root_class_with_streamers};
+use crate::error::unsupported_root_class_with_streamers;
 use crate::file::FileState;
-use crate::object::{Object, decode_collection_object, decode_tclones_array, decode_tnamed};
+use crate::object::Object;
 use crate::raw::file::read_directory_header;
 use crate::raw::key::{RawKey, read_object_payload};
 use crate::raw::tree::decode_tree;
+use crate::root_object::{decode_collection_object, decode_tclones_array, decode_tnamed};
+use crate::rootio::streamer::{has_known_custom_streamer, is_built_in_class};
 use crate::tree::Tree;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
@@ -104,15 +106,7 @@ impl Key {
     /// ```
     pub fn read(&self) -> Result<Object> {
         let available_versions = self.state.streamer_versions(self.class_name());
-        if self.class_name() != "TNamed"
-            && self.class_name() != "TTree"
-            && self.class_name() != "TDirectoryFile"
-            && self.class_name() != "TObjString"
-            && self.class_name() != "TObjArray"
-            && self.class_name() != "TClonesArray"
-            && self.class_name() != "TList"
-            && self.class_name() != "TMap"
-        {
+        if !is_built_in_class(self.class_name()) {
             if has_known_custom_streamer(self.class_name()) {
                 return Err(unsupported_root_class_with_streamers(
                     self.class_name(),

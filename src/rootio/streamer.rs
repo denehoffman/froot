@@ -204,6 +204,104 @@ pub(crate) enum StreamerElementSchemaKind {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InternalSupportMode {
+    BuiltIn,
+    Dynamic,
+    Unsupported(InternalUnsupportedReason),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InternalUnsupportedReason {
+    CustomStreamer,
+    UnsupportedSchema,
+}
+
+pub(crate) fn classify_schema_support(
+    schema: &StreamerSchema,
+    registry: &StreamerRegistry,
+) -> InternalSupportMode {
+    if is_built_in_class(schema.class_name()) {
+        return InternalSupportMode::BuiltIn;
+    }
+
+    if has_known_custom_streamer(schema.class_name()) {
+        return InternalSupportMode::Unsupported(InternalUnsupportedReason::CustomStreamer);
+    }
+
+    if supports_dynamic_schema(schema, registry) {
+        InternalSupportMode::Dynamic
+    } else {
+        InternalSupportMode::Unsupported(InternalUnsupportedReason::UnsupportedSchema)
+    }
+}
+
+pub(crate) fn is_built_in_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "TNamed"
+            | "TDirectoryFile"
+            | "TTree"
+            | "TObjString"
+            | "TObjArray"
+            | "TClonesArray"
+            | "TList"
+            | "TMap"
+            | "TBranch"
+            | "TLeaf"
+            | "TLeafB"
+            | "TLeafC"
+            | "TLeafD"
+            | "TLeafElement"
+            | "TLeafF"
+            | "TLeafI"
+            | "TLeafL"
+            | "TLeafO"
+            | "TLeafS"
+    )
+}
+
+pub(crate) fn has_known_custom_streamer(class_name: &str) -> bool {
+    matches!(class_name, "TDatime")
+}
+
+pub(crate) fn supports_dynamic_schema(
+    schema: &StreamerSchema,
+    registry: &StreamerRegistry,
+) -> bool {
+    schema
+        .elements()
+        .iter()
+        .all(|element| match element.kind() {
+            StreamerElementSchemaKind::BasicType | StreamerElementSchemaKind::String => true,
+            StreamerElementSchemaKind::Base { base_version } => registry
+                .get_exact(element.name(), *base_version)
+                .is_some_and(|base| supports_dynamic_schema(base, registry)),
+            StreamerElementSchemaKind::Object | StreamerElementSchemaKind::ObjectAny => {
+                nested_class_name(element.type_name())
+                    .and_then(|nested| {
+                        registry
+                            .versions(nested)
+                            .and_then(|versions| versions.last().copied())
+                            .and_then(|version| registry.get_exact(nested, i32::from(version)))
+                    })
+                    .is_some_and(|nested| supports_dynamic_schema(nested, registry))
+            }
+            StreamerElementSchemaKind::BasicPointer { .. }
+            | StreamerElementSchemaKind::ObjectPointer
+            | StreamerElementSchemaKind::Stl { .. } => false,
+        })
+}
+
+fn nested_class_name(type_name: &str) -> Option<&str> {
+    let trimmed = type_name.trim().trim_end_matches('*').trim();
+    if trimmed.is_empty() || trimmed == "BASE" {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 pub(crate) fn tree_writer_streamer_info_payload() -> &'static [u8] {
     static PAYLOAD: OnceLock<Vec<u8>> = OnceLock::new();
     PAYLOAD

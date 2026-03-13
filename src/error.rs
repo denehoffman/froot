@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use thiserror::Error as ThisError;
 
+use crate::rootio::streamer::has_known_custom_streamer;
+
 /// Convenient result alias for the crate's public error type.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -272,10 +274,6 @@ pub(crate) fn unsupported_root_class_version(
         kind,
         context: Box::new(context),
     }
-}
-
-pub(crate) fn has_known_custom_streamer(class_name: &str) -> bool {
-    matches!(class_name, "TDatime")
 }
 
 /// Detailed description of a format-level failure.
