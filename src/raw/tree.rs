@@ -40,6 +40,8 @@ enum ParsedObject {
     Branch(BranchRecord),
     Leaf(LeafRecord),
     List,
+    Map,
+    ObjString,
 }
 
 #[derive(Clone, Debug)]
@@ -181,9 +183,12 @@ impl<'a> TreeCursor<'a> {
                     "direct leaf object in TTree::fBranches",
                     frame.start_offset,
                 ))),
-                Some(ParsedObject::List) => Some(Err(
-                    self.unsupported_feature("TList in TTree::fBranches", frame.start_offset)
-                )),
+                Some(ParsedObject::List)
+                | Some(ParsedObject::Map)
+                | Some(ParsedObject::ObjString) => Some(Err(self.unsupported_feature(
+                    "non-branch object in TTree::fBranches",
+                    frame.start_offset,
+                ))),
                 None => None,
             })
             .collect::<Result<Vec<_>>>()?
@@ -581,7 +586,10 @@ impl<'a> TreeCursor<'a> {
 
         let counter_name = match leaf_count {
             Some(ParsedObject::Leaf(leaf)) => Some(leaf.name),
-            Some(ParsedObject::Branch(_)) | Some(ParsedObject::List) => {
+            Some(ParsedObject::Branch(_))
+            | Some(ParsedObject::List)
+            | Some(ParsedObject::Map)
+            | Some(ParsedObject::ObjString) => {
                 return Err(Error::Unsupported {
                     kind: UnsupportedKind::BranchShape {
                         description: format!("leaf `{}` uses a non-leaf count object", named.name),
@@ -792,6 +800,50 @@ impl<'a> TreeCursor<'a> {
         self.finish_frame(frame, "TList payload")
     }
 
+    fn read_tobj_string(&mut self, section: &'static str) -> Result<()> {
+        let frame = self.read_frame(section, "TObjString")?;
+        if frame.version < 1 {
+            return Err(unsupported_root_class_version(
+                "TObjString",
+                frame.version,
+                self.state.streamer_versions("TObjString"),
+                self.context_at(frame.start_offset)
+                    .with_class_name("TObjString")
+                    .with_class_version(frame.version),
+            ));
+        }
+
+        self.read_tobject(section)?;
+        let _string = self.read_tstring(section)?;
+        self.finish_frame(frame, "TObjString payload")
+    }
+
+    fn read_tmap(&mut self, section: &'static str) -> Result<()> {
+        let frame = self.read_frame(section, "TMap")?;
+        if !(1..=3).contains(&frame.version) {
+            return Err(unsupported_root_class_version(
+                "TMap",
+                frame.version,
+                self.state.streamer_versions("TMap"),
+                self.context_at(frame.start_offset)
+                    .with_class_name("TMap")
+                    .with_class_version(frame.version),
+            ));
+        }
+        if frame.version > 2 {
+            self.read_tobject(section)?;
+        }
+        if frame.version > 1 {
+            let _name = self.read_tstring(section)?;
+        }
+        let nobjects = self.read_len_i32("TMap::fNobjects", section)?;
+        for _ in 0..nobjects {
+            let _key = self.read_object_any(section)?;
+            let _value = self.read_object_any(section)?;
+        }
+        self.finish_frame(frame, "TMap payload")
+    }
+
     fn skip_tarray_i(&mut self, section: &'static str) -> Result<()> {
         if self.peek_u32(section)? & BYTE_COUNT_MASK == 0 {
             let len = self.read_len_i32("TArrayI::fN", section)?;
@@ -958,6 +1010,14 @@ impl<'a> TreeCursor<'a> {
             "TList" => {
                 self.read_tlist(section)?;
                 Ok(ParsedObject::List)
+            }
+            "TMap" => {
+                self.read_tmap(section)?;
+                Ok(ParsedObject::Map)
+            }
+            "TObjString" => {
+                self.read_tobj_string(section)?;
+                Ok(ParsedObject::ObjString)
             }
             other => Err(unsupported_root_class_with_streamers(
                 other,
