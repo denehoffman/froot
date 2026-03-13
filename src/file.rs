@@ -14,6 +14,7 @@ use crate::raw::file::{
 use crate::raw::key::{read_key_record, read_keys_list, read_object_payload};
 use crate::rootio::streamer::StreamerRegistry;
 use crate::source::Source;
+use crate::streamer::StreamerInfo;
 use crate::tree::Tree;
 use crate::writer::{PendingWriter, TreeWriter};
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
@@ -249,6 +250,26 @@ impl File {
         let keys = collect_directory_keys(source.reader_mut(), &state, &header, &directory, None)
             .map_err(|error| error.with_context(path_context))?;
         Ok(keys)
+    }
+
+    /// Returns parsed `TStreamerInfo` metadata from the file header.
+    ///
+    /// The returned list is metadata-only: it reflects the class schemas the
+    /// file advertises, but it does not imply that `froot` can fully decode or
+    /// encode every listed class. Results are sorted by class name and version.
+    ///
+    /// ```no_run
+    /// let file = froot::File::open("data.root")?;
+    /// for streamer in file.streamers()? {
+    ///     println!("{} v{}", streamer.class_name(), streamer.version());
+    /// }
+    /// # Ok::<(), froot::Error>(())
+    /// ```
+    pub fn streamers(&self) -> Result<Vec<StreamerInfo>> {
+        let (state, _) = self.read_state()?;
+        Ok(StreamerInfo::from_registry(
+            state.streamer_registry()?.as_ref(),
+        ))
     }
 
     /// Returns metadata for a single key by canonical path.

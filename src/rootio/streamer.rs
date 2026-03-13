@@ -43,6 +43,10 @@ impl StreamerRegistry {
         })
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &StreamerSchema> {
+        self.classes.values().flat_map(BTreeMap::values)
+    }
+
     fn insert(&mut self, schema: StreamerSchema) {
         self.classes
             .entry(schema.class_name.clone())
@@ -114,6 +118,22 @@ impl StreamerElementSchema {
 
     pub(crate) fn type_name(&self) -> &str {
         &self.type_name
+    }
+
+    pub(crate) fn size(&self) -> i32 {
+        self.size
+    }
+
+    pub(crate) fn array_length(&self) -> i32 {
+        self.array_length
+    }
+
+    pub(crate) fn array_dim(&self) -> i32 {
+        self.array_dim
+    }
+
+    pub(crate) fn max_index(&self) -> &[i32; 5] {
+        &self.max_index
     }
 
     pub(crate) fn kind(&self) -> &StreamerElementSchemaKind {

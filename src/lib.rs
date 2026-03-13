@@ -18,6 +18,7 @@ mod rootio;
 mod row;
 mod selection;
 mod source;
+mod streamer;
 mod tree;
 mod writer;
 
@@ -32,6 +33,7 @@ pub use crate::object::{NamedObject, Object};
 pub use crate::plan::{PlannedBatch, PlannedBatches, SelectionPlan};
 pub use crate::row::{FromEntry, Rows};
 pub use crate::selection::{Entry, Selection, SliceItem};
+pub use crate::streamer::{StreamerElement, StreamerElementKind, StreamerInfo};
 pub use crate::tree::{
     Branch, BranchItem, BranchIter, BranchKind, JaggedBranchIter, PrimitiveKind, StringKind, Tree,
 };
