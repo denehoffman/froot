@@ -44,13 +44,17 @@ impl Iterator for BatchIter {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.selection.remaining_entries();
-        if remaining == 0 {
+        let (_, remaining_entries_upper) = self.selection.size_hint();
+        let Some(remaining_entries_upper) = remaining_entries_upper else {
+            return (0, None);
+        };
+        if remaining_entries_upper == 0 {
             return (0, Some(0));
         }
 
+        let remaining = self.selection.remaining_entries();
         let batches = remaining.saturating_add(self.entries_per_batch - 1) / self.entries_per_batch;
-        (batches, Some(batches))
+        (1, Some(batches))
     }
 
     fn nth(&mut self, n: usize) -> Option<Self::Item> {

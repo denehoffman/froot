@@ -122,6 +122,22 @@ fn batch_iter_supports_standard_iterator_adapters() {
 }
 
 #[test]
+fn batch_iter_size_hint_tracks_remaining_batches() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+    let mut batches = tree.select(["i"]).unwrap().batches(2).unwrap();
+
+    assert_eq!(batches.size_hint(), (1, Some(2)));
+    let first = batches.next().unwrap().unwrap();
+    assert_eq!(first.entry_start(), 0);
+    assert_eq!(batches.size_hint(), (1, Some(1)));
+    let second = batches.next().unwrap().unwrap();
+    assert_eq!(second.entry_start(), 2);
+    assert_eq!(batches.size_hint(), (0, Some(0)));
+    assert!(batches.next().is_none());
+}
+
+#[test]
 fn batch_iter_supports_large_nth_skips() {
     let file = File::open(fixture_path("codec_zlib.root")).unwrap();
     let tree = file.tree("Events").unwrap();

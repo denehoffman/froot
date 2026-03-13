@@ -82,6 +82,19 @@ impl Selection {
         usize::try_from(remaining).unwrap_or(usize::MAX)
     }
 
+    fn size_hint_remaining(&self) -> (usize, Option<usize>) {
+        if self.failed {
+            return (0, Some(0));
+        }
+
+        let remaining = self.remaining_entries();
+        if remaining == 0 {
+            (0, Some(0))
+        } else {
+            (1, Some(remaining))
+        }
+    }
+
     pub(crate) fn advance_entries(&mut self, count: usize) -> Result<()> {
         if self.failed || count == 0 {
             return Ok(());
@@ -310,8 +323,7 @@ impl Iterator for Selection {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.remaining_entries();
-        (remaining, Some(remaining))
+        self.size_hint_remaining()
     }
 
     fn nth(&mut self, n: usize) -> Option<Self::Item> {

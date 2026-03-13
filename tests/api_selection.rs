@@ -53,6 +53,25 @@ fn selection_supports_standard_iterator_adapters() {
 }
 
 #[test]
+fn selection_size_hint_tracks_remaining_entries() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+    let mut selection = tree.select(["i", "x"]).unwrap();
+
+    assert_eq!(selection.size_hint(), (1, Some(3)));
+    let first = selection.next().unwrap().unwrap();
+    assert_eq!(first.entry_index(), 0);
+    assert_eq!(selection.size_hint(), (1, Some(2)));
+    let second = selection.next().unwrap().unwrap();
+    assert_eq!(second.entry_index(), 1);
+    assert_eq!(selection.size_hint(), (1, Some(1)));
+    let third = selection.next().unwrap().unwrap();
+    assert_eq!(third.entry_index(), 2);
+    assert_eq!(selection.size_hint(), (0, Some(0)));
+    assert!(selection.next().is_none());
+}
+
+#[test]
 fn selection_supports_nth_across_large_skips() {
     let file = File::open(fixture_path("codec_zlib.root")).unwrap();
     let tree = file.tree("Events").unwrap();

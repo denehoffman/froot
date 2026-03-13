@@ -975,12 +975,20 @@ impl BranchCursor {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.failed {
+            return (0, Some(0));
+        }
+
         let remaining = self
             .branch
             .entry_count_internal()
             .saturating_sub(self.next_entry);
         let remaining = usize::try_from(remaining).unwrap_or(usize::MAX);
-        (remaining, Some(remaining))
+        if remaining == 0 {
+            (0, Some(0))
+        } else {
+            (1, Some(remaining))
+        }
     }
 
     fn next_flat<T>(&mut self) -> Result<T>

@@ -232,6 +232,35 @@ fn iterates_flat_primitive_scalar_branches() {
 }
 
 #[test]
+fn branch_iter_size_hint_tracks_remaining_values() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+    let mut iter = tree.branch("i").unwrap().iter::<i32>().unwrap();
+
+    assert_eq!(iter.size_hint(), (1, Some(3)));
+    assert_eq!(iter.next().unwrap().unwrap(), 1);
+    assert_eq!(iter.size_hint(), (1, Some(2)));
+    assert_eq!(iter.next().unwrap().unwrap(), 2);
+    assert_eq!(iter.size_hint(), (1, Some(1)));
+    assert_eq!(iter.next().unwrap().unwrap(), 3);
+    assert_eq!(iter.size_hint(), (0, Some(0)));
+    assert!(iter.next().is_none());
+}
+
+#[test]
+fn jagged_branch_iter_size_hint_tracks_remaining_values() {
+    let file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+    let mut iter = tree.branch("values").unwrap().iter_jagged::<f32>().unwrap();
+
+    assert_eq!(iter.size_hint(), (1, Some(5)));
+    assert_eq!(iter.next().unwrap().unwrap(), Vec::<f32>::new());
+    assert_eq!(iter.size_hint(), (1, Some(4)));
+    assert_eq!(iter.nth(1).unwrap().unwrap(), vec![20.25, 21.25, 22.25]);
+    assert_eq!(iter.size_hint(), (1, Some(2)));
+}
+
+#[test]
 fn iterates_fixed_size_primitive_arrays() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();

@@ -116,6 +116,31 @@ fn rows_decode_flat_owned_values() {
 }
 
 #[test]
+fn rows_size_hint_tracks_remaining_rows() {
+    let file = File::open(fixture_path("flat_primitives.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+    let mut rows = tree.rows::<FlatRow>().unwrap();
+
+    assert_eq!(rows.size_hint(), (1, Some(3)));
+    assert_eq!(
+        rows.next().unwrap().unwrap(),
+        FlatRow { i: 1, arr: [0, 10] }
+    );
+    assert_eq!(rows.size_hint(), (1, Some(2)));
+    assert_eq!(
+        rows.next().unwrap().unwrap(),
+        FlatRow { i: 2, arr: [1, 11] }
+    );
+    assert_eq!(rows.size_hint(), (1, Some(1)));
+    assert_eq!(
+        rows.next().unwrap().unwrap(),
+        FlatRow { i: 3, arr: [2, 12] }
+    );
+    assert_eq!(rows.size_hint(), (0, Some(0)));
+    assert!(rows.next().is_none());
+}
+
+#[test]
 fn rows_decode_jagged_owned_values() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();
