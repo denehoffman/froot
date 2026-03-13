@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use crate::error::{unsupported_root_class_version, unsupported_root_class_with_streamers};
 use crate::file::FileState;
+use crate::rootio::streamer::{StreamerElementSchemaKind, StreamerSchema};
 use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind, Tree};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
@@ -13,6 +14,15 @@ const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
 const MAP_OFFSET: u32 = 2;
 const ROOT_STREAMER_TSTRING: i32 = 65;
 const ROOT_STREAMER_OBJECT: i32 = -1;
+
+const ATT_MARKER_FIELDS: &[EmbeddedFieldSpec] = &[
+    EmbeddedFieldSpec::new("fMarkerColor", EmbeddedFieldKind::I16),
+    EmbeddedFieldSpec::new("fMarkerStyle", EmbeddedFieldKind::I16),
+    EmbeddedFieldSpec::new("fMarkerSize", EmbeddedFieldKind::F32),
+];
+
+const TIO_FEATURES_FIELDS: &[EmbeddedFieldSpec] =
+    &[EmbeddedFieldSpec::new("fIOBits", EmbeddedFieldKind::U8)];
 
 pub(crate) fn decode_tree(
     payload: &[u8],
@@ -69,6 +79,25 @@ struct Frame {
     end: usize,
     version: i16,
     start_offset: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EmbeddedFieldSpec {
+    name: &'static str,
+    kind: EmbeddedFieldKind,
+}
+
+impl EmbeddedFieldSpec {
+    const fn new(name: &'static str, kind: EmbeddedFieldKind) -> Self {
+        Self { name, kind }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmbeddedFieldKind {
+    U8,
+    I16,
+    F32,
 }
 
 struct TreeCursor<'a> {
@@ -680,11 +709,20 @@ impl<'a> TreeCursor<'a> {
 
     fn read_att_marker(&mut self, section: &'static str) -> Result<()> {
         let frame = self.read_frame(section, "TAttMarker")?;
-        self.expect_version("TAttMarker", frame, 3)?;
-        let _color = self.read_i16(section)?;
-        let _style = self.read_i16(section)?;
-        let _size = self.read_f32(section)?;
-        self.finish_frame(frame, "TAttMarker payload")
+        if frame.version == 3 {
+            let _color = self.read_i16(section)?;
+            let _style = self.read_i16(section)?;
+            let _size = self.read_f32(section)?;
+            return self.finish_frame(frame, "TAttMarker payload");
+        }
+
+        self.read_embedded_class_with_streamer_fallback(
+            section,
+            "TAttMarker",
+            frame,
+            ATT_MARKER_FIELDS,
+            "TAttMarker payload",
+        )
     }
 
     fn read_tio_features(&mut self, section: &'static str) -> Result<()> {
@@ -705,10 +743,19 @@ impl<'a> TreeCursor<'a> {
         }
 
         let frame = self.read_frame(section, "ROOT::TIOFeatures")?;
-        self.expect_version("ROOT::TIOFeatures", frame, 0)?;
-        let _checksum = self.read_u32(section)?;
-        let _bits = self.read_u8(section)?;
-        self.finish_frame(frame, "ROOT::TIOFeatures payload")
+        if frame.version == 0 {
+            let _checksum = self.read_u32(section)?;
+            let _bits = self.read_u8(section)?;
+            return self.finish_frame(frame, "ROOT::TIOFeatures payload");
+        }
+
+        self.read_embedded_class_with_streamer_fallback(
+            section,
+            "ROOT::TIOFeatures",
+            frame,
+            TIO_FEATURES_FIELDS,
+            "ROOT::TIOFeatures payload",
+        )
     }
 
     fn read_obj_array(&mut self, section: &'static str) -> Result<Vec<Option<ParsedObject>>> {
@@ -990,6 +1037,78 @@ impl<'a> TreeCursor<'a> {
         Ok(())
     }
 
+    fn read_embedded_class_with_streamer_fallback(
+        &mut self,
+        section: &'static str,
+        class_name: &'static str,
+        frame: Frame,
+        fields: &[EmbeddedFieldSpec],
+        payload_name: &'static str,
+    ) -> Result<()> {
+        let schema = self.lookup_embedded_schema(class_name, frame)?;
+        if !schema_supports_embedded_fields(&schema, fields) {
+            return Err(unsupported_root_class_version(
+                class_name,
+                frame.version,
+                self.state.streamer_versions(class_name),
+                self.context_at(frame.start_offset)
+                    .with_class_name(class_name)
+                    .with_class_version(frame.version),
+            ));
+        }
+
+        for field in fields {
+            self.read_embedded_field(*field, section)?;
+        }
+
+        self.finish_frame(frame, payload_name)
+    }
+
+    fn lookup_embedded_schema(
+        &self,
+        class_name: &'static str,
+        frame: Frame,
+    ) -> Result<StreamerSchema> {
+        let registry = self
+            .state
+            .streamer_registry()
+            .map_err(|error| error.with_context(self.context_at(frame.start_offset)))?;
+
+        registry
+            .get_exact(class_name, i32::from(frame.version))
+            .cloned()
+            .ok_or_else(|| {
+                unsupported_root_class_version(
+                    class_name,
+                    frame.version,
+                    self.state.streamer_versions(class_name),
+                    self.context_at(frame.start_offset)
+                        .with_class_name(class_name)
+                        .with_class_version(frame.version),
+                )
+            })
+    }
+
+    fn read_embedded_field(
+        &mut self,
+        field: EmbeddedFieldSpec,
+        section: &'static str,
+    ) -> Result<()> {
+        match field.kind {
+            EmbeddedFieldKind::U8 => {
+                let _value = self.read_u8(section)?;
+            }
+            EmbeddedFieldKind::I16 => {
+                let _value = self.read_i16(section)?;
+            }
+            EmbeddedFieldKind::F32 => {
+                let _value = self.read_f32(section)?;
+            }
+        }
+
+        Ok(())
+    }
+
     fn skip(&mut self, len: usize, section: &'static str) -> Result<()> {
         let _bytes = self.read_bytes(len, section)?;
         Ok(())
@@ -1256,6 +1375,42 @@ impl<'a> TreeCursor<'a> {
     }
 }
 
+fn schema_supports_embedded_fields(schema: &StreamerSchema, fields: &[EmbeddedFieldSpec]) -> bool {
+    if schema.elements().len() != fields.len() {
+        return false;
+    }
+
+    schema
+        .elements()
+        .iter()
+        .zip(fields.iter())
+        .all(|(element, field)| {
+            matches!(element.kind(), StreamerElementSchemaKind::BasicType)
+                && element.array_dim() == 0
+                && element.array_length() == 0
+                && element.name() == field.name
+                && embedded_field_type_name(field.kind)
+                    == normalize_root_type_name(element.type_name())
+        })
+}
+
+fn embedded_field_type_name(kind: EmbeddedFieldKind) -> &'static str {
+    match kind {
+        EmbeddedFieldKind::U8 => "unsigned char",
+        EmbeddedFieldKind::I16 => "short",
+        EmbeddedFieldKind::F32 => "float",
+    }
+}
+
+fn normalize_root_type_name(type_name: &str) -> &str {
+    match type_name {
+        "UChar_t" => "unsigned char",
+        "Short_t" => "short",
+        "Float_t" => "float",
+        other => other,
+    }
+}
+
 #[derive(Clone, Debug)]
 struct NamedFields {
     name: String,
@@ -1295,5 +1450,58 @@ impl BranchRecord {
                 unreachable!("string count leaves are rejected earlier")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ATT_MARKER_FIELDS, TIO_FEATURES_FIELDS, schema_supports_embedded_fields};
+    use crate::rootio::streamer::{StreamerElementSchema, StreamerSchema};
+
+    #[test]
+    fn embedded_schema_matches_att_marker_v2_layout() {
+        let schema = StreamerSchema::for_test(
+            "TAttMarker",
+            2,
+            vec![
+                StreamerElementSchema::basic_type_for_test("fMarkerColor", "short"),
+                StreamerElementSchema::basic_type_for_test("fMarkerStyle", "short"),
+                StreamerElementSchema::basic_type_for_test("fMarkerSize", "float"),
+            ],
+        );
+
+        assert!(schema_supports_embedded_fields(&schema, ATT_MARKER_FIELDS));
+    }
+
+    #[test]
+    fn embedded_schema_matches_tio_features_v1_layout() {
+        let schema = StreamerSchema::for_test(
+            "ROOT::TIOFeatures",
+            1,
+            vec![StreamerElementSchema::basic_type_for_test(
+                "fIOBits",
+                "unsigned char",
+            )],
+        );
+
+        assert!(schema_supports_embedded_fields(
+            &schema,
+            TIO_FEATURES_FIELDS
+        ));
+    }
+
+    #[test]
+    fn embedded_schema_rejects_incompatible_field_layout() {
+        let schema = StreamerSchema::for_test(
+            "TAttMarker",
+            2,
+            vec![
+                StreamerElementSchema::basic_type_for_test("fMarkerColor", "short"),
+                StreamerElementSchema::basic_type_for_test("fMarkerStyle", "short"),
+                StreamerElementSchema::basic_type_for_test("fMarkerSize", "double"),
+            ],
+        );
+
+        assert!(!schema_supports_embedded_fields(&schema, ATT_MARKER_FIELDS));
     }
 }

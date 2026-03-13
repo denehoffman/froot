@@ -92,6 +92,20 @@ impl StreamerSchema {
     pub(crate) fn elements(&self) -> &[StreamerElementSchema] {
         &self.elements
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        class_name: &str,
+        version: i32,
+        elements: Vec<StreamerElementSchema>,
+    ) -> Self {
+        Self {
+            class_name: class_name.to_owned(),
+            version,
+            checksum: 0,
+            elements,
+        }
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -149,6 +163,22 @@ impl StreamerElementSchema {
 
     pub(crate) fn kind(&self) -> &StreamerElementSchemaKind {
         &self.kind
+    }
+
+    #[cfg(test)]
+    pub(crate) fn basic_type_for_test(name: &str, type_name: &str) -> Self {
+        Self {
+            class_name: "TStreamerBasicType".to_owned(),
+            name: name.to_owned(),
+            title: String::new(),
+            type_code: 0,
+            type_name: type_name.to_owned(),
+            size: 0,
+            array_length: 0,
+            array_dim: 0,
+            max_index: [0; 5],
+            kind: StreamerElementSchemaKind::BasicType,
+        }
     }
 }
 
