@@ -91,7 +91,31 @@ pub enum DynamicValue {
     Float32(f32),
     Float64(f64),
     String(String),
+    Object(Box<DynamicObject>),
     Array(Vec<DynamicValue>),
+}
+
+impl DynamicValue {
+    /// Returns the nested dynamic object when this value is an object field.
+    #[must_use]
+    pub fn as_object(&self) -> Option<&DynamicObject> {
+        match self {
+            Self::Object(object) => Some(object),
+            Self::Bool(_)
+            | Self::Int8(_)
+            | Self::UInt8(_)
+            | Self::Int16(_)
+            | Self::UInt16(_)
+            | Self::Int32(_)
+            | Self::UInt32(_)
+            | Self::Int64(_)
+            | Self::UInt64(_)
+            | Self::Float32(_)
+            | Self::Float64(_)
+            | Self::String(_)
+            | Self::Array(_) => None,
+        }
+    }
 }
 
 pub(crate) fn decode_dynamic_object(
@@ -103,46 +127,7 @@ pub(crate) fn decode_dynamic_object(
     registry: &StreamerRegistry,
 ) -> Result<DynamicObject> {
     let mut cursor = DynamicCursor::new(payload, offset, class_name.to_owned());
-    let frame = cursor.read_frame("dynamic ROOT object", "dynamic object byte count")?;
-    let schema = if frame.version == 0 {
-        let checksum = cursor.read_u32("dynamic ROOT object")?;
-        registry
-            .get_by_checksum(class_name, checksum)
-            .ok_or_else(|| {
-                unsupported_root_class_version(
-                    class_name,
-                    frame.version,
-                    registry.versions(class_name),
-                    ErrorContext::default()
-                        .with_class_name(class_name)
-                        .with_class_version(frame.version)
-                        .with_offset(frame.start_offset),
-                )
-            })?
-    } else {
-        let version = i32::from(frame.version);
-        registry.get_exact(class_name, version).ok_or_else(|| {
-            unsupported_root_class_version(
-                class_name,
-                frame.version,
-                registry.versions(class_name),
-                ErrorContext::default()
-                    .with_class_name(class_name)
-                    .with_class_version(frame.version)
-                    .with_offset(frame.start_offset),
-            )
-        })?
-    };
-
-    let fields = cursor.read_schema_fields(schema, registry)?;
-    cursor.finish_frame(frame, "dynamic ROOT object payload")?;
-
-    Ok(DynamicObject {
-        class_name: class_name.to_owned(),
-        name: name.to_owned(),
-        title: title.to_owned(),
-        fields,
-    })
+    cursor.read_dynamic_object(class_name, name, title, registry)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -169,58 +154,182 @@ impl<'a> DynamicCursor<'a> {
         }
     }
 
+    fn read_dynamic_object(
+        &mut self,
+        class_name: &str,
+        name: &str,
+        title: &str,
+        registry: &StreamerRegistry,
+    ) -> Result<DynamicObject> {
+        let frame = self.read_frame(
+            "dynamic ROOT object",
+            "dynamic object byte count",
+            class_name,
+        )?;
+        let schema = self.resolve_schema(frame, class_name, registry)?;
+        let fields = self.read_schema_fields(class_name, schema, registry)?;
+        self.finish_frame(frame, "dynamic ROOT object payload", class_name)?;
+
+        Ok(DynamicObject {
+            class_name: class_name.to_owned(),
+            name: name.to_owned(),
+            title: title.to_owned(),
+            fields,
+        })
+    }
+
+    fn resolve_schema<'b>(
+        &mut self,
+        frame: Frame,
+        class_name: &str,
+        registry: &'b StreamerRegistry,
+    ) -> Result<&'b StreamerSchema> {
+        if frame.version == 0 {
+            let checksum = self.read_u32("dynamic ROOT object")?;
+            registry
+                .get_by_checksum(class_name, checksum)
+                .ok_or_else(|| {
+                    unsupported_root_class_version(
+                        class_name,
+                        frame.version,
+                        registry.versions(class_name),
+                        ErrorContext::default()
+                            .with_class_name(class_name)
+                            .with_class_version(frame.version)
+                            .with_offset(frame.start_offset),
+                    )
+                })
+        } else {
+            let version = i32::from(frame.version);
+            registry.get_exact(class_name, version).ok_or_else(|| {
+                unsupported_root_class_version(
+                    class_name,
+                    frame.version,
+                    registry.versions(class_name),
+                    ErrorContext::default()
+                        .with_class_name(class_name)
+                        .with_class_version(frame.version)
+                        .with_offset(frame.start_offset),
+                )
+            })
+        }
+    }
+
     fn read_schema_fields(
         &mut self,
+        class_name: &str,
         schema: &StreamerSchema,
-        _registry: &StreamerRegistry,
+        registry: &StreamerRegistry,
     ) -> Result<Vec<DynamicField>> {
         let mut fields = Vec::new();
         for element in schema.elements() {
             match element.kind() {
                 StreamerElementSchemaKind::BasicType => {
-                    fields.push(self.read_basic_field(element)?);
+                    fields.push(self.read_basic_field(class_name, element)?);
                 }
                 StreamerElementSchemaKind::String => {
-                    fields.push(self.read_string_field(element)?);
+                    fields.push(self.read_string_field(class_name, element)?);
                 }
                 StreamerElementSchemaKind::Base { .. } => {
-                    return Err(
-                        self.unsupported_feature("dynamic object base classes", element.name())
-                    );
+                    fields.extend(self.read_base_fields(class_name, element.name(), registry)?);
                 }
                 StreamerElementSchemaKind::BasicPointer { .. } => {
                     return Err(self.unsupported_feature(
                         "dynamic object variable-length arrays",
+                        class_name,
                         element.name(),
                     ));
                 }
-                StreamerElementSchemaKind::Object
-                | StreamerElementSchemaKind::ObjectAny
-                | StreamerElementSchemaKind::ObjectPointer => {
-                    return Err(
-                        self.unsupported_feature("dynamic object nested fields", element.name())
-                    );
+                StreamerElementSchemaKind::Object | StreamerElementSchemaKind::ObjectAny => {
+                    fields.push(self.read_object_field(class_name, element, registry)?);
+                }
+                StreamerElementSchemaKind::ObjectPointer => {
+                    return Err(self.unsupported_feature(
+                        "dynamic object object-pointer fields",
+                        class_name,
+                        element.name(),
+                    ));
                 }
                 StreamerElementSchemaKind::Stl { .. } => {
-                    return Err(
-                        self.unsupported_feature("dynamic object STL fields", element.name())
-                    );
+                    return Err(self.unsupported_feature(
+                        "dynamic object STL fields",
+                        class_name,
+                        element.name(),
+                    ));
                 }
             }
         }
         Ok(fields)
     }
 
-    fn read_basic_field(&mut self, element: &StreamerElementSchema) -> Result<DynamicField> {
+    fn read_base_fields(
+        &mut self,
+        class_name: &str,
+        base_class_name: &str,
+        registry: &StreamerRegistry,
+    ) -> Result<Vec<DynamicField>> {
+        let frame = self.read_frame(
+            "dynamic ROOT object",
+            "dynamic object byte count",
+            base_class_name,
+        )?;
+        let schema = self.resolve_schema(frame, base_class_name, registry)?;
+        let fields = self
+            .read_schema_fields(base_class_name, schema, registry)
+            .map_err(|error| {
+                error.with_context(
+                    self.context_at(frame.start_offset, class_name)
+                        .with_branch_path(base_class_name.to_owned()),
+                )
+            })?;
+        self.finish_frame(frame, "dynamic ROOT object payload", base_class_name)?;
+        Ok(fields)
+    }
+
+    fn read_object_field(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+        registry: &StreamerRegistry,
+    ) -> Result<DynamicField> {
+        let nested_class_name = nested_class_name(element).ok_or_else(|| {
+            self.unsupported_feature(
+                "dynamic object nested field type",
+                class_name,
+                element.name(),
+            )
+        })?;
+
+        let object = self
+            .read_dynamic_object(nested_class_name, element.name(), element.title(), registry)
+            .map_err(|error| {
+                error.with_context(
+                    self.context_now(class_name)
+                        .with_branch_path(element.name().to_owned()),
+                )
+            })?;
+
+        Ok(DynamicField {
+            name: element.name().to_owned(),
+            title: element.title().to_owned(),
+            value: DynamicValue::Object(Box::new(object)),
+        })
+    }
+
+    fn read_basic_field(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+    ) -> Result<DynamicField> {
         let value = if fixed_array_len(element) > 1 {
             let len = fixed_array_len(element);
             let mut values = Vec::with_capacity(len);
             for _ in 0..len {
-                values.push(self.read_scalar_value(element)?);
+                values.push(self.read_scalar_value(class_name, element)?);
             }
             DynamicValue::Array(values)
         } else {
-            self.read_scalar_value(element)?
+            self.read_scalar_value(class_name, element)?
         };
 
         Ok(DynamicField {
@@ -230,9 +339,17 @@ impl<'a> DynamicCursor<'a> {
         })
     }
 
-    fn read_string_field(&mut self, element: &StreamerElementSchema) -> Result<DynamicField> {
+    fn read_string_field(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+    ) -> Result<DynamicField> {
         if element.type_name() != "TString" {
-            return Err(self.unsupported_feature("dynamic object string type", element.name()));
+            return Err(self.unsupported_feature(
+                "dynamic object string type",
+                class_name,
+                element.name(),
+            ));
         }
 
         Ok(DynamicField {
@@ -242,7 +359,11 @@ impl<'a> DynamicCursor<'a> {
         })
     }
 
-    fn read_scalar_value(&mut self, element: &StreamerElementSchema) -> Result<DynamicValue> {
+    fn read_scalar_value(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+    ) -> Result<DynamicValue> {
         match element.type_name() {
             "Bool_t" | "bool" => Ok(DynamicValue::Bool(
                 self.read_u8("dynamic ROOT object")? != 0,
@@ -277,12 +398,17 @@ impl<'a> DynamicCursor<'a> {
                 kind: UnsupportedKind::LeafType {
                     root_type: other.to_owned(),
                 },
-                context: Box::new(self.context_now()),
+                context: Box::new(self.context_now(class_name)),
             }),
         }
     }
 
-    fn read_frame(&mut self, section: &'static str, field: &'static str) -> Result<Frame> {
+    fn read_frame(
+        &mut self,
+        section: &'static str,
+        field: &'static str,
+        class_name: &str,
+    ) -> Result<Frame> {
         let start_offset = self.offset();
         let byte_count = self.read_u32(section)?;
         if byte_count & BYTE_COUNT_MASK == 0 {
@@ -291,7 +417,7 @@ impl<'a> DynamicCursor<'a> {
                     field,
                     value: i64::from(byte_count),
                 },
-                self.context_at(start_offset),
+                self.context_at(start_offset, class_name),
             ));
         }
 
@@ -301,7 +427,7 @@ impl<'a> DynamicCursor<'a> {
                     field,
                     value: i64::MAX,
                 },
-                self.context_at(start_offset),
+                self.context_at(start_offset, class_name),
             )
         })?;
         let end = self.position.checked_add(remaining).ok_or_else(|| {
@@ -310,13 +436,13 @@ impl<'a> DynamicCursor<'a> {
                     field,
                     value: i64::MAX,
                 },
-                self.context_at(start_offset),
+                self.context_at(start_offset, class_name),
             )
         })?;
         if end > self.bytes.len() {
             return Err(Error::format(
                 FormatErrorKind::Truncated { section },
-                self.context_at(start_offset),
+                self.context_at(start_offset, class_name),
             ));
         }
 
@@ -328,11 +454,11 @@ impl<'a> DynamicCursor<'a> {
         })
     }
 
-    fn finish_frame(&mut self, frame: Frame, what: &'static str) -> Result<()> {
+    fn finish_frame(&mut self, frame: Frame, what: &'static str, class_name: &str) -> Result<()> {
         if self.position != frame.end {
             return Err(Error::format(
                 FormatErrorKind::ImpossibleRange { what },
-                self.context_at(frame.start_offset),
+                self.context_at(frame.start_offset, class_name),
             ));
         }
         Ok(())
@@ -383,7 +509,7 @@ impl<'a> DynamicCursor<'a> {
                         field: "TString length",
                         value: i64::MAX,
                     },
-                    self.context_now(),
+                    self.context_now(&self.object_class_name),
                 )
             })?
         } else {
@@ -395,9 +521,12 @@ impl<'a> DynamicCursor<'a> {
         }
 
         let bytes = self.read_bytes(len, section)?;
-        std::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(|_| Error::format(FormatErrorKind::InvalidUtf8, self.context_now()))
+        std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidUtf8,
+                self.context_now(&self.object_class_name),
+            )
+        })
     }
 
     fn read_array<const N: usize>(&mut self, section: &'static str) -> Result<[u8; N]> {
@@ -414,13 +543,13 @@ impl<'a> DynamicCursor<'a> {
                     field: "dynamic object cursor",
                     value: i64::MAX,
                 },
-                self.context_now(),
+                self.context_now(&self.object_class_name),
             )
         })?;
         if end > self.bytes.len() {
             return Err(Error::format(
                 FormatErrorKind::Truncated { section },
-                self.context_now(),
+                self.context_now(&self.object_class_name),
             ));
         }
 
@@ -433,22 +562,22 @@ impl<'a> DynamicCursor<'a> {
         self.base_offset + u64::try_from(self.position).unwrap_or(u64::MAX)
     }
 
-    fn context_at(&self, offset: u64) -> ErrorContext {
+    fn context_at(&self, offset: u64, class_name: &str) -> ErrorContext {
         ErrorContext::default()
-            .with_class_name(self.object_class_name.clone())
+            .with_class_name(class_name.to_owned())
             .with_offset(offset)
     }
 
-    fn context_now(&self) -> ErrorContext {
-        self.context_at(self.offset())
+    fn context_now(&self, class_name: &str) -> ErrorContext {
+        self.context_at(self.offset(), class_name)
     }
 
-    fn unsupported_feature(&self, name: &'static str, field_name: &str) -> Error {
+    fn unsupported_feature(&self, name: &'static str, class_name: &str, field_name: &str) -> Error {
         Error::Unsupported {
             kind: UnsupportedKind::Feature { name },
             context: Box::new(
-                self.context_now()
-                    .with_class_name(self.object_class_name.clone())
+                self.context_now(class_name)
+                    .with_class_name(class_name.to_owned())
                     .with_branch_path(field_name.to_owned()),
             ),
         }
@@ -475,4 +604,14 @@ fn fixed_array_len(element: &StreamerElementSchema) -> usize {
         len = len.saturating_mul(dim);
     }
     len.max(1)
+}
+
+fn nested_class_name(element: &StreamerElementSchema) -> Option<&str> {
+    let type_name = element.type_name().trim();
+    let trimmed = type_name.trim_end_matches('*').trim();
+    if trimmed.is_empty() || trimmed == "BASE" {
+        None
+    } else {
+        Some(trimmed)
+    }
 }

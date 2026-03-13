@@ -275,6 +275,46 @@ fn reads_auto_streamed_object_dynamically() {
 }
 
 #[test]
+fn reads_nested_auto_streamed_object_and_base_fields_dynamically() {
+    let path = fixture_path("unsupported_auto_streamed.root");
+    let file = File::open(&path).unwrap();
+    let object = file.key("composite").unwrap().read().unwrap();
+
+    assert_eq!(object.class_name(), "DemoComposite");
+
+    let dynamic = object.as_dynamic().expect("dynamic object");
+    assert_eq!(
+        dynamic.field("id").unwrap().value(),
+        &DynamicValue::Int32(42)
+    );
+    assert_eq!(
+        dynamic.field("note").unwrap().value(),
+        &DynamicValue::String("base".to_owned())
+    );
+    assert_eq!(
+        dynamic.field("flag").unwrap().value(),
+        &DynamicValue::Bool(true)
+    );
+
+    let point = dynamic
+        .field("point")
+        .unwrap()
+        .value()
+        .as_object()
+        .expect("nested point object");
+    assert_eq!(point.class_name(), "DemoPoint");
+    assert_eq!(point.name(), "point");
+    assert_eq!(
+        point.field("x").unwrap().value(),
+        &DynamicValue::Float64(-1.5)
+    );
+    assert_eq!(
+        point.field("y").unwrap().value(),
+        &DynamicValue::Float64(9.25)
+    );
+}
+
+#[test]
 fn rejects_nested_auto_streamed_object_with_streamer_schema_details() {
     let path = fixture_path("unsupported_auto_streamed.root");
     let file = File::open(&path).unwrap();
