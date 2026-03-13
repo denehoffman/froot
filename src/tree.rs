@@ -1,5 +1,6 @@
 use std::array;
 use std::cell::RefCell;
+use std::io::{Read, Seek, SeekFrom};
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -324,6 +325,22 @@ impl Branch {
     #[must_use]
     pub fn basket_count(&self) -> usize {
         self.baskets().len()
+    }
+
+    /// Returns whether any basket payload for this branch is stored compressed.
+    ///
+    /// This reads basket key headers only. It does not decode basket payloads.
+    pub fn is_compressed(&self) -> Result<bool> {
+        let mut source = self.state.source.borrow_mut();
+        for basket in self.baskets() {
+            if read_basket_compression_flag(source.reader_mut(), basket.seek_key())
+                .map_err(|error| error.with_context(self.context()))?
+            {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
     }
 
     /// Returns a lazy iterator over a supported scalar-like branch.
@@ -1697,6 +1714,43 @@ fn parse_offset_layout(record: &BasketRecord, entry_count: u64) -> Result<Offset
     }
 
     Ok(OffsetLayout { data_end, offsets })
+}
+
+fn read_basket_compression_flag<R>(reader: &mut R, offset: u64) -> Result<bool>
+where
+    R: Read + Seek + ?Sized,
+{
+    let mut header = [0_u8; 16];
+    reader
+        .seek(SeekFrom::Start(offset))
+        .map_err(|source| Error::io(source, ErrorContext::default().with_offset(offset)))?;
+    reader
+        .read_exact(&mut header)
+        .map_err(|source| match source.kind() {
+            std::io::ErrorKind::UnexpectedEof => Error::format(
+                FormatErrorKind::Truncated {
+                    section: "TBasket key header",
+                },
+                ErrorContext::default().with_offset(offset),
+            ),
+            _ => Error::io(source, ErrorContext::default().with_offset(offset)),
+        })?;
+
+    let nbytes = u32::from_be_bytes(header[0..4].try_into().unwrap());
+    let objlen = u32::from_be_bytes(header[6..10].try_into().unwrap());
+    let key_len = u16::from_be_bytes(header[14..16].try_into().unwrap());
+
+    if nbytes < u32::from(key_len) {
+        return Err(Error::format(
+            FormatErrorKind::InvalidLength {
+                field: "TBasket::fNbytes",
+                value: i64::from(nbytes),
+            },
+            ErrorContext::default().with_offset(offset),
+        ));
+    }
+
+    Ok(objlen > nbytes - u32::from(key_len))
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Result<u32> {

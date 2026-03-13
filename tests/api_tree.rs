@@ -85,6 +85,7 @@ fn reads_flat_tree_metadata_from_reader_and_key() {
     assert_eq!(tree.entry_count(), 3);
     assert_eq!(tree.branches().len(), 4);
     assert_eq!(tree.branch("arr").unwrap().fixed_len(), Some(2));
+    assert!(!tree.branch("arr").unwrap().is_compressed().unwrap());
 }
 
 #[test]
@@ -102,6 +103,7 @@ fn reads_zlib_compressed_tree_metadata() {
     assert_eq!(tree.entry_count(), 256);
     assert_eq!(tree.branches().len(), 4);
     assert_eq!(tree.branch("arr").unwrap().fixed_len(), Some(2));
+    assert!(tree.branch("i").unwrap().is_compressed().unwrap());
 }
 
 #[test]
