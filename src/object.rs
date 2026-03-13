@@ -593,79 +593,6 @@ impl<'a> CollectionCursor<'a> {
         Ok(Some(object))
     }
 
-    fn read_frame(
-        &mut self,
-        section: &'static str,
-        field: &'static str,
-    ) -> Result<CollectionFrame> {
-        let start_offset = self.offset();
-        let byte_count = self.read_u32(section)?;
-        if byte_count & BYTE_COUNT_MASK == 0 {
-            return Err(Error::format(
-                FormatErrorKind::InvalidLength {
-                    field,
-                    value: i64::from(byte_count),
-                },
-                ErrorContext::default().with_offset(start_offset),
-            ));
-        }
-        let remaining = usize::try_from(byte_count & !BYTE_COUNT_MASK).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidLength {
-                    field,
-                    value: i64::MAX,
-                },
-                ErrorContext::default().with_offset(start_offset),
-            )
-        })?;
-        let end = self.position.checked_add(remaining).ok_or_else(|| {
-            Error::format(
-                FormatErrorKind::InvalidLength {
-                    field,
-                    value: i64::MAX,
-                },
-                ErrorContext::default().with_offset(start_offset),
-            )
-        })?;
-        if end > self.bytes.len() {
-            return Err(Error::format(
-                FormatErrorKind::Truncated { section },
-                ErrorContext::default().with_offset(start_offset),
-            ));
-        }
-        let version = self.read_i16(section)?;
-        Ok(CollectionFrame {
-            end,
-            version,
-            start_offset,
-        })
-    }
-
-    fn finish_frame(&mut self, frame: CollectionFrame, what: &'static str) -> Result<()> {
-        if self.position != frame.end {
-            return Err(Error::format(
-                FormatErrorKind::ImpossibleRange { what },
-                ErrorContext::default().with_offset(frame.start_offset),
-            ));
-        }
-        Ok(())
-    }
-
-    fn read_tobject(&mut self, section: &'static str) -> Result<()> {
-        let _version = self.read_u16(section)?;
-        let _unique_id = self.read_u32(section)?;
-        let bits = self.read_u32(section)?;
-        if bits & OBJECT_REFERENCED_BIT != 0 {
-            let _pid = self.read_u16(section)?;
-        }
-        Ok(())
-    }
-
-    fn read_u8(&mut self, section: &'static str) -> Result<u8> {
-        let bytes = self.read_array::<1>(section)?;
-        Ok(bytes[0])
-    }
-
     fn read_i16(&mut self, section: &'static str) -> Result<i16> {
         let bytes = self.read_array::<2>(section)?;
         Ok(i16::from_be_bytes(bytes))
@@ -676,61 +603,9 @@ impl<'a> CollectionCursor<'a> {
         Ok(u16::from_be_bytes(bytes))
     }
 
-    fn read_i32(&mut self, section: &'static str) -> Result<i32> {
-        let bytes = self.read_array::<4>(section)?;
-        Ok(i32::from_be_bytes(bytes))
-    }
-
     fn read_u32(&mut self, section: &'static str) -> Result<u32> {
         let bytes = self.read_array::<4>(section)?;
         Ok(u32::from_be_bytes(bytes))
-    }
-
-    fn read_len_i32(&mut self, field: &'static str, section: &'static str) -> Result<usize> {
-        let value = self.read_i32(section)?;
-        usize::try_from(value).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidLength {
-                    field,
-                    value: i64::from(value),
-                },
-                ErrorContext::default().with_offset(self.offset()),
-            )
-        })
-    }
-
-    fn read_tstring(&mut self, section: &'static str) -> Result<String> {
-        let len = self.read_u8(section)?;
-        let len = if len == u8::MAX {
-            usize::try_from(self.read_u32(section)?).map_err(|_| {
-                Error::format(
-                    FormatErrorKind::InvalidLength {
-                        field: "TString length",
-                        value: i64::MAX,
-                    },
-                    ErrorContext::default().with_offset(self.offset()),
-                )
-            })?
-        } else {
-            usize::from(len)
-        };
-
-        if len == 0 {
-            return Ok(String::new());
-        }
-        let bytes = self.read_bytes(len, section)?;
-        let end = bytes
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(bytes.len());
-        std::str::from_utf8(&bytes[..end])
-            .map(str::to_owned)
-            .map_err(|_| {
-                Error::format(
-                    FormatErrorKind::InvalidUtf8,
-                    ErrorContext::default().with_offset(self.offset()),
-                )
-            })
     }
 
     fn read_cstring(&mut self, section: &'static str) -> Result<String> {
@@ -753,11 +628,6 @@ impl<'a> CollectionCursor<'a> {
                 ErrorContext::default().with_offset(self.offset()),
             )
         })
-    }
-
-    fn skip(&mut self, len: usize, section: &'static str) -> Result<()> {
-        let _bytes = self.read_bytes(len, section)?;
-        Ok(())
     }
 
     fn read_bytes(&mut self, len: usize, section: &'static str) -> Result<&'a [u8]> {
@@ -811,7 +681,47 @@ impl CollectionDecodeBackend for CollectionCursor<'_> {
         section: &'static str,
         class_name: &'static str,
     ) -> Result<CollectionFrame> {
-        CollectionCursor::read_frame(self, section, class_name)
+        let start_offset = self.offset();
+        let byte_count = self.read_u32(section)?;
+        if byte_count & BYTE_COUNT_MASK == 0 {
+            return Err(Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: class_name,
+                    value: i64::from(byte_count),
+                },
+                ErrorContext::default().with_offset(start_offset),
+            ));
+        }
+        let remaining = usize::try_from(byte_count & !BYTE_COUNT_MASK).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: class_name,
+                    value: i64::MAX,
+                },
+                ErrorContext::default().with_offset(start_offset),
+            )
+        })?;
+        let end = self.position.checked_add(remaining).ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: class_name,
+                    value: i64::MAX,
+                },
+                ErrorContext::default().with_offset(start_offset),
+            )
+        })?;
+        if end > self.bytes.len() {
+            return Err(Error::format(
+                FormatErrorKind::Truncated { section },
+                ErrorContext::default().with_offset(start_offset),
+            ));
+        }
+        let version = self.read_i16(section)?;
+        Ok(CollectionFrame {
+            end,
+            version,
+            start_offset,
+        })
     }
 
     fn finish_collection_frame(
@@ -819,31 +729,86 @@ impl CollectionDecodeBackend for CollectionCursor<'_> {
         frame: CollectionFrame,
         what: &'static str,
     ) -> Result<()> {
-        CollectionCursor::finish_frame(self, frame, what)
+        if self.position != frame.end {
+            return Err(Error::format(
+                FormatErrorKind::ImpossibleRange { what },
+                ErrorContext::default().with_offset(frame.start_offset),
+            ));
+        }
+        Ok(())
     }
 
     fn read_tobject_header(&mut self, section: &'static str) -> Result<()> {
-        CollectionCursor::read_tobject(self, section)
+        let _version = self.read_u16(section)?;
+        let _unique_id = self.read_u32(section)?;
+        let bits = self.read_u32(section)?;
+        if bits & OBJECT_REFERENCED_BIT != 0 {
+            let _pid = self.read_u16(section)?;
+        }
+        Ok(())
     }
 
     fn read_tstring(&mut self, section: &'static str) -> Result<String> {
-        CollectionCursor::read_tstring(self, section)
+        let len = self.read_u8(section)?;
+        let len = if len == u8::MAX {
+            usize::try_from(self.read_u32(section)?).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "TString length",
+                        value: i64::MAX,
+                    },
+                    ErrorContext::default().with_offset(self.offset()),
+                )
+            })?
+        } else {
+            usize::from(len)
+        };
+
+        if len == 0 {
+            return Ok(String::new());
+        }
+
+        let bytes = self.read_bytes(len, section)?;
+        let end = bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes.len());
+        std::str::from_utf8(&bytes[..end])
+            .map(str::to_owned)
+            .map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidUtf8,
+                    ErrorContext::default().with_offset(self.offset()),
+                )
+            })
     }
 
     fn read_len_i32(&mut self, field: &'static str, section: &'static str) -> Result<usize> {
-        CollectionCursor::read_len_i32(self, field, section)
+        let value = self.read_i32(section)?;
+        usize::try_from(value).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field,
+                    value: i64::from(value),
+                },
+                ErrorContext::default().with_offset(self.offset()),
+            )
+        })
     }
 
     fn read_i32(&mut self, section: &'static str) -> Result<i32> {
-        CollectionCursor::read_i32(self, section)
+        let bytes = self.read_array::<4>(section)?;
+        Ok(i32::from_be_bytes(bytes))
     }
 
     fn read_u8(&mut self, section: &'static str) -> Result<u8> {
-        CollectionCursor::read_u8(self, section)
+        let bytes = self.read_array::<1>(section)?;
+        Ok(bytes[0])
     }
 
     fn skip(&mut self, len: usize, section: &'static str) -> Result<()> {
-        CollectionCursor::skip(self, len, section)
+        let _bytes = self.read_bytes(len, section)?;
+        Ok(())
     }
 
     fn read_collection_object_any(
