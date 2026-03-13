@@ -597,6 +597,27 @@ fn rejects_split_object_tree_with_specific_error() {
 }
 
 #[test]
+fn key_read_tree_returns_unsupported_error_without_panicking() {
+    let path = fixture_path("unsupported_split_object.root");
+    let file = File::open(&path).unwrap();
+    let key = file.key("Events").unwrap();
+
+    let error = key.read_tree().unwrap_err();
+    match error {
+        Error::Unsupported {
+            kind: UnsupportedKind::SplitObjectLayout,
+            context,
+        } => {
+            assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
+            assert_eq!(context.object_path.as_deref(), Some("Events"));
+            assert_eq!(context.branch_path.as_deref(), Some("Events/value"));
+            assert_eq!(context.class_name.as_deref(), Some("TBranch"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
 fn iterates_count_leaf_jagged_branches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();

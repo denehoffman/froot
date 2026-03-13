@@ -141,9 +141,11 @@ impl Key {
                 )))
             }
             "TTree" => {
-                let mut source = self.state.source.borrow_mut();
-                let payload = read_object_payload(source.reader_mut(), &self.raw)
-                    .map_err(|error| error.with_context(self.object_context()))?;
+                let payload = {
+                    let mut source = self.state.source.borrow_mut();
+                    read_object_payload(source.reader_mut(), &self.raw)
+                }
+                .map_err(|error| error.with_context(self.object_context()))?;
 
                 decode_tree(
                     &payload,
@@ -179,9 +181,11 @@ impl Key {
             });
         }
 
-        let mut source = self.state.source.borrow_mut();
-        let payload = read_object_payload(source.reader_mut(), &self.raw)
-            .map_err(|error| error.with_context(self.object_context()))?;
+        let payload = {
+            let mut source = self.state.source.borrow_mut();
+            read_object_payload(source.reader_mut(), &self.raw)
+        }
+        .map_err(|error| error.with_context(self.object_context()))?;
 
         decode_tree(
             &payload,
