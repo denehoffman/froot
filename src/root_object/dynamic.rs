@@ -1,11 +1,10 @@
 use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
 use crate::error::unsupported_root_class_version;
+use crate::root_object::cursor::{ObjectCursor, ObjectFrame};
 use crate::rootio::streamer::{
     StreamerElementSchema, StreamerElementSchemaKind, StreamerRegistry, StreamerSchema,
 };
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
-
-const BYTE_COUNT_MASK: u32 = 0x4000_0000;
 
 pub(crate) fn decode_dynamic_object(
     payload: &[u8],
@@ -36,26 +35,15 @@ pub(crate) fn decode_dynamic_clones_array(
     cursor.read_dynamic_clones_array(registry)
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Frame {
-    end: usize,
-    version: i16,
-    start_offset: u64,
-}
-
 struct DynamicCursor<'a> {
-    bytes: &'a [u8],
-    position: usize,
-    base_offset: u64,
+    cursor: ObjectCursor<'a>,
     object_class_name: String,
 }
 
 impl<'a> DynamicCursor<'a> {
     fn new(bytes: &'a [u8], base_offset: u64, object_class_name: String) -> Self {
         Self {
-            bytes,
-            position: 0,
-            base_offset,
+            cursor: ObjectCursor::new(bytes, base_offset),
             object_class_name,
         }
     }
@@ -152,7 +140,7 @@ impl<'a> DynamicCursor<'a> {
 
     fn resolve_schema<'b>(
         &mut self,
-        frame: Frame,
+        frame: ObjectFrame,
         class_name: &str,
         registry: &'b StreamerRegistry,
     ) -> Result<&'b StreamerSchema> {
@@ -585,158 +573,73 @@ impl<'a> DynamicCursor<'a> {
         section: &'static str,
         field: &'static str,
         class_name: &str,
-    ) -> Result<Frame> {
-        let start_offset = self.offset();
-        let byte_count = self.read_u32(section)?;
-        if byte_count & BYTE_COUNT_MASK == 0 {
-            return Err(Error::format(
-                FormatErrorKind::InvalidLength {
-                    field,
-                    value: i64::from(byte_count),
-                },
-                self.context_at(start_offset, class_name),
-            ));
-        }
-
-        let remaining = usize::try_from(byte_count & !BYTE_COUNT_MASK).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidLength {
-                    field,
-                    value: i64::MAX,
-                },
-                self.context_at(start_offset, class_name),
-            )
-        })?;
-        let end = self.position.checked_add(remaining).ok_or_else(|| {
-            Error::format(
-                FormatErrorKind::InvalidLength {
-                    field,
-                    value: i64::MAX,
-                },
-                self.context_at(start_offset, class_name),
-            )
-        })?;
-        if end > self.bytes.len() {
-            return Err(Error::format(
-                FormatErrorKind::Truncated { section },
-                self.context_at(start_offset, class_name),
-            ));
-        }
-
-        let version = self.read_i16(section)?;
-        Ok(Frame {
-            end,
-            version,
-            start_offset,
-        })
+    ) -> Result<ObjectFrame> {
+        self.cursor
+            .read_frame(section, field, self.context_now(class_name))
     }
 
-    fn finish_frame(&mut self, frame: Frame, what: &'static str, class_name: &str) -> Result<()> {
-        if self.position != frame.end {
-            return Err(Error::format(
-                FormatErrorKind::ImpossibleRange { what },
-                self.context_at(frame.start_offset, class_name),
-            ));
-        }
-        Ok(())
+    fn finish_frame(
+        &mut self,
+        frame: ObjectFrame,
+        what: &'static str,
+        class_name: &str,
+    ) -> Result<()> {
+        self.cursor
+            .finish_frame(frame, what, self.context_at(frame.start_offset, class_name))
     }
 
     fn read_u8(&mut self, section: &'static str) -> Result<u8> {
-        Ok(self.read_array::<1>(section)?[0])
+        self.cursor
+            .read_u8(section, self.context_now(&self.object_class_name))
     }
 
     fn read_i16(&mut self, section: &'static str) -> Result<i16> {
-        Ok(i16::from_be_bytes(self.read_array::<2>(section)?))
+        self.cursor
+            .read_i16(section, self.context_now(&self.object_class_name))
     }
 
     fn read_u16(&mut self, section: &'static str) -> Result<u16> {
-        Ok(u16::from_be_bytes(self.read_array::<2>(section)?))
+        self.cursor
+            .read_u16(section, self.context_now(&self.object_class_name))
     }
 
     fn read_i32(&mut self, section: &'static str) -> Result<i32> {
-        Ok(i32::from_be_bytes(self.read_array::<4>(section)?))
+        self.cursor
+            .read_i32(section, self.context_now(&self.object_class_name))
     }
 
     fn read_u32(&mut self, section: &'static str) -> Result<u32> {
-        Ok(u32::from_be_bytes(self.read_array::<4>(section)?))
+        self.cursor
+            .read_u32(section, self.context_now(&self.object_class_name))
     }
 
     fn read_i64(&mut self, section: &'static str) -> Result<i64> {
-        Ok(i64::from_be_bytes(self.read_array::<8>(section)?))
+        self.cursor
+            .read_i64(section, self.context_now(&self.object_class_name))
     }
 
     fn read_u64(&mut self, section: &'static str) -> Result<u64> {
-        Ok(u64::from_be_bytes(self.read_array::<8>(section)?))
+        self.cursor
+            .read_u64(section, self.context_now(&self.object_class_name))
     }
 
     fn read_f32(&mut self, section: &'static str) -> Result<f32> {
-        Ok(f32::from_bits(self.read_u32(section)?))
+        self.cursor
+            .read_f32(section, self.context_now(&self.object_class_name))
     }
 
     fn read_f64(&mut self, section: &'static str) -> Result<f64> {
-        Ok(f64::from_bits(self.read_u64(section)?))
+        self.cursor
+            .read_f64(section, self.context_now(&self.object_class_name))
     }
 
     fn read_tstring(&mut self, section: &'static str) -> Result<String> {
-        let len = self.read_u8(section)?;
-        let len = if len == u8::MAX {
-            usize::try_from(self.read_u32(section)?).map_err(|_| {
-                Error::format(
-                    FormatErrorKind::InvalidLength {
-                        field: "TString length",
-                        value: i64::MAX,
-                    },
-                    self.context_now(&self.object_class_name),
-                )
-            })?
-        } else {
-            usize::from(len)
-        };
-
-        if len == 0 {
-            return Ok(String::new());
-        }
-
-        let bytes = self.read_bytes(len, section)?;
-        std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidUtf8,
-                self.context_now(&self.object_class_name),
-            )
-        })
-    }
-
-    fn read_array<const N: usize>(&mut self, section: &'static str) -> Result<[u8; N]> {
-        let bytes = self.read_bytes(N, section)?;
-        let mut array = [0_u8; N];
-        array.copy_from_slice(bytes);
-        Ok(array)
-    }
-
-    fn read_bytes(&mut self, len: usize, section: &'static str) -> Result<&'a [u8]> {
-        let end = self.position.checked_add(len).ok_or_else(|| {
-            Error::format(
-                FormatErrorKind::InvalidLength {
-                    field: "dynamic object cursor",
-                    value: i64::MAX,
-                },
-                self.context_now(&self.object_class_name),
-            )
-        })?;
-        if end > self.bytes.len() {
-            return Err(Error::format(
-                FormatErrorKind::Truncated { section },
-                self.context_now(&self.object_class_name),
-            ));
-        }
-
-        let bytes = &self.bytes[self.position..end];
-        self.position = end;
-        Ok(bytes)
+        self.cursor
+            .read_tstring(section, false, self.context_now(&self.object_class_name))
     }
 
     fn offset(&self) -> u64 {
-        self.base_offset + u64::try_from(self.position).unwrap_or(u64::MAX)
+        self.cursor.offset()
     }
 
     fn context_at(&self, offset: u64, class_name: &str) -> ErrorContext {
@@ -761,15 +664,8 @@ impl<'a> DynamicCursor<'a> {
     }
 
     fn read_tobject(&mut self, section: &'static str) -> Result<()> {
-        const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
-
-        let _tobject_version = self.read_u16(section)?;
-        let _unique_id = self.read_u32(section)?;
-        let bits = self.read_u32(section)?;
-        if bits & OBJECT_REFERENCED_BIT != 0 {
-            let _pid = self.read_u16(section)?;
-        }
-        Ok(())
+        self.cursor
+            .read_tobject_header(section, self.context_now(&self.object_class_name))
     }
 }
 

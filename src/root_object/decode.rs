@@ -1,12 +1,7 @@
 use crate::root_object::CollectionObject;
 use crate::{Error, Result};
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct CollectionFrame {
-    pub(crate) end: usize,
-    pub(crate) version: i16,
-    pub(crate) start_offset: u64,
-}
+pub(crate) use crate::root_object::cursor::ObjectFrame as CollectionFrame;
 
 pub(crate) trait CollectionDecodeBackend {
     fn read_collection_frame(
