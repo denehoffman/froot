@@ -1,4 +1,5 @@
 use super::*;
+use crate::FormatErrorKind;
 use crate::tree::BasketMetadata;
 
 impl TreeCursor<'_> {

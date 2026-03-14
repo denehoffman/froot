@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use super::*;
+use crate::FormatErrorKind;
 use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind};
 
 #[derive(Clone, Debug)]

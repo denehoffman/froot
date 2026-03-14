@@ -1,4 +1,5 @@
 use super::*;
+use crate::FormatErrorKind;
 
 impl<'a> TreeCursor<'a> {
     pub(super) fn read_frame(

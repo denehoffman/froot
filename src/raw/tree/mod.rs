@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::error::{unsupported_root_class_version, unsupported_root_class_with_streamers};
@@ -7,8 +6,9 @@ use crate::root_object::CollectionObject;
 use crate::root_object::decode::{
     CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
 };
+use crate::rootio::refs::{BYTE_COUNT_MASK, ObjectRefState, ReadObjectRefBackend};
 use crate::tree::Tree;
-use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
+use crate::{Error, ErrorContext, Result, UnsupportedKind};
 
 mod basket;
 mod cursor;
@@ -17,11 +17,7 @@ mod metadata;
 
 use metadata::{BranchRecord, LeafRecord, NamedFields};
 
-const BYTE_COUNT_MASK: u32 = 0x4000_0000;
-const CLASS_MASK: u32 = 0x8000_0000;
-const NEW_CLASS_TAG: u32 = 0xffff_ffff;
 const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
-const MAP_OFFSET: u32 = 2;
 const ROOT_STREAMER_TSTRING: i32 = 65;
 const ROOT_STREAMER_OBJECT: i32 = -1;
 
@@ -57,8 +53,7 @@ struct TreeCursor<'a> {
     displacement: u32,
     object_path: String,
     state: Rc<FileState>,
-    class_map: HashMap<u32, String>,
-    object_map: HashMap<u32, ParsedObject>,
+    refs: Rc<ObjectRefState<ParsedObject>>,
 }
 
 impl<'a> TreeCursor<'a> {
@@ -76,8 +71,7 @@ impl<'a> TreeCursor<'a> {
             displacement,
             object_path,
             state,
-            class_map: HashMap::new(),
-            object_map: HashMap::new(),
+            refs: Rc::new(ObjectRefState::default()),
         }
     }
 
@@ -207,125 +201,13 @@ impl<'a> TreeCursor<'a> {
     }
 
     fn read_object_any(&mut self, section: &'static str) -> Result<Option<ParsedObject>> {
-        let wrapper_start = self.relative_offset()?;
-        let first = self.read_u32(section)?;
-        let (frame_end, tag) = if first & BYTE_COUNT_MASK != 0 && first != NEW_CLASS_TAG {
-            let remaining = usize::try_from(first & !BYTE_COUNT_MASK).map_err(|_| {
-                Error::format(
-                    FormatErrorKind::InvalidLength {
-                        field: "object byte count",
-                        value: i64::MAX,
-                    },
-                    self.context_now(),
-                )
-            })?;
-            let end = self.position.checked_add(remaining).ok_or_else(|| {
-                Error::format(
-                    FormatErrorKind::InvalidLength {
-                        field: "object byte count",
-                        value: i64::MAX,
-                    },
-                    self.context_now(),
-                )
-            })?;
-            if end > self.bytes.len() {
-                return Err(Error::format(
-                    FormatErrorKind::Truncated { section },
-                    self.context_now(),
-                ));
-            }
-            (Some(end), self.read_u32(section)?)
-        } else {
-            (None, first)
-        };
-
-        if tag == 0 {
-            if let Some(end) = frame_end {
-                self.position = end;
-            }
-            return Ok(None);
-        }
-
-        if tag & CLASS_MASK == 0 {
-            let object = self.object_map.get(&tag).cloned().ok_or_else(|| {
-                Error::format(
-                    FormatErrorKind::InvalidOffset {
-                        field: "object reference tag",
-                        value: u64::from(tag),
-                    },
-                    self.context_now(),
-                )
-            })?;
-            if let Some(end) = frame_end
-                && self.position != end
-            {
-                return Err(Error::format(
-                    FormatErrorKind::ImpossibleRange {
-                        what: "object reference payload length",
-                    },
-                    self.context_now(),
-                ));
-            }
-            return Ok(Some(object));
-        }
-
-        let class_name = if tag == NEW_CLASS_TAG {
-            let class_name = self.read_cstring(section)?;
-            let class_tag = wrapper_start
-                .checked_add(self.displacement)
-                .and_then(|start| start.checked_add(4))
-                .and_then(|start| start.checked_add(MAP_OFFSET))
-                .ok_or_else(|| {
-                    Error::format(
-                        FormatErrorKind::InvalidOffset {
-                            field: "class reference tag",
-                            value: u64::from(wrapper_start),
-                        },
-                        self.context_now(),
-                    )
-                })?;
-            self.class_map.insert(class_tag, class_name.clone());
-            class_name
-        } else {
-            let class_tag = tag & !CLASS_MASK;
-            self.class_map.get(&class_tag).cloned().ok_or_else(|| {
-                Error::format(
-                    FormatErrorKind::InvalidOffset {
-                        field: "class reference tag",
-                        value: u64::from(class_tag),
-                    },
-                    self.context_now(),
-                )
-            })?
-        };
-
-        let object = self.read_object_by_class(&class_name, section)?;
-        let object_tag = wrapper_start
-            .checked_add(self.displacement)
-            .and_then(|start| start.checked_add(MAP_OFFSET))
-            .ok_or_else(|| {
-                Error::format(
-                    FormatErrorKind::InvalidOffset {
-                        field: "object reference tag",
-                        value: u64::from(wrapper_start),
-                    },
-                    self.context_now(),
-                )
-            })?;
-        self.object_map.insert(object_tag, object.clone());
-
-        if let Some(end) = frame_end
-            && self.position != end
-        {
-            return Err(Error::format(
-                FormatErrorKind::ImpossibleRange {
-                    what: "object payload length",
-                },
-                self.context_now(),
-            ));
-        }
-
-        Ok(Some(object))
+        let refs = Rc::clone(&self.refs);
+        refs.read_object_any(
+            self.displacement,
+            self,
+            section,
+            |backend, class_name, section| backend.read_object_by_class(class_name, section),
+        )
     }
 
     fn read_object_by_class(
@@ -368,6 +250,36 @@ impl<'a> TreeCursor<'a> {
             }
             None => Ok(None),
         }
+    }
+}
+
+impl ReadObjectRefBackend for TreeCursor<'_> {
+    fn read_object_ref_u32(&mut self, section: &'static str) -> Result<u32> {
+        self.read_u32(section)
+    }
+
+    fn read_object_ref_cstring(&mut self, section: &'static str) -> Result<String> {
+        self.read_cstring(section)
+    }
+
+    fn read_object_ref_relative_offset(&self) -> Result<u32> {
+        self.relative_offset()
+    }
+
+    fn read_object_ref_position(&self) -> usize {
+        self.position
+    }
+
+    fn set_object_ref_position(&mut self, position: usize) {
+        self.position = position;
+    }
+
+    fn read_object_ref_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn object_ref_context(&self) -> ErrorContext {
+        self.context_now()
     }
 }
 

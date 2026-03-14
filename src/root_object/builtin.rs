@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::object::{NamedObject, Object};
 use crate::root_object::cursor::ObjectCursor;
 use crate::root_object::decode::{
@@ -5,13 +7,9 @@ use crate::root_object::decode::{
 };
 use crate::root_object::dynamic::{DynamicClonesArrayData, decode_dynamic_clones_array};
 use crate::root_object::{ClonesArrayObject, CollectionObject};
+use crate::rootio::refs::{ObjectRefState, ReadObjectRefBackend};
 use crate::rootio::streamer::StreamerRegistry;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
-
-const BYTE_COUNT_MASK: u32 = 0x4000_0000;
-const CLASS_MASK: u32 = 0x8000_0000;
-const NEW_CLASS_TAG: u32 = 0xffff_ffff;
-const MAP_OFFSET: u32 = 2;
 
 pub(crate) fn decode_tnamed(payload: &[u8], offset: u64) -> Result<Object> {
     let mut cursor = ObjectCursor::new(payload, offset);
@@ -63,8 +61,7 @@ pub(crate) fn decode_collection_object(
 struct CollectionCursor<'a> {
     cursor: ObjectCursor<'a>,
     displacement: u32,
-    class_map: std::collections::HashMap<u32, String>,
-    object_map: std::collections::HashMap<u32, CollectionObject>,
+    refs: Rc<ObjectRefState<CollectionObject>>,
 }
 
 impl<'a> CollectionCursor<'a> {
@@ -72,155 +69,57 @@ impl<'a> CollectionCursor<'a> {
         Self {
             cursor: ObjectCursor::new(bytes, base_offset),
             displacement,
-            class_map: std::collections::HashMap::new(),
-            object_map: std::collections::HashMap::new(),
+            refs: Rc::new(ObjectRefState::default()),
         }
     }
 
     fn read_object_any(&mut self, section: &'static str) -> Result<Option<CollectionObject>> {
-        let wrapper_start = self.relative_offset()?;
-        let first = self
-            .cursor
-            .read_u32(section, ErrorContext::default().with_offset(self.offset()))?;
-        let (frame_end, tag) = if first & BYTE_COUNT_MASK != 0 && first != NEW_CLASS_TAG {
-            let remaining = usize::try_from(first & !BYTE_COUNT_MASK).map_err(|_| {
-                Error::format(
-                    FormatErrorKind::InvalidLength {
-                        field: "object byte count",
-                        value: i64::MAX,
-                    },
-                    ErrorContext::default().with_offset(self.offset()),
-                )
-            })?;
-            let end = self
-                .cursor
-                .position()
-                .checked_add(remaining)
-                .ok_or_else(|| {
-                    Error::format(
-                        FormatErrorKind::InvalidLength {
-                            field: "object byte count",
-                            value: i64::MAX,
-                        },
-                        ErrorContext::default().with_offset(self.offset()),
-                    )
-                })?;
-            if end > self.cursor.len() {
-                return Err(Error::format(
-                    FormatErrorKind::Truncated { section },
-                    ErrorContext::default().with_offset(self.offset()),
-                ));
-            }
-            (
-                Some(end),
-                self.cursor
-                    .read_u32(section, ErrorContext::default().with_offset(self.offset()))?,
-            )
-        } else {
-            (None, first)
-        };
-
-        if tag == 0 {
-            if let Some(end) = frame_end {
-                self.cursor.set_position(end);
-            }
-            return Ok(None);
-        }
-
-        if tag & CLASS_MASK == 0 {
-            let object = self.object_map.get(&tag).cloned().ok_or_else(|| {
-                Error::format(
-                    FormatErrorKind::InvalidOffset {
-                        field: "object reference tag",
-                        value: u64::from(tag),
-                    },
-                    ErrorContext::default().with_offset(self.offset()),
-                )
-            })?;
-            if let Some(end) = frame_end
-                && self.cursor.position() != end
-            {
-                return Err(Error::format(
-                    FormatErrorKind::ImpossibleRange {
-                        what: "object reference payload length",
-                    },
-                    ErrorContext::default().with_offset(self.offset()),
-                ));
-            }
-            return Ok(Some(object));
-        }
-
-        let class_name = if tag == NEW_CLASS_TAG {
-            let class_name = self.read_cstring(section)?;
-            let class_tag = wrapper_start
-                .checked_add(self.displacement)
-                .and_then(|start| start.checked_add(4))
-                .and_then(|start| start.checked_add(MAP_OFFSET))
-                .ok_or_else(|| {
-                    Error::format(
-                        FormatErrorKind::InvalidOffset {
-                            field: "class reference tag",
-                            value: u64::from(wrapper_start),
-                        },
-                        ErrorContext::default().with_offset(self.offset()),
-                    )
-                })?;
-            self.class_map.insert(class_tag, class_name.clone());
-            class_name
-        } else {
-            let class_tag = tag & !CLASS_MASK;
-            self.class_map.get(&class_tag).cloned().ok_or_else(|| {
-                Error::format(
-                    FormatErrorKind::InvalidOffset {
-                        field: "class reference tag",
-                        value: u64::from(class_tag),
-                    },
-                    ErrorContext::default().with_offset(self.offset()),
-                )
-            })?
-        };
-
-        let object = read_collection_object_by_class(self, &class_name, section)?;
-        let object_tag = wrapper_start
-            .checked_add(self.displacement)
-            .and_then(|start| start.checked_add(MAP_OFFSET))
-            .ok_or_else(|| {
-                Error::format(
-                    FormatErrorKind::InvalidOffset {
-                        field: "object reference tag",
-                        value: u64::from(wrapper_start),
-                    },
-                    ErrorContext::default().with_offset(self.offset()),
-                )
-            })?;
-        self.object_map.insert(object_tag, object.clone());
-
-        if let Some(end) = frame_end
-            && self.cursor.position() != end
-        {
-            return Err(Error::format(
-                FormatErrorKind::ImpossibleRange {
-                    what: "object payload length",
-                },
-                ErrorContext::default().with_offset(self.offset()),
-            ));
-        }
-
-        Ok(Some(object))
-    }
-
-    fn read_cstring(&mut self, section: &'static str) -> Result<String> {
-        self.cursor
-            .read_cstring(section, ErrorContext::default().with_offset(self.offset()))
-    }
-
-    fn relative_offset(&self) -> Result<u32> {
-        self.cursor
-            .relative_offset_u32(ErrorContext::default().with_offset(self.offset()))
+        let refs = Rc::clone(&self.refs);
+        refs.read_object_any(
+            self.displacement,
+            self,
+            section,
+            |backend, class_name, section| {
+                read_collection_object_by_class(backend, class_name, section)
+            },
+        )
     }
 
     fn offset(&self) -> u64 {
         self.cursor.offset()
+    }
+}
+
+impl ReadObjectRefBackend for CollectionCursor<'_> {
+    fn read_object_ref_u32(&mut self, section: &'static str) -> Result<u32> {
+        self.cursor
+            .read_u32(section, ErrorContext::default().with_offset(self.offset()))
+    }
+
+    fn read_object_ref_cstring(&mut self, section: &'static str) -> Result<String> {
+        self.cursor
+            .read_cstring(section, ErrorContext::default().with_offset(self.offset()))
+    }
+
+    fn read_object_ref_relative_offset(&self) -> Result<u32> {
+        self.cursor
+            .relative_offset_u32(ErrorContext::default().with_offset(self.offset()))
+    }
+
+    fn read_object_ref_position(&self) -> usize {
+        self.cursor.position()
+    }
+
+    fn set_object_ref_position(&mut self, position: usize) {
+        self.cursor.set_position(position);
+    }
+
+    fn read_object_ref_len(&self) -> usize {
+        self.cursor.len()
+    }
+
+    fn object_ref_context(&self) -> ErrorContext {
+        ErrorContext::default().with_offset(self.offset())
     }
 }
 
