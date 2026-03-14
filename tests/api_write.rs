@@ -22,6 +22,22 @@ fn remove_if_exists(path: &Path) {
     }
 }
 
+fn maybe_keep_output(path: &Path, env_var: &str) -> bool {
+    match std::env::var_os(env_var) {
+        Some(target) => {
+            let target = PathBuf::from(target);
+            if target != path {
+                if target.exists() {
+                    fs::remove_file(&target).unwrap();
+                }
+                fs::copy(path, &target).unwrap();
+            }
+            true
+        }
+        None => false,
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct WrittenObject {
     count: i32,
@@ -208,5 +224,7 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
         .collect();
     assert!(classes.contains(&("WrittenObject".to_owned(), 1)));
 
-    remove_if_exists(&path);
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_PATH") {
+        remove_if_exists(&path);
+    }
 }
