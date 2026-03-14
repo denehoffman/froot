@@ -39,9 +39,40 @@ fn maybe_keep_output(path: &Path, env_var: &str) -> bool {
 }
 
 #[derive(Debug, PartialEq)]
+struct WrittenNestedObject {
+    ratio: f64,
+    name: String,
+}
+
+impl FromDynamicObject for WrittenNestedObject {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            ratio: object.get("ratio")?,
+            name: object.get("name")?,
+        })
+    }
+}
+
+impl ToDynamicObject for WrittenNestedObject {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "WrittenNestedObject",
+            "nested",
+            "nested object",
+            vec![
+                DynamicField::new("ratio", "ratio", self.ratio.into()),
+                DynamicField::new("name", "name", self.name.clone().into()),
+            ],
+        ))
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct WrittenObject {
     count: i32,
     label: String,
+    coords: [f64; 3],
+    nested: WrittenNestedObject,
 }
 
 impl FromDynamicObject for WrittenObject {
@@ -49,12 +80,15 @@ impl FromDynamicObject for WrittenObject {
         Ok(Self {
             count: object.get("count")?,
             label: object.get("label")?,
+            coords: object.get_array("coords")?,
+            nested: object.get_object("nested")?.cast()?,
         })
     }
 }
 
 impl ToDynamicObject for WrittenObject {
     fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        let nested = self.nested.to_dynamic_object()?;
         Ok(DynamicObject::new(
             "WrittenObject",
             "event",
@@ -62,6 +96,17 @@ impl ToDynamicObject for WrittenObject {
             vec![
                 DynamicField::new("count", "count", self.count.into()),
                 DynamicField::new("label", "label", self.label.clone().into()),
+                DynamicField::new(
+                    "coords",
+                    "coords",
+                    vec![
+                        self.coords[0].into(),
+                        self.coords[1].into(),
+                        self.coords[2].into(),
+                    ]
+                    .into(),
+                ),
+                DynamicField::new("nested", "nested", nested.into()),
             ],
         ))
     }
@@ -207,6 +252,11 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
     let value = WrittenObject {
         count: 7,
         label: "seven".to_owned(),
+        coords: [1.5, 2.5, 3.5],
+        nested: WrittenNestedObject {
+            ratio: 0.25,
+            name: "quarter".to_owned(),
+        },
     };
     file.write_object(&value).unwrap();
     file.close().unwrap();
@@ -223,6 +273,7 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
         .map(|info| (info.class_name().to_owned(), info.version()))
         .collect();
     assert!(classes.contains(&("WrittenObject".to_owned(), 1)));
+    assert!(classes.contains(&("WrittenNestedObject".to_owned(), 1)));
 
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_PATH") {
         remove_if_exists(&path);

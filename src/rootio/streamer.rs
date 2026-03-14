@@ -1233,7 +1233,10 @@ fn dynamic_array_to_streamer_element(
             });
         }
     };
-    element.array_length = i32::try_from(values.len()).unwrap_or(i32::MAX);
+    let array_len = i32::try_from(values.len()).unwrap_or(i32::MAX);
+    element.type_code = element.type_code.saturating_add(20);
+    element.size = element.size.saturating_mul(array_len);
+    element.array_length = array_len;
     element.array_dim = 1;
     element.max_index[0] = element.array_length;
     Ok(element)

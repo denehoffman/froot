@@ -4,14 +4,25 @@
 #include "TKey.h"
 #include "TSystem.h"
 
+class WrittenNestedObject {
+ public:
+  Double_t ratio = 0.0;
+  TString name;
+
+  ClassDefNV(WrittenNestedObject, 1);
+};
+
 class WrittenObject {
  public:
   Int_t count = 0;
   TString label;
+  Double_t coords[3] = {0.0, 0.0, 0.0};
+  WrittenNestedObject nested;
 
   ClassDefNV(WrittenObject, 1);
 };
 
+ClassImp(WrittenNestedObject);
 ClassImp(WrittenObject);
 
 void validate_written_object(const char* path) {
@@ -48,6 +59,28 @@ void validate_written_object(const char* path) {
         "expected label seven, got %s",
         object->label.Data());
     gSystem->Exit(6);
+  }
+
+  if (object->coords[0] != 1.5 || object->coords[1] != 2.5 ||
+      object->coords[2] != 3.5) {
+    Error("validate_written_object", "coords mismatch");
+    gSystem->Exit(7);
+  }
+
+  if (object->nested.ratio != 0.25) {
+    Error(
+        "validate_written_object",
+        "expected nested ratio 0.25, got %f",
+        object->nested.ratio);
+    gSystem->Exit(8);
+  }
+
+  if (object->nested.name != "quarter") {
+    Error(
+        "validate_written_object",
+        "expected nested name quarter, got %s",
+        object->nested.name.Data());
+    gSystem->Exit(9);
   }
 
   gSystem->Exit(0);
