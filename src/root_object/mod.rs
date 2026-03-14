@@ -6,6 +6,7 @@
 pub(crate) mod builtin;
 mod collection;
 pub(crate) mod decode;
+pub(crate) mod dynamic;
 
 pub(crate) use builtin::{decode_collection_object, decode_tclones_array, decode_tnamed};
 pub use collection::{

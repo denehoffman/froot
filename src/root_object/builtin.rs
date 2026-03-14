@@ -1,8 +1,8 @@
-use crate::dynamic::{DynamicClonesArrayData, decode_dynamic_clones_array};
 use crate::object::{NamedObject, Object};
 use crate::root_object::decode::{
     CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
 };
+use crate::root_object::dynamic::{DynamicClonesArrayData, decode_dynamic_clones_array};
 use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::streamer::StreamerRegistry;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};

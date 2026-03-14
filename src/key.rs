@@ -1,13 +1,13 @@
 use std::rc::Rc;
 
 use crate::directory::Directory;
-use crate::dynamic::decode_dynamic_object;
 use crate::error::unsupported_root_class_with_streamers;
 use crate::file::FileState;
 use crate::object::Object;
 use crate::raw::file::read_directory_header;
 use crate::raw::key::{RawKey, read_object_payload};
 use crate::raw::tree::decode_tree;
+use crate::root_object::dynamic::decode_dynamic_object;
 use crate::root_object::{decode_collection_object, decode_tclones_array, decode_tnamed};
 use crate::rootio::streamer::{has_known_custom_streamer, is_built_in_class};
 use crate::tree::Tree;
