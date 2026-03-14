@@ -222,6 +222,23 @@ fn selects_clones_array_entries() {
             label: "three".to_owned(),
         }]
     );
+
+    let typed_from_entry = entries[0]
+        .cast_clones::<SelectedCloneParticle>("clones")
+        .unwrap();
+    assert_eq!(
+        typed_from_entry,
+        vec![
+            SelectedCloneParticle {
+                count: 1,
+                label: "one".to_owned(),
+            },
+            SelectedCloneParticle {
+                count: 2,
+                label: "two".to_owned(),
+            },
+        ]
+    );
 }
 
 #[test]
@@ -260,6 +277,17 @@ fn selects_object_entries() {
         SelectedParticle {
             pt: 20.5,
             label: "second".to_owned(),
+        }
+    );
+
+    let typed_from_entry = entries[0]
+        .cast_object::<SelectedParticle>("FinalState")
+        .unwrap();
+    assert_eq!(
+        typed_from_entry,
+        SelectedParticle {
+            pt: 10.5,
+            label: "first".to_owned(),
         }
     );
 }

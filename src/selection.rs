@@ -445,6 +445,14 @@ impl Entry {
         }
     }
 
+    /// Returns typed values from a selected `TClonesArray` object branch.
+    pub fn cast_clones<T>(&self, name: &str) -> Result<Vec<T>>
+    where
+        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+    {
+        self.get_clones(name)?.cast_items::<T>()
+    }
+
     /// Returns a selected supported object branch by name.
     pub fn get_object(&self, name: &str) -> Result<&DynamicObject> {
         let field = self.find_field(name)?;
@@ -456,6 +464,14 @@ impl Entry {
                     .schema_mismatch(field, ExpectedType::Description("ROOT object".to_owned())))
             }
         }
+    }
+
+    /// Returns a typed value from a selected supported object branch.
+    pub fn cast_object<T>(&self, name: &str) -> Result<T>
+    where
+        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+    {
+        self.get_object(name)?.cast::<T>()
     }
 
     fn find_field(&self, name: &str) -> Result<&EntryField> {
