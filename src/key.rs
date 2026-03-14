@@ -1,13 +1,10 @@
 use std::rc::Rc;
 
-use crate::error::unsupported_root_class_with_streamers;
 use crate::file::FileState;
 use crate::object::Object;
 use crate::raw::file::read_directory_header;
 use crate::raw::key::{RawKey, read_object_payload};
-use crate::root_object::dynamic::decode_dynamic_object;
-use crate::root_object::{BuiltinRootObjectClass, decode_tree_payload};
-use crate::rootio::streamer::{has_known_custom_streamer, is_built_in_class};
+use crate::root_object::{TopLevelObjectPlan, decode_tree_payload};
 use crate::tree::Tree;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
@@ -103,49 +100,14 @@ impl Key {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn read(&self) -> Result<Object> {
-        let available_versions = self.state.streamer_versions(self.class_name());
-        let Some(builtin_class) = BuiltinRootObjectClass::from_class_name(self.class_name()) else {
-            debug_assert!(!is_built_in_class(self.class_name()));
-            if has_known_custom_streamer(self.class_name()) {
-                return Err(unsupported_root_class_with_streamers(
-                    self.class_name(),
-                    available_versions,
-                    self.object_context(),
-                ));
-            }
+        let plan = TopLevelObjectPlan::classify(
+            self.class_name(),
+            self.state.streamer_versions(self.class_name()),
+            self.object_context(),
+        )?;
 
-            let Some(_available_versions) = available_versions else {
-                return Err(unsupported_root_class_with_streamers(
-                    self.class_name(),
-                    None,
-                    self.object_context(),
-                ));
-            };
-
-            let registry = self
-                .state
-                .streamer_registry()
-                .map_err(|error| error.with_context(self.object_context()))?;
-            let payload = {
-                let mut source = self.state.source.borrow_mut();
-                read_object_payload(source.reader_mut(), &self.raw)
-            }
-            .map_err(|error| error.with_context(self.object_context()))?;
-
-            return decode_dynamic_object(
-                &payload,
-                self.class_name(),
-                self.name(),
-                self.title(),
-                self.raw.payload_offset(),
-                registry.as_ref(),
-            )
-            .map(Object::Dynamic)
-            .map_err(|error| error.with_context(self.object_context()));
-        };
-
-        if builtin_class.needs_payload() {
-            let registry = if builtin_class.needs_streamer_registry() {
+        if plan.needs_payload() {
+            let registry = if plan.needs_streamer_registry() {
                 Some(
                     self.state
                         .streamer_registry()
@@ -160,7 +122,7 @@ impl Key {
             }
             .map_err(|error| error.with_context(self.object_context()))?;
 
-            return builtin_class
+            return plan
                 .decode_payload_object(
                     &payload,
                     &self.raw,
@@ -171,10 +133,7 @@ impl Key {
                 .map_err(|error| error.with_context(self.object_context()));
         }
 
-        debug_assert!(matches!(
-            builtin_class,
-            BuiltinRootObjectClass::DirectoryFile
-        ));
+        debug_assert!(plan.is_directory_only());
         let mut source = self.state.source.borrow_mut();
         let header = read_directory_header(
             source.reader_mut(),
@@ -185,7 +144,7 @@ impl Key {
         )
         .map_err(|error| error.with_context(self.object_context()))?;
 
-        Ok(builtin_class.decode_directory_object(
+        Ok(plan.decode_directory_object(
             Rc::clone(&self.state),
             self.file_version,
             header,
