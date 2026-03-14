@@ -338,6 +338,31 @@ fn iterates_object_branch_entries() {
             label: "second".to_owned(),
         }
     );
+
+    let typed = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<TreeParticle>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            TreeParticle {
+                pt: 10.5,
+                eta: -0.25,
+                coords: [1.0, 2.0],
+                label: "first".to_owned(),
+            },
+            TreeParticle {
+                pt: 20.5,
+                eta: 0.75,
+                coords: [3.0, 4.0],
+                label: "second".to_owned(),
+            },
+        ]
+    );
 }
 
 #[test]

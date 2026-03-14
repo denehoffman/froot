@@ -562,6 +562,17 @@ impl Branch {
         Ok(ObjectBranchIter::new(self.clone()))
     }
 
+    /// Returns a lazy iterator over typed values decoded from a supported
+    /// unsplit object branch.
+    pub fn iter_cast<T>(&self) -> Result<impl Iterator<Item = Result<T>>>
+    where
+        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+    {
+        Ok(self
+            .iter_objects()?
+            .map(|object| object.and_then(|object| object.cast::<T>())))
+    }
+
     /// Returns a parallel iterator over a count-based jagged primitive branch.
     ///
     /// This API is available with the `rayon` cargo feature and is only
