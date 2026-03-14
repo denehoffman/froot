@@ -6,6 +6,27 @@ use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 /// It is the canonical trait used by `cast()`-style helpers across dynamic
 /// objects, top-level objects, tree object branches, `TClonesArray` items, and
 /// selection entries.
+///
+/// ```no_run
+/// struct Particle {
+///     pt: f64,
+///     label: String,
+/// }
+///
+/// impl froot::FromDynamicObject for Particle {
+///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+///         Ok(Self {
+///             pt: object.get("pt")?,
+///             label: object.get("label")?,
+///         })
+///     }
+/// }
+///
+/// # let object: froot::DynamicObject = todo!();
+/// let particle = object.cast::<Particle>()?;
+/// # let _ = particle;
+/// # Ok::<(), froot::Error>(())
+/// ```
 pub trait FromDynamicObject: Sized {
     /// Decodes one typed value from a dynamic object.
     fn from_dynamic_object(object: &DynamicObject) -> Result<Self>;
@@ -67,6 +88,25 @@ impl DynamicObject {
 
     /// Converts this dynamic object into a user type through
     /// [`FromDynamicObject`].
+    ///
+    /// ```no_run
+    /// struct Particle {
+    ///     pt: f64,
+    /// }
+    ///
+    /// impl froot::FromDynamicObject for Particle {
+    ///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+    ///         Ok(Self {
+    ///             pt: object.get("pt")?,
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// # let object: froot::DynamicObject = todo!();
+    /// let particle: Particle = object.cast()?;
+    /// # let _ = particle;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
     pub fn cast<T>(&self) -> Result<T>
     where
         T: FromDynamicObject,

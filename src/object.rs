@@ -225,6 +225,25 @@ impl Object {
 
     /// Converts a dynamic-backed object into a user type through
     /// [`crate::FromDynamicObject`].
+    ///
+    /// ```no_run
+    /// struct Particle {
+    ///     pt: f64,
+    /// }
+    ///
+    /// impl froot::FromDynamicObject for Particle {
+    ///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+    ///         Ok(Self {
+    ///             pt: object.get("pt")?,
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// let file = froot::File::open("data.root")?;
+    /// let particle = file.object("event")?.cast::<Particle>()?;
+    /// # let _ = particle;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
     pub fn cast<T>(&self) -> Result<T>
     where
         T: FromDynamicObject,

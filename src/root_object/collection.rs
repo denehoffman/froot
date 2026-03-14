@@ -237,6 +237,25 @@ impl ClonesArrayObject {
 
     /// Iterates over typed decoded elements through
     /// [`crate::FromDynamicObject`].
+    ///
+    /// ```no_run
+    /// struct Hit {
+    ///     count: i32,
+    /// }
+    ///
+    /// impl froot::FromDynamicObject for Hit {
+    ///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+    ///         Ok(Self {
+    ///             count: object.get("count")?,
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// # let clones: froot::ClonesArrayObject = todo!();
+    /// let hits = clones.iter_cast::<Hit>().collect::<froot::Result<Vec<_>>>()?;
+    /// # let _ = hits;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
     pub fn iter_cast<'a, T>(&'a self) -> impl ExactSizeIterator<Item = crate::Result<T>> + 'a
     where
         T: FromDynamicObject + 'a,
@@ -246,6 +265,25 @@ impl ClonesArrayObject {
 
     /// Decodes all elements into a typed vector through
     /// [`crate::FromDynamicObject`].
+    ///
+    /// ```no_run
+    /// struct Hit {
+    ///     count: i32,
+    /// }
+    ///
+    /// impl froot::FromDynamicObject for Hit {
+    ///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+    ///         Ok(Self {
+    ///             count: object.get("count")?,
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// # let clones: froot::ClonesArrayObject = todo!();
+    /// let hits = clones.cast_items::<Hit>()?;
+    /// # let _ = hits;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
     pub fn cast_items<T>(&self) -> crate::Result<Vec<T>>
     where
         T: FromDynamicObject,

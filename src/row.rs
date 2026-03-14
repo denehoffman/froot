@@ -12,21 +12,31 @@ use crate::{Entry, Result};
 ///
 /// ```no_run
 /// struct Event {
-///     px: f32,
-///     py: f64,
-///     tracks_pt: Vec<f32>,
+///     event: i32,
+///     final_state: Particle,
+/// }
+///
+/// struct Particle {
+///     pt: f64,
+/// }
+///
+/// impl froot::FromDynamicObject for Particle {
+///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+///         Ok(Self {
+///             pt: object.get("pt")?,
+///         })
+///     }
 /// }
 ///
 /// impl froot::FromEntry for Event {
 ///     fn projection() -> &'static [&'static str] {
-///         &["px", "py", "tracks_pt"]
+///         &["event", "FinalState"]
 ///     }
 ///
 ///     fn from_entry(entry: &froot::Entry) -> froot::Result<Self> {
 ///         Ok(Self {
-///             px: entry.get("px")?,
-///             py: entry.get("py")?,
-///             tracks_pt: entry.get_slice::<f32>("tracks_pt")?.to_vec(),
+///             event: entry.get("event")?,
+///             final_state: entry.cast_object("FinalState")?,
 ///         })
 ///     }
 /// }
@@ -100,19 +110,31 @@ impl Tree {
     ///
     /// ```no_run
     /// struct Event {
-    ///     i: i32,
-    ///     arr: [i32; 2],
+    ///     event: i32,
+    ///     hits: Vec<Hit>,
+    /// }
+    ///
+    /// struct Hit {
+    ///     count: i32,
+    /// }
+    ///
+    /// impl froot::FromDynamicObject for Hit {
+    ///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+    ///         Ok(Self {
+    ///             count: object.get("count")?,
+    ///         })
+    ///     }
     /// }
     ///
     /// impl froot::FromEntry for Event {
     ///     fn projection() -> &'static [&'static str] {
-    ///         &["i", "arr"]
+    ///         &["event", "clones"]
     ///     }
     ///
     ///     fn from_entry(entry: &froot::Entry) -> froot::Result<Self> {
     ///         Ok(Self {
-    ///             i: entry.get("i")?,
-    ///             arr: entry.get("arr")?,
+    ///             event: entry.get("event")?,
+    ///             hits: entry.cast_clones("clones")?,
     ///         })
     ///     }
     /// }

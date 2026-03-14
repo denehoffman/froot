@@ -446,6 +446,27 @@ impl Entry {
     }
 
     /// Returns typed values from a selected `TClonesArray` object branch.
+    ///
+    /// ```no_run
+    /// struct Hit {
+    ///     count: i32,
+    /// }
+    ///
+    /// impl froot::FromDynamicObject for Hit {
+    ///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+    ///         Ok(Self {
+    ///             count: object.get("count")?,
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    /// let entry = tree.select(["hits"])?.next().transpose()?.unwrap();
+    /// let hits = entry.cast_clones::<Hit>("hits")?;
+    /// # let _ = hits;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
     pub fn cast_clones<T>(&self, name: &str) -> Result<Vec<T>>
     where
         T: FromDynamicObject,
@@ -467,6 +488,27 @@ impl Entry {
     }
 
     /// Returns a typed value from a selected supported object branch.
+    ///
+    /// ```no_run
+    /// struct Particle {
+    ///     pt: f64,
+    /// }
+    ///
+    /// impl froot::FromDynamicObject for Particle {
+    ///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+    ///         Ok(Self {
+    ///             pt: object.get("pt")?,
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// let file = froot::File::open("data.root")?;
+    /// let tree = file.tree("Events")?;
+    /// let entry = tree.select(["FinalState"])?.next().transpose()?.unwrap();
+    /// let particle = entry.cast_object::<Particle>("FinalState")?;
+    /// # let _ = particle;
+    /// # Ok::<(), froot::Error>(())
+    /// ```
     pub fn cast_object<T>(&self, name: &str) -> Result<T>
     where
         T: FromDynamicObject,
