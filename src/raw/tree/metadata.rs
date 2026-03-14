@@ -1,0 +1,486 @@
+use std::rc::Rc;
+
+use super::*;
+use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind};
+
+#[derive(Clone, Debug)]
+pub(super) struct BranchRecord {
+    pub(super) name: String,
+    pub(super) title: String,
+    pub(super) class_name: String,
+    pub(super) leaf: LeafRecord,
+    pub(super) entry_count: u64,
+    pub(super) baskets: Vec<BasketMetadata>,
+}
+
+#[derive(Clone, Debug)]
+struct LeafBase {
+    name: String,
+    len: usize,
+    is_unsigned: bool,
+    counter_name: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct LeafRecord {
+    pub(super) name: String,
+    pub(super) kind: LeafKind,
+    pub(super) len: usize,
+    pub(super) counter_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum LeafKind {
+    Primitive(PrimitiveKind),
+    String(StringKind),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct NamedFields {
+    pub(super) name: String,
+    pub(super) title: String,
+}
+
+impl TreeCursor<'_> {
+    pub(super) fn read_branch(&mut self, section: &'static str) -> Result<BranchRecord> {
+        let frame = self.read_frame(section, "TBranch")?;
+        self.expect_version("TBranch", frame, 13)?;
+
+        let named = self.read_tnamed(section)?;
+        self.read_att_fill(section)?;
+
+        let _compress = self.read_i32(section)?;
+        let _basket_size = self.read_i32(section)?;
+        let _entry_offset_len = self.read_i32(section)?;
+        let write_basket = self.read_len_i32("TBranch::fWriteBasket", section)?;
+        let _entry_number = self.read_i64(section)?;
+        self.read_tio_features(section)?;
+        let _offset = self.read_i32(section)?;
+        let max_baskets = self.read_len_i32("TBranch::fMaxBaskets", section)?;
+        let split_level = self.read_i32(section)?;
+
+        if split_level != 0 {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::SplitObjectLayout,
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &named.name)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        let entries = self.read_u64_from_i64("TBranch::fEntries", section)?;
+        let _first_entry = self.read_i64(section)?;
+        let _tot_bytes = self.read_i64(section)?;
+        let _zip_bytes = self.read_i64(section)?;
+
+        let subbranches = self.read_obj_array(section)?;
+        let leaves = self.read_obj_array(section)?;
+        let baskets = self.read_obj_array(section)?;
+        let basket_bytes =
+            self.read_u32_array_field("TBranch::fBasketBytes", max_baskets, section)?;
+        let basket_entry =
+            self.read_u64_array_field("TBranch::fBasketEntry", max_baskets, section)?;
+        let basket_seek =
+            self.read_u64_array_field("TBranch::fBasketSeek", max_baskets, section)?;
+        let _file_name = self.read_tstring(section)?;
+
+        self.finish_frame(frame, "TBranch payload")?;
+
+        if subbranches.iter().any(Option::is_some) {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::SplitObjectLayout,
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &named.name)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if baskets.iter().any(Option::is_some) {
+            return Err(self.unsupported_feature(
+                "in-memory basket objects in TBranch::fBaskets",
+                frame.start_offset,
+            ));
+        }
+
+        let mut leaf_objects = leaves.into_iter().flatten();
+        let Some(ParsedObject::Leaf(leaf)) = leaf_objects.next() else {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!("branch `{}` without a leaf", named.name),
+                },
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &named.name)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        };
+
+        if leaf_objects.next().is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!("branch `{}` with multiple leaves", named.name),
+                },
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &named.name)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if leaf.counter_name.is_some() && leaf.len != 1 {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "branch `{}` uses a count leaf with fixed-size elements",
+                        named.name
+                    ),
+                },
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &named.name)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if leaf.counter_name.is_some() && matches!(leaf.kind, LeafKind::String(_)) {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "branch `{}` uses a count leaf on a string branch",
+                        named.name
+                    ),
+                },
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &named.name)
+                        .with_class_name("TBranch")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        let baskets = self.build_baskets(
+            frame,
+            write_basket,
+            entries,
+            &basket_bytes,
+            &basket_entry,
+            &basket_seek,
+        )?;
+
+        Ok(BranchRecord {
+            name: named.name,
+            title: named.title,
+            class_name: "TBranch".to_owned(),
+            leaf,
+            entry_count: entries,
+            baskets,
+        })
+    }
+
+    pub(super) fn read_branch_element(&mut self, section: &'static str) -> Result<BranchRecord> {
+        let frame = self.read_frame(section, "TBranchElement")?;
+        self.expect_version("TBranchElement", frame, 10)?;
+
+        let branch = self.read_branch(section)?;
+
+        let element_class_name = self.read_tstring(section)?;
+        let _parent_name = self.read_tstring(section)?;
+        let _clones_name = self.read_tstring(section)?;
+        let _checksum = self.read_u32(section)?;
+        let _class_version = self.read_i16(section)?;
+        let _id = self.read_i32(section)?;
+        let _branch_type = self.read_i32(section)?;
+        let _streamer_type = self.read_i32(section)?;
+        let _maximum = self.read_i32(section)?;
+        let branch_count = self.read_object_any(section)?;
+        let branch_count2 = self.read_object_any(section)?;
+
+        self.finish_frame(frame, "TBranchElement payload")?;
+
+        if branch_count.is_some() || branch_count2.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "branch `{}` uses branch-count metadata we do not support",
+                        branch.name
+                    ),
+                },
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &branch.name)
+                        .with_class_name("TBranchElement")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if branch.leaf.counter_name.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "branch `{}` uses a count leaf on an object-style branch",
+                        branch.name
+                    ),
+                },
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &branch.name)
+                        .with_class_name("TBranchElement")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if !matches!(branch.leaf.kind, LeafKind::String(StringKind::TString))
+            || element_class_name != "TString"
+        {
+            return Err(unsupported_root_class_with_streamers(
+                &element_class_name,
+                self.state.streamer_versions(&element_class_name),
+                self.branch_context_at(frame.start_offset, &branch.name)
+                    .with_class_version(frame.version),
+            ));
+        }
+
+        Ok(BranchRecord {
+            name: branch.name,
+            title: branch.title,
+            class_name: "TBranchElement".to_owned(),
+            leaf: branch.leaf,
+            entry_count: branch.entry_count,
+            baskets: branch.baskets,
+        })
+    }
+
+    pub(super) fn read_leaf(
+        &mut self,
+        class_name: &str,
+        section: &'static str,
+    ) -> Result<LeafRecord> {
+        let frame = self.read_frame(section, "leaf class buffer")?;
+        self.expect_version(class_name, frame, 1)?;
+
+        let base = self.read_leaf_base(section, false)?;
+        let kind = match class_name {
+            "TLeafB" => {
+                let _minimum = self.read_u8(section)?;
+                let _maximum = self.read_u8(section)?;
+                if base.is_unsigned {
+                    LeafKind::Primitive(PrimitiveKind::UInt8)
+                } else {
+                    LeafKind::Primitive(PrimitiveKind::Int8)
+                }
+            }
+            "TLeafS" => {
+                let _minimum = self.read_i16(section)?;
+                let _maximum = self.read_i16(section)?;
+                if base.is_unsigned {
+                    LeafKind::Primitive(PrimitiveKind::UInt16)
+                } else {
+                    LeafKind::Primitive(PrimitiveKind::Int16)
+                }
+            }
+            "TLeafI" => {
+                let _minimum = self.read_i32(section)?;
+                let _maximum = self.read_i32(section)?;
+                if base.is_unsigned {
+                    LeafKind::Primitive(PrimitiveKind::UInt32)
+                } else {
+                    LeafKind::Primitive(PrimitiveKind::Int32)
+                }
+            }
+            "TLeafL" => {
+                let _minimum = self.read_i64(section)?;
+                let _maximum = self.read_i64(section)?;
+                if base.is_unsigned {
+                    LeafKind::Primitive(PrimitiveKind::UInt64)
+                } else {
+                    LeafKind::Primitive(PrimitiveKind::Int64)
+                }
+            }
+            "TLeafO" => {
+                let _minimum = self.read_bool(section)?;
+                let _maximum = self.read_bool(section)?;
+                LeafKind::Primitive(PrimitiveKind::Bool)
+            }
+            "TLeafF" => {
+                let _minimum = self.read_f32(section)?;
+                let _maximum = self.read_f32(section)?;
+                LeafKind::Primitive(PrimitiveKind::Float32)
+            }
+            "TLeafD" => {
+                let _minimum = self.read_f64(section)?;
+                let _maximum = self.read_f64(section)?;
+                LeafKind::Primitive(PrimitiveKind::Float64)
+            }
+            "TLeafC" => {
+                let _minimum = self.read_i32(section)?;
+                let _maximum = self.read_i32(section)?;
+                LeafKind::String(StringKind::CString)
+            }
+            other => {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::LeafType {
+                        root_type: other.to_owned(),
+                    },
+                    context: Box::new(
+                        self.context_at(frame.start_offset)
+                            .with_class_name(other)
+                            .with_class_version(frame.version),
+                    ),
+                });
+            }
+        };
+
+        self.finish_frame(frame, "leaf payload")?;
+
+        Ok(LeafRecord {
+            name: base.name,
+            kind,
+            len: base.len,
+            counter_name: base.counter_name,
+        })
+    }
+
+    pub(super) fn read_leaf_element(&mut self, section: &'static str) -> Result<LeafRecord> {
+        let frame = self.read_frame(section, "leaf class buffer")?;
+        self.expect_version("TLeafElement", frame, 1)?;
+
+        let base = self.read_leaf_base(section, true)?;
+        let _id = self.read_i32(section)?;
+        let leaf_type = self.read_i32(section)?;
+
+        self.finish_frame(frame, "leaf payload")?;
+
+        let kind = match leaf_type {
+            ROOT_STREAMER_OBJECT | ROOT_STREAMER_TSTRING => LeafKind::String(StringKind::TString),
+            other => {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::LeafType {
+                        root_type: format!("TLeafElement type {other}"),
+                    },
+                    context: Box::new(
+                        self.branch_context_at(frame.start_offset, &base.name)
+                            .with_class_name("TLeafElement")
+                            .with_class_version(frame.version),
+                    ),
+                });
+            }
+        };
+
+        Ok(LeafRecord {
+            name: base.name,
+            kind,
+            len: base.len,
+            counter_name: base.counter_name,
+        })
+    }
+
+    fn read_leaf_base(
+        &mut self,
+        section: &'static str,
+        allow_zero_len_type: bool,
+    ) -> Result<LeafBase> {
+        let frame = self.read_frame(section, "TLeaf")?;
+        self.expect_version("TLeaf", frame, 2)?;
+
+        let named = self.read_tnamed(section)?;
+        let raw_len = self.read_i32(section)?;
+        let len_type = self.read_i32(section)?;
+        let _offset = self.read_i32(section)?;
+        let _is_range = self.read_bool(section)?;
+        let is_unsigned = self.read_bool(section)?;
+        let leaf_count = self.read_object_any(section)?;
+
+        self.finish_frame(frame, "TLeaf payload")?;
+
+        if len_type < 0 || (!allow_zero_len_type && len_type == 0) {
+            return Err(Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "TLeaf::fLenType",
+                    value: i64::from(len_type),
+                },
+                self.context_at(frame.start_offset),
+            ));
+        }
+
+        let len = if raw_len == 0 {
+            1
+        } else {
+            usize::try_from(raw_len).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "TLeaf::fLen",
+                        value: i64::from(raw_len),
+                    },
+                    self.context_at(frame.start_offset),
+                )
+            })?
+        };
+
+        let counter_name = match leaf_count {
+            Some(ParsedObject::Leaf(leaf)) => Some(leaf.name),
+            Some(ParsedObject::Branch(_)) | Some(ParsedObject::UserInfo(_)) => {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::BranchShape {
+                        description: format!("leaf `{}` uses a non-leaf count object", named.name),
+                    },
+                    context: Box::new(
+                        self.branch_context_at(frame.start_offset, &named.name)
+                            .with_class_name("TLeaf")
+                            .with_class_version(frame.version),
+                    ),
+                });
+            }
+            None => None,
+        };
+
+        Ok(LeafBase {
+            name: named.name,
+            len,
+            is_unsigned,
+            counter_name,
+        })
+    }
+}
+
+impl BranchRecord {
+    pub(super) fn into_public(self, state: Rc<FileState>, tree_path: &str) -> Branch {
+        let header = BranchHeader::new(
+            format!("{tree_path}/{}", self.name),
+            self.name,
+            self.title,
+            self.class_name,
+        );
+
+        match (self.leaf.kind, self.leaf.counter_name) {
+            (LeafKind::Primitive(primitive), Some(counter_name)) => Branch::from_jagged(
+                state,
+                header,
+                primitive,
+                counter_name,
+                self.entry_count,
+                self.baskets,
+            ),
+            (LeafKind::Primitive(primitive), None) => Branch::from_primitive(
+                state,
+                header,
+                primitive,
+                self.leaf.len,
+                self.entry_count,
+                self.baskets,
+            ),
+            (LeafKind::String(kind), None) => {
+                Branch::from_string(state, header, kind, self.entry_count, self.baskets)
+            }
+            (LeafKind::String(_), Some(_)) => {
+                unreachable!("string count leaves are rejected earlier")
+            }
+        }
+    }
+}
