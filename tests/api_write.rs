@@ -407,3 +407,52 @@ fn writes_tree_and_top_level_object_that_reopen_through_froot() {
         remove_if_exists(&path);
     }
 }
+
+#[test]
+fn writes_directory_tree_and_object_that_reopen_through_froot() {
+    let path = output_path("directory-write");
+    remove_if_exists(&path);
+
+    let object = AnotherWrittenObject {
+        value: 42,
+        enabled: true,
+    };
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut directory = file.create_directory("analysis", "analysis dir").unwrap();
+        {
+            let mut tree = directory.create_tree("Events").unwrap();
+            tree.branch::<i32>("run").unwrap();
+            tree.branch::<f64>("px").unwrap();
+            tree.write_entry((&1_i32, &1.5_f64)).unwrap();
+            tree.write_entry((&2_i32, &2.5_f64)).unwrap();
+        }
+        directory.write_object(&object).unwrap();
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let directory = reopened.directory("analysis").unwrap();
+    let tree = directory.tree("Events").unwrap();
+    assert_eq!(tree.entry_count(), 2);
+    let runs = tree
+        .branch("run")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(runs, vec![1, 2]);
+
+    let summary = directory
+        .object("summary")
+        .unwrap()
+        .cast::<AnotherWrittenObject>()
+        .unwrap();
+    assert_eq!(summary, object);
+
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_DIRECTORY_PATH") {
+        remove_if_exists(&path);
+    }
+}

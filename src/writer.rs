@@ -53,6 +53,14 @@ pub(crate) struct PendingWriter {
 struct PendingContent {
     tree: Option<PendingTree>,
     objects: Vec<PendingObject>,
+    directories: Vec<PendingDirectory>,
+}
+
+#[derive(Debug)]
+struct PendingDirectory {
+    name: String,
+    title: String,
+    content: PendingContent,
 }
 
 #[derive(Debug)]
@@ -93,11 +101,20 @@ pub trait TreeBranchType: private::Sealed {
 pub trait TreeEntry: private::Sealed {
     #[doc(hidden)]
     fn write_into(self, writer: &mut TreeWriter<'_>) -> Result<()>;
+
+    #[doc(hidden)]
+    fn write_into_directory_tree(self, writer: &mut DirectoryTreeWriter<'_, '_>) -> Result<()>;
 }
 
 /// Writer for one pending top-level `TTree`.
 pub struct TreeWriter<'a> {
     pending_writer: RefMut<'a, Option<PendingWriter>>,
+}
+
+/// Writer for one pending top-level subdirectory.
+pub struct DirectoryWriter<'a> {
+    pending_writer: RefMut<'a, Option<PendingWriter>>,
+    directory_index: usize,
 }
 
 struct KeyRecord<'a> {
@@ -132,6 +149,23 @@ struct OwnedKeyRecord {
 
 type SerializedObjectRecord = (OwnedKeyRecord, Vec<u8>, Vec<u8>);
 
+struct BuiltTreeRecords {
+    baskets: Vec<BranchBasket>,
+    record: OwnedKeyRecord,
+    payload: Vec<u8>,
+    header: Vec<u8>,
+}
+
+struct BuiltDirectoryRecords {
+    directory_record: OwnedKeyRecord,
+    directory_payload: Vec<u8>,
+    directory_header: Vec<u8>,
+    tree: Option<BuiltTreeRecords>,
+    objects: Vec<SerializedObjectRecord>,
+    keys_record: OwnedKeyRecord,
+    keys_payload: Vec<u8>,
+}
+
 impl PendingWriter {
     pub(crate) fn new(path: PathBuf) -> Self {
         Self {
@@ -139,11 +173,16 @@ impl PendingWriter {
             content: PendingContent {
                 tree: None,
                 objects: Vec::new(),
+                directories: Vec::new(),
             },
         }
     }
 
     pub(crate) fn finalize(&self) -> Result<()> {
+        if !self.content.directories.is_empty() {
+            return write_root_file_with_directories(self.path.as_path(), &self.content);
+        }
+
         match (self.content.tree.as_ref(), self.content.objects.is_empty()) {
             (None, true) => write_empty_root_file(self.path.as_path()),
             (Some(tree), true) => write_tree_root_file(self.path.as_path(), tree),
@@ -173,6 +212,46 @@ impl PendingWriter {
             .tree
             .as_mut()
             .expect("tree writer should only exist for pending trees")
+    }
+
+    fn create_directory(&mut self, name: &str, title: &str) -> Result<usize> {
+        if name.is_empty() || name.contains('/') {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "directory names must be non-empty single path segments",
+                },
+                context: Box::new(file_context(self.path.as_path())),
+            });
+        }
+
+        if self
+            .content
+            .directories
+            .iter()
+            .any(|directory| directory.name == name)
+        {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "duplicate writable directories in one file",
+                },
+                context: Box::new(file_context(self.path.as_path())),
+            });
+        }
+
+        self.content.directories.push(PendingDirectory {
+            name: name.to_owned(),
+            title: title.to_owned(),
+            content: PendingContent {
+                tree: None,
+                objects: Vec::new(),
+                directories: Vec::new(),
+            },
+        });
+        Ok(self.content.directories.len() - 1)
+    }
+
+    fn directory_mut(&mut self, index: usize) -> &mut PendingDirectory {
+        &mut self.content.directories[index]
     }
 
     pub(crate) fn write_object<T>(&mut self, value: &T) -> Result<()>
@@ -273,6 +352,39 @@ impl PendingTree {
     }
 }
 
+impl PendingDirectory {
+    fn create_tree(&mut self, name: &str, path: &Path) -> Result<()> {
+        if self.content.tree.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "multiple writable trees in one directory",
+                },
+                context: Box::new(file_context(path)),
+            });
+        }
+
+        self.content.tree = Some(PendingTree::new(name));
+        Ok(())
+    }
+
+    fn tree_mut(&mut self) -> &mut PendingTree {
+        self.content
+            .tree
+            .as_mut()
+            .expect("directory tree writer should only exist for pending trees")
+    }
+
+    fn write_object<T>(&mut self, value: &T) -> Result<()>
+    where
+        T: ToDynamicObject,
+    {
+        self.content.objects.push(PendingObject {
+            object: value.to_dynamic_object()?,
+        });
+        Ok(())
+    }
+}
+
 impl PendingBranch {
     fn expected_type(&self) -> ExpectedType {
         if self.len == 1 {
@@ -331,6 +443,86 @@ impl<'a> TreeWriter<'a> {
             .as_ref()
             .expect("tree writer requires a pending file writer")
             .path()
+    }
+}
+
+impl<'a> DirectoryWriter<'a> {
+    pub(crate) fn new(
+        mut pending_writer: RefMut<'a, Option<PendingWriter>>,
+        name: &str,
+        title: &str,
+    ) -> Result<Self> {
+        let directory_index = pending_writer
+            .as_mut()
+            .expect("directory writer requires a pending file writer")
+            .create_directory(name, title)?;
+        Ok(Self {
+            pending_writer,
+            directory_index,
+        })
+    }
+
+    /// Starts writing one `TTree` inside this directory.
+    pub fn create_tree<'b>(&'b mut self, name: &str) -> Result<DirectoryTreeWriter<'b, 'a>> {
+        let path = self.path().to_path_buf();
+        self.directory_mut().create_tree(name, path.as_path())?;
+        Ok(DirectoryTreeWriter { directory: self })
+    }
+
+    fn directory_mut(&mut self) -> &mut PendingDirectory {
+        self.pending_writer
+            .as_mut()
+            .expect("directory writer requires a pending file writer")
+            .directory_mut(self.directory_index)
+    }
+
+    fn path(&self) -> &Path {
+        self.pending_writer
+            .as_ref()
+            .expect("directory writer requires a pending file writer")
+            .path()
+    }
+
+    /// Writes one schema-described object inside this directory.
+    pub fn write_object<T>(&mut self, value: &T) -> Result<()>
+    where
+        T: ToDynamicObject,
+    {
+        self.directory_mut().write_object(value)
+    }
+}
+
+pub struct DirectoryTreeWriter<'b, 'a> {
+    directory: &'b mut DirectoryWriter<'a>,
+}
+
+impl<'b, 'a> DirectoryTreeWriter<'b, 'a> {
+    /// Declares one flat primitive or fixed-array branch inside the directory tree.
+    pub fn branch<T>(&mut self, name: &str) -> Result<()>
+    where
+        T: TreeBranchType,
+    {
+        let path = self.directory.path().to_path_buf();
+        self.directory
+            .directory_mut()
+            .tree_mut()
+            .branch::<T>(name, path.as_path())
+    }
+
+    /// Writes one entry in declared branch order for the directory tree.
+    pub fn write_entry<T>(&mut self, entry: T) -> Result<()>
+    where
+        T: TreeEntry,
+    {
+        entry.write_into_directory_tree(self)
+    }
+
+    fn tree_mut(&mut self) -> &mut PendingTree {
+        self.directory.directory_mut().tree_mut()
+    }
+
+    fn path(&self) -> &Path {
+        self.directory.path()
     }
 }
 
@@ -512,7 +704,13 @@ fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
         let basket = if tree.entry_count == 0 {
             BranchBasket::empty()
         } else {
-            BranchBasket::new(branch, &tree.name, tree.entry_count, next_offset)?
+            BranchBasket::new(
+                branch,
+                &tree.name,
+                tree.entry_count,
+                next_offset,
+                u64::from(DEFAULT_FILE_BEGIN),
+            )?
         };
         next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
         branch_baskets.push(basket);
@@ -652,7 +850,7 @@ fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
                 objlen: u32::try_from(basket.payload.len()).unwrap_or(u32::MAX),
                 key_len: basket.key_len,
                 seek_key: basket.seek_key,
-                seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+                seek_pdir: basket.seek_pdir,
                 class_name: "TBasket",
                 name: basket.name.as_bytes(),
                 title: tree.name.as_bytes(),
@@ -744,6 +942,7 @@ fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
 fn build_object_records(
     pending: &[PendingObject],
     start_offset: u64,
+    seek_pdir: u64,
     datime: u32,
 ) -> Result<Vec<SerializedObjectRecord>> {
     let mut next_offset = start_offset;
@@ -770,7 +969,7 @@ fn build_object_records(
                 b"",
             ),
             seek_key: next_offset,
-            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            seek_pdir,
             class_name: object.class_name().to_owned(),
             name: object.name().as_bytes().to_vec(),
             title: object.title().as_bytes().to_vec(),
@@ -795,6 +994,225 @@ fn build_object_records(
         objects.push((record, payload, header));
     }
     Ok(objects)
+}
+
+fn build_tree_records(
+    tree: &PendingTree,
+    start_offset: u64,
+    seek_pdir: u64,
+    datime: u32,
+) -> Result<Option<BuiltTreeRecords>> {
+    let Some(tree) = Some(tree).filter(|tree| !tree.branches.is_empty()) else {
+        return Ok(None);
+    };
+
+    let mut next_offset = start_offset;
+    let mut branch_baskets = Vec::with_capacity(tree.branches.len());
+    for branch in &tree.branches {
+        let basket = if tree.entry_count == 0 {
+            BranchBasket::empty()
+        } else {
+            BranchBasket::new(branch, &tree.name, tree.entry_count, next_offset, seek_pdir)?
+        };
+        next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
+        branch_baskets.push(basket);
+    }
+
+    let tree_key_len = key_header_len(
+        SMALL_KEY_VERSION,
+        "TTree",
+        tree.name.as_bytes(),
+        tree.title.as_bytes(),
+        b"",
+    );
+    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len)?;
+    let record = OwnedKeyRecord {
+        nbytes: key_record_nbytes(
+            SMALL_KEY_VERSION,
+            "TTree",
+            tree.name.as_bytes(),
+            tree.title.as_bytes(),
+            b"",
+            &tree_payload,
+        ),
+        version: SMALL_KEY_VERSION,
+        objlen: u32::try_from(tree_payload.len()).unwrap_or(u32::MAX),
+        key_len: tree_key_len,
+        seek_key: next_offset,
+        seek_pdir,
+        class_name: "TTree".to_owned(),
+        name: tree.name.as_bytes().to_vec(),
+        title: tree.title.as_bytes().to_vec(),
+        extra_header: Vec::new(),
+        datime,
+    };
+    let header = serialize_key_header(&KeyRecord {
+        nbytes: record.nbytes,
+        version: record.version,
+        objlen: record.objlen,
+        key_len: record.key_len,
+        seek_key: record.seek_key,
+        seek_pdir: record.seek_pdir,
+        class_name: record.class_name.as_str(),
+        name: record.name.as_slice(),
+        title: record.title.as_slice(),
+        extra_header: record.extra_header.as_slice(),
+        payload: &tree_payload,
+        datime: record.datime,
+    });
+
+    Ok(Some(BuiltTreeRecords {
+        baskets: branch_baskets,
+        record,
+        payload: tree_payload,
+        header,
+    }))
+}
+
+fn build_directory_records(
+    directory: &PendingDirectory,
+    start_offset: u64,
+    seek_parent: u64,
+    datime: u32,
+) -> Result<BuiltDirectoryRecords> {
+    let directory_key_len = key_header_len(
+        SMALL_KEY_VERSION,
+        "TDirectory",
+        directory.name.as_bytes(),
+        directory.title.as_bytes(),
+        b"",
+    );
+    let empty_directory_payload = [0_u8; 60];
+    let directory_record = OwnedKeyRecord {
+        nbytes: key_record_nbytes(
+            SMALL_KEY_VERSION,
+            "TDirectory",
+            directory.name.as_bytes(),
+            directory.title.as_bytes(),
+            b"",
+            &empty_directory_payload,
+        ),
+        version: SMALL_KEY_VERSION,
+        objlen: 60,
+        key_len: directory_key_len,
+        seek_key: start_offset,
+        seek_pdir: seek_parent,
+        class_name: "TDirectory".to_owned(),
+        name: directory.name.as_bytes().to_vec(),
+        title: directory.title.as_bytes().to_vec(),
+        extra_header: Vec::new(),
+        datime,
+    };
+    let directory_header = serialize_key_header(&KeyRecord {
+        nbytes: directory_record.nbytes,
+        version: directory_record.version,
+        objlen: directory_record.objlen,
+        key_len: directory_record.key_len,
+        seek_key: directory_record.seek_key,
+        seek_pdir: directory_record.seek_pdir,
+        class_name: directory_record.class_name.as_str(),
+        name: directory_record.name.as_slice(),
+        title: directory_record.title.as_slice(),
+        extra_header: directory_record.extra_header.as_slice(),
+        payload: &empty_directory_payload,
+        datime: directory_record.datime,
+    });
+
+    let tree = if let Some(tree) = directory.content.tree.as_ref() {
+        build_tree_records(
+            tree,
+            start_offset.saturating_add(u64::from(directory_record.nbytes)),
+            directory_record.seek_key,
+            datime,
+        )?
+    } else {
+        None
+    };
+    let objects_start = tree
+        .as_ref()
+        .map(|tree| {
+            tree.record
+                .seek_key
+                .saturating_add(u64::from(tree.record.nbytes))
+        })
+        .unwrap_or_else(|| start_offset.saturating_add(u64::from(directory_record.nbytes)));
+    let objects = build_object_records(
+        &directory.content.objects,
+        objects_start,
+        directory_record.seek_key,
+        datime,
+    )?;
+
+    let keys_key_len = directory_key_len;
+    let tree_header_len = tree
+        .as_ref()
+        .map(|tree| u32::try_from(tree.header.len()).unwrap_or(u32::MAX))
+        .unwrap_or(0);
+    let object_headers_len = objects.iter().fold(0_u32, |total, (_, _, header)| {
+        total.saturating_add(u32::try_from(header.len()).unwrap_or(u32::MAX))
+    });
+    let keys_payload_len = EMPTY_KEYS_PAYLOAD_LEN
+        .saturating_add(tree_header_len)
+        .saturating_add(object_headers_len);
+    let keys_nbytes = u32::from(keys_key_len).saturating_add(keys_payload_len);
+    let seek_keys = objects
+        .last()
+        .map(|(record, _, _)| record.seek_key.saturating_add(u64::from(record.nbytes)))
+        .or_else(|| {
+            tree.as_ref().map(|tree| {
+                tree.record
+                    .seek_key
+                    .saturating_add(u64::from(tree.record.nbytes))
+            })
+        })
+        .unwrap_or_else(|| start_offset.saturating_add(u64::from(directory_record.nbytes)));
+
+    let directory_payload = directory_payload(
+        keys_nbytes,
+        u32::from(directory_key_len),
+        u32::try_from(directory_record.seek_key).unwrap_or(u32::MAX),
+        u32::try_from(seek_parent).unwrap_or(u32::MAX),
+        u32::try_from(seek_keys).unwrap_or(u32::MAX),
+        make_uuid(Path::new(&directory.name)),
+        datime,
+    );
+
+    let mut keys_payload = Vec::with_capacity(usize::try_from(keys_payload_len).unwrap_or(0));
+    keys_payload.extend_from_slice(
+        &u32::try_from(usize::from(tree.is_some()) + objects.len())
+            .unwrap_or(u32::MAX)
+            .to_be_bytes(),
+    );
+    if let Some(tree) = &tree {
+        keys_payload.extend_from_slice(&tree.header);
+    }
+    for (_, _, header) in &objects {
+        keys_payload.extend_from_slice(header);
+    }
+
+    let keys_record = OwnedKeyRecord {
+        nbytes: keys_nbytes,
+        version: SMALL_KEY_VERSION,
+        objlen: keys_payload_len,
+        key_len: keys_key_len,
+        seek_key: seek_keys,
+        seek_pdir: directory_record.seek_key,
+        class_name: "TDirectory".to_owned(),
+        name: directory.name.as_bytes().to_vec(),
+        title: directory.title.as_bytes().to_vec(),
+        extra_header: Vec::new(),
+        datime,
+    };
+
+    Ok(BuiltDirectoryRecords {
+        directory_record,
+        directory_payload,
+        directory_header,
+        tree,
+        objects,
+        keys_record,
+        keys_payload,
+    })
 }
 
 fn write_objects_root_file(path: &Path, pending: &[PendingObject]) -> Result<()> {
@@ -830,6 +1248,7 @@ fn write_objects_root_file(path: &Path, pending: &[PendingObject]) -> Result<()>
     let objects = build_object_records(
         pending,
         u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)),
+        u64::from(DEFAULT_FILE_BEGIN),
         datime,
     )?;
 
@@ -1054,7 +1473,13 @@ fn write_tree_and_objects_root_file(
         let basket = if tree.entry_count == 0 {
             BranchBasket::empty()
         } else {
-            BranchBasket::new(branch, &tree.name, tree.entry_count, next_offset)?
+            BranchBasket::new(
+                branch,
+                &tree.name,
+                tree.entry_count,
+                next_offset,
+                u64::from(DEFAULT_FILE_BEGIN),
+            )?
         };
         next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
         branch_baskets.push(basket);
@@ -1092,7 +1517,12 @@ fn write_tree_and_objects_root_file(
     let tree_header = serialize_key_header(&tree_record);
     next_offset = next_offset.saturating_add(u64::from(tree_record.nbytes));
 
-    let objects = build_object_records(objects_pending, next_offset, datime)?;
+    let objects = build_object_records(
+        objects_pending,
+        next_offset,
+        u64::from(DEFAULT_FILE_BEGIN),
+        datime,
+    )?;
     let seek_info = objects
         .last()
         .map(|(record, _, _)| record.seek_key.saturating_add(u64::from(record.nbytes)))
@@ -1204,7 +1634,7 @@ fn write_tree_and_objects_root_file(
                 objlen: u32::try_from(basket.payload.len()).unwrap_or(u32::MAX),
                 key_len: basket.key_len,
                 seek_key: basket.seek_key,
-                seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+                seek_pdir: basket.seek_pdir,
                 class_name: "TBasket",
                 name: basket.name.as_bytes(),
                 title: tree.name.as_bytes(),
@@ -1313,6 +1743,498 @@ fn write_tree_and_objects_root_file(
     Ok(())
 }
 
+fn write_root_file_with_directories(path: &Path, content: &PendingContent) -> Result<()> {
+    if let Some(tree) = content.tree.as_ref()
+        && tree.branches.is_empty()
+    {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing trees without declared branches",
+            },
+            context: Box::new(tree_context(path, &tree.name)),
+        });
+    }
+
+    for object in content.objects.iter().map(|item| &item.object) {
+        if object.name().is_empty() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "writing top-level dynamic objects without a name",
+                },
+                context: Box::new(file_context(path)),
+            });
+        }
+    }
+
+    for directory in &content.directories {
+        if directory.content.directories.is_empty() {
+            // narrow first slice: no nested writable directories
+        } else {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "nested writable directories",
+                },
+                context: Box::new(file_context(path)),
+            });
+        }
+
+        if let Some(tree) = directory.content.tree.as_ref()
+            && tree.branches.is_empty()
+        {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "writing trees without declared branches",
+                },
+                context: Box::new(tree_context(path, &tree.name)),
+            });
+        }
+
+        for object in directory.content.objects.iter().map(|item| &item.object) {
+            if object.name().is_empty() {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::Feature {
+                        name: "writing directory objects without a name",
+                    },
+                    context: Box::new(file_context(path)),
+                });
+            }
+        }
+    }
+
+    let name = path.to_string_lossy();
+    let name_bytes = name.as_bytes();
+    let name_len = u16::try_from(name_bytes.len()).unwrap_or(u16::MAX);
+    let datime = packed_root_datetime_now();
+
+    let file_key_len = SMALL_KEY_FIXED_BYTES
+        .checked_add(tstring_size(FILE_CLASS_NAME))
+        .and_then(|size| size.checked_add(tstring_size_bytes(name_bytes.len())))
+        .and_then(|size| size.checked_add(tstring_size("")))
+        .unwrap_or(u16::MAX);
+    let file_objlen = 62_u32.saturating_add(u32::from(name_len));
+    let file_nbytes = u32::from(file_key_len).saturating_add(file_objlen);
+    let nbytes_name = 36_u32.saturating_add(u32::from(name_len).saturating_mul(2));
+
+    let root_tree = if let Some(tree) = content.tree.as_ref() {
+        build_tree_records(
+            tree,
+            u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)),
+            u64::from(DEFAULT_FILE_BEGIN),
+            datime,
+        )?
+    } else {
+        None
+    };
+    let root_objects_start = root_tree
+        .as_ref()
+        .map(|tree| {
+            tree.record
+                .seek_key
+                .saturating_add(u64::from(tree.record.nbytes))
+        })
+        .unwrap_or_else(|| u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)));
+    let root_objects = build_object_records(
+        &content.objects,
+        root_objects_start,
+        u64::from(DEFAULT_FILE_BEGIN),
+        datime,
+    )?;
+
+    let mut next_offset = root_objects
+        .last()
+        .map(|(record, _, _)| record.seek_key.saturating_add(u64::from(record.nbytes)))
+        .or_else(|| {
+            root_tree.as_ref().map(|tree| {
+                tree.record
+                    .seek_key
+                    .saturating_add(u64::from(tree.record.nbytes))
+            })
+        })
+        .unwrap_or_else(|| u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)));
+
+    let mut directories = Vec::with_capacity(content.directories.len());
+    for directory in &content.directories {
+        let records = build_directory_records(
+            directory,
+            next_offset,
+            u64::from(DEFAULT_FILE_BEGIN),
+            datime,
+        )?;
+        next_offset = records
+            .keys_record
+            .seek_key
+            .saturating_add(u64::from(records.keys_record.nbytes));
+        directories.push(records);
+    }
+
+    let mut dynamic_objects: Vec<DynamicObject> = content
+        .objects
+        .iter()
+        .map(|item| item.object.clone())
+        .collect();
+    for directory in &content.directories {
+        dynamic_objects.extend(
+            directory
+                .content
+                .objects
+                .iter()
+                .map(|item| item.object.clone()),
+        );
+    }
+    let has_tree = content.tree.is_some()
+        || content
+            .directories
+            .iter()
+            .any(|directory| directory.content.tree.is_some());
+    let streamer_payload = if has_tree {
+        tree_and_dynamic_writer_streamer_info_payload(dynamic_objects.as_slice())?
+    } else {
+        dynamic_writer_streamer_info_payload(dynamic_objects.as_slice())?
+    };
+    let streamer_info_key_len = key_header_len(
+        SMALL_KEY_VERSION,
+        STREAMER_LIST_CLASS_NAME,
+        STREAMER_LIST_NAME.as_bytes(),
+        STREAMER_LIST_TITLE.as_bytes(),
+        b"",
+    );
+    let streamer_info_nbytes = key_record_nbytes(
+        SMALL_KEY_VERSION,
+        STREAMER_LIST_CLASS_NAME,
+        STREAMER_LIST_NAME.as_bytes(),
+        STREAMER_LIST_TITLE.as_bytes(),
+        b"",
+        &streamer_payload,
+    );
+    let seek_info = next_offset;
+
+    let root_headers_len = root_tree
+        .as_ref()
+        .map(|tree| u32::try_from(tree.header.len()).unwrap_or(u32::MAX))
+        .unwrap_or(0)
+        .saturating_add(root_objects.iter().fold(0_u32, |total, (_, _, header)| {
+            total.saturating_add(u32::try_from(header.len()).unwrap_or(u32::MAX))
+        }))
+        .saturating_add(directories.iter().fold(0_u32, |total, directory| {
+            total
+                .saturating_add(u32::try_from(directory.directory_header.len()).unwrap_or(u32::MAX))
+        }));
+    let keys_payload_len = EMPTY_KEYS_PAYLOAD_LEN.saturating_add(root_headers_len);
+    let keys_nbytes = u32::from(file_key_len).saturating_add(keys_payload_len);
+    let seek_keys = seek_info.saturating_add(u64::from(streamer_info_nbytes));
+
+    let free_key_len = file_key_len;
+    let nbytes_free = u32::from(free_key_len).saturating_add(EMPTY_FREE_PAYLOAD_LEN);
+    let seek_free = seek_keys.saturating_add(u64::from(keys_nbytes));
+    let end = seek_free.saturating_add(u64::from(nbytes_free));
+
+    let uuid = make_uuid(path);
+    let header = FileHeader::for_empty_file(
+        end,
+        seek_free,
+        nbytes_free,
+        1,
+        nbytes_name,
+        seek_info,
+        streamer_info_nbytes,
+        uuid,
+    );
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|source| Error::io(source, file_context(path)))?;
+
+    header
+        .write_to(&mut file)
+        .map_err(|source| Error::io(source, file_context(path)))?;
+
+    let header_size = 63usize;
+    let begin = usize::try_from(DEFAULT_FILE_BEGIN).unwrap_or(0);
+    if begin > header_size {
+        write_zeros(&mut file, begin - header_size, path)?;
+    }
+
+    let file_payload = file_payload(
+        name_bytes,
+        keys_nbytes,
+        nbytes_name,
+        u32::try_from(seek_keys).unwrap_or(u32::MAX),
+        uuid,
+        file_objlen,
+        datime,
+    );
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: file_nbytes,
+            version: SMALL_KEY_VERSION,
+            objlen: file_objlen,
+            key_len: file_key_len,
+            seek_key: u64::from(DEFAULT_FILE_BEGIN),
+            seek_pdir: 0,
+            class_name: FILE_CLASS_NAME,
+            name: name_bytes,
+            title: b"",
+            extra_header: b"",
+            payload: &file_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    if let Some(tree) = &root_tree {
+        for basket in &tree.baskets {
+            if basket.nbytes == 0 {
+                continue;
+            }
+            write_key_record(
+                &mut file,
+                KeyRecord {
+                    nbytes: basket.nbytes,
+                    version: LARGE_KEY_VERSION,
+                    objlen: u32::try_from(basket.payload.len()).unwrap_or(u32::MAX),
+                    key_len: basket.key_len,
+                    seek_key: basket.seek_key,
+                    seek_pdir: basket.seek_pdir,
+                    class_name: "TBasket",
+                    name: basket.name.as_bytes(),
+                    title: tree.record.name.as_slice(),
+                    extra_header: &basket.header,
+                    payload: &basket.payload,
+                    datime,
+                },
+                path,
+            )?;
+        }
+        write_key_record(
+            &mut file,
+            KeyRecord {
+                nbytes: tree.record.nbytes,
+                version: tree.record.version,
+                objlen: tree.record.objlen,
+                key_len: tree.record.key_len,
+                seek_key: tree.record.seek_key,
+                seek_pdir: tree.record.seek_pdir,
+                class_name: tree.record.class_name.as_str(),
+                name: tree.record.name.as_slice(),
+                title: tree.record.title.as_slice(),
+                extra_header: tree.record.extra_header.as_slice(),
+                payload: &tree.payload,
+                datime: tree.record.datime,
+            },
+            path,
+        )?;
+    }
+
+    for (record, payload, _) in &root_objects {
+        write_key_record(
+            &mut file,
+            KeyRecord {
+                nbytes: record.nbytes,
+                version: record.version,
+                objlen: record.objlen,
+                key_len: record.key_len,
+                seek_key: record.seek_key,
+                seek_pdir: record.seek_pdir,
+                class_name: record.class_name.as_str(),
+                name: record.name.as_slice(),
+                title: record.title.as_slice(),
+                extra_header: record.extra_header.as_slice(),
+                payload,
+                datime: record.datime,
+            },
+            path,
+        )?;
+    }
+
+    for directory in &directories {
+        write_key_record(
+            &mut file,
+            KeyRecord {
+                nbytes: directory.directory_record.nbytes,
+                version: directory.directory_record.version,
+                objlen: directory.directory_record.objlen,
+                key_len: directory.directory_record.key_len,
+                seek_key: directory.directory_record.seek_key,
+                seek_pdir: directory.directory_record.seek_pdir,
+                class_name: directory.directory_record.class_name.as_str(),
+                name: directory.directory_record.name.as_slice(),
+                title: directory.directory_record.title.as_slice(),
+                extra_header: directory.directory_record.extra_header.as_slice(),
+                payload: &directory.directory_payload,
+                datime: directory.directory_record.datime,
+            },
+            path,
+        )?;
+
+        if let Some(tree) = &directory.tree {
+            for basket in &tree.baskets {
+                if basket.nbytes == 0 {
+                    continue;
+                }
+                write_key_record(
+                    &mut file,
+                    KeyRecord {
+                        nbytes: basket.nbytes,
+                        version: LARGE_KEY_VERSION,
+                        objlen: u32::try_from(basket.payload.len()).unwrap_or(u32::MAX),
+                        key_len: basket.key_len,
+                        seek_key: basket.seek_key,
+                        seek_pdir: basket.seek_pdir,
+                        class_name: "TBasket",
+                        name: basket.name.as_bytes(),
+                        title: tree.record.name.as_slice(),
+                        extra_header: &basket.header,
+                        payload: &basket.payload,
+                        datime,
+                    },
+                    path,
+                )?;
+            }
+
+            write_key_record(
+                &mut file,
+                KeyRecord {
+                    nbytes: tree.record.nbytes,
+                    version: tree.record.version,
+                    objlen: tree.record.objlen,
+                    key_len: tree.record.key_len,
+                    seek_key: tree.record.seek_key,
+                    seek_pdir: tree.record.seek_pdir,
+                    class_name: tree.record.class_name.as_str(),
+                    name: tree.record.name.as_slice(),
+                    title: tree.record.title.as_slice(),
+                    extra_header: tree.record.extra_header.as_slice(),
+                    payload: &tree.payload,
+                    datime: tree.record.datime,
+                },
+                path,
+            )?;
+        }
+
+        for (record, payload, _) in &directory.objects {
+            write_key_record(
+                &mut file,
+                KeyRecord {
+                    nbytes: record.nbytes,
+                    version: record.version,
+                    objlen: record.objlen,
+                    key_len: record.key_len,
+                    seek_key: record.seek_key,
+                    seek_pdir: record.seek_pdir,
+                    class_name: record.class_name.as_str(),
+                    name: record.name.as_slice(),
+                    title: record.title.as_slice(),
+                    extra_header: record.extra_header.as_slice(),
+                    payload,
+                    datime: record.datime,
+                },
+                path,
+            )?;
+        }
+
+        write_key_record(
+            &mut file,
+            KeyRecord {
+                nbytes: directory.keys_record.nbytes,
+                version: directory.keys_record.version,
+                objlen: directory.keys_record.objlen,
+                key_len: directory.keys_record.key_len,
+                seek_key: directory.keys_record.seek_key,
+                seek_pdir: directory.keys_record.seek_pdir,
+                class_name: directory.keys_record.class_name.as_str(),
+                name: directory.keys_record.name.as_slice(),
+                title: directory.keys_record.title.as_slice(),
+                extra_header: directory.keys_record.extra_header.as_slice(),
+                payload: &directory.keys_payload,
+                datime: directory.keys_record.datime,
+            },
+            path,
+        )?;
+    }
+
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: streamer_info_nbytes,
+            version: SMALL_KEY_VERSION,
+            objlen: u32::try_from(streamer_payload.len()).unwrap_or(u32::MAX),
+            key_len: streamer_info_key_len,
+            seek_key: seek_info,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            class_name: STREAMER_LIST_CLASS_NAME,
+            name: STREAMER_LIST_NAME.as_bytes(),
+            title: STREAMER_LIST_TITLE.as_bytes(),
+            extra_header: b"",
+            payload: &streamer_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    let mut root_keys_payload = Vec::with_capacity(usize::try_from(keys_payload_len).unwrap_or(0));
+    root_keys_payload.extend_from_slice(
+        &u32::try_from(usize::from(root_tree.is_some()) + root_objects.len() + directories.len())
+            .unwrap_or(u32::MAX)
+            .to_be_bytes(),
+    );
+    if let Some(tree) = &root_tree {
+        root_keys_payload.extend_from_slice(&tree.header);
+    }
+    for (_, _, header) in &root_objects {
+        root_keys_payload.extend_from_slice(header);
+    }
+    for directory in &directories {
+        root_keys_payload.extend_from_slice(&directory.directory_header);
+    }
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: keys_nbytes,
+            version: SMALL_KEY_VERSION,
+            objlen: keys_payload_len,
+            key_len: file_key_len,
+            seek_key: seek_keys,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            class_name: FILE_CLASS_NAME,
+            name: name_bytes,
+            title: b"",
+            extra_header: b"",
+            payload: &root_keys_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    let free_payload = free_payload(end);
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: nbytes_free,
+            version: SMALL_KEY_VERSION,
+            objlen: EMPTY_FREE_PAYLOAD_LEN,
+            key_len: free_key_len,
+            seek_key: seek_free,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            class_name: FILE_CLASS_NAME,
+            name: name_bytes,
+            title: b"",
+            extra_header: b"",
+            payload: &free_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    file.flush()
+        .map_err(|source| Error::io(source, file_context(path)))?;
+
+    Ok(())
+}
+
 fn serialize_dynamic_object(object: &DynamicObject) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     for field in object.fields() {
@@ -1371,6 +2293,7 @@ struct BranchBasket {
     key_len: u16,
     nbytes: u32,
     seek_key: u64,
+    seek_pdir: u64,
     header: Vec<u8>,
     payload: Vec<u8>,
 }
@@ -1382,6 +2305,7 @@ impl BranchBasket {
             key_len: 0,
             nbytes: 0,
             seek_key: 0,
+            seek_pdir: 0,
             header: Vec::new(),
             payload: Vec::new(),
         }
@@ -1392,6 +2316,7 @@ impl BranchBasket {
         tree_name: &str,
         entry_count: u64,
         seek_key: u64,
+        seek_pdir: u64,
     ) -> Result<Self> {
         let payload = branch.data.clone();
         let key_len = key_header_len(
@@ -1417,6 +2342,7 @@ impl BranchBasket {
             key_len,
             nbytes,
             seek_key,
+            seek_pdir,
             header,
             payload,
         })
@@ -1483,6 +2409,29 @@ fn file_payload(
         payload.resize(payload_target, 0);
     }
 
+    payload
+}
+
+fn directory_payload(
+    nbytes_keys: u32,
+    nbytes_name: u32,
+    seek_dir: u32,
+    seek_parent: u32,
+    seek_keys: u32,
+    uuid: [u8; 18],
+    datime: u32,
+) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(60);
+    payload.extend_from_slice(&EMPTY_ROOT_DIRECTORY_VERSION.to_be_bytes());
+    payload.extend_from_slice(&datime.to_be_bytes());
+    payload.extend_from_slice(&datime.to_be_bytes());
+    payload.extend_from_slice(&nbytes_keys.to_be_bytes());
+    payload.extend_from_slice(&nbytes_name.to_be_bytes());
+    payload.extend_from_slice(&seek_dir.to_be_bytes());
+    payload.extend_from_slice(&seek_parent.to_be_bytes());
+    payload.extend_from_slice(&seek_keys.to_be_bytes());
+    payload.extend_from_slice(&uuid);
+    payload.resize(60, 0);
     payload
 }
 
@@ -1888,18 +2837,61 @@ macro_rules! impl_tree_entry_tuple {
         {
             fn write_into(self, writer: &mut TreeWriter<'_>) -> Result<()> {
                 let path = writer.path().to_path_buf();
-                let tree = writer.tree_mut();
-                tree.validate_entry_arity($arity, path.as_path())?;
+                write_tree_entry_tuple($arity, self, writer.tree_mut(), path.as_path())
+            }
+
+            fn write_into_directory_tree(
+                self,
+                writer: &mut DirectoryTreeWriter<'_, '_>,
+            ) -> Result<()> {
+                let path = writer.path().to_path_buf();
+                write_tree_entry_tuple($arity, self, writer.tree_mut(), path.as_path())
+            }
+        }
+    };
+}
+
+fn write_tree_entry_tuple<T>(
+    arity: usize,
+    entry: T,
+    tree: &mut PendingTree,
+    path: &Path,
+) -> Result<()>
+where
+    T: TreeEntryTuple,
+{
+    tree.validate_entry_arity(arity, path)?;
+    entry.write_values(tree, path)?;
+    tree.entry_count = tree.entry_count.saturating_add(1);
+    Ok(())
+}
+
+trait TreeEntryTuple {
+    fn write_values(self, tree: &mut PendingTree, path: &Path) -> Result<()>;
+}
+
+macro_rules! impl_tree_entry_tuple_values {
+    ($($index:tt => $ty:ident : $value:ident),+) => {
+        impl<$($ty,)+> TreeEntryTuple for ($($ty,)+)
+        where
+            $($ty: EntryValue,)+
+        {
+            fn write_values(self, tree: &mut PendingTree, path: &Path) -> Result<()> {
                 let ($($value,)+) = self;
-                $(tree.validate_branch_value($index, $value, path.as_path())?;)+
+                $(tree.validate_branch_value($index, $value, path)?;)+
                 $(tree.write_branch_value($index, $value);)+
-                tree.entry_count = tree.entry_count.saturating_add(1);
                 Ok(())
             }
         }
     };
 }
 
+impl_tree_entry_tuple_values!(0 => A: a);
+impl_tree_entry_tuple_values!(0 => A: a, 1 => B: b);
+impl_tree_entry_tuple_values!(0 => A: a, 1 => B: b, 2 => C: c);
+impl_tree_entry_tuple_values!(0 => A: a, 1 => B: b, 2 => C: c, 3 => D: d);
+impl_tree_entry_tuple_values!(0 => A: a, 1 => B: b, 2 => C: c, 3 => D: d, 4 => E: e);
+impl_tree_entry_tuple_values!(0 => A: a, 1 => B: b, 2 => C: c, 3 => D: d, 4 => E: e, 5 => F: f);
 impl_tree_entry_tuple!(1; 0 => A: a);
 impl_tree_entry_tuple!(2; 0 => A: a, 1 => B: b);
 impl_tree_entry_tuple!(3; 0 => A: a, 1 => B: b, 2 => C: c);

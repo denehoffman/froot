@@ -18,7 +18,7 @@ use crate::source::Source;
 use crate::streamer::StreamerInfo;
 use crate::support::ClassSupport;
 use crate::tree::Tree;
-use crate::writer::{PendingWriter, TreeWriter};
+use crate::writer::{DirectoryWriter, PendingWriter, TreeWriter};
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
 /// Opened ROOT file handle.
@@ -375,6 +375,30 @@ impl File {
         }
 
         TreeWriter::new(self.pending_writer.borrow_mut(), name)
+    }
+
+    /// Starts writing one top-level subdirectory in a file created with
+    /// [`File::create`].
+    ///
+    /// The returned [`crate::DirectoryWriter`] can write the same currently
+    /// supported content as the file root: one flat primitive tree and/or
+    /// schema-described objects. Nested writable directories are still out of
+    /// scope in this first slice.
+    pub fn create_directory<'a>(
+        &'a mut self,
+        name: &str,
+        title: &str,
+    ) -> Result<DirectoryWriter<'a>> {
+        if self.pending_writer.borrow().is_none() {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "directory writing requires File::create(path) before finalization",
+                },
+                context: Box::new(self.path_context()),
+            });
+        }
+
+        DirectoryWriter::new(self.pending_writer.borrow_mut(), name, title)
     }
 
     /// Writes one top-level schema-described object in a file created with
