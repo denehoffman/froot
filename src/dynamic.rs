@@ -32,6 +32,17 @@ pub trait FromDynamicObject: Sized {
     fn from_dynamic_object(object: &DynamicObject) -> Result<Self>;
 }
 
+/// Trait for encoding a typed value into a [`DynamicObject`].
+///
+/// This is the in-memory value-side companion to [`FromDynamicObject`]. It is
+/// intended to be the typed adapter surface that future derive macros and
+/// higher-level writer APIs can target, without committing this step to any
+/// particular ROOT on-disk encoding yet.
+pub trait ToDynamicObject {
+    /// Encodes one typed value into a dynamic object.
+    fn to_dynamic_object(&self) -> Result<DynamicObject>;
+}
+
 /// Dynamically decoded ROOT object described by `TStreamerInfo`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DynamicObject {
@@ -42,6 +53,22 @@ pub struct DynamicObject {
 }
 
 impl DynamicObject {
+    /// Creates a dynamic object from explicit metadata and decoded fields.
+    #[must_use]
+    pub fn new(
+        class_name: impl Into<String>,
+        name: impl Into<String>,
+        title: impl Into<String>,
+        fields: Vec<DynamicField>,
+    ) -> Self {
+        Self {
+            class_name: class_name.into(),
+            name: name.into(),
+            title: title.into(),
+            fields,
+        }
+    }
+
     /// Returns the ROOT class name declared by the streamer schema.
     #[must_use]
     pub fn class_name(&self) -> &str {
@@ -200,6 +227,16 @@ pub struct DynamicField {
 }
 
 impl DynamicField {
+    /// Creates a dynamic field from explicit metadata and value.
+    #[must_use]
+    pub fn new(name: impl Into<String>, title: impl Into<String>, value: DynamicValue) -> Self {
+        Self {
+            name: name.into(),
+            title: title.into(),
+            value,
+        }
+    }
+
     /// Returns the field name from `TStreamerElement`.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -280,6 +317,52 @@ impl DynamicValue {
             | Self::String(_)
             | Self::Object(_) => None,
         }
+    }
+}
+
+macro_rules! impl_dynamic_value_from {
+    ($ty:ty, $variant:ident) => {
+        impl From<$ty> for DynamicValue {
+            fn from(value: $ty) -> Self {
+                Self::$variant(value)
+            }
+        }
+    };
+}
+
+impl_dynamic_value_from!(bool, Bool);
+impl_dynamic_value_from!(i8, Int8);
+impl_dynamic_value_from!(u8, UInt8);
+impl_dynamic_value_from!(i16, Int16);
+impl_dynamic_value_from!(u16, UInt16);
+impl_dynamic_value_from!(i32, Int32);
+impl_dynamic_value_from!(u32, UInt32);
+impl_dynamic_value_from!(i64, Int64);
+impl_dynamic_value_from!(u64, UInt64);
+impl_dynamic_value_from!(f32, Float32);
+impl_dynamic_value_from!(f64, Float64);
+
+impl From<String> for DynamicValue {
+    fn from(value: String) -> Self {
+        Self::String(value)
+    }
+}
+
+impl From<&str> for DynamicValue {
+    fn from(value: &str) -> Self {
+        Self::String(value.to_owned())
+    }
+}
+
+impl From<DynamicObject> for DynamicValue {
+    fn from(value: DynamicObject) -> Self {
+        Self::Object(Box::new(value))
+    }
+}
+
+impl From<Vec<DynamicValue>> for DynamicValue {
+    fn from(value: Vec<DynamicValue>) -> Self {
+        Self::Array(value)
     }
 }
 

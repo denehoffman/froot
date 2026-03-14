@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
 use froot::UnsupportedKind;
-use froot::{DynamicObject, DynamicValue, Error, File, FoundType, FromDynamicObject, Object};
+use froot::{
+    DynamicField, DynamicObject, DynamicValue, Error, File, FoundType, FromDynamicObject, Object,
+    ToDynamicObject,
+};
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
 
@@ -27,6 +30,21 @@ impl FromDynamicObject for DemoParticle {
             weight: value.get("weight")?,
             label: value.get("label")?,
         })
+    }
+}
+
+impl ToDynamicObject for DemoParticle {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "DemoParticle",
+            "particle",
+            "demo",
+            vec![
+                DynamicField::new("count", "count", self.count.into()),
+                DynamicField::new("weight", "weight", self.weight.into()),
+                DynamicField::new("label", "label", self.label.clone().into()),
+            ],
+        ))
     }
 }
 
@@ -192,6 +210,38 @@ fn reads_top_level_clones_array_object() {
             },
         ]
     );
+}
+
+#[test]
+fn dynamic_object_traits_support_in_memory_roundtrip() {
+    let particle = DemoParticle {
+        count: 4,
+        weight: 6.5,
+        label: "four".to_owned(),
+    };
+
+    let dynamic = particle.to_dynamic_object().unwrap();
+    assert_eq!(dynamic.class_name(), "DemoParticle");
+    assert_eq!(dynamic.name(), "particle");
+    assert_eq!(dynamic.title(), "demo");
+    assert_eq!(dynamic.get::<i32>("count").unwrap(), 4);
+    assert_eq!(dynamic.get::<f32>("weight").unwrap(), 6.5);
+    assert_eq!(dynamic.get::<String>("label").unwrap(), "four");
+
+    let roundtrip = DemoParticle::from_dynamic_object(&dynamic).unwrap();
+    assert_eq!(roundtrip, particle);
+
+    let nested = DynamicObject::new(
+        "DemoWrapper",
+        "wrapper",
+        "",
+        vec![
+            DynamicField::new("particle", "", dynamic.clone().into()),
+            DynamicField::new("coords", "", vec![1.0_f64.into(), 2.0_f64.into()].into()),
+        ],
+    );
+    assert_eq!(nested.get_object("particle").unwrap(), &dynamic);
+    assert_eq!(nested.get_vec::<f64>("coords").unwrap(), vec![1.0, 2.0]);
 }
 
 #[test]
