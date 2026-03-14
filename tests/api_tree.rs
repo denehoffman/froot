@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use froot::UnsupportedKind;
 use froot::{
-    BranchKind, DynamicObject, Error, ExpectedType, File, FoundType, PrimitiveKind,
-    Result as FrootResult,
+    BranchKind, DynamicObject, Error, ExpectedType, File, FoundType, FromDynamicObject,
+    PrimitiveKind, Result as FrootResult,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -23,10 +23,8 @@ struct TreeParticle {
     label: String,
 }
 
-impl TryFrom<&DynamicObject> for TreeParticle {
-    type Error = Error;
-
-    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+impl FromDynamicObject for TreeParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
             pt: value.get("pt")?,
             eta: value.get("eta")?,
@@ -43,10 +41,8 @@ struct CloneParticle {
     label: String,
 }
 
-impl TryFrom<&DynamicObject> for CloneParticle {
-    type Error = Error;
-
-    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+impl FromDynamicObject for CloneParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
             count: value.get("count")?,
             weight: value.get("weight")?,

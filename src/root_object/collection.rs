@@ -1,4 +1,4 @@
-use crate::dynamic::DynamicObject;
+use crate::dynamic::{DynamicObject, FromDynamicObject};
 
 /// Read-only decoded ROOT collection/string object.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,18 +235,20 @@ impl ClonesArrayObject {
         self.items.iter()
     }
 
-    /// Iterates over typed decoded elements through `TryFrom`.
+    /// Iterates over typed decoded elements through
+    /// [`crate::FromDynamicObject`].
     pub fn iter_cast<'a, T>(&'a self) -> impl ExactSizeIterator<Item = crate::Result<T>> + 'a
     where
-        T: TryFrom<&'a DynamicObject, Error = crate::Error> + 'a,
+        T: FromDynamicObject + 'a,
     {
-        self.items.iter().map(T::try_from)
+        self.items.iter().map(T::from_dynamic_object)
     }
 
-    /// Decodes all elements into a typed vector through `TryFrom`.
+    /// Decodes all elements into a typed vector through
+    /// [`crate::FromDynamicObject`].
     pub fn cast_items<T>(&self) -> crate::Result<Vec<T>>
     where
-        for<'a> T: TryFrom<&'a DynamicObject, Error = crate::Error>,
+        T: FromDynamicObject,
     {
         self.iter_cast().collect()
     }

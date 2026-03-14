@@ -1,5 +1,16 @@
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
+/// Trait for decoding a typed value from a [`DynamicObject`].
+///
+/// This is the typed adapter layer over schema-driven ROOT object decoding.
+/// It is the canonical trait used by `cast()`-style helpers across dynamic
+/// objects, top-level objects, tree object branches, `TClonesArray` items, and
+/// selection entries.
+pub trait FromDynamicObject: Sized {
+    /// Decodes one typed value from a dynamic object.
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self>;
+}
+
 /// Dynamically decoded ROOT object described by `TStreamerInfo`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DynamicObject {
@@ -54,12 +65,13 @@ impl DynamicObject {
         })
     }
 
-    /// Converts this dynamic object into a user type through `TryFrom`.
+    /// Converts this dynamic object into a user type through
+    /// [`FromDynamicObject`].
     pub fn cast<T>(&self) -> Result<T>
     where
-        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+        T: FromDynamicObject,
     {
-        T::try_from(self)
+        T::from_dynamic_object(self)
     }
 
     /// Decodes one fixed-length array field by name.

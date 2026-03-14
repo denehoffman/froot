@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use froot::UnsupportedKind;
-use froot::{DynamicObject, DynamicValue, Error, File, FoundType, Object};
+use froot::{DynamicObject, DynamicValue, Error, File, FoundType, FromDynamicObject, Object};
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
 
@@ -20,10 +20,8 @@ struct DemoParticle {
     label: String,
 }
 
-impl TryFrom<&DynamicObject> for DemoParticle {
-    type Error = Error;
-
-    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+impl FromDynamicObject for DemoParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
             count: value.get("count")?,
             weight: value.get("weight")?,

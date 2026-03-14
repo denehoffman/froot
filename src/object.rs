@@ -1,5 +1,5 @@
 use crate::directory::Directory;
-use crate::dynamic::DynamicObject;
+use crate::dynamic::{DynamicObject, FromDynamicObject};
 use crate::root_object::{
     ClonesArrayObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
 };
@@ -223,10 +223,11 @@ impl Object {
         }
     }
 
-    /// Converts a dynamic-backed object into a user type through `TryFrom`.
+    /// Converts a dynamic-backed object into a user type through
+    /// [`crate::FromDynamicObject`].
     pub fn cast<T>(&self) -> Result<T>
     where
-        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+        T: FromDynamicObject,
     {
         let dynamic = self.as_dynamic().ok_or_else(|| Error::SchemaMismatch {
             expected: ExpectedType::Description("dynamic object".to_owned()),

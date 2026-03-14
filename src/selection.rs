@@ -1,8 +1,8 @@
-use crate::DynamicObject;
 use crate::batch::{Batch, BatchColumn, BatchIter};
 use crate::plan::{PlannedColumnSpec, SelectionPlan};
 use crate::root_object::ClonesArrayObject;
 use crate::tree::{Branch, BranchCursor, BranchItem, PrimitiveKind, Tree, open_state};
+use crate::{DynamicObject, FromDynamicObject};
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 use std::any::Any;
 use std::fmt;
@@ -448,7 +448,7 @@ impl Entry {
     /// Returns typed values from a selected `TClonesArray` object branch.
     pub fn cast_clones<T>(&self, name: &str) -> Result<Vec<T>>
     where
-        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+        T: FromDynamicObject,
     {
         self.get_clones(name)?.cast_items::<T>()
     }
@@ -469,7 +469,7 @@ impl Entry {
     /// Returns a typed value from a selected supported object branch.
     pub fn cast_object<T>(&self, name: &str) -> Result<T>
     where
-        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+        T: FromDynamicObject,
     {
         self.get_object(name)?.cast::<T>()
     }

@@ -6,13 +6,13 @@ use std::rc::Rc;
 #[cfg(feature = "rayon")]
 use std::sync::Arc;
 
-use crate::DynamicObject;
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
 use crate::root_object::dynamic::{decode_dynamic_clones_array, decode_dynamic_object_body};
 use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::payload::ObjectCursor;
 use crate::selection::Selection;
+use crate::{DynamicObject, FromDynamicObject};
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
 /// Metadata for a decoded `TTree`.
@@ -566,7 +566,7 @@ impl Branch {
     /// unsplit object branch.
     pub fn iter_cast<T>(&self) -> Result<impl Iterator<Item = Result<T>>>
     where
-        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+        T: FromDynamicObject,
     {
         Ok(self
             .iter_objects()?
@@ -577,7 +577,7 @@ impl Branch {
     /// `TClonesArray` object branch.
     pub fn iter_cast_clones<T>(&self) -> Result<impl Iterator<Item = Result<Vec<T>>>>
     where
-        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+        T: FromDynamicObject,
     {
         Ok(self
             .iter_clones()?

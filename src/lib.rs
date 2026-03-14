@@ -27,7 +27,9 @@ mod writer;
 
 pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow, StringColumn};
 pub use crate::directory::Directory;
-pub use crate::dynamic::{DynamicField, DynamicFieldValue, DynamicObject, DynamicValue};
+pub use crate::dynamic::{
+    DynamicField, DynamicFieldValue, DynamicObject, DynamicValue, FromDynamicObject,
+};
 pub use crate::error::{
     Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
 };

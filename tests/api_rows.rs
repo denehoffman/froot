@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use froot::{
-    DynamicObject, Entry, Error, ExpectedType, File, FoundType, FromEntry, Result as FrootResult,
+    DynamicObject, Entry, Error, ExpectedType, File, FoundType, FromDynamicObject, FromEntry,
+    Result as FrootResult,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -106,10 +107,8 @@ struct ObjectRowParticle {
     label: String,
 }
 
-impl TryFrom<&DynamicObject> for ObjectRowParticle {
-    type Error = Error;
-
-    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+impl FromDynamicObject for ObjectRowParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
             pt: value.get("pt")?,
             label: value.get("label")?,
@@ -142,10 +141,8 @@ struct CloneRowParticle {
     label: String,
 }
 
-impl TryFrom<&DynamicObject> for CloneRowParticle {
-    type Error = Error;
-
-    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+impl FromDynamicObject for CloneRowParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
             count: value.get("count")?,
             label: value.get("label")?,

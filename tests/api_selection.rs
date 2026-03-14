@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use froot::{DynamicObject, Error, File, FoundType, Result as FrootResult};
+use froot::{DynamicObject, Error, File, FoundType, FromDynamicObject, Result as FrootResult};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -16,10 +16,8 @@ struct SelectedParticle {
     label: String,
 }
 
-impl TryFrom<&DynamicObject> for SelectedParticle {
-    type Error = Error;
-
-    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+impl FromDynamicObject for SelectedParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
             pt: value.get("pt")?,
             label: value.get("label")?,
@@ -33,10 +31,8 @@ struct SelectedCloneParticle {
     label: String,
 }
 
-impl TryFrom<&DynamicObject> for SelectedCloneParticle {
-    type Error = Error;
-
-    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+impl FromDynamicObject for SelectedCloneParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
             count: value.get("count")?,
             label: value.get("label")?,
