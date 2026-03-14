@@ -165,6 +165,34 @@ fn selects_clones_array_entries() {
 }
 
 #[test]
+fn selects_object_entries() {
+    let file = File::open(fixture_path("tree_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["event", "FinalState"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
+    let object = entries[0].get_object("FinalState").unwrap();
+    assert_eq!(object.class_name(), "DemoTreeObject");
+    assert_eq!(object.get::<f64>("pt").unwrap(), 10.5);
+    assert_eq!(object.get_array::<f64, 2>("coords").unwrap(), [1.0, 2.0]);
+    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    assert_eq!(
+        entries[1]
+            .get_object("FinalState")
+            .unwrap()
+            .get::<String>("label")
+            .unwrap(),
+        "second"
+    );
+}
+
+#[test]
 fn entry_get_reports_missing_paths_and_schema_mismatches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();

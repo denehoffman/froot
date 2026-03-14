@@ -235,7 +235,7 @@ impl SelectionPlanInner {
 #[derive(Clone, Debug)]
 pub(crate) struct PlannedColumnSpec {
     name: String,
-    type_name: &'static str,
+    type_name: String,
     layout: FieldLayout,
     primitive: Option<PrimitiveKind>,
     context: ErrorContext,
@@ -245,7 +245,7 @@ pub(crate) struct PlannedColumnSpec {
 impl PlannedColumnSpec {
     pub(crate) fn new(
         name: String,
-        type_name: &'static str,
+        type_name: String,
         layout: FieldLayout,
         primitive: Option<PrimitiveKind>,
         context: ErrorContext,
@@ -265,8 +265,8 @@ impl PlannedColumnSpec {
         &self.name
     }
 
-    pub(crate) fn type_name(&self) -> &'static str {
-        self.type_name
+    pub(crate) fn type_name(&self) -> &str {
+        &self.type_name
     }
 
     pub(crate) fn layout(&self) -> FieldLayout {

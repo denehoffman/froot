@@ -18,6 +18,19 @@ pub(crate) fn decode_dynamic_object(
     cursor.read_dynamic_object(class_name, name, title, registry)
 }
 
+pub(crate) fn decode_dynamic_object_body(
+    payload: &[u8],
+    class_name: &str,
+    class_version: i32,
+    name: &str,
+    title: &str,
+    offset: u64,
+    registry: &StreamerRegistry,
+) -> Result<DynamicObject> {
+    let mut cursor = DynamicCursor::new(payload, offset, class_name.to_owned());
+    cursor.read_dynamic_object_body(class_name, class_version, name, title, registry)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DynamicClonesArrayData {
     pub(crate) name: String,
@@ -63,6 +76,35 @@ impl<'a> DynamicCursor<'a> {
         let schema = self.resolve_schema(frame, class_name, registry)?;
         let fields = self.read_schema_fields(class_name, schema, registry)?;
         self.finish_frame(frame, "dynamic ROOT object payload", class_name)?;
+
+        Ok(DynamicObject {
+            class_name: class_name.to_owned(),
+            name: name.to_owned(),
+            title: title.to_owned(),
+            fields,
+        })
+    }
+
+    fn read_dynamic_object_body(
+        &mut self,
+        class_name: &str,
+        class_version: i32,
+        name: &str,
+        title: &str,
+        registry: &StreamerRegistry,
+    ) -> Result<DynamicObject> {
+        let schema = registry
+            .get_exact(class_name, class_version)
+            .ok_or_else(|| {
+                unsupported_root_class_version(
+                    class_name,
+                    i16::try_from(class_version).unwrap_or(i16::MAX),
+                    registry.versions(class_name),
+                    self.context_now(class_name)
+                        .with_class_version(i16::try_from(class_version).unwrap_or(i16::MAX)),
+                )
+            })?;
+        let fields = self.read_schema_fields(class_name, schema, registry)?;
 
         Ok(DynamicObject {
             class_name: class_name.to_owned(),

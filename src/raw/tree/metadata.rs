@@ -10,6 +10,7 @@ pub(super) struct BranchRecord {
     pub(super) title: String,
     pub(super) class_name: String,
     pub(super) object_class_name: Option<String>,
+    pub(super) object_class_version: Option<i32>,
     pub(super) leaf: LeafRecord,
     pub(super) entry_count: u64,
     pub(super) baskets: Vec<BasketMetadata>,
@@ -182,6 +183,7 @@ impl TreeCursor<'_> {
             title: named.title,
             class_name: "TBranch".to_owned(),
             object_class_name: None,
+            object_class_version: None,
             leaf,
             entry_count: entries,
             baskets,
@@ -192,13 +194,13 @@ impl TreeCursor<'_> {
         let frame = self.read_frame(section, "TBranchElement")?;
         self.expect_version("TBranchElement", frame, 10)?;
 
-        let branch = self.read_branch(section)?;
+        let mut branch = self.read_branch(section)?;
 
         let element_class_name = self.read_tstring(section)?;
         let _parent_name = self.read_tstring(section)?;
         let _clones_name = self.read_tstring(section)?;
         let _checksum = self.read_u32(section)?;
-        let _class_version = self.read_i16(section)?;
+        let class_version = self.read_i16(section)?;
         let _id = self.read_i32(section)?;
         let _branch_type = self.read_i32(section)?;
         let _streamer_type = self.read_i32(section)?;
@@ -240,9 +242,16 @@ impl TreeCursor<'_> {
             });
         }
 
-        if !matches!(branch.leaf.kind, LeafKind::String(StringKind::TString))
-            || element_class_name != "TString"
-        {
+        if element_class_name == "TString" {
+            branch.leaf.kind = LeafKind::String(StringKind::TString);
+        }
+
+        let supported = matches!(
+            (&branch.leaf.kind, element_class_name.as_str()),
+            (LeafKind::String(StringKind::TString), "TString")
+        ) || matches!(branch.leaf.kind, LeafKind::Object);
+
+        if !supported {
             return Err(unsupported_root_class_with_streamers(
                 &element_class_name,
                 self.state.streamer_versions(&element_class_name),
@@ -255,7 +264,10 @@ impl TreeCursor<'_> {
             name: branch.name,
             title: branch.title,
             class_name: "TBranchElement".to_owned(),
-            object_class_name: None,
+            object_class_name: matches!(branch.leaf.kind, LeafKind::Object)
+                .then_some(element_class_name),
+            object_class_version: matches!(branch.leaf.kind, LeafKind::Object)
+                .then_some(i32::from(class_version)),
             leaf: branch.leaf,
             entry_count: branch.entry_count,
             baskets: branch.baskets,
@@ -324,6 +336,7 @@ impl TreeCursor<'_> {
             title: branch.title,
             class_name: "TBranchObject".to_owned(),
             object_class_name: Some(object_class_name),
+            object_class_version: None,
             leaf: branch.leaf,
             entry_count: branch.entry_count,
             baskets: branch.baskets,
@@ -431,7 +444,8 @@ impl TreeCursor<'_> {
         self.finish_frame(frame, "leaf payload")?;
 
         let kind = match leaf_type {
-            ROOT_STREAMER_OBJECT | ROOT_STREAMER_TSTRING => LeafKind::String(StringKind::TString),
+            ROOT_STREAMER_OBJECT => LeafKind::Object,
+            ROOT_STREAMER_TSTRING => LeafKind::String(StringKind::TString),
             other => {
                 return Err(Error::Unsupported {
                     kind: UnsupportedKind::LeafType {
@@ -574,8 +588,17 @@ impl BranchRecord {
             (LeafKind::Object, None) => {
                 if self.object_class_name.as_deref() == Some("TClonesArray") {
                     Branch::from_clones_array(state, header, self.entry_count, self.baskets)
+                } else if let Some(object_class_name) = self.object_class_name {
+                    Branch::from_object(
+                        state,
+                        header,
+                        object_class_name,
+                        self.object_class_version,
+                        self.entry_count,
+                        self.baskets,
+                    )
                 } else {
-                    unreachable!("unsupported object branches are rejected earlier")
+                    unreachable!("object leaf should always carry an object class name")
                 }
             }
             (LeafKind::Object, Some(_)) => {

@@ -43,7 +43,7 @@ pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::streamer::{StreamerElement, StreamerElementKind, StreamerInfo};
 pub use crate::support::{ClassSupport, SupportMode, UnsupportedSupportReason};
 pub use crate::tree::{
-    Branch, BranchItem, BranchIter, BranchKind, ClonesBranchIter, JaggedBranchIter, PrimitiveKind,
-    StringKind, Tree,
+    Branch, BranchItem, BranchIter, BranchKind, ClonesBranchIter, JaggedBranchIter,
+    ObjectBranchIter, PrimitiveKind, StringKind, Tree,
 };
 pub use crate::writer::{TreeBranchType, TreeEntry, TreeWriter};

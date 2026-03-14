@@ -212,7 +212,7 @@ impl Batch {
 #[derive(Debug)]
 pub(crate) struct BatchColumn {
     name: String,
-    type_name: &'static str,
+    type_name: String,
     context: ErrorContext,
     kind: BatchColumnKind,
 }
@@ -220,7 +220,7 @@ pub(crate) struct BatchColumn {
 impl BatchColumn {
     pub(crate) fn flat(
         name: String,
-        type_name: &'static str,
+        type_name: String,
         context: ErrorContext,
         len: usize,
         bytes: Vec<u8>,
@@ -235,7 +235,7 @@ impl BatchColumn {
 
     pub(crate) fn jagged(
         name: String,
-        type_name: &'static str,
+        type_name: String,
         context: ErrorContext,
         bytes: Vec<u8>,
         offsets: Vec<usize>,
@@ -256,7 +256,7 @@ impl BatchColumn {
     ) -> Self {
         Self {
             name,
-            type_name: "Char_t",
+            type_name: "Char_t".to_owned(),
             context,
             kind: BatchColumnKind::String { bytes, offsets },
         }

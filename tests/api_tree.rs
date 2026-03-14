@@ -197,6 +197,51 @@ fn iterates_clones_array_branch_entries() {
 }
 
 #[test]
+fn reads_object_branch_metadata() {
+    let file = File::open(fixture_path("tree_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let branch = tree.branch("FinalState").unwrap();
+    assert_eq!(branch.path(), "Events/FinalState");
+    assert_eq!(branch.class_name(), "TBranchElement");
+    assert_eq!(branch.leaf_class_name(), "TLeafElement");
+    assert_eq!(branch.type_name(), "DemoTreeObject");
+    assert_eq!(branch.object_class_name(), Some("DemoTreeObject"));
+    assert_eq!(branch.kind(), &BranchKind::Object);
+    assert_eq!(branch.entry_count(), 2);
+    assert_eq!(branch.basket_count(), 1);
+}
+
+#[test]
+fn iterates_object_branch_entries() {
+    let file = File::open(fixture_path("tree_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects.len(), 2);
+    assert_eq!(objects[0].class_name(), "DemoTreeObject");
+    assert_eq!(objects[0].name(), "FinalState");
+    assert_eq!(objects[0].get::<f64>("pt").unwrap(), 10.5);
+    assert_eq!(objects[0].get::<f64>("eta").unwrap(), -0.25);
+    assert_eq!(
+        objects[0].get_array::<f64, 2>("coords").unwrap(),
+        [1.0, 2.0]
+    );
+    assert_eq!(objects[0].get_vec::<f64>("coords").unwrap(), vec![1.0, 2.0]);
+    assert_eq!(objects[0].get::<String>("label").unwrap(), "first");
+
+    assert_eq!(objects[1].get::<f64>("pt").unwrap(), 20.5);
+    assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
+}
+
+#[test]
 fn reads_extended_integer_tree_metadata() {
     let file = File::open(fixture_path("integer_matrix.root")).unwrap();
     let tree = file.tree("Events").unwrap();

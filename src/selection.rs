@@ -1,3 +1,4 @@
+use crate::DynamicObject;
 use crate::batch::{Batch, BatchColumn, BatchIter};
 use crate::plan::{PlannedColumnSpec, SelectionPlan};
 use crate::root_object::ClonesArrayObject;
@@ -345,8 +346,8 @@ impl Iterator for Selection {
 /// Entries only contain the branches named in the originating selection.
 /// Flat values and strings are decoded on demand by [`Entry::get`].
 /// Variable-length primitive branches can be accessed with
-/// [`Entry::get_slice`], and `TClonesArray` object branches can be accessed
-/// with [`Entry::get_clones`].
+/// [`Entry::get_slice`], object branches with [`Entry::get_object`], and
+/// `TClonesArray` object branches with [`Entry::get_clones`].
 #[derive(Debug)]
 pub struct Entry {
     entry_index: u64,
@@ -444,6 +445,19 @@ impl Entry {
         }
     }
 
+    /// Returns a selected supported object branch by name.
+    pub fn get_object(&self, name: &str) -> Result<&DynamicObject> {
+        let field = self.find_field(name)?;
+
+        match &field.value {
+            EntryFieldValue::Object(object) if field.layout == FieldLayout::Object => Ok(object),
+            _ => {
+                Err(self
+                    .schema_mismatch(field, ExpectedType::Description("ROOT object".to_owned())))
+            }
+        }
+    }
+
     fn find_field(&self, name: &str) -> Result<&EntryField> {
         self.fields
             .iter()
@@ -459,7 +473,7 @@ impl Entry {
         context.entry = Some(self.entry_index);
         Error::SchemaMismatch {
             expected,
-            found: found_type(field.type_name, field.layout),
+            found: found_type(&field.type_name, field.layout),
             context: Box::new(context),
         }
     }
@@ -468,7 +482,7 @@ impl Entry {
 #[derive(Debug)]
 pub(crate) struct SelectionColumn {
     name: String,
-    type_name: &'static str,
+    type_name: String,
     layout: FieldLayout,
     primitive: Option<PrimitiveKind>,
     context: ErrorContext,
@@ -483,6 +497,8 @@ impl SelectionColumn {
             FieldLayout::String
         } else if branch.is_clones_array() {
             FieldLayout::ClonesArray
+        } else if branch.is_object() {
+            FieldLayout::Object
         } else if branch.is_jagged() {
             FieldLayout::Jagged
         } else {
@@ -495,7 +511,7 @@ impl SelectionColumn {
 
         Ok(Self {
             name: branch.name().to_owned(),
-            type_name,
+            type_name: type_name.to_owned(),
             layout,
             primitive,
             context,
@@ -523,7 +539,7 @@ impl SelectionColumn {
         let state = open_state(path).map_err(|error| error.with_context(spec.context().clone()))?;
         Ok(Self {
             name: spec.name().to_owned(),
-            type_name: spec.type_name(),
+            type_name: spec.type_name().to_owned(),
             layout: spec.layout(),
             primitive: spec.primitive(),
             context: spec.context().clone(),
@@ -558,11 +574,16 @@ impl SelectionColumn {
                     .next_clones()
                     .map_err(|error| self.cursor.fail(error))?,
             ),
+            FieldLayout::Object => EntryFieldValue::Object(
+                self.cursor
+                    .next_object()
+                    .map_err(|error| self.cursor.fail(error))?,
+            ),
         };
 
         Ok(EntryField {
             name: self.name.clone(),
-            type_name: self.type_name,
+            type_name: self.type_name.clone(),
             layout: self.layout,
             context: {
                 let mut context = self.context.clone();
@@ -598,7 +619,7 @@ impl SelectionColumn {
 
                 Ok(BatchColumn::flat(
                     self.name.clone(),
-                    self.type_name,
+                    self.type_name.clone(),
                     self.context.clone(),
                     len,
                     bytes,
@@ -619,7 +640,7 @@ impl SelectionColumn {
 
                 Ok(BatchColumn::jagged(
                     self.name.clone(),
-                    self.type_name,
+                    self.type_name.clone(),
                     self.context.clone(),
                     bytes,
                     offsets,
@@ -650,9 +671,13 @@ impl SelectionColumn {
                     offsets,
                 ))
             }
-            FieldLayout::ClonesArray => Err(Error::Unsupported {
+            FieldLayout::ClonesArray | FieldLayout::Object => Err(Error::Unsupported {
                 kind: crate::UnsupportedKind::Feature {
-                    name: "batching TClonesArray tree branches",
+                    name: if self.layout == FieldLayout::ClonesArray {
+                        "batching TClonesArray tree branches"
+                    } else {
+                        "batching ROOT object tree branches"
+                    },
                 },
                 context: Box::new({
                     let mut context = self.context.clone();
@@ -670,7 +695,10 @@ impl SelectionColumn {
                     .expect("flat numeric columns are always primitive")
                     .byte_width(),
             ),
-            FieldLayout::Jagged | FieldLayout::String | FieldLayout::ClonesArray => 0,
+            FieldLayout::Jagged
+            | FieldLayout::String
+            | FieldLayout::ClonesArray
+            | FieldLayout::Object => 0,
         }
     }
 }
@@ -678,7 +706,7 @@ impl SelectionColumn {
 #[derive(Debug)]
 struct EntryField {
     name: String,
-    type_name: &'static str,
+    type_name: String,
     layout: FieldLayout,
     context: ErrorContext,
     value: EntryFieldValue,
@@ -690,6 +718,7 @@ pub(crate) enum FieldLayout {
     Jagged,
     String,
     ClonesArray,
+    Object,
 }
 
 #[derive(Debug)]
@@ -698,6 +727,7 @@ enum EntryFieldValue {
     Jagged(JaggedValues),
     String(Vec<u8>),
     ClonesArray(ClonesArrayObject),
+    Object(DynamicObject),
 }
 
 fn decode_jagged_values(primitive: PrimitiveKind, bytes: Vec<u8>) -> JaggedValues {
@@ -724,13 +754,14 @@ fn decode_jagged_values(primitive: PrimitiveKind, bytes: Vec<u8>) -> JaggedValue
     }
 }
 
-fn found_type(type_name: &'static str, layout: FieldLayout) -> FoundType {
+fn found_type(type_name: &str, layout: FieldLayout) -> FoundType {
     match layout {
         FieldLayout::Flat(1) => FoundType::Primitive(type_name.to_owned()),
         FieldLayout::Flat(len) => FoundType::Primitive(format!("{type_name}[{len}]")),
         FieldLayout::Jagged => FoundType::Primitive(format!("{type_name}[]")),
         FieldLayout::String => FoundType::Description("ROOT string".to_owned()),
         FieldLayout::ClonesArray => FoundType::Description("TClonesArray".to_owned()),
+        FieldLayout::Object => FoundType::RootClass(type_name.to_owned()),
     }
 }
 
