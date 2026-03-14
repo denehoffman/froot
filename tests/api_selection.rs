@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use froot::{Error, File, FoundType, Result as FrootResult};
+use froot::{DynamicObject, Error, File, FoundType, Result as FrootResult};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -8,6 +8,23 @@ fn fixture_path(name: &str) -> PathBuf {
         .join("fixtures")
         .join("data")
         .join(name)
+}
+
+#[derive(Debug, PartialEq)]
+struct SelectedParticle {
+    pt: f64,
+    label: String,
+}
+
+impl TryFrom<&DynamicObject> for SelectedParticle {
+    type Error = Error;
+
+    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+        Ok(Self {
+            pt: value.get("pt")?,
+            label: value.get("label")?,
+        })
+    }
 }
 
 #[test]
@@ -181,14 +198,26 @@ fn selects_object_entries() {
     assert_eq!(object.class_name(), "DemoTreeObject");
     assert_eq!(object.get::<f64>("pt").unwrap(), 10.5);
     assert_eq!(object.get_array::<f64, 2>("coords").unwrap(), [1.0, 2.0]);
-    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    let typed: SelectedParticle = object.cast().unwrap();
     assert_eq!(
-        entries[1]
-            .get_object("FinalState")
-            .unwrap()
-            .get::<String>("label")
-            .unwrap(),
-        "second"
+        typed,
+        SelectedParticle {
+            pt: 10.5,
+            label: "first".to_owned(),
+        }
+    );
+    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    let typed = entries[1]
+        .get_object("FinalState")
+        .unwrap()
+        .cast::<SelectedParticle>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        SelectedParticle {
+            pt: 20.5,
+            label: "second".to_owned(),
+        }
     );
 }
 

@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use froot::UnsupportedKind;
 use froot::{
-    BranchKind, Error, ExpectedType, File, FoundType, PrimitiveKind, Result as FrootResult,
+    BranchKind, DynamicObject, Error, ExpectedType, File, FoundType, PrimitiveKind,
+    Result as FrootResult,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -12,6 +13,27 @@ fn fixture_path(name: &str) -> PathBuf {
         .join("fixtures")
         .join("data")
         .join(name)
+}
+
+#[derive(Debug, PartialEq)]
+struct TreeParticle {
+    pt: f64,
+    eta: f64,
+    coords: [f64; 2],
+    label: String,
+}
+
+impl TryFrom<&DynamicObject> for TreeParticle {
+    type Error = Error;
+
+    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+        Ok(Self {
+            pt: value.get("pt")?,
+            eta: value.get("eta")?,
+            coords: value.get_array("coords")?,
+            label: value.get("label")?,
+        })
+    }
 }
 
 #[test]
@@ -239,6 +261,28 @@ fn iterates_object_branch_entries() {
 
     assert_eq!(objects[1].get::<f64>("pt").unwrap(), 20.5);
     assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
+
+    let first: TreeParticle = objects[0].cast().unwrap();
+    assert_eq!(
+        first,
+        TreeParticle {
+            pt: 10.5,
+            eta: -0.25,
+            coords: [1.0, 2.0],
+            label: "first".to_owned(),
+        }
+    );
+
+    let second = objects[1].cast::<TreeParticle>().unwrap();
+    assert_eq!(
+        second,
+        TreeParticle {
+            pt: 20.5,
+            eta: 0.75,
+            coords: [3.0, 4.0],
+            label: "second".to_owned(),
+        }
+    );
 }
 
 #[test]

@@ -54,6 +54,14 @@ impl DynamicObject {
         })
     }
 
+    /// Converts this dynamic object into a user type through `TryFrom`.
+    pub fn cast<T>(&self) -> Result<T>
+    where
+        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+    {
+        T::try_from(self)
+    }
+
     /// Decodes one fixed-length array field by name.
     pub fn get_array<T, const N: usize>(&self, name: &str) -> Result<[T; N]>
     where

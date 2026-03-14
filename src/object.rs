@@ -4,6 +4,7 @@ use crate::root_object::{
     ClonesArrayObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
 };
 use crate::tree::Tree;
+use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
 /// Decoded ROOT object.
 #[derive(Clone, Debug)]
@@ -220,6 +221,24 @@ impl Object {
             | Self::List(_)
             | Self::Dynamic(_) => None,
         }
+    }
+
+    /// Converts a dynamic-backed object into a user type through `TryFrom`.
+    pub fn cast<T>(&self) -> Result<T>
+    where
+        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+    {
+        let dynamic = self.as_dynamic().ok_or_else(|| Error::SchemaMismatch {
+            expected: ExpectedType::Description("dynamic object".to_owned()),
+            found: FoundType::RootClass(self.class_name().to_owned()),
+            context: Box::new(
+                ErrorContext::default()
+                    .with_class_name(self.class_name().to_owned())
+                    .with_object_path(self.name().to_owned()),
+            ),
+        })?;
+
+        dynamic.cast()
     }
 }
 

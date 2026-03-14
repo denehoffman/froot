@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use froot::UnsupportedKind;
-use froot::{DynamicValue, Error, File, FoundType, Object};
+use froot::{DynamicObject, DynamicValue, Error, File, FoundType, Object};
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
 
@@ -11,6 +11,25 @@ fn fixture_path(name: &str) -> PathBuf {
         .join("fixtures")
         .join("data")
         .join(name)
+}
+
+#[derive(Debug, PartialEq)]
+struct DemoParticle {
+    count: i32,
+    weight: f32,
+    label: String,
+}
+
+impl TryFrom<&DynamicObject> for DemoParticle {
+    type Error = Error;
+
+    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+        Ok(Self {
+            count: value.get("count")?,
+            weight: value.get("weight")?,
+            label: value.get("label")?,
+        })
+    }
 }
 
 #[test]
@@ -349,6 +368,25 @@ fn reads_auto_streamed_object_dynamically() {
         ])
     );
     assert_eq!(dynamic.get::<String>("label").unwrap(), "demo");
+    let typed: DemoParticle = dynamic.cast().unwrap();
+    assert_eq!(
+        typed,
+        DemoParticle {
+            count: 7,
+            weight: 3.5,
+            label: "demo".to_owned(),
+        }
+    );
+
+    let typed = object.cast::<DemoParticle>().unwrap();
+    assert_eq!(
+        typed,
+        DemoParticle {
+            count: 7,
+            weight: 3.5,
+            label: "demo".to_owned(),
+        }
+    );
 }
 
 #[test]
