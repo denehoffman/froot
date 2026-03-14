@@ -171,6 +171,29 @@ fn reads_top_level_clones_array_object() {
         second.field("label").unwrap().value(),
         &DynamicValue::String("two".to_owned())
     );
+
+    let counts: Vec<i32> = clones
+        .into_iter()
+        .map(|item| item.get::<i32>("count").unwrap())
+        .collect();
+    assert_eq!(counts, vec![1, 2]);
+
+    let typed = clones.cast_items::<DemoParticle>().unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            DemoParticle {
+                count: 1,
+                weight: 1.5,
+                label: "one".to_owned(),
+            },
+            DemoParticle {
+                count: 2,
+                weight: 2.5,
+                label: "two".to_owned(),
+            },
+        ]
+    );
 }
 
 #[test]

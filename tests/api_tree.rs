@@ -36,6 +36,25 @@ impl TryFrom<&DynamicObject> for TreeParticle {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct CloneParticle {
+    count: i32,
+    weight: f32,
+    label: String,
+}
+
+impl TryFrom<&DynamicObject> for CloneParticle {
+    type Error = Error;
+
+    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+        Ok(Self {
+            count: value.get("count")?,
+            weight: value.get("weight")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
 #[test]
 fn reads_flat_tree_metadata_from_path() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
@@ -215,6 +234,42 @@ fn iterates_clones_array_branch_entries() {
     assert_eq!(
         clones[1].items()[0].get::<String>("label").unwrap(),
         "three"
+    );
+
+    let first_counts: Vec<i32> = (&clones[0])
+        .into_iter()
+        .map(|item| item.get::<i32>("count").unwrap())
+        .collect();
+    assert_eq!(first_counts, vec![1, 2]);
+
+    let first_typed = clones[0].cast_items::<CloneParticle>().unwrap();
+    assert_eq!(
+        first_typed,
+        vec![
+            CloneParticle {
+                count: 1,
+                weight: 1.5,
+                label: "one".to_owned(),
+            },
+            CloneParticle {
+                count: 2,
+                weight: 2.5,
+                label: "two".to_owned(),
+            },
+        ]
+    );
+
+    let second_typed = clones[1]
+        .iter_cast::<CloneParticle>()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        second_typed,
+        vec![CloneParticle {
+            count: 3,
+            weight: 3.5,
+            label: "three".to_owned(),
+        }]
     );
 }
 

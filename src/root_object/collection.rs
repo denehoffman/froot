@@ -235,6 +235,22 @@ impl ClonesArrayObject {
         self.items.iter()
     }
 
+    /// Iterates over typed decoded elements through `TryFrom`.
+    pub fn iter_cast<'a, T>(&'a self) -> impl ExactSizeIterator<Item = crate::Result<T>> + 'a
+    where
+        T: TryFrom<&'a DynamicObject, Error = crate::Error> + 'a,
+    {
+        self.items.iter().map(T::try_from)
+    }
+
+    /// Decodes all elements into a typed vector through `TryFrom`.
+    pub fn cast_items<T>(&self) -> crate::Result<Vec<T>>
+    where
+        for<'a> T: TryFrom<&'a DynamicObject, Error = crate::Error>,
+    {
+        self.iter_cast().collect()
+    }
+
     pub(crate) fn new(
         name: String,
         element_class_name: String,
@@ -247,6 +263,15 @@ impl ClonesArrayObject {
             element_class_version,
             items,
         }
+    }
+}
+
+impl<'a> IntoIterator for &'a ClonesArrayObject {
+    type Item = &'a DynamicObject;
+    type IntoIter = std::slice::Iter<'a, DynamicObject>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
     }
 }
 

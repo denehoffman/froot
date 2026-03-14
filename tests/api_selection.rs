@@ -27,6 +27,23 @@ impl TryFrom<&DynamicObject> for SelectedParticle {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct SelectedCloneParticle {
+    count: i32,
+    label: String,
+}
+
+impl TryFrom<&DynamicObject> for SelectedCloneParticle {
+    type Error = Error;
+
+    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+        Ok(Self {
+            count: value.get("count")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
 #[test]
 fn selects_flat_entries_and_decodes_values_by_name() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
@@ -177,8 +194,34 @@ fn selects_clones_array_entries() {
     assert_eq!(clones.items().len(), 2);
     assert_eq!(clones.items()[0].get::<i32>("count").unwrap(), 1);
     assert_eq!(clones.items()[0].get::<String>("label").unwrap(), "one");
+    let typed = clones
+        .iter_cast::<SelectedCloneParticle>()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            SelectedCloneParticle {
+                count: 1,
+                label: "one".to_owned(),
+            },
+            SelectedCloneParticle {
+                count: 2,
+                label: "two".to_owned(),
+            },
+        ]
+    );
     assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
-    assert_eq!(entries[1].get_clones("clones").unwrap().items().len(), 1);
+    let second = entries[1].get_clones("clones").unwrap();
+    assert_eq!(second.items().len(), 1);
+    let second_typed = second.cast_items::<SelectedCloneParticle>().unwrap();
+    assert_eq!(
+        second_typed,
+        vec![SelectedCloneParticle {
+            count: 3,
+            label: "three".to_owned(),
+        }]
+    );
 }
 
 #[test]
