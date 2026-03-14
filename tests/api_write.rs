@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use froot::File;
+use froot::{DynamicField, DynamicObject, Error, File, FromDynamicObject, ToDynamicObject};
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -19,6 +19,35 @@ fn output_path(stem: &str) -> PathBuf {
 fn remove_if_exists(path: &Path) {
     if path.exists() {
         fs::remove_file(path).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct WrittenObject {
+    count: i32,
+    label: String,
+}
+
+impl FromDynamicObject for WrittenObject {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            count: object.get("count")?,
+            label: object.get("label")?,
+        })
+    }
+}
+
+impl ToDynamicObject for WrittenObject {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "WrittenObject",
+            "event",
+            "demo object",
+            vec![
+                DynamicField::new("count", "count", self.count.into()),
+                DynamicField::new("label", "label", self.label.clone().into()),
+            ],
+        ))
     }
 }
 
@@ -149,6 +178,35 @@ fn writes_flat_tree_that_reopens_through_froot() {
         .collect::<froot::Result<Vec<_>>>()
         .unwrap();
     assert_eq!(cov, vec![[1.0, 0.0], [2.0, 0.5], [3.0, 1.0]]);
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn writes_top_level_dynamic_object_that_reopens_through_froot() {
+    let path = output_path("object-write");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    let value = WrittenObject {
+        count: 7,
+        label: "seven".to_owned(),
+    };
+    file.write_object(&value).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let object = reopened.object("event").unwrap();
+    let decoded = object.cast::<WrittenObject>().unwrap();
+    assert_eq!(decoded, value);
+
+    let classes: Vec<_> = reopened
+        .streamers()
+        .unwrap()
+        .into_iter()
+        .map(|info| (info.class_name().to_owned(), info.version()))
+        .collect();
+    assert!(classes.contains(&("WrittenObject".to_owned(), 1)));
 
     remove_if_exists(&path);
 }

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
 use crate::rootio::classes::common::{TNamedV1, TObjArrayV3};
 use crate::rootio::refs::{BYTE_COUNT_MASK, ObjectRefState, ReadObjectRefBackend};
 use crate::rootio::write::{WriteBuffer, WriteContext, wrap_object_any_new_class};
@@ -308,6 +309,24 @@ pub(crate) fn tree_writer_streamer_info_payload() -> &'static [u8] {
     PAYLOAD
         .get_or_init(build_tree_writer_streamer_info_payload)
         .as_slice()
+}
+
+pub(crate) fn dynamic_writer_streamer_info_payload(object: &DynamicObject) -> Result<Vec<u8>> {
+    let infos = collect_dynamic_streamer_info(object)?;
+    let objects = infos
+        .iter()
+        .map(|info| {
+            wrap_object_any_new_class(
+                "TStreamerInfo",
+                &encode_framed_object(&OwnedTStreamerInfoV9 { info }),
+            )
+        })
+        .collect();
+
+    Ok(encode_framed_object(&TListV5 {
+        name: "TList",
+        objects,
+    }))
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1004,6 +1023,287 @@ fn build_tree_writer_streamer_info_payload() -> Vec<u8> {
     })
 }
 
+fn collect_dynamic_streamer_info(root: &DynamicObject) -> Result<Vec<OwnedStreamerInfoDef>> {
+    let mut pending = vec![root.clone()];
+    let mut infos = BTreeMap::<String, OwnedStreamerInfoDef>::new();
+
+    while let Some(object) = pending.pop() {
+        if infos.contains_key(object.class_name()) {
+            continue;
+        }
+
+        let mut elements = Vec::new();
+        for field in object.fields() {
+            elements.push(dynamic_field_to_streamer_element(field)?);
+            match field.value() {
+                DynamicValue::Object(nested) => pending.push((**nested).clone()),
+                DynamicValue::Array(values) => {
+                    if let Some(DynamicValue::Object(nested)) = values.first() {
+                        pending.push((**nested).clone());
+                    }
+                }
+                DynamicValue::Bool(_)
+                | DynamicValue::Int8(_)
+                | DynamicValue::UInt8(_)
+                | DynamicValue::Int16(_)
+                | DynamicValue::UInt16(_)
+                | DynamicValue::Int32(_)
+                | DynamicValue::UInt32(_)
+                | DynamicValue::Int64(_)
+                | DynamicValue::UInt64(_)
+                | DynamicValue::Float32(_)
+                | DynamicValue::Float64(_)
+                | DynamicValue::String(_) => {}
+            }
+        }
+
+        infos.insert(
+            object.class_name().to_owned(),
+            OwnedStreamerInfoDef {
+                class_name: object.class_name().to_owned(),
+                class_version: 1,
+                checksum: 0,
+                elements,
+            },
+        );
+    }
+
+    Ok(infos.into_values().collect())
+}
+
+fn dynamic_field_to_streamer_element(field: &DynamicField) -> Result<OwnedStreamerElementDef> {
+    match field.value() {
+        DynamicValue::Bool(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            18,
+            "Bool_t",
+            1,
+        )),
+        DynamicValue::Int8(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            1,
+            "Char_t",
+            1,
+        )),
+        DynamicValue::UInt8(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            11,
+            "UChar_t",
+            1,
+        )),
+        DynamicValue::Int16(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            2,
+            "Short_t",
+            2,
+        )),
+        DynamicValue::UInt16(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            12,
+            "UShort_t",
+            2,
+        )),
+        DynamicValue::Int32(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            3,
+            "Int_t",
+            4,
+        )),
+        DynamicValue::UInt32(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            13,
+            "UInt_t",
+            4,
+        )),
+        DynamicValue::Int64(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            16,
+            "Long64_t",
+            8,
+        )),
+        DynamicValue::UInt64(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            17,
+            "ULong64_t",
+            8,
+        )),
+        DynamicValue::Float32(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            5,
+            "Float_t",
+            4,
+        )),
+        DynamicValue::Float64(_) => Ok(OwnedStreamerElementDef::basic(
+            field.name(),
+            field.title(),
+            8,
+            "Double_t",
+            8,
+        )),
+        DynamicValue::String(_) => Ok(OwnedStreamerElementDef::string(field.name(), field.title())),
+        DynamicValue::Object(object) => Ok(OwnedStreamerElementDef::object(
+            field.name(),
+            field.title(),
+            61,
+            object.class_name(),
+            0,
+        )),
+        DynamicValue::Array(values) => dynamic_array_to_streamer_element(field, values),
+    }
+}
+
+fn dynamic_array_to_streamer_element(
+    field: &DynamicField,
+    values: &[DynamicValue],
+) -> Result<OwnedStreamerElementDef> {
+    let Some(first) = values.first() else {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing empty dynamic arrays",
+            },
+            context: Box::new(ErrorContext::default().with_branch_path(field.name().to_owned())),
+        });
+    };
+
+    if values
+        .iter()
+        .skip(1)
+        .any(|value| std::mem::discriminant(value) != std::mem::discriminant(first))
+    {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing heterogeneous dynamic arrays",
+            },
+            context: Box::new(ErrorContext::default().with_branch_path(field.name().to_owned())),
+        });
+    }
+
+    let mut element = match first {
+        DynamicValue::Bool(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 18, "Bool_t", 1)
+        }
+        DynamicValue::Int8(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 1, "Char_t", 1)
+        }
+        DynamicValue::UInt8(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 11, "UChar_t", 1)
+        }
+        DynamicValue::Int16(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 2, "Short_t", 2)
+        }
+        DynamicValue::UInt16(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 12, "UShort_t", 2)
+        }
+        DynamicValue::Int32(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 3, "Int_t", 4)
+        }
+        DynamicValue::UInt32(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 13, "UInt_t", 4)
+        }
+        DynamicValue::Int64(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 16, "Long64_t", 8)
+        }
+        DynamicValue::UInt64(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 17, "ULong64_t", 8)
+        }
+        DynamicValue::Float32(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 5, "Float_t", 4)
+        }
+        DynamicValue::Float64(_) => {
+            OwnedStreamerElementDef::basic(field.name(), field.title(), 8, "Double_t", 8)
+        }
+        DynamicValue::String(_) | DynamicValue::Object(_) | DynamicValue::Array(_) => {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "writing non-primitive dynamic arrays",
+                },
+                context: Box::new(
+                    ErrorContext::default().with_branch_path(field.name().to_owned()),
+                ),
+            });
+        }
+    };
+    element.array_length = i32::try_from(values.len()).unwrap_or(i32::MAX);
+    element.array_dim = 1;
+    element.max_index[0] = element.array_length;
+    Ok(element)
+}
+
+#[derive(Clone, Debug)]
+struct OwnedStreamerInfoDef {
+    class_name: String,
+    class_version: i32,
+    checksum: u32,
+    elements: Vec<OwnedStreamerElementDef>,
+}
+
+#[derive(Clone, Debug)]
+struct OwnedStreamerElementDef {
+    kind: StreamerElementKind,
+    name: String,
+    title: String,
+    type_code: i32,
+    type_name: String,
+    size: i32,
+    array_length: i32,
+    array_dim: i32,
+    max_index: [i32; 5],
+}
+
+impl OwnedStreamerElementDef {
+    fn basic(name: &str, title: &str, type_code: i32, type_name: &str, size: i32) -> Self {
+        Self {
+            kind: StreamerElementKind::BasicType,
+            name: name.to_owned(),
+            title: title.to_owned(),
+            type_code,
+            type_name: type_name.to_owned(),
+            size,
+            array_length: 0,
+            array_dim: 0,
+            max_index: [0; 5],
+        }
+    }
+
+    fn string(name: &str, title: &str) -> Self {
+        Self {
+            kind: StreamerElementKind::String,
+            name: name.to_owned(),
+            title: title.to_owned(),
+            type_code: 65,
+            type_name: "TString".to_owned(),
+            size: 24,
+            array_length: 0,
+            array_dim: 0,
+            max_index: [0; 5],
+        }
+    }
+
+    fn object(name: &str, title: &str, type_code: i32, type_name: &str, size: i32) -> Self {
+        Self {
+            kind: StreamerElementKind::Object,
+            name: name.to_owned(),
+            title: title.to_owned(),
+            type_code,
+            type_name: type_name.to_owned(),
+            size,
+            array_length: 0,
+            array_dim: 0,
+            max_index: [0; 5],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum StreamerElementKind {
     Base {
@@ -1262,6 +1562,33 @@ impl RootObjectCodec for TStreamerInfoV9<'_> {
     }
 }
 
+struct OwnedTStreamerInfoV9<'a> {
+    info: &'a OwnedStreamerInfoDef,
+}
+
+impl RootObjectCodec for OwnedTStreamerInfoV9<'_> {
+    const CLASS_NAME: &'static str = "TStreamerInfo";
+    const VERSION: i16 = 9;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&TNamedV1::new(
+            &self.info.class_name,
+            "",
+        )));
+        buffer.write_u32(self.info.checksum);
+        buffer.write_i32(self.info.class_version);
+
+        let elements = self
+            .info
+            .elements
+            .iter()
+            .map(encode_owned_streamer_element)
+            .collect();
+        let array = encode_framed_object(&TObjArrayV3::new(elements));
+        buffer.extend_from_slice(&wrap_object_any_new_class("TObjArray", &array));
+    }
+}
+
 struct TStreamerElementV4<'a> {
     element: &'a StreamerElementDef,
 }
@@ -1286,9 +1613,50 @@ impl RootObjectCodec for TStreamerElementV4<'_> {
     }
 }
 
+struct OwnedTStreamerElementV4<'a> {
+    element: &'a OwnedStreamerElementDef,
+}
+
+impl RootObjectCodec for OwnedTStreamerElementV4<'_> {
+    const CLASS_NAME: &'static str = "TStreamerElement";
+    const VERSION: i16 = 4;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&TNamedV1::new(
+            &self.element.name,
+            &self.element.title,
+        )));
+        buffer.write_i32(self.element.type_code);
+        buffer.write_i32(self.element.size);
+        buffer.write_i32(self.element.array_length);
+        buffer.write_i32(self.element.array_dim);
+        for index in self.element.max_index {
+            buffer.write_i32(index);
+        }
+        buffer.write_tstring(self.element.type_name.as_bytes());
+    }
+}
+
 struct TStreamerBaseV3<'a> {
     element: &'a StreamerElementDef,
     base_version: i32,
+}
+
+struct OwnedTStreamerBaseV3<'a> {
+    element: &'a OwnedStreamerElementDef,
+    base_version: i32,
+}
+
+impl RootObjectCodec for OwnedTStreamerBaseV3<'_> {
+    const CLASS_NAME: &'static str = "TStreamerBase";
+    const VERSION: i16 = 3;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&OwnedTStreamerElementV4 {
+            element: self.element,
+        }));
+        buffer.write_i32(self.base_version);
+    }
 }
 
 impl RootObjectCodec for TStreamerBaseV3<'_> {
@@ -1305,6 +1673,21 @@ impl RootObjectCodec for TStreamerBaseV3<'_> {
 
 struct TStreamerBasicTypeV2<'a> {
     element: &'a StreamerElementDef,
+}
+
+struct OwnedTStreamerBasicTypeV2<'a> {
+    element: &'a OwnedStreamerElementDef,
+}
+
+impl RootObjectCodec for OwnedTStreamerBasicTypeV2<'_> {
+    const CLASS_NAME: &'static str = "TStreamerBasicType";
+    const VERSION: i16 = 2;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&OwnedTStreamerElementV4 {
+            element: self.element,
+        }));
+    }
 }
 
 impl RootObjectCodec for TStreamerBasicTypeV2<'_> {
@@ -1325,6 +1708,27 @@ struct TStreamerBasicPointerV2<'a> {
     count_version: i32,
 }
 
+struct OwnedTStreamerBasicPointerV2<'a> {
+    element: &'a OwnedStreamerElementDef,
+    count_name: &'static str,
+    count_class: &'static str,
+    count_version: i32,
+}
+
+impl RootObjectCodec for OwnedTStreamerBasicPointerV2<'_> {
+    const CLASS_NAME: &'static str = "TStreamerBasicPointer";
+    const VERSION: i16 = 2;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&OwnedTStreamerElementV4 {
+            element: self.element,
+        }));
+        buffer.write_i32(self.count_version);
+        buffer.write_tstring(self.count_name.as_bytes());
+        buffer.write_tstring(self.count_class.as_bytes());
+    }
+}
+
 impl RootObjectCodec for TStreamerBasicPointerV2<'_> {
     const CLASS_NAME: &'static str = "TStreamerBasicPointer";
     const VERSION: i16 = 2;
@@ -1343,6 +1747,21 @@ struct TStreamerObjectV2<'a> {
     element: &'a StreamerElementDef,
 }
 
+struct OwnedTStreamerObjectV2<'a> {
+    element: &'a OwnedStreamerElementDef,
+}
+
+impl RootObjectCodec for OwnedTStreamerObjectV2<'_> {
+    const CLASS_NAME: &'static str = "TStreamerObject";
+    const VERSION: i16 = 2;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&OwnedTStreamerElementV4 {
+            element: self.element,
+        }));
+    }
+}
+
 impl RootObjectCodec for TStreamerObjectV2<'_> {
     const CLASS_NAME: &'static str = "TStreamerObject";
     const VERSION: i16 = 2;
@@ -1356,6 +1775,21 @@ impl RootObjectCodec for TStreamerObjectV2<'_> {
 
 struct TStreamerObjectAnyV2<'a> {
     element: &'a StreamerElementDef,
+}
+
+struct OwnedTStreamerObjectAnyV2<'a> {
+    element: &'a OwnedStreamerElementDef,
+}
+
+impl RootObjectCodec for OwnedTStreamerObjectAnyV2<'_> {
+    const CLASS_NAME: &'static str = "TStreamerObjectAny";
+    const VERSION: i16 = 2;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&OwnedTStreamerElementV4 {
+            element: self.element,
+        }));
+    }
 }
 
 impl RootObjectCodec for TStreamerObjectAnyV2<'_> {
@@ -1373,6 +1807,21 @@ struct TStreamerObjectPointerV2<'a> {
     element: &'a StreamerElementDef,
 }
 
+struct OwnedTStreamerObjectPointerV2<'a> {
+    element: &'a OwnedStreamerElementDef,
+}
+
+impl RootObjectCodec for OwnedTStreamerObjectPointerV2<'_> {
+    const CLASS_NAME: &'static str = "TStreamerObjectPointer";
+    const VERSION: i16 = 2;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&OwnedTStreamerElementV4 {
+            element: self.element,
+        }));
+    }
+}
+
 impl RootObjectCodec for TStreamerObjectPointerV2<'_> {
     const CLASS_NAME: &'static str = "TStreamerObjectPointer";
     const VERSION: i16 = 2;
@@ -1386,6 +1835,21 @@ impl RootObjectCodec for TStreamerObjectPointerV2<'_> {
 
 struct TStreamerStringV2<'a> {
     element: &'a StreamerElementDef,
+}
+
+struct OwnedTStreamerStringV2<'a> {
+    element: &'a OwnedStreamerElementDef,
+}
+
+impl RootObjectCodec for OwnedTStreamerStringV2<'_> {
+    const CLASS_NAME: &'static str = "TStreamerString";
+    const VERSION: i16 = 2;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&OwnedTStreamerElementV4 {
+            element: self.element,
+        }));
+    }
 }
 
 impl RootObjectCodec for TStreamerStringV2<'_> {
@@ -1403,6 +1867,25 @@ struct TStreamerStlV3<'a> {
     element: &'a StreamerElementDef,
     stl_type: i32,
     c_type: i32,
+}
+
+struct OwnedTStreamerStlV3<'a> {
+    element: &'a OwnedStreamerElementDef,
+    stl_type: i32,
+    c_type: i32,
+}
+
+impl RootObjectCodec for OwnedTStreamerStlV3<'_> {
+    const CLASS_NAME: &'static str = "TStreamerSTL";
+    const VERSION: i16 = 3;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        buffer.extend_from_slice(&encode_framed_object(&OwnedTStreamerElementV4 {
+            element: self.element,
+        }));
+        buffer.write_i32(self.stl_type);
+        buffer.write_i32(self.c_type);
+    }
 }
 
 impl RootObjectCodec for TStreamerStlV3<'_> {
@@ -1463,6 +1946,59 @@ fn encode_streamer_element(element: &StreamerElementDef) -> Vec<u8> {
         StreamerElementKind::Stl { stl_type, c_type } => wrap_object_any_new_class(
             "TStreamerSTL",
             &encode_framed_object(&TStreamerStlV3 {
+                element,
+                stl_type,
+                c_type,
+            }),
+        ),
+    }
+}
+
+fn encode_owned_streamer_element(element: &OwnedStreamerElementDef) -> Vec<u8> {
+    match element.kind {
+        StreamerElementKind::Base { base_version } => wrap_object_any_new_class(
+            "TStreamerBase",
+            &encode_framed_object(&OwnedTStreamerBaseV3 {
+                element,
+                base_version,
+            }),
+        ),
+        StreamerElementKind::BasicType => wrap_object_any_new_class(
+            "TStreamerBasicType",
+            &encode_framed_object(&OwnedTStreamerBasicTypeV2 { element }),
+        ),
+        StreamerElementKind::BasicPointer {
+            count_name,
+            count_class,
+            count_version,
+        } => wrap_object_any_new_class(
+            "TStreamerBasicPointer",
+            &encode_framed_object(&OwnedTStreamerBasicPointerV2 {
+                element,
+                count_name,
+                count_class,
+                count_version,
+            }),
+        ),
+        StreamerElementKind::Object => wrap_object_any_new_class(
+            "TStreamerObject",
+            &encode_framed_object(&OwnedTStreamerObjectV2 { element }),
+        ),
+        StreamerElementKind::ObjectAny => wrap_object_any_new_class(
+            "TStreamerObjectAny",
+            &encode_framed_object(&OwnedTStreamerObjectAnyV2 { element }),
+        ),
+        StreamerElementKind::ObjectPointer => wrap_object_any_new_class(
+            "TStreamerObjectPointer",
+            &encode_framed_object(&OwnedTStreamerObjectPointerV2 { element }),
+        ),
+        StreamerElementKind::String => wrap_object_any_new_class(
+            "TStreamerString",
+            &encode_framed_object(&OwnedTStreamerStringV2 { element }),
+        ),
+        StreamerElementKind::Stl { stl_type, c_type } => wrap_object_any_new_class(
+            "TStreamerSTL",
+            &encode_framed_object(&OwnedTStreamerStlV3 {
                 element,
                 stl_type,
                 c_type,

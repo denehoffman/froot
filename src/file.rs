@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::directory::Directory;
+use crate::dynamic::ToDynamicObject;
 use crate::key::Key;
 use crate::object::Object;
 use crate::raw::file::{
@@ -374,6 +375,33 @@ impl File {
         }
 
         TreeWriter::new(self.pending_writer.borrow_mut(), name)
+    }
+
+    /// Writes one top-level schema-described object in a file created with
+    /// [`File::create`].
+    ///
+    /// This initial object writer surface supports one top-level object at the
+    /// file root. The object value is first converted into an in-memory
+    /// [`crate::DynamicObject`] through [`crate::ToDynamicObject`], and the
+    /// pending file image is finalized on [`File::close`] or drop.
+    pub fn write_object<T>(&mut self, value: &T) -> Result<()>
+    where
+        T: ToDynamicObject,
+    {
+        if self.pending_writer.borrow().is_none() {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "object writing requires File::create(path) before finalization",
+                },
+                context: Box::new(self.path_context()),
+            });
+        }
+
+        self.pending_writer
+            .borrow_mut()
+            .as_mut()
+            .expect("object writing requires a pending file writer")
+            .write_object(value)
     }
 
     /// Closes the file handle.

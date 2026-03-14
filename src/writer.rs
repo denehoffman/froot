@@ -4,15 +4,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::dynamic::{DynamicObject, DynamicValue, ToDynamicObject};
 use crate::raw::file::{DEFAULT_FILE_BEGIN, FileHeader};
 use crate::rootio::classes::tree::{
     BranchBasketInfo, BranchSpec, TBasketHeaderV3, TBranchV13, TTreeV20,
 };
 use crate::rootio::encode_framed_object;
-use crate::rootio::streamer::tree_writer_streamer_info_payload;
+use crate::rootio::streamer::{
+    dynamic_writer_streamer_info_payload, tree_writer_streamer_info_payload,
+};
 use crate::rootio::write::{
-    append_tstring, tstring_size, tstring_size_bytes, write_f32, write_f64, write_i16, write_i32,
-    write_i64, write_u16, write_u32, write_u64,
+    append_tstring, frame_bytes, tstring_size, tstring_size_bytes, write_f32, write_f64, write_i16,
+    write_i32, write_i64, write_u16, write_u32, write_u64,
 };
 use crate::tree::PrimitiveKind;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result, UnsupportedKind};
@@ -42,7 +45,13 @@ const UUID_PREFIX: [u8; 2] = [0x00, 0x01];
 #[derive(Debug)]
 pub(crate) struct PendingWriter {
     path: PathBuf,
-    tree: Option<PendingTree>,
+    content: Option<PendingContent>,
+}
+
+#[derive(Debug)]
+enum PendingContent {
+    Tree(PendingTree),
+    Object(PendingObject),
 }
 
 #[derive(Debug)]
@@ -60,6 +69,11 @@ struct PendingBranch {
     len: usize,
     title: String,
     data: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct PendingObject {
+    object: DynamicObject,
 }
 
 /// Declares a supported branch type for the schema-first tree writer.
@@ -102,34 +116,64 @@ struct KeyRecord<'a> {
 
 impl PendingWriter {
     pub(crate) fn new(path: PathBuf) -> Self {
-        Self { path, tree: None }
+        Self {
+            path,
+            content: None,
+        }
     }
 
     pub(crate) fn finalize(&self) -> Result<()> {
-        match &self.tree {
-            Some(tree) => write_tree_root_file(self.path.as_path(), tree),
+        match &self.content {
+            Some(PendingContent::Tree(tree)) => write_tree_root_file(self.path.as_path(), tree),
+            Some(PendingContent::Object(object)) => {
+                write_object_root_file(self.path.as_path(), object)
+            }
             None => write_empty_root_file(self.path.as_path()),
         }
     }
 
     fn create_tree(&mut self, name: &str) -> Result<()> {
-        if self.tree.is_some() {
+        if self.content.is_some() {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::Feature {
-                    name: "multiple writable trees in one file",
+                    name: "multiple writable top-level objects in one file",
                 },
                 context: Box::new(file_context(self.path.as_path())),
             });
         }
 
-        self.tree = Some(PendingTree::new(name));
+        self.content = Some(PendingContent::Tree(PendingTree::new(name)));
         Ok(())
     }
 
     fn tree_mut(&mut self) -> &mut PendingTree {
-        self.tree
+        match self
+            .content
             .as_mut()
             .expect("tree writer should only exist for pending trees")
+        {
+            PendingContent::Tree(tree) => tree,
+            PendingContent::Object(_) => panic!("pending writer contains an object, not a tree"),
+        }
+    }
+
+    pub(crate) fn write_object<T>(&mut self, value: &T) -> Result<()>
+    where
+        T: ToDynamicObject,
+    {
+        if self.content.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "multiple writable top-level objects in one file",
+                },
+                context: Box::new(file_context(self.path.as_path())),
+            });
+        }
+
+        self.content = Some(PendingContent::Object(PendingObject {
+            object: value.to_dynamic_object()?,
+        }));
+        Ok(())
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -685,6 +729,270 @@ fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
     file.flush()
         .map_err(|source| Error::io(source, file_context(path)))?;
 
+    Ok(())
+}
+
+fn write_object_root_file(path: &Path, pending: &PendingObject) -> Result<()> {
+    let object = &pending.object;
+    if object.name().is_empty() {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing top-level dynamic objects without a name",
+            },
+            context: Box::new(file_context(path)),
+        });
+    }
+
+    let name = path.to_string_lossy();
+    let name_bytes = name.as_bytes();
+    let name_len = u16::try_from(name_bytes.len()).unwrap_or(u16::MAX);
+    let datime = packed_root_datetime_now();
+
+    let file_key_len = SMALL_KEY_FIXED_BYTES
+        .checked_add(tstring_size(FILE_CLASS_NAME))
+        .and_then(|size| size.checked_add(tstring_size_bytes(name_bytes.len())))
+        .and_then(|size| size.checked_add(tstring_size("")))
+        .unwrap_or(u16::MAX);
+    let file_objlen = 62_u32.saturating_add(u32::from(name_len));
+    let file_nbytes = u32::from(file_key_len).saturating_add(file_objlen);
+    let nbytes_name = 36_u32.saturating_add(u32::from(name_len).saturating_mul(2));
+
+    let object_payload = serialize_dynamic_object(object)?;
+    let object_key_len = key_header_len(
+        SMALL_KEY_VERSION,
+        object.class_name(),
+        object.name().as_bytes(),
+        object.title().as_bytes(),
+        b"",
+    );
+    let object_record = KeyRecord {
+        nbytes: key_record_nbytes(
+            SMALL_KEY_VERSION,
+            object.class_name(),
+            object.name().as_bytes(),
+            object.title().as_bytes(),
+            b"",
+            &object_payload,
+        ),
+        version: SMALL_KEY_VERSION,
+        objlen: u32::try_from(object_payload.len()).unwrap_or(u32::MAX),
+        key_len: object_key_len,
+        seek_key: u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)),
+        seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+        class_name: object.class_name(),
+        name: object.name().as_bytes(),
+        title: object.title().as_bytes(),
+        extra_header: b"",
+        payload: &object_payload,
+        datime,
+    };
+    let object_header = serialize_key_header(&object_record);
+
+    let object_key_offset = object_record.seek_key;
+    let tree_streamer_info_payload = dynamic_writer_streamer_info_payload(object)?;
+    let streamer_info_key_len = key_header_len(
+        SMALL_KEY_VERSION,
+        STREAMER_LIST_CLASS_NAME,
+        STREAMER_LIST_NAME.as_bytes(),
+        STREAMER_LIST_TITLE.as_bytes(),
+        b"",
+    );
+    let streamer_info_nbytes = key_record_nbytes(
+        SMALL_KEY_VERSION,
+        STREAMER_LIST_CLASS_NAME,
+        STREAMER_LIST_NAME.as_bytes(),
+        STREAMER_LIST_TITLE.as_bytes(),
+        b"",
+        &tree_streamer_info_payload,
+    );
+    let seek_info = object_key_offset.saturating_add(u64::from(object_record.nbytes));
+
+    let keys_key_len = file_key_len;
+    let keys_payload_len = EMPTY_KEYS_PAYLOAD_LEN
+        .saturating_add(u32::try_from(object_header.len()).unwrap_or(u32::MAX));
+    let keys_nbytes = u32::from(keys_key_len).saturating_add(keys_payload_len);
+    let seek_keys = seek_info.saturating_add(u64::from(streamer_info_nbytes));
+
+    let free_key_len = file_key_len;
+    let nbytes_free = u32::from(free_key_len).saturating_add(EMPTY_FREE_PAYLOAD_LEN);
+    let seek_free = seek_keys.saturating_add(u64::from(keys_nbytes));
+    let end = seek_free.saturating_add(u64::from(nbytes_free));
+
+    let uuid = make_uuid(path);
+    let header = FileHeader::for_empty_file(
+        end,
+        seek_free,
+        nbytes_free,
+        1,
+        nbytes_name,
+        seek_info,
+        streamer_info_nbytes,
+        uuid,
+    );
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|source| Error::io(source, file_context(path)))?;
+
+    header
+        .write_to(&mut file)
+        .map_err(|source| Error::io(source, file_context(path)))?;
+
+    let header_size = 63usize;
+    let begin = usize::try_from(DEFAULT_FILE_BEGIN).unwrap_or(0);
+    if begin > header_size {
+        write_zeros(&mut file, begin - header_size, path)?;
+    }
+
+    let file_payload = file_payload(
+        name_bytes,
+        keys_nbytes,
+        nbytes_name,
+        u32::try_from(seek_keys).unwrap_or(u32::MAX),
+        uuid,
+        file_objlen,
+        datime,
+    );
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: file_nbytes,
+            version: SMALL_KEY_VERSION,
+            objlen: file_objlen,
+            key_len: file_key_len,
+            seek_key: u64::from(DEFAULT_FILE_BEGIN),
+            seek_pdir: 0,
+            class_name: FILE_CLASS_NAME,
+            name: name_bytes,
+            title: b"",
+            extra_header: b"",
+            payload: &file_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    write_key_record(&mut file, object_record, path)?;
+
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: streamer_info_nbytes,
+            version: SMALL_KEY_VERSION,
+            objlen: u32::try_from(tree_streamer_info_payload.len()).unwrap_or(u32::MAX),
+            key_len: streamer_info_key_len,
+            seek_key: seek_info,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            class_name: STREAMER_LIST_CLASS_NAME,
+            name: STREAMER_LIST_NAME.as_bytes(),
+            title: STREAMER_LIST_TITLE.as_bytes(),
+            extra_header: b"",
+            payload: &tree_streamer_info_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    let mut keys_payload = Vec::with_capacity(usize::try_from(keys_payload_len).unwrap_or(0));
+    keys_payload.extend_from_slice(&1_u32.to_be_bytes());
+    keys_payload.extend_from_slice(&object_header);
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: keys_nbytes,
+            version: SMALL_KEY_VERSION,
+            objlen: keys_payload_len,
+            key_len: keys_key_len,
+            seek_key: seek_keys,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            class_name: FILE_CLASS_NAME,
+            name: name_bytes,
+            title: b"",
+            extra_header: b"",
+            payload: &keys_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    let free_payload = free_payload(end);
+    write_key_record(
+        &mut file,
+        KeyRecord {
+            nbytes: nbytes_free,
+            version: SMALL_KEY_VERSION,
+            objlen: EMPTY_FREE_PAYLOAD_LEN,
+            key_len: free_key_len,
+            seek_key: seek_free,
+            seek_pdir: u64::from(DEFAULT_FILE_BEGIN),
+            class_name: FILE_CLASS_NAME,
+            name: name_bytes,
+            title: b"",
+            extra_header: b"",
+            payload: &free_payload,
+            datime,
+        },
+        path,
+    )?;
+
+    file.flush()
+        .map_err(|source| Error::io(source, file_context(path)))?;
+
+    Ok(())
+}
+
+fn serialize_dynamic_object(object: &DynamicObject) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    for field in object.fields() {
+        serialize_dynamic_value(field.value(), &mut body)?;
+    }
+    Ok(frame_bytes(1, &body))
+}
+
+fn serialize_dynamic_value(value: &DynamicValue, buffer: &mut Vec<u8>) -> Result<()> {
+    match value {
+        DynamicValue::Bool(value) => buffer.push(u8::from(*value)),
+        DynamicValue::Int8(value) => buffer.push(*value as u8),
+        DynamicValue::UInt8(value) => buffer.push(*value),
+        DynamicValue::Int16(value) => write_i16(buffer, *value),
+        DynamicValue::UInt16(value) => write_u16(buffer, *value),
+        DynamicValue::Int32(value) => write_i32(buffer, *value),
+        DynamicValue::UInt32(value) => write_u32(buffer, *value),
+        DynamicValue::Int64(value) => write_i64(buffer, *value),
+        DynamicValue::UInt64(value) => write_u64(buffer, *value),
+        DynamicValue::Float32(value) => write_f32(buffer, *value),
+        DynamicValue::Float64(value) => write_f64(buffer, *value),
+        DynamicValue::String(value) => append_tstring(buffer, value.as_bytes()),
+        DynamicValue::Object(object) => {
+            buffer.extend_from_slice(&serialize_dynamic_object(object)?)
+        }
+        DynamicValue::Array(values) => {
+            if values.is_empty() {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::Feature {
+                        name: "writing empty dynamic arrays",
+                    },
+                    context: Box::new(file_context(Path::new(""))),
+                });
+            }
+            for value in values {
+                match value {
+                    DynamicValue::Array(_) | DynamicValue::String(_) | DynamicValue::Object(_) => {
+                        return Err(Error::Unsupported {
+                            kind: UnsupportedKind::Feature {
+                                name: "writing non-primitive dynamic arrays",
+                            },
+                            context: Box::new(file_context(Path::new(""))),
+                        });
+                    }
+                    _ => serialize_dynamic_value(value, buffer)?,
+                }
+            }
+        }
+    }
     Ok(())
 }
 
