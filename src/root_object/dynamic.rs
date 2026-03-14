@@ -1,6 +1,6 @@
 use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
 use crate::error::unsupported_root_class_version;
-use crate::root_object::cursor::{ObjectCursor, ObjectFrame};
+use crate::rootio::payload::{ObjectCursor, ObjectFrame};
 use crate::rootio::streamer::{
     StreamerElementSchema, StreamerElementSchemaKind, StreamerRegistry, StreamerSchema,
 };

@@ -1,4 +1,5 @@
 pub(crate) mod classes;
+pub(crate) mod payload;
 pub(crate) mod read;
 pub(crate) mod refs;
 pub(crate) mod streamer;

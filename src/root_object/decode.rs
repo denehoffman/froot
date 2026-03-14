@@ -1,7 +1,8 @@
 use crate::root_object::CollectionObject;
+use crate::rootio::payload::ObjectFrame;
 use crate::{Error, Result};
 
-pub(crate) use crate::root_object::cursor::ObjectFrame as CollectionFrame;
+pub(crate) type CollectionFrame = ObjectFrame;
 
 pub(crate) trait CollectionDecodeBackend {
     fn read_collection_frame(

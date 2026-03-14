@@ -258,7 +258,7 @@ impl<'a> ObjectCursor<'a> {
         let end = self.position.checked_add(len).ok_or_else(|| {
             Error::format(
                 FormatErrorKind::InvalidLength {
-                    field: "buffer cursor position",
+                    field: "ROOT object buffer cursor",
                     value: i64::MAX,
                 },
                 context.clone().with_offset(self.offset()),
@@ -275,7 +275,7 @@ impl<'a> ObjectCursor<'a> {
         Ok(bytes)
     }
 
-    pub(crate) fn read_array<const N: usize>(
+    fn read_array<const N: usize>(
         &mut self,
         section: &'static str,
         context: ErrorContext,
