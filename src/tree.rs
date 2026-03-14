@@ -820,6 +820,12 @@ impl Branch {
     }
 }
 
+impl std::fmt::Display for Branch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.name())
+    }
+}
+
 #[cfg(feature = "rayon")]
 #[derive(Debug)]
 struct ParallelBranchPlan {

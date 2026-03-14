@@ -562,6 +562,16 @@ impl fmt::Debug for File {
     }
 }
 
+impl fmt::Display for File {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(path) = self.path() {
+            write!(f, "{}", path.display())
+        } else {
+            write!(f, "ROOT File (from reader)")
+        }
+    }
+}
+
 fn validate_file_length<R>(reader: &mut R, header: &FileHeader) -> Result<()>
 where
     R: Read + Seek + ?Sized,

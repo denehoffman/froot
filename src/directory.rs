@@ -277,6 +277,12 @@ impl Directory {
     }
 }
 
+impl std::fmt::Display for Directory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.path())
+    }
+}
+
 fn trim_lookup_path(path: &str) -> &str {
     path.trim_matches('/')
 }
