@@ -1,5 +1,6 @@
 use crate::batch::{Batch, BatchColumn, BatchIter};
 use crate::plan::{PlannedColumnSpec, SelectionPlan};
+use crate::root_object::ClonesArrayObject;
 use crate::tree::{Branch, BranchCursor, BranchItem, PrimitiveKind, Tree, open_state};
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 use std::any::Any;
@@ -344,7 +345,8 @@ impl Iterator for Selection {
 /// Entries only contain the branches named in the originating selection.
 /// Flat values and strings are decoded on demand by [`Entry::get`].
 /// Variable-length primitive branches can be accessed with
-/// [`Entry::get_slice`].
+/// [`Entry::get_slice`], and `TClonesArray` object branches can be accessed
+/// with [`Entry::get_clones`].
 #[derive(Debug)]
 pub struct Entry {
     entry_index: u64,
@@ -427,6 +429,21 @@ impl Entry {
         }
     }
 
+    /// Returns a selected `TClonesArray` object branch by name.
+    pub fn get_clones(&self, name: &str) -> Result<&ClonesArrayObject> {
+        let field = self.find_field(name)?;
+
+        match &field.value {
+            EntryFieldValue::ClonesArray(object) if field.layout == FieldLayout::ClonesArray => {
+                Ok(object)
+            }
+            _ => {
+                Err(self
+                    .schema_mismatch(field, ExpectedType::Description("TClonesArray".to_owned())))
+            }
+        }
+    }
+
     fn find_field(&self, name: &str) -> Result<&EntryField> {
         self.fields
             .iter()
@@ -464,6 +481,8 @@ impl SelectionColumn {
         let type_name = branch.type_name();
         let layout = if branch.is_string() {
             FieldLayout::String
+        } else if branch.is_clones_array() {
+            FieldLayout::ClonesArray
         } else if branch.is_jagged() {
             FieldLayout::Jagged
         } else {
@@ -532,6 +551,11 @@ impl SelectionColumn {
             FieldLayout::String => EntryFieldValue::String(
                 self.cursor
                     .next_string_bytes()
+                    .map_err(|error| self.cursor.fail(error))?,
+            ),
+            FieldLayout::ClonesArray => EntryFieldValue::ClonesArray(
+                self.cursor
+                    .next_clones()
                     .map_err(|error| self.cursor.fail(error))?,
             ),
         };
@@ -626,6 +650,16 @@ impl SelectionColumn {
                     offsets,
                 ))
             }
+            FieldLayout::ClonesArray => Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "batching TClonesArray tree branches",
+                },
+                context: Box::new({
+                    let mut context = self.context.clone();
+                    context.entry = Some(entry_start);
+                    context
+                }),
+            }),
         }
     }
 
@@ -636,7 +670,7 @@ impl SelectionColumn {
                     .expect("flat numeric columns are always primitive")
                     .byte_width(),
             ),
-            FieldLayout::Jagged | FieldLayout::String => 0,
+            FieldLayout::Jagged | FieldLayout::String | FieldLayout::ClonesArray => 0,
         }
     }
 }
@@ -655,6 +689,7 @@ pub(crate) enum FieldLayout {
     Flat(usize),
     Jagged,
     String,
+    ClonesArray,
 }
 
 #[derive(Debug)]
@@ -662,6 +697,7 @@ enum EntryFieldValue {
     Flat(Vec<u8>),
     Jagged(JaggedValues),
     String(Vec<u8>),
+    ClonesArray(ClonesArrayObject),
 }
 
 fn decode_jagged_values(primitive: PrimitiveKind, bytes: Vec<u8>) -> JaggedValues {
@@ -694,6 +730,7 @@ fn found_type(type_name: &'static str, layout: FieldLayout) -> FoundType {
         FieldLayout::Flat(len) => FoundType::Primitive(format!("{type_name}[{len}]")),
         FieldLayout::Jagged => FoundType::Primitive(format!("{type_name}[]")),
         FieldLayout::String => FoundType::Description("ROOT string".to_owned()),
+        FieldLayout::ClonesArray => FoundType::Description("TClonesArray".to_owned()),
     }
 }
 

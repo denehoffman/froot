@@ -143,6 +143,28 @@ fn selection_nth_supports_jagged_entries() {
 }
 
 #[test]
+fn selects_clones_array_entries() {
+    let file = File::open(fixture_path("tree_clones.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["event", "clones"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
+    let clones = entries[0].get_clones("clones").unwrap();
+    assert_eq!(clones.element_class_name(), "DemoTreeClone");
+    assert_eq!(clones.items().len(), 2);
+    assert_eq!(clones.items()[0].get::<i32>("count").unwrap(), 1);
+    assert_eq!(clones.items()[0].get::<String>("label").unwrap(), "one");
+    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    assert_eq!(entries[1].get_clones("clones").unwrap().items().len(), 1);
+}
+
+#[test]
 fn entry_get_reports_missing_paths_and_schema_mismatches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();

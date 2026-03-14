@@ -33,6 +33,10 @@ impl<'a> ObjectCursor<'a> {
         self.position
     }
 
+    pub(crate) fn remaining_bytes(&self) -> &'a [u8] {
+        &self.bytes[self.position..]
+    }
+
     pub(crate) fn set_position(&mut self, position: usize) {
         self.position = position;
     }

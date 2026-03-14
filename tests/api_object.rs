@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use froot::UnsupportedKind;
-use froot::{DynamicValue, Error, File, Object};
+use froot::{DynamicValue, Error, File, FoundType, Object};
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
 
@@ -337,14 +337,8 @@ fn reads_auto_streamed_object_dynamically() {
     let dynamic = object.as_dynamic().expect("dynamic object");
     assert_eq!(dynamic.class_name(), "DemoAuto");
     assert_eq!(dynamic.name(), "value");
-    assert_eq!(
-        dynamic.field("count").unwrap().value(),
-        &DynamicValue::Int32(7)
-    );
-    assert_eq!(
-        dynamic.field("weight").unwrap().value(),
-        &DynamicValue::Float32(3.5)
-    );
+    assert_eq!(dynamic.get::<i32>("count").unwrap(), 7);
+    assert_eq!(dynamic.get::<f32>("weight").unwrap(), 3.5);
     assert_eq!(
         dynamic.field("coords").unwrap().value(),
         &DynamicValue::Array(vec![
@@ -352,10 +346,7 @@ fn reads_auto_streamed_object_dynamically() {
             DynamicValue::Float64(2.5),
         ])
     );
-    assert_eq!(
-        dynamic.field("label").unwrap().value(),
-        &DynamicValue::String("demo".to_owned())
-    );
+    assert_eq!(dynamic.get::<String>("label").unwrap(), "demo");
 }
 
 #[test]
@@ -367,35 +358,45 @@ fn reads_nested_auto_streamed_object_and_base_fields_dynamically() {
     assert_eq!(object.class_name(), "DemoComposite");
 
     let dynamic = object.as_dynamic().expect("dynamic object");
-    assert_eq!(
-        dynamic.field("id").unwrap().value(),
-        &DynamicValue::Int32(42)
-    );
-    assert_eq!(
-        dynamic.field("note").unwrap().value(),
-        &DynamicValue::String("base".to_owned())
-    );
-    assert_eq!(
-        dynamic.field("flag").unwrap().value(),
-        &DynamicValue::Bool(true)
-    );
+    assert_eq!(dynamic.get::<i32>("id").unwrap(), 42);
+    assert_eq!(dynamic.get::<String>("note").unwrap(), "base");
+    assert!(dynamic.get::<bool>("flag").unwrap());
 
-    let point = dynamic
-        .field("point")
-        .unwrap()
-        .value()
-        .as_object()
-        .expect("nested point object");
+    let point = dynamic.get_object("point").unwrap();
     assert_eq!(point.class_name(), "DemoPoint");
     assert_eq!(point.name(), "point");
-    assert_eq!(
-        point.field("x").unwrap().value(),
-        &DynamicValue::Float64(-1.5)
-    );
-    assert_eq!(
-        point.field("y").unwrap().value(),
-        &DynamicValue::Float64(9.25)
-    );
+    assert_eq!(point.get::<f64>("x").unwrap(), -1.5);
+    assert_eq!(point.get::<f64>("y").unwrap(), 9.25);
+}
+
+#[test]
+fn dynamic_object_get_reports_missing_fields_and_schema_mismatches() {
+    let path = fixture_path("unsupported_auto_streamed.root");
+    let file = File::open(&path).unwrap();
+    let object = file.key("value").unwrap().read().unwrap();
+    let dynamic = object.as_dynamic().unwrap();
+
+    let missing = dynamic.get::<i32>("missing").unwrap_err();
+    match missing {
+        Error::MissingPath { path, context } => {
+            assert_eq!(path, "missing");
+            assert_eq!(context.class_name.as_deref(), Some("DemoAuto"));
+            assert_eq!(context.object_path.as_deref(), Some("value"));
+            assert_eq!(context.branch_path.as_deref(), Some("missing"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let mismatch = dynamic.get::<f64>("count").unwrap_err();
+    match mismatch {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected.to_string(), "f64");
+            assert_eq!(found, FoundType::Primitive("Int_t".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }
 
 #[test]

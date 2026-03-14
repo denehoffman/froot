@@ -148,6 +148,55 @@ fn reads_tree_user_info_metadata() {
 }
 
 #[test]
+fn reads_clones_array_branch_metadata() {
+    let file = File::open(fixture_path("tree_clones.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    assert_eq!(tree.entry_count(), 2);
+    assert_eq!(tree.branches().len(), 2);
+
+    let clones = tree.branch("clones").unwrap();
+    assert_eq!(clones.path(), "Events/clones");
+    assert_eq!(clones.class_name(), "TBranchObject");
+    assert_eq!(clones.leaf_class_name(), "TLeafObject");
+    assert_eq!(clones.type_name(), "TClonesArray");
+    assert_eq!(clones.kind(), &BranchKind::ClonesArray);
+    assert_eq!(clones.entry_count(), 2);
+    assert_eq!(clones.basket_count(), 1);
+}
+
+#[test]
+fn iterates_clones_array_branch_entries() {
+    let file = File::open(fixture_path("tree_clones.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let clones = tree
+        .branch("clones")
+        .unwrap()
+        .iter_clones()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(clones.len(), 2);
+
+    assert_eq!(clones[0].name(), "clones");
+    assert_eq!(clones[0].element_class_name(), "DemoTreeClone");
+    assert_eq!(clones[0].items().len(), 2);
+    assert_eq!(clones[0].items()[0].get::<i32>("count").unwrap(), 1);
+    assert_eq!(clones[0].items()[0].get::<f32>("weight").unwrap(), 1.5);
+    assert_eq!(clones[0].items()[0].get::<String>("label").unwrap(), "one");
+    assert_eq!(clones[0].items()[1].get::<i32>("count").unwrap(), 2);
+
+    assert_eq!(clones[1].items().len(), 1);
+    assert_eq!(clones[1].items()[0].get::<i32>("count").unwrap(), 3);
+    assert_eq!(
+        clones[1].items()[0].get::<String>("label").unwrap(),
+        "three"
+    );
+}
+
+#[test]
 fn reads_extended_integer_tree_metadata() {
     let file = File::open(fixture_path("integer_matrix.root")).unwrap();
     let tree = file.tree("Events").unwrap();

@@ -1,3 +1,5 @@
+use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
+
 /// Dynamically decoded ROOT object described by `TStreamerInfo`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DynamicObject {
@@ -36,6 +38,50 @@ impl DynamicObject {
     #[must_use]
     pub fn field(&self, name: &str) -> Option<&DynamicField> {
         self.fields.iter().find(|field| field.name() == name)
+    }
+
+    /// Decodes one scalar or string field by name.
+    pub fn get<T>(&self, name: &str) -> Result<T>
+    where
+        T: DynamicFieldValue,
+    {
+        let field = self.field(name).ok_or_else(|| Error::MissingPath {
+            path: name.to_owned(),
+            context: Box::new(self.field_context(name)),
+        })?;
+
+        T::decode(field.value()).ok_or_else(|| Error::SchemaMismatch {
+            expected: T::expected_type(),
+            found: found_dynamic_type(field.value()),
+            context: Box::new(self.field_context(name)),
+        })
+    }
+
+    /// Returns one nested dynamic object field by name.
+    pub fn get_object(&self, name: &str) -> Result<&DynamicObject> {
+        let field = self.field(name).ok_or_else(|| Error::MissingPath {
+            path: name.to_owned(),
+            context: Box::new(self.field_context(name)),
+        })?;
+
+        field
+            .value()
+            .as_object()
+            .ok_or_else(|| Error::SchemaMismatch {
+                expected: ExpectedType::Description("dynamic object".to_owned()),
+                found: found_dynamic_type(field.value()),
+                context: Box::new(self.field_context(name)),
+            })
+    }
+
+    fn field_context(&self, name: &str) -> ErrorContext {
+        let context = ErrorContext::default().with_class_name(self.class_name.clone());
+        let context = if self.name.is_empty() {
+            context
+        } else {
+            context.with_object_path(self.name.clone())
+        };
+        context.with_branch_path(name.to_owned())
     }
 }
 
@@ -108,4 +154,83 @@ impl DynamicValue {
             | Self::Array(_) => None,
         }
     }
+}
+
+/// Marker trait for scalar and string values that can be read from a
+/// [`DynamicObject`].
+pub trait DynamicFieldValue: private::Sealed + Sized {
+    #[doc(hidden)]
+    fn expected_type() -> ExpectedType;
+
+    #[doc(hidden)]
+    fn decode(value: &DynamicValue) -> Option<Self>;
+}
+
+fn found_dynamic_type(value: &DynamicValue) -> FoundType {
+    match value {
+        DynamicValue::Bool(_) => FoundType::Primitive("Bool_t".to_owned()),
+        DynamicValue::Int8(_) => FoundType::Primitive("Char_t".to_owned()),
+        DynamicValue::UInt8(_) => FoundType::Primitive("UChar_t".to_owned()),
+        DynamicValue::Int16(_) => FoundType::Primitive("Short_t".to_owned()),
+        DynamicValue::UInt16(_) => FoundType::Primitive("UShort_t".to_owned()),
+        DynamicValue::Int32(_) => FoundType::Primitive("Int_t".to_owned()),
+        DynamicValue::UInt32(_) => FoundType::Primitive("UInt_t".to_owned()),
+        DynamicValue::Int64(_) => FoundType::Primitive("Long64_t".to_owned()),
+        DynamicValue::UInt64(_) => FoundType::Primitive("ULong64_t".to_owned()),
+        DynamicValue::Float32(_) => FoundType::Primitive("Float_t".to_owned()),
+        DynamicValue::Float64(_) => FoundType::Primitive("Double_t".to_owned()),
+        DynamicValue::String(_) => FoundType::Description("String".to_owned()),
+        DynamicValue::Object(object) => FoundType::RootClass(object.class_name().to_owned()),
+        DynamicValue::Array(_) => FoundType::Description("dynamic array".to_owned()),
+    }
+}
+
+macro_rules! impl_dynamic_field_value {
+    ($ty:ty, $variant:ident) => {
+        impl private::Sealed for $ty {}
+
+        impl DynamicFieldValue for $ty {
+            fn expected_type() -> ExpectedType {
+                ExpectedType::Rust(stringify!($ty))
+            }
+
+            fn decode(value: &DynamicValue) -> Option<Self> {
+                match value {
+                    DynamicValue::$variant(inner) => Some(*inner),
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+impl_dynamic_field_value!(bool, Bool);
+impl_dynamic_field_value!(i8, Int8);
+impl_dynamic_field_value!(u8, UInt8);
+impl_dynamic_field_value!(i16, Int16);
+impl_dynamic_field_value!(u16, UInt16);
+impl_dynamic_field_value!(i32, Int32);
+impl_dynamic_field_value!(u32, UInt32);
+impl_dynamic_field_value!(i64, Int64);
+impl_dynamic_field_value!(u64, UInt64);
+impl_dynamic_field_value!(f32, Float32);
+impl_dynamic_field_value!(f64, Float64);
+
+impl private::Sealed for String {}
+
+impl DynamicFieldValue for String {
+    fn expected_type() -> ExpectedType {
+        ExpectedType::Rust("String")
+    }
+
+    fn decode(value: &DynamicValue) -> Option<Self> {
+        match value {
+            DynamicValue::String(inner) => Some(inner.clone()),
+            _ => None,
+        }
+    }
+}
+
+mod private {
+    pub trait Sealed {}
 }

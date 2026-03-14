@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
-use crate::root_object::CollectionObject;
+use crate::root_object::dynamic::decode_dynamic_clones_array;
+use crate::root_object::{ClonesArrayObject, CollectionObject};
+use crate::rootio::payload::ObjectCursor;
 use crate::selection::Selection;
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
@@ -261,6 +263,26 @@ impl Branch {
         }
     }
 
+    pub(crate) fn from_clones_array(
+        state: Rc<FileState>,
+        header: BranchHeader,
+        entry_count: u64,
+        baskets: Vec<BasketMetadata>,
+    ) -> Self {
+        Self {
+            state,
+            path: header.path,
+            name: header.name,
+            title: header.title,
+            class_name: header.class_name,
+            kind: BranchKind::ClonesArray,
+            storage: BranchStorage::ClonesArray(ClonesArrayBranch {
+                entry_count,
+                baskets,
+            }),
+        }
+    }
+
     /// Returns the canonical branch path within its tree.
     #[must_use]
     pub fn path(&self) -> &str {
@@ -455,6 +477,22 @@ impl Branch {
         Ok(JaggedBranchIter::new(self.clone()))
     }
 
+    /// Returns a lazy iterator over a `TClonesArray` object branch.
+    ///
+    /// Each yielded item corresponds to one tree entry and contains a decoded
+    /// [`crate::ClonesArrayObject`].
+    pub fn iter_clones(&self) -> Result<ClonesBranchIter> {
+        if !self.kind.is_clones_array() {
+            return Err(Error::SchemaMismatch {
+                expected: ExpectedType::Description("TClonesArray".to_owned()),
+                found: self.found_type(),
+                context: Box::new(self.context()),
+            });
+        }
+
+        Ok(ClonesBranchIter::new(self.clone()))
+    }
+
     /// Returns a parallel iterator over a count-based jagged primitive branch.
     ///
     /// This API is available with the `rayon` cargo feature and is only
@@ -559,6 +597,7 @@ impl Branch {
             }
             BranchKind::Jagged { .. } => FoundType::Primitive(format!("{}[]", self.type_name())),
             BranchKind::String(_) => FoundType::Description("ROOT string".to_owned()),
+            BranchKind::ClonesArray => FoundType::Description("TClonesArray".to_owned()),
         }
     }
 
@@ -576,6 +615,10 @@ impl Branch {
 
     pub(crate) fn is_string(&self) -> bool {
         self.kind.is_string()
+    }
+
+    pub(crate) fn is_clones_array(&self) -> bool {
+        self.kind.is_clones_array()
     }
 
     fn entry_count_internal(&self) -> u64 {
@@ -649,6 +692,10 @@ impl Branch {
                 },
                 BranchStorage::String(branch) => BranchSnapshotKind::String {
                     kind: branch.kind,
+                    entry_count: branch.entry_count,
+                    baskets: branch.baskets.clone(),
+                },
+                BranchStorage::ClonesArray(branch) => BranchSnapshotKind::ClonesArray {
                     entry_count: branch.entry_count,
                     baskets: branch.baskets.clone(),
                 },
@@ -848,6 +895,51 @@ where
     }
 }
 
+/// Lazy iterator over `TClonesArray` values from a supported object branch.
+#[derive(Debug)]
+pub struct ClonesBranchIter {
+    cursor: BranchCursor,
+}
+
+impl ClonesBranchIter {
+    fn new(branch: Branch) -> Self {
+        Self {
+            cursor: BranchCursor::new(branch),
+        }
+    }
+}
+
+impl Iterator for ClonesBranchIter {
+    type Item = Result<ClonesArrayObject>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.cursor.is_finished() {
+            return None;
+        }
+
+        match self.cursor.next_clones() {
+            Ok(value) => Some(Ok(value)),
+            Err(error) => Some(Err(self.cursor.fail(error))),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.cursor.size_hint()
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if self.cursor.is_finished() {
+            return None;
+        }
+
+        if let Err(error) = self.cursor.advance_entries(n) {
+            return Some(Err(self.cursor.fail(error)));
+        }
+
+        self.next()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct BranchCursor {
     branch: Branch,
@@ -891,6 +983,7 @@ impl BranchSnapshot {
                     counter_name: counter_name.clone(),
                 },
                 BranchSnapshotKind::String { kind, .. } => BranchKind::String(*kind),
+                BranchSnapshotKind::ClonesArray { .. } => BranchKind::ClonesArray,
             },
             storage: match self.kind {
                 BranchSnapshotKind::Primitive {
@@ -924,6 +1017,13 @@ impl BranchSnapshot {
                     entry_count,
                     baskets,
                 }),
+                BranchSnapshotKind::ClonesArray {
+                    entry_count,
+                    baskets,
+                } => BranchStorage::ClonesArray(ClonesArrayBranch {
+                    entry_count,
+                    baskets,
+                }),
             },
         }
     }
@@ -945,6 +1045,10 @@ pub(crate) enum BranchSnapshotKind {
     },
     String {
         kind: StringKind,
+        entry_count: u64,
+        baskets: Vec<BasketMetadata>,
+    },
+    ClonesArray {
         entry_count: u64,
         baskets: Vec<BasketMetadata>,
     },
@@ -1181,6 +1285,35 @@ impl BranchCursor {
         })
     }
 
+    pub(crate) fn next_clones(&mut self) -> Result<ClonesArrayObject> {
+        let entry = self.next_entry;
+        let basket_index = self.locate_basket(entry)?;
+        self.ensure_basket_loaded(basket_index)?;
+
+        let basket = self.branch.baskets()[basket_index].clone();
+        let loaded = self
+            .loaded_basket
+            .as_ref()
+            .expect("basket payload should be loaded");
+        let (bytes, entry_offset) = self.offset_layout_entry(&basket, loaded, entry)?;
+        let registry = self.branch.state.streamer_registry()?;
+        let basket_context =
+            self.branch
+                .basket_context(basket_index, basket.first_entry(), basket.seek_key());
+        let (payload, payload_offset) =
+            strip_clones_array_entry_prefix(bytes, entry_offset, basket_context.clone())?;
+        let decoded = decode_dynamic_clones_array(payload, payload_offset, registry.as_ref())
+            .map_err(|error| error.with_context(basket_context.clone()))?;
+
+        self.next_entry = self.next_entry.saturating_add(1);
+        Ok(ClonesArrayObject::new(
+            decoded.name,
+            decoded.element_class_name,
+            decoded.element_class_version,
+            decoded.items,
+        ))
+    }
+
     fn locate_basket(&mut self, entry: u64) -> Result<usize> {
         let basket_index = self.basket_index_for_entry(entry)?;
         if self.current_basket != basket_index {
@@ -1245,6 +1378,33 @@ impl BranchCursor {
         layout: &OffsetLayout,
         entry: u64,
     ) -> Result<&'a [u8]> {
+        let (bytes, _) = self.offset_layout_entry_with_layout(basket, loaded, layout, entry)?;
+        Ok(bytes)
+    }
+
+    fn offset_layout_entry<'a>(
+        &self,
+        basket: &BasketMetadata,
+        loaded: &'a LoadedBasket,
+        entry: u64,
+    ) -> Result<(&'a [u8], u64)> {
+        let layout = loaded.offset_layout.as_ref().ok_or_else(|| {
+            Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(loaded.index, basket.first_entry(), basket.seek_key()),
+            )
+        })?;
+        self.offset_layout_entry_with_layout(basket, loaded, layout, entry)
+    }
+
+    fn offset_layout_entry_with_layout<'a>(
+        &self,
+        basket: &BasketMetadata,
+        loaded: &'a LoadedBasket,
+        layout: &OffsetLayout,
+        entry: u64,
+    ) -> Result<(&'a [u8], u64)> {
         let local_entry =
             usize::try_from(entry.saturating_sub(basket.first_entry())).map_err(|_| {
                 Error::format(
@@ -1315,13 +1475,18 @@ impl BranchCursor {
             ));
         }
 
-        loaded.payload.get(start..end).ok_or_else(|| {
+        let bytes = loaded.payload.get(start..end).ok_or_else(|| {
             Error::format(
                 FormatErrorKind::InvalidBasketLayout,
                 self.branch
                     .basket_context(loaded.index, basket.first_entry(), basket.seek_key()),
             )
-        })
+        })?;
+        let entry_offset = basket
+            .seek_key()
+            .saturating_add(u64::from(loaded.key_len))
+            .saturating_add(u64::try_from(start).unwrap_or(u64::MAX));
+        Ok((bytes, entry_offset))
     }
 
     fn seek_to_entry(&mut self, entry: u64) -> Result<()> {
@@ -1404,6 +1569,8 @@ pub enum BranchKind {
     },
     /// A supported ROOT string branch.
     String(StringKind),
+    /// A `TClonesArray` object branch.
+    ClonesArray,
 }
 
 #[derive(Clone, Debug)]
@@ -1458,6 +1625,7 @@ impl BranchKind {
                 item.type_name()
             }
             Self::String(kind) => kind.type_name(),
+            Self::ClonesArray => "TClonesArray",
         }
     }
 
@@ -1467,6 +1635,7 @@ impl BranchKind {
                 item.leaf_class_name()
             }
             Self::String(kind) => kind.leaf_class_name(),
+            Self::ClonesArray => "TLeafObject",
         }
     }
 
@@ -1481,6 +1650,10 @@ impl BranchKind {
     fn is_string(&self) -> bool {
         matches!(self, Self::String(_))
     }
+
+    fn is_clones_array(&self) -> bool {
+        matches!(self, Self::ClonesArray)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1488,6 +1661,7 @@ enum BranchStorage {
     Primitive(PrimitiveBranch),
     Jagged(JaggedBranch),
     String(StringBranch),
+    ClonesArray(ClonesArrayBranch),
 }
 
 impl BranchStorage {
@@ -1495,7 +1669,7 @@ impl BranchStorage {
         match self {
             Self::Primitive(branch) => Some(branch.primitive),
             Self::Jagged(branch) => Some(branch.primitive),
-            Self::String(_) => None,
+            Self::String(_) | Self::ClonesArray(_) => None,
         }
     }
 
@@ -1504,6 +1678,7 @@ impl BranchStorage {
             Self::Primitive(branch) => branch.entry_count,
             Self::Jagged(branch) => branch.entry_count,
             Self::String(branch) => branch.entry_count,
+            Self::ClonesArray(branch) => branch.entry_count,
         }
     }
 
@@ -1512,18 +1687,22 @@ impl BranchStorage {
             Self::Primitive(branch) => &branch.baskets,
             Self::Jagged(branch) => &branch.baskets,
             Self::String(branch) => &branch.baskets,
+            Self::ClonesArray(branch) => &branch.baskets,
         }
     }
 
     fn storage_len(&self) -> usize {
         match self {
             Self::Primitive(branch) => branch.len,
-            Self::Jagged(_) | Self::String(_) => 1,
+            Self::Jagged(_) | Self::String(_) | Self::ClonesArray(_) => 1,
         }
     }
 
     fn uses_offset_layout(&self) -> bool {
-        matches!(self, Self::Jagged(_) | Self::String(_))
+        matches!(
+            self,
+            Self::Jagged(_) | Self::String(_) | Self::ClonesArray(_)
+        )
     }
 }
 
@@ -1546,6 +1725,12 @@ struct JaggedBranch {
 #[derive(Clone, Debug)]
 struct StringBranch {
     kind: StringKind,
+    entry_count: u64,
+    baskets: Vec<BasketMetadata>,
+}
+
+#[derive(Clone, Debug)]
+struct ClonesArrayBranch {
     entry_count: u64,
     baskets: Vec<BasketMetadata>,
 }
@@ -1865,6 +2050,39 @@ fn parse_root_string_bytes(bytes: &[u8]) -> Result<&[u8]> {
         ));
     }
     Ok(string)
+}
+
+fn strip_clones_array_entry_prefix(
+    bytes: &[u8],
+    offset: u64,
+    context: ErrorContext,
+) -> Result<(&[u8], u64)> {
+    if bytes.len() >= 4 {
+        let mut header = [0_u8; 4];
+        header.copy_from_slice(&bytes[..4]);
+        if u32::from_be_bytes(header) & 0x4000_0000 != 0 {
+            return Ok((bytes, offset));
+        }
+    }
+
+    let mut cursor = ObjectCursor::new(bytes, offset);
+    let class_name = cursor.read_tstring("TBranchObject basket payload", true, context.clone())?;
+    if class_name != "TClonesArray" {
+        return Err(Error::Unsupported {
+            kind: crate::UnsupportedKind::BranchShape {
+                description: format!(
+                    "object branch entry uses unsupported class prefix `{class_name}`"
+                ),
+            },
+            context: Box::new(context),
+        });
+    }
+
+    if cursor.remaining_bytes().first().copied() == Some(0) {
+        cursor.skip(1, "TBranchObject basket payload", context.clone())?;
+    }
+
+    Ok((cursor.remaining_bytes(), cursor.offset()))
 }
 
 fn decode_i8(bytes: &[u8]) -> i8 {

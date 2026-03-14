@@ -27,7 +27,7 @@ mod writer;
 
 pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow, StringColumn};
 pub use crate::directory::Directory;
-pub use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
+pub use crate::dynamic::{DynamicField, DynamicFieldValue, DynamicObject, DynamicValue};
 pub use crate::error::{
     Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
 };
@@ -43,6 +43,7 @@ pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::streamer::{StreamerElement, StreamerElementKind, StreamerInfo};
 pub use crate::support::{ClassSupport, SupportMode, UnsupportedSupportReason};
 pub use crate::tree::{
-    Branch, BranchItem, BranchIter, BranchKind, JaggedBranchIter, PrimitiveKind, StringKind, Tree,
+    Branch, BranchItem, BranchIter, BranchKind, ClonesBranchIter, JaggedBranchIter, PrimitiveKind,
+    StringKind, Tree,
 };
 pub use crate::writer::{TreeBranchType, TreeEntry, TreeWriter};

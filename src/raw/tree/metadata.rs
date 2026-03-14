@@ -9,6 +9,7 @@ pub(super) struct BranchRecord {
     pub(super) name: String,
     pub(super) title: String,
     pub(super) class_name: String,
+    pub(super) object_class_name: Option<String>,
     pub(super) leaf: LeafRecord,
     pub(super) entry_count: u64,
     pub(super) baskets: Vec<BasketMetadata>,
@@ -34,6 +35,7 @@ pub(super) struct LeafRecord {
 pub(super) enum LeafKind {
     Primitive(PrimitiveKind),
     String(StringKind),
+    Object,
 }
 
 #[derive(Clone, Debug)]
@@ -179,6 +181,7 @@ impl TreeCursor<'_> {
             name: named.name,
             title: named.title,
             class_name: "TBranch".to_owned(),
+            object_class_name: None,
             leaf,
             entry_count: entries,
             baskets,
@@ -252,6 +255,75 @@ impl TreeCursor<'_> {
             name: branch.name,
             title: branch.title,
             class_name: "TBranchElement".to_owned(),
+            object_class_name: None,
+            leaf: branch.leaf,
+            entry_count: branch.entry_count,
+            baskets: branch.baskets,
+        })
+    }
+
+    pub(super) fn read_branch_object(&mut self, section: &'static str) -> Result<BranchRecord> {
+        let frame = self.read_frame(section, "TBranchObject")?;
+        self.expect_version("TBranchObject", frame, 1)?;
+
+        let branch = self.read_branch(section)?;
+        let object_class_name = self.read_tstring(section)?;
+
+        self.finish_frame(frame, "TBranchObject payload")?;
+
+        if branch.leaf.counter_name.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "object branch `{}` uses a count leaf we do not support",
+                        branch.name
+                    ),
+                },
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &branch.name)
+                        .with_class_name("TBranchObject")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if branch.leaf.len != 1 || !matches!(branch.leaf.kind, LeafKind::Object) {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "object branch `{}` does not use the expected TLeafObject layout",
+                        branch.name
+                    ),
+                },
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &branch.name)
+                        .with_class_name("TBranchObject")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        if object_class_name != "TClonesArray" {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::BranchShape {
+                    description: format!(
+                        "object branch `{}` uses unsupported class `{}`",
+                        branch.name, object_class_name
+                    ),
+                },
+                context: Box::new(
+                    self.branch_context_at(frame.start_offset, &branch.name)
+                        .with_class_name("TBranchObject")
+                        .with_class_version(frame.version),
+                ),
+            });
+        }
+
+        Ok(BranchRecord {
+            name: branch.name,
+            title: branch.title,
+            class_name: "TBranchObject".to_owned(),
+            object_class_name: Some(object_class_name),
             leaf: branch.leaf,
             entry_count: branch.entry_count,
             baskets: branch.baskets,
@@ -382,6 +454,23 @@ impl TreeCursor<'_> {
         })
     }
 
+    pub(super) fn read_leaf_object(&mut self, section: &'static str) -> Result<LeafRecord> {
+        let frame = self.read_frame(section, "leaf class buffer")?;
+        self.expect_version("TLeafObject", frame, 4)?;
+
+        let base = self.read_leaf_base(section, false)?;
+        let _virtual = self.read_bool(section)?;
+
+        self.finish_frame(frame, "leaf payload")?;
+
+        Ok(LeafRecord {
+            name: base.name,
+            kind: LeafKind::Object,
+            len: base.len,
+            counter_name: base.counter_name,
+        })
+    }
+
     fn read_leaf_base(
         &mut self,
         section: &'static str,
@@ -481,6 +570,16 @@ impl BranchRecord {
             }
             (LeafKind::String(_), Some(_)) => {
                 unreachable!("string count leaves are rejected earlier")
+            }
+            (LeafKind::Object, None) => {
+                if self.object_class_name.as_deref() == Some("TClonesArray") {
+                    Branch::from_clones_array(state, header, self.entry_count, self.baskets)
+                } else {
+                    unreachable!("unsupported object branches are rejected earlier")
+                }
+            }
+            (LeafKind::Object, Some(_)) => {
+                unreachable!("object count leaves are rejected earlier")
             }
         }
     }

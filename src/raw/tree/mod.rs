@@ -218,13 +218,11 @@ impl<'a> TreeCursor<'a> {
         match class_name {
             "TBranch" => self.read_branch(section).map(ParsedObject::Branch),
             "TBranchElement" => self.read_branch_element(section).map(ParsedObject::Branch),
-            "TBranchObject" => Err(Error::Unsupported {
-                kind: UnsupportedKind::SplitObjectLayout,
-                context: Box::new(self.context_now().with_class_name(class_name)),
-            }),
+            "TBranchObject" => self.read_branch_object(section).map(ParsedObject::Branch),
             "TLeafB" | "TLeafS" | "TLeafI" | "TLeafL" | "TLeafO" | "TLeafF" | "TLeafD"
             | "TLeafC" => self.read_leaf(class_name, section).map(ParsedObject::Leaf),
             "TLeafElement" => self.read_leaf_element(section).map(ParsedObject::Leaf),
+            "TLeafObject" => self.read_leaf_object(section).map(ParsedObject::Leaf),
             "TList" | "TMap" | "TObjString" => {
                 read_collection_object_by_class(self, class_name, section)
                     .map(ParsedObject::UserInfo)
