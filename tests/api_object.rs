@@ -339,6 +339,8 @@ fn reads_auto_streamed_object_dynamically() {
     assert_eq!(dynamic.name(), "value");
     assert_eq!(dynamic.get::<i32>("count").unwrap(), 7);
     assert_eq!(dynamic.get::<f32>("weight").unwrap(), 3.5);
+    assert_eq!(dynamic.get_array::<f64, 2>("coords").unwrap(), [1.25, 2.5]);
+    assert_eq!(dynamic.get_vec::<f64>("coords").unwrap(), vec![1.25, 2.5]);
     assert_eq!(
         dynamic.field("coords").unwrap().value(),
         &DynamicValue::Array(vec![
@@ -394,6 +396,42 @@ fn dynamic_object_get_reports_missing_fields_and_schema_mismatches() {
         } => {
             assert_eq!(expected.to_string(), "f64");
             assert_eq!(found, FoundType::Primitive("Int_t".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let wrong_container = dynamic.get_vec::<f64>("count").unwrap_err();
+    match wrong_container {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected.to_string(), "Vec<f64>");
+            assert_eq!(found, FoundType::Primitive("Int_t".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let wrong_element = dynamic.get_vec::<f32>("coords").unwrap_err();
+    match wrong_element {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected.to_string(), "Vec<f32>");
+            assert_eq!(found, FoundType::Primitive("Double_t".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let wrong_len = dynamic.get_array::<f64, 3>("coords").unwrap_err();
+    match wrong_len {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected.to_string(), "[f64; 3]");
+            assert_eq!(
+                found,
+                FoundType::Description("dynamic array of length 2".to_owned())
+            );
         }
         other => panic!("unexpected error: {other:?}"),
     }

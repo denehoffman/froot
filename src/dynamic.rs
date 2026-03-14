@@ -45,10 +45,7 @@ impl DynamicObject {
     where
         T: DynamicFieldValue,
     {
-        let field = self.field(name).ok_or_else(|| Error::MissingPath {
-            path: name.to_owned(),
-            context: Box::new(self.field_context(name)),
-        })?;
+        let field = self.get_field(name)?;
 
         T::decode(field.value()).ok_or_else(|| Error::SchemaMismatch {
             expected: T::expected_type(),
@@ -57,12 +54,54 @@ impl DynamicObject {
         })
     }
 
+    /// Decodes one fixed-length array field by name.
+    pub fn get_array<T, const N: usize>(&self, name: &str) -> Result<[T; N]>
+    where
+        T: DynamicFieldValue,
+    {
+        let field = self.get_field(name)?;
+        let values = field
+            .value()
+            .as_array()
+            .ok_or_else(|| Error::SchemaMismatch {
+                expected: expected_array_type::<T, N>(),
+                found: found_dynamic_type(field.value()),
+                context: Box::new(self.field_context(name)),
+            })?;
+
+        let values = decode_array_values::<T>(values, name, self)?;
+        let found_len = values.len();
+
+        values
+            .try_into()
+            .map_err(|_: Vec<T>| Error::SchemaMismatch {
+                expected: expected_array_type::<T, N>(),
+                found: FoundType::Description(format!("dynamic array of length {found_len}")),
+                context: Box::new(self.field_context(name)),
+            })
+    }
+
+    /// Decodes one array field into a `Vec` by name.
+    pub fn get_vec<T>(&self, name: &str) -> Result<Vec<T>>
+    where
+        T: DynamicFieldValue,
+    {
+        let field = self.get_field(name)?;
+        let values = field
+            .value()
+            .as_array()
+            .ok_or_else(|| Error::SchemaMismatch {
+                expected: expected_vec_type::<T>(),
+                found: found_dynamic_type(field.value()),
+                context: Box::new(self.field_context(name)),
+            })?;
+
+        decode_array_values::<T>(values, name, self)
+    }
+
     /// Returns one nested dynamic object field by name.
     pub fn get_object(&self, name: &str) -> Result<&DynamicObject> {
-        let field = self.field(name).ok_or_else(|| Error::MissingPath {
-            path: name.to_owned(),
-            context: Box::new(self.field_context(name)),
-        })?;
+        let field = self.get_field(name)?;
 
         field
             .value()
@@ -72,6 +111,13 @@ impl DynamicObject {
                 found: found_dynamic_type(field.value()),
                 context: Box::new(self.field_context(name)),
             })
+    }
+
+    fn get_field(&self, name: &str) -> Result<&DynamicField> {
+        self.field(name).ok_or_else(|| Error::MissingPath {
+            path: name.to_owned(),
+            context: Box::new(self.field_context(name)),
+        })
     }
 
     fn field_context(&self, name: &str) -> ErrorContext {
@@ -154,6 +200,27 @@ impl DynamicValue {
             | Self::Array(_) => None,
         }
     }
+
+    /// Returns the element slice when this value is an array field.
+    #[must_use]
+    pub fn as_array(&self) -> Option<&[DynamicValue]> {
+        match self {
+            Self::Array(values) => Some(values),
+            Self::Bool(_)
+            | Self::Int8(_)
+            | Self::UInt8(_)
+            | Self::Int16(_)
+            | Self::UInt16(_)
+            | Self::Int32(_)
+            | Self::UInt32(_)
+            | Self::Int64(_)
+            | Self::UInt64(_)
+            | Self::Float32(_)
+            | Self::Float64(_)
+            | Self::String(_)
+            | Self::Object(_) => None,
+        }
+    }
 }
 
 /// Marker trait for scalar and string values that can be read from a
@@ -164,6 +231,40 @@ pub trait DynamicFieldValue: private::Sealed + Sized {
 
     #[doc(hidden)]
     fn decode(value: &DynamicValue) -> Option<Self>;
+}
+
+fn expected_array_type<T, const N: usize>() -> ExpectedType
+where
+    T: DynamicFieldValue,
+{
+    ExpectedType::Description(format!("[{}; {N}]", T::expected_type()))
+}
+
+fn expected_vec_type<T>() -> ExpectedType
+where
+    T: DynamicFieldValue,
+{
+    ExpectedType::Description(format!("Vec<{}>", T::expected_type()))
+}
+
+fn decode_array_values<T>(
+    values: &[DynamicValue],
+    name: &str,
+    object: &DynamicObject,
+) -> Result<Vec<T>>
+where
+    T: DynamicFieldValue,
+{
+    values
+        .iter()
+        .map(|value| {
+            T::decode(value).ok_or_else(|| Error::SchemaMismatch {
+                expected: expected_vec_type::<T>(),
+                found: found_dynamic_type(value),
+                context: Box::new(object.field_context(name)),
+            })
+        })
+        .collect()
 }
 
 fn found_dynamic_type(value: &DynamicValue) -> FoundType {
