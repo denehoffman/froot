@@ -358,5 +358,7 @@ fn writes_multiple_top_level_dynamic_objects_that_reopen_through_froot() {
     assert!(classes.contains(&("WrittenNestedObject".to_owned(), 1)));
     assert!(classes.contains(&("AnotherWrittenObject".to_owned(), 1)));
 
-    remove_if_exists(&path);
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECTS_PATH") {
+        remove_if_exists(&path);
+    }
 }
