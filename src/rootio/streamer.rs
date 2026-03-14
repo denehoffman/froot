@@ -311,8 +311,8 @@ pub(crate) fn tree_writer_streamer_info_payload() -> &'static [u8] {
         .as_slice()
 }
 
-pub(crate) fn dynamic_writer_streamer_info_payload(object: &DynamicObject) -> Result<Vec<u8>> {
-    let infos = collect_dynamic_streamer_info(object)?;
+pub(crate) fn dynamic_writer_streamer_info_payload(objects: &[DynamicObject]) -> Result<Vec<u8>> {
+    let infos = collect_dynamic_streamer_info(objects)?;
     let objects = infos
         .iter()
         .map(|info| {
@@ -1023,8 +1023,8 @@ fn build_tree_writer_streamer_info_payload() -> Vec<u8> {
     })
 }
 
-fn collect_dynamic_streamer_info(root: &DynamicObject) -> Result<Vec<OwnedStreamerInfoDef>> {
-    let mut pending = vec![root.clone()];
+fn collect_dynamic_streamer_info(objects: &[DynamicObject]) -> Result<Vec<OwnedStreamerInfoDef>> {
+    let mut pending = objects.to_vec();
     let mut infos = BTreeMap::<String, OwnedStreamerInfoDef>::new();
 
     while let Some(object) = pending.pop() {

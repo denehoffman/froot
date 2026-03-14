@@ -75,6 +75,35 @@ struct WrittenObject {
     nested: WrittenNestedObject,
 }
 
+#[derive(Debug, PartialEq)]
+struct AnotherWrittenObject {
+    value: u64,
+    enabled: bool,
+}
+
+impl FromDynamicObject for AnotherWrittenObject {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            value: object.get("value")?,
+            enabled: object.get("enabled")?,
+        })
+    }
+}
+
+impl ToDynamicObject for AnotherWrittenObject {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "AnotherWrittenObject",
+            "summary",
+            "another object",
+            vec![
+                DynamicField::new("value", "value", self.value.into()),
+                DynamicField::new("enabled", "enabled", self.enabled.into()),
+            ],
+        ))
+    }
+}
+
 impl FromDynamicObject for WrittenObject {
     fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -278,4 +307,56 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_PATH") {
         remove_if_exists(&path);
     }
+}
+
+#[test]
+fn writes_multiple_top_level_dynamic_objects_that_reopen_through_froot() {
+    let path = output_path("objects-write");
+    remove_if_exists(&path);
+
+    let first = WrittenObject {
+        count: 7,
+        label: "seven".to_owned(),
+        coords: [1.5, 2.5, 3.5],
+        nested: WrittenNestedObject {
+            ratio: 0.25,
+            name: "quarter".to_owned(),
+        },
+    };
+    let second = AnotherWrittenObject {
+        value: 42,
+        enabled: true,
+    };
+
+    let mut file = File::create(&path).unwrap();
+    file.write_object(&first).unwrap();
+    file.write_object(&second).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let object = reopened
+        .object("event")
+        .unwrap()
+        .cast::<WrittenObject>()
+        .unwrap();
+    let summary = reopened
+        .object("summary")
+        .unwrap()
+        .cast::<AnotherWrittenObject>()
+        .unwrap();
+    assert_eq!(object, first);
+    assert_eq!(summary, second);
+
+    let mut classes: Vec<_> = reopened
+        .streamers()
+        .unwrap()
+        .into_iter()
+        .map(|info| (info.class_name().to_owned(), info.version()))
+        .collect();
+    classes.sort();
+    assert!(classes.contains(&("WrittenObject".to_owned(), 1)));
+    assert!(classes.contains(&("WrittenNestedObject".to_owned(), 1)));
+    assert!(classes.contains(&("AnotherWrittenObject".to_owned(), 1)));
+
+    remove_if_exists(&path);
 }
