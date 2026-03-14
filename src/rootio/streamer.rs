@@ -311,6 +311,31 @@ pub(crate) fn tree_writer_streamer_info_payload() -> &'static [u8] {
         .as_slice()
 }
 
+pub(crate) fn tree_and_dynamic_writer_streamer_info_payload(
+    objects: &[DynamicObject],
+) -> Result<Vec<u8>> {
+    let mut encoded = Vec::new();
+    encoded.extend(TREE_WRITER_STREAMERS.iter().map(|info| {
+        wrap_object_any_new_class(
+            "TStreamerInfo",
+            &encode_framed_object(&TStreamerInfoV9 { info }),
+        )
+    }));
+
+    let infos = collect_dynamic_streamer_info(objects)?;
+    encoded.extend(infos.iter().map(|info| {
+        wrap_object_any_new_class(
+            "TStreamerInfo",
+            &encode_framed_object(&OwnedTStreamerInfoV9 { info }),
+        )
+    }));
+
+    Ok(encode_framed_object(&TListV5 {
+        name: "TList",
+        objects: encoded,
+    }))
+}
+
 pub(crate) fn dynamic_writer_streamer_info_payload(objects: &[DynamicObject]) -> Result<Vec<u8>> {
     let infos = collect_dynamic_streamer_info(objects)?;
     let objects = infos
