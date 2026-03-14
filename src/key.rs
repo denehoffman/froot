@@ -1,14 +1,12 @@
 use std::rc::Rc;
 
-use crate::directory::Directory;
 use crate::error::unsupported_root_class_with_streamers;
 use crate::file::FileState;
 use crate::object::Object;
 use crate::raw::file::read_directory_header;
 use crate::raw::key::{RawKey, read_object_payload};
-use crate::raw::tree::decode_tree;
 use crate::root_object::dynamic::decode_dynamic_object;
-use crate::root_object::{decode_collection_object, decode_tclones_array, decode_tnamed};
+use crate::root_object::{BuiltinRootObjectClass, decode_tree_payload};
 use crate::rootio::streamer::{has_known_custom_streamer, is_built_in_class};
 use crate::tree::Tree;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
@@ -106,7 +104,8 @@ impl Key {
     /// ```
     pub fn read(&self) -> Result<Object> {
         let available_versions = self.state.streamer_versions(self.class_name());
-        if !is_built_in_class(self.class_name()) {
+        let Some(builtin_class) = BuiltinRootObjectClass::from_class_name(self.class_name()) else {
+            debug_assert!(!is_built_in_class(self.class_name()));
             if has_known_custom_streamer(self.class_name()) {
                 return Err(unsupported_root_class_with_streamers(
                     self.class_name(),
@@ -143,83 +142,57 @@ impl Key {
             )
             .map(Object::Dynamic)
             .map_err(|error| error.with_context(self.object_context()));
+        };
+
+        if builtin_class.needs_payload() {
+            let registry = if builtin_class.needs_streamer_registry() {
+                Some(
+                    self.state
+                        .streamer_registry()
+                        .map_err(|error| error.with_context(self.object_context()))?,
+                )
+            } else {
+                None
+            };
+            let payload = {
+                let mut source = self.state.source.borrow_mut();
+                read_object_payload(source.reader_mut(), &self.raw)
+            }
+            .map_err(|error| error.with_context(self.object_context()))?;
+
+            return builtin_class
+                .decode_payload_object(
+                    &payload,
+                    &self.raw,
+                    &self.path,
+                    Rc::clone(&self.state),
+                    registry.as_deref(),
+                )
+                .map_err(|error| error.with_context(self.object_context()));
         }
 
-        match self.class_name() {
-            "TNamed" => {
-                let mut source = self.state.source.borrow_mut();
-                let payload = read_object_payload(source.reader_mut(), &self.raw)
-                    .map_err(|error| error.with_context(self.object_context()))?;
+        debug_assert!(matches!(
+            builtin_class,
+            BuiltinRootObjectClass::DirectoryFile
+        ));
+        let mut source = self.state.source.borrow_mut();
+        let header = read_directory_header(
+            source.reader_mut(),
+            self.raw.seek_key(),
+            u32::from(self.raw.key_len()),
+            self.file_version,
+            "directory record",
+        )
+        .map_err(|error| error.with_context(self.object_context()))?;
 
-                decode_tnamed(&payload, self.raw.payload_offset())
-                    .map_err(|error| error.with_context(self.object_context()))
-            }
-            "TObjString" | "TObjArray" | "TList" | "TMap" => {
-                let mut source = self.state.source.borrow_mut();
-                let payload = read_object_payload(source.reader_mut(), &self.raw)
-                    .map_err(|error| error.with_context(self.object_context()))?;
-
-                decode_collection_object(
-                    &payload,
-                    self.class_name(),
-                    self.raw.payload_offset(),
-                    u32::from(self.raw.key_len()),
-                )
-                .map_err(|error| error.with_context(self.object_context()))
-            }
-            "TClonesArray" => {
-                let registry = self
-                    .state
-                    .streamer_registry()
-                    .map_err(|error| error.with_context(self.object_context()))?;
-                let payload = {
-                    let mut source = self.state.source.borrow_mut();
-                    read_object_payload(source.reader_mut(), &self.raw)
-                }
-                .map_err(|error| error.with_context(self.object_context()))?;
-
-                decode_tclones_array(&payload, self.raw.payload_offset(), registry.as_ref())
-                    .map_err(|error| error.with_context(self.object_context()))
-            }
-            "TDirectoryFile" => {
-                let mut source = self.state.source.borrow_mut();
-                let header = read_directory_header(
-                    source.reader_mut(),
-                    self.raw.seek_key(),
-                    u32::from(self.raw.key_len()),
-                    self.file_version,
-                    "directory record",
-                )
-                .map_err(|error| error.with_context(self.object_context()))?;
-
-                Ok(Object::Directory(Directory::nested(
-                    Rc::clone(&self.state),
-                    self.file_version,
-                    header,
-                    self.path.clone(),
-                    self.name().to_owned(),
-                    self.title().to_owned(),
-                )))
-            }
-            "TTree" => {
-                let payload = {
-                    let mut source = self.state.source.borrow_mut();
-                    read_object_payload(source.reader_mut(), &self.raw)
-                }
-                .map_err(|error| error.with_context(self.object_context()))?;
-
-                decode_tree(
-                    &payload,
-                    self.raw.payload_offset(),
-                    u32::from(self.raw.key_len()),
-                    self.path.clone(),
-                    Rc::clone(&self.state),
-                )
-                .map(Object::Tree)
-                .map_err(|error| error.with_context(self.object_context()))
-            }
-            _ => unreachable!("unsupported_root_class above already filters classes"),
-        }
+        Ok(builtin_class.decode_directory_object(
+            Rc::clone(&self.state),
+            self.file_version,
+            header,
+            self.path.clone(),
+            self.name().to_owned(),
+            self.title().to_owned(),
+        ))
     }
 
     /// Reads and decodes the initial tree surface for a `TTree` key.
@@ -248,7 +221,7 @@ impl Key {
         }
         .map_err(|error| error.with_context(self.object_context()))?;
 
-        decode_tree(
+        decode_tree_payload(
             &payload,
             self.raw.payload_offset(),
             u32::from(self.raw.key_len()),

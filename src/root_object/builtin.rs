@@ -1,6 +1,11 @@
 use std::rc::Rc;
 
+use crate::directory::Directory;
+use crate::file::FileState;
 use crate::object::{NamedObject, Object};
+use crate::raw::file::DirectoryHeader;
+use crate::raw::key::RawKey;
+use crate::raw::tree::decode_tree;
 use crate::root_object::cursor::ObjectCursor;
 use crate::root_object::decode::{
     CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
@@ -10,6 +15,111 @@ use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::refs::{ObjectRefState, ReadObjectRefBackend};
 use crate::rootio::streamer::StreamerRegistry;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuiltinRootObjectClass {
+    Named,
+    Collection(CollectionRootObjectClass),
+    ClonesArray,
+    DirectoryFile,
+    Tree,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CollectionRootObjectClass {
+    ObjString,
+    ObjArray,
+    List,
+    Map,
+}
+
+impl BuiltinRootObjectClass {
+    pub(crate) fn from_class_name(class_name: &str) -> Option<Self> {
+        match class_name {
+            "TNamed" => Some(Self::Named),
+            "TObjString" => Some(Self::Collection(CollectionRootObjectClass::ObjString)),
+            "TObjArray" => Some(Self::Collection(CollectionRootObjectClass::ObjArray)),
+            "TList" => Some(Self::Collection(CollectionRootObjectClass::List)),
+            "TMap" => Some(Self::Collection(CollectionRootObjectClass::Map)),
+            "TClonesArray" => Some(Self::ClonesArray),
+            "TDirectoryFile" => Some(Self::DirectoryFile),
+            "TTree" => Some(Self::Tree),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn needs_payload(self) -> bool {
+        !matches!(self, Self::DirectoryFile)
+    }
+
+    pub(crate) fn needs_streamer_registry(self) -> bool {
+        matches!(self, Self::ClonesArray)
+    }
+
+    pub(crate) fn decode_payload_object(
+        self,
+        payload: &[u8],
+        raw: &RawKey,
+        path: &str,
+        state: Rc<FileState>,
+        registry: Option<&StreamerRegistry>,
+    ) -> Result<Object> {
+        match self {
+            Self::Named => decode_tnamed(payload, raw.payload_offset()),
+            Self::Collection(class) => decode_collection_object(
+                payload,
+                class.class_name(),
+                raw.payload_offset(),
+                u32::from(raw.key_len()),
+            ),
+            Self::ClonesArray => decode_tclones_array(
+                payload,
+                raw.payload_offset(),
+                registry.expect("TClonesArray decoding requires streamer registry"),
+            ),
+            Self::Tree => decode_tree_payload(
+                payload,
+                raw.payload_offset(),
+                u32::from(raw.key_len()),
+                path.to_owned(),
+                state,
+            )
+            .map(Object::Tree),
+            Self::DirectoryFile => unreachable!("directory objects do not decode from payload"),
+        }
+    }
+
+    pub(crate) fn decode_directory_object(
+        self,
+        state: Rc<FileState>,
+        file_version: u32,
+        header: DirectoryHeader,
+        path: String,
+        name: String,
+        title: String,
+    ) -> Object {
+        debug_assert!(matches!(self, Self::DirectoryFile));
+        Object::Directory(Directory::nested(
+            state,
+            file_version,
+            header,
+            path,
+            name,
+            title,
+        ))
+    }
+}
+
+impl CollectionRootObjectClass {
+    fn class_name(self) -> &'static str {
+        match self {
+            Self::ObjString => "TObjString",
+            Self::ObjArray => "TObjArray",
+            Self::List => "TList",
+            Self::Map => "TMap",
+        }
+    }
+}
 
 pub(crate) fn decode_tnamed(payload: &[u8], offset: u64) -> Result<Object> {
     let mut cursor = ObjectCursor::new(payload, offset);
@@ -41,6 +151,16 @@ pub(crate) fn decode_tclones_array(
         element_class_version,
         items,
     )))
+}
+
+pub(crate) fn decode_tree_payload(
+    payload: &[u8],
+    offset: u64,
+    displacement: u32,
+    path: String,
+    state: Rc<FileState>,
+) -> Result<crate::tree::Tree> {
+    decode_tree(payload, offset, displacement, path, state)
 }
 
 pub(crate) fn decode_collection_object(
