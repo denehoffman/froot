@@ -271,6 +271,36 @@ fn iterates_clones_array_branch_entries() {
             label: "three".to_owned(),
         }]
     );
+
+    let typed_by_entry = tree
+        .branch("clones")
+        .unwrap()
+        .iter_cast_clones::<CloneParticle>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed_by_entry,
+        vec![
+            vec![
+                CloneParticle {
+                    count: 1,
+                    weight: 1.5,
+                    label: "one".to_owned(),
+                },
+                CloneParticle {
+                    count: 2,
+                    weight: 2.5,
+                    label: "two".to_owned(),
+                },
+            ],
+            vec![CloneParticle {
+                count: 3,
+                weight: 3.5,
+                label: "three".to_owned(),
+            }],
+        ]
+    );
 }
 
 #[test]

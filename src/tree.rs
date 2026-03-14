@@ -573,6 +573,17 @@ impl Branch {
             .map(|object| object.and_then(|object| object.cast::<T>())))
     }
 
+    /// Returns a lazy iterator over typed values decoded from a
+    /// `TClonesArray` object branch.
+    pub fn iter_cast_clones<T>(&self) -> Result<impl Iterator<Item = Result<Vec<T>>>>
+    where
+        for<'a> T: TryFrom<&'a DynamicObject, Error = Error>,
+    {
+        Ok(self
+            .iter_clones()?
+            .map(|clones| clones.and_then(|clones| clones.cast_items::<T>())))
+    }
+
     /// Returns a parallel iterator over a count-based jagged primitive branch.
     ///
     /// This API is available with the `rayon` cargo feature and is only
