@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use froot::{Entry, Error, ExpectedType, File, FoundType, FromEntry, Result as FrootResult};
+use froot::{
+    DynamicObject, Entry, Error, ExpectedType, File, FoundType, FromEntry, Result as FrootResult,
+};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -96,6 +98,78 @@ struct IntegerRow {
     i64v: i64,
     wide: [u64; 2],
     bits: [bool; 2],
+}
+
+#[derive(Debug, PartialEq)]
+struct ObjectRowParticle {
+    pt: f64,
+    label: String,
+}
+
+impl TryFrom<&DynamicObject> for ObjectRowParticle {
+    type Error = Error;
+
+    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+        Ok(Self {
+            pt: value.get("pt")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct ObjectBranchRow {
+    event: i32,
+    final_state: ObjectRowParticle,
+}
+
+impl FromEntry for ObjectBranchRow {
+    fn projection() -> &'static [&'static str] {
+        &["event", "FinalState"]
+    }
+
+    fn from_entry(entry: &Entry) -> FrootResult<Self> {
+        Ok(Self {
+            event: entry.get("event")?,
+            final_state: entry.cast_object("FinalState")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct CloneRowParticle {
+    count: i32,
+    label: String,
+}
+
+impl TryFrom<&DynamicObject> for CloneRowParticle {
+    type Error = Error;
+
+    fn try_from(value: &DynamicObject) -> Result<Self, Self::Error> {
+        Ok(Self {
+            count: value.get("count")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct ClonesBranchRow {
+    event: i32,
+    clones: Vec<CloneRowParticle>,
+}
+
+impl FromEntry for ClonesBranchRow {
+    fn projection() -> &'static [&'static str] {
+        &["event", "clones"]
+    }
+
+    fn from_entry(entry: &Entry) -> FrootResult<Self> {
+        Ok(Self {
+            event: entry.get("event")?,
+            clones: entry.cast_clones("clones")?,
+        })
+    }
 }
 
 impl FromEntry for IntegerRow {
@@ -308,6 +382,76 @@ fn rows_decode_extended_integer_values() {
     assert_eq!(rows[2].i64v, -9_999_999_998);
     assert_eq!(rows[2].wide, [20_000_000_002, 30_000_000_002]);
     assert_eq!(rows[2].bits, [true, true]);
+}
+
+#[test]
+fn rows_decode_object_branch_values() {
+    let file = File::open(fixture_path("tree_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let rows = tree
+        .rows::<ObjectBranchRow>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        rows,
+        vec![
+            ObjectBranchRow {
+                event: 1,
+                final_state: ObjectRowParticle {
+                    pt: 10.5,
+                    label: "first".to_owned(),
+                },
+            },
+            ObjectBranchRow {
+                event: 2,
+                final_state: ObjectRowParticle {
+                    pt: 20.5,
+                    label: "second".to_owned(),
+                },
+            },
+        ]
+    );
+}
+
+#[test]
+fn rows_decode_clones_branch_values() {
+    let file = File::open(fixture_path("tree_clones.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let rows = tree
+        .rows::<ClonesBranchRow>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        rows,
+        vec![
+            ClonesBranchRow {
+                event: 1,
+                clones: vec![
+                    CloneRowParticle {
+                        count: 1,
+                        label: "one".to_owned(),
+                    },
+                    CloneRowParticle {
+                        count: 2,
+                        label: "two".to_owned(),
+                    },
+                ],
+            },
+            ClonesBranchRow {
+                event: 2,
+                clones: vec![CloneRowParticle {
+                    count: 3,
+                    label: "three".to_owned(),
+                }],
+            },
+        ]
+    );
 }
 
 #[test]
