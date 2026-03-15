@@ -115,6 +115,14 @@ pub struct ObjStringObject {
 }
 
 impl ObjStringObject {
+    /// Creates one `TObjString` object.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+        }
+    }
+
     /// Returns the string value stored by the `TObjString`.
     #[must_use]
     pub fn value(&self) -> &str {
@@ -142,6 +150,15 @@ pub struct ObjArrayObject {
 }
 
 impl ObjArrayObject {
+    /// Creates one `TObjArray` object.
+    #[must_use]
+    pub fn new(name: impl Into<String>, items: Vec<Option<CollectionObject>>) -> Self {
+        Self {
+            name: name.into(),
+            items,
+        }
+    }
+
     /// Returns the ROOT object name.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -323,6 +340,15 @@ pub struct ListObject {
 }
 
 impl ListObject {
+    /// Creates one `TList` object.
+    #[must_use]
+    pub fn new(name: impl Into<String>, items: Vec<CollectionObject>) -> Self {
+        Self {
+            name: name.into(),
+            items,
+        }
+    }
+
     /// Returns the ROOT object name.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -367,6 +393,18 @@ pub struct MapObject {
 }
 
 impl MapObject {
+    /// Creates one `TMap` object.
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        entries: Vec<(CollectionObject, CollectionObject)>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            entries,
+        }
+    }
+
     /// Returns the ROOT object name.
     #[must_use]
     pub fn name(&self) -> &str {

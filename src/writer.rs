@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::codec::RootObjectEncoder;
 use crate::dynamic::{DynamicObject, DynamicValue, ToDynamicObject};
+use crate::object::Object;
 use crate::raw::file::{DEFAULT_FILE_BEGIN, FileHeader};
+use crate::root_object::CollectionObject;
 use crate::rootio::classes::tree::{
     BranchBasketInfo, ObjectBranchSpec, PrimitiveBranchSpec, TBasketHeaderV3, TBranchElementV10,
     TBranchObjectV1, TBranchV13, TTreeV20, TreeBranchRecord,
@@ -142,7 +144,36 @@ struct ClonesBranchData {
 
 #[derive(Debug)]
 struct PendingObject {
-    object: DynamicObject,
+    object: PendingWritableObject,
+}
+
+#[derive(Debug)]
+enum PendingWritableObject {
+    Dynamic(DynamicObject),
+    Collection(CollectionObject),
+}
+
+impl PendingWritableObject {
+    fn class_name(&self) -> &str {
+        match self {
+            Self::Dynamic(object) => object.class_name(),
+            Self::Collection(object) => object.class_name(),
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Dynamic(object) => object.name(),
+            Self::Collection(object) => object.name(),
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            Self::Dynamic(object) => object.title(),
+            Self::Collection(object) => object.title(),
+        }
+    }
 }
 
 /// Declares a supported branch type for the schema-first tree writer.
@@ -373,7 +404,14 @@ impl PendingWriter {
         T: ToDynamicObject,
     {
         self.content.objects.push(PendingObject {
-            object: value.to_dynamic_object()?,
+            object: PendingWritableObject::Dynamic(value.to_dynamic_object()?),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn write_root_object(&mut self, value: &Object) -> Result<()> {
+        self.content.objects.push(PendingObject {
+            object: pending_writable_object_from_public(value)?,
         });
         Ok(())
     }
@@ -733,7 +771,14 @@ impl PendingDirectory {
         T: ToDynamicObject,
     {
         self.content.objects.push(PendingObject {
-            object: value.to_dynamic_object()?,
+            object: PendingWritableObject::Dynamic(value.to_dynamic_object()?),
+        });
+        Ok(())
+    }
+
+    fn write_root_object(&mut self, value: &Object) -> Result<()> {
+        self.content.objects.push(PendingObject {
+            object: pending_writable_object_from_public(value)?,
         });
         Ok(())
     }
@@ -774,6 +819,34 @@ impl PendingBranch {
 
 fn generated_jagged_count_branch_name(branch_name: &str) -> String {
     format!("n{branch_name}")
+}
+
+fn pending_writable_object_from_public(value: &Object) -> Result<PendingWritableObject> {
+    match value {
+        Object::ObjString(object) => Ok(PendingWritableObject::Collection(
+            CollectionObject::ObjString(object.clone()),
+        )),
+        Object::ObjArray(object) => Ok(PendingWritableObject::Collection(
+            CollectionObject::ObjArray(object.clone()),
+        )),
+        Object::List(object) => Ok(PendingWritableObject::Collection(CollectionObject::List(
+            object.clone(),
+        ))),
+        Object::Map(object) => Ok(PendingWritableObject::Collection(CollectionObject::Map(
+            object.clone(),
+        ))),
+        Object::Dynamic(object) => Ok(PendingWritableObject::Dynamic(object.clone())),
+        _ => Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing unsupported top-level ROOT object classes",
+            },
+            context: Box::new(
+                ErrorContext::default()
+                    .with_class_name(value.class_name().to_owned())
+                    .with_object_path(value.name().to_owned()),
+            ),
+        }),
+    }
 }
 
 impl<'a> TreeWriter<'a> {
@@ -953,6 +1026,11 @@ impl<'a> DirectoryWriter<'a> {
         T: ToDynamicObject,
     {
         self.with_directory_mut(|directory| directory.write_object(value))
+    }
+
+    /// Writes one supported ROOT object inside this directory.
+    pub fn write_root_object(&mut self, value: &Object) -> Result<()> {
+        self.with_directory_mut(|directory| directory.write_root_object(value))
     }
 }
 
@@ -1841,7 +1919,13 @@ fn write_objects_root_file(
         user_encoders,
     )?;
 
-    let dynamic_objects: Vec<_> = pending.iter().map(|item| item.object.clone()).collect();
+    let dynamic_objects: Vec<_> = pending
+        .iter()
+        .filter_map(|item| match &item.object {
+            PendingWritableObject::Dynamic(object) => Some(object.clone()),
+            PendingWritableObject::Collection(_) => None,
+        })
+        .collect();
     let tree_streamer_info_payload =
         dynamic_writer_streamer_info_payload(dynamic_objects.as_slice(), user_streamers)?;
     let streamer_info_key_len = key_header_len(
@@ -2124,7 +2208,10 @@ fn write_tree_and_objects_root_file(
 
     let mut dynamic_objects: Vec<_> = objects_pending
         .iter()
-        .map(|item| item.object.clone())
+        .filter_map(|item| match &item.object {
+            PendingWritableObject::Dynamic(object) => Some(object.clone()),
+            PendingWritableObject::Collection(_) => None,
+        })
         .collect();
     collect_tree_dynamic_objects(&mut dynamic_objects, tree);
     let streamer_payload =
@@ -2444,7 +2531,10 @@ fn write_root_file_with_directories(
     let mut dynamic_objects: Vec<DynamicObject> = content
         .objects
         .iter()
-        .map(|item| item.object.clone())
+        .filter_map(|item| match &item.object {
+            PendingWritableObject::Dynamic(object) => Some(object.clone()),
+            PendingWritableObject::Collection(_) => None,
+        })
         .collect();
     if let Some(tree) = &content.tree {
         collect_tree_dynamic_objects(&mut dynamic_objects, tree);
@@ -2742,7 +2832,10 @@ fn collect_directory_dynamic_objects(
             .content
             .objects
             .iter()
-            .map(|item| item.object.clone()),
+            .filter_map(|item| match &item.object {
+                PendingWritableObject::Dynamic(object) => Some(object.clone()),
+                PendingWritableObject::Collection(_) => None,
+            }),
     );
     for child in &directory.content.directories {
         collect_directory_dynamic_objects(buffer, child);
@@ -2887,6 +2980,19 @@ fn write_directory_records_recursive(
 }
 
 fn serialize_top_level_object(
+    object: &PendingWritableObject,
+    user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
+) -> Result<Vec<u8>> {
+    match object {
+        PendingWritableObject::Dynamic(object) => {
+            serialize_top_level_dynamic_object(object, user_streamers, user_encoders)
+        }
+        PendingWritableObject::Collection(object) => serialize_collection_object_top_level(object),
+    }
+}
+
+fn serialize_top_level_dynamic_object(
     object: &DynamicObject,
     user_streamers: &StreamerRegistry,
     user_encoders: &[Rc<dyn RootObjectEncoder>],
@@ -2955,6 +3061,82 @@ fn serialize_top_level_object(
         });
     };
     encoder.encode_object(object)
+}
+
+fn serialize_collection_object_top_level(object: &CollectionObject) -> Result<Vec<u8>> {
+    match object {
+        CollectionObject::ObjString(string) => Ok(serialize_obj_string_object(string)),
+        CollectionObject::ObjArray(array) => serialize_obj_array_object(array),
+        CollectionObject::List(list) => serialize_list_object(list),
+        CollectionObject::Map(map) => serialize_map_object(map),
+    }
+}
+
+fn serialize_collection_object_any(object: &CollectionObject) -> Result<Vec<u8>> {
+    Ok(crate::rootio::write::wrap_object_any_new_class(
+        object.class_name(),
+        serialize_collection_object_top_level(object)?.as_slice(),
+    ))
+}
+
+fn serialize_obj_string_object(object: &crate::root_object::ObjStringObject) -> Vec<u8> {
+    let mut body = Vec::new();
+    write_i16(&mut body, 1);
+    write_u32(&mut body, 0);
+    write_u32(&mut body, 0);
+    append_tstring(&mut body, object.value().as_bytes());
+    frame_bytes(1, &body)
+}
+
+fn serialize_obj_array_object(object: &crate::root_object::ObjArrayObject) -> Result<Vec<u8>> {
+    let objects = object
+        .items()
+        .iter()
+        .map(|item| match item {
+            Some(item) => serialize_collection_object_any(item),
+            None => {
+                let mut bytes = Vec::new();
+                write_u32(&mut bytes, 0);
+                Ok(bytes)
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(encode_framed_object(
+        &crate::rootio::classes::common::TObjArrayV3 {
+            bits: 0,
+            name: object.name().to_owned(),
+            lower_bound: 0,
+            objects,
+        },
+    ))
+}
+
+fn serialize_list_object(object: &crate::root_object::ListObject) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    write_i16(&mut body, 5);
+    write_u32(&mut body, 0);
+    write_u32(&mut body, 0);
+    append_tstring(&mut body, object.name().as_bytes());
+    write_i32(&mut body, i32::try_from(object.len()).unwrap_or(i32::MAX));
+    for item in object.items() {
+        body.extend_from_slice(&serialize_collection_object_any(item)?);
+        body.push(0);
+    }
+    Ok(frame_bytes(5, &body))
+}
+
+fn serialize_map_object(object: &crate::root_object::MapObject) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    write_i16(&mut body, 3);
+    write_u32(&mut body, 0);
+    write_u32(&mut body, 0);
+    append_tstring(&mut body, object.name().as_bytes());
+    write_i32(&mut body, i32::try_from(object.len()).unwrap_or(i32::MAX));
+    for (key, value) in object.iter() {
+        body.extend_from_slice(&serialize_collection_object_any(key)?);
+        body.extend_from_slice(&serialize_collection_object_any(value)?);
+    }
+    Ok(frame_bytes(3, &body))
 }
 
 fn serialize_dynamic_object(

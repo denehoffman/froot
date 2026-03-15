@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use froot::jagged;
+use froot::{CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject, Object};
 use froot::{
     DynamicField, DynamicObject, Error, File, FromDynamicObject, RootObjectDecoder,
     RootObjectEncoder, StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
@@ -1279,6 +1280,157 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
     );
 
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_DIRECTORY_PATH") {
+        remove_if_exists(&path);
+    }
+}
+
+#[test]
+fn writes_top_level_collection_objects_that_reopen_through_froot() {
+    let path = output_path("collection-object-write");
+    remove_if_exists(&path);
+
+    let greeting = Object::ObjString(ObjStringObject::new("hello world"));
+    let labels = Object::List(ListObject::new(
+        "labels",
+        vec![
+            CollectionObject::ObjString(ObjStringObject::new("alpha")),
+            CollectionObject::ObjString(ObjStringObject::new("beta")),
+        ],
+    ));
+    let mapping = Object::Map(MapObject::new(
+        "mapping",
+        vec![
+            (
+                CollectionObject::ObjString(ObjStringObject::new("left")),
+                CollectionObject::ObjString(ObjStringObject::new("right")),
+            ),
+            (
+                CollectionObject::ObjString(ObjStringObject::new("up")),
+                CollectionObject::List(ListObject::new(
+                    "coords",
+                    vec![
+                        CollectionObject::ObjString(ObjStringObject::new("north")),
+                        CollectionObject::ObjString(ObjStringObject::new("east")),
+                    ],
+                )),
+            ),
+        ],
+    ));
+    let array = Object::ObjArray(ObjArrayObject::new(
+        "items",
+        vec![
+            Some(CollectionObject::ObjString(ObjStringObject::new("first"))),
+            None,
+            Some(CollectionObject::List(ListObject::new(
+                "embedded",
+                vec![CollectionObject::ObjString(ObjStringObject::new("item"))],
+            ))),
+        ],
+    ));
+
+    let mut file = File::create(&path).unwrap();
+    file.write_root_object(&greeting).unwrap();
+    file.write_root_object(&labels).unwrap();
+    file.write_root_object(&mapping).unwrap();
+    file.write_root_object(&array).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+
+    let greeting = reopened.object("hello world").unwrap();
+    assert_eq!(greeting.as_obj_string().unwrap().value(), "hello world");
+
+    let labels = reopened.object("labels").unwrap();
+    let labels = labels.as_list().unwrap();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels.items()[0].as_obj_string().unwrap().value(), "alpha");
+    assert_eq!(labels.items()[1].as_obj_string().unwrap().value(), "beta");
+
+    let mapping = reopened.object("mapping").unwrap();
+    let mapping = mapping.as_map().unwrap();
+    assert_eq!(mapping.len(), 2);
+    assert_eq!(
+        mapping
+            .get_str("left")
+            .unwrap()
+            .as_obj_string()
+            .unwrap()
+            .value(),
+        "right"
+    );
+    let up = mapping.get_str("up").unwrap().as_list().unwrap();
+    assert_eq!(up.items()[0].as_obj_string().unwrap().value(), "north");
+    assert_eq!(up.items()[1].as_obj_string().unwrap().value(), "east");
+
+    let array = reopened.object("items").unwrap();
+    let array = array.as_obj_array().unwrap();
+    assert_eq!(array.len(), 3);
+    assert_eq!(
+        array.items()[0]
+            .as_ref()
+            .unwrap()
+            .as_obj_string()
+            .unwrap()
+            .value(),
+        "first"
+    );
+    assert!(array.items()[1].is_none());
+    assert_eq!(
+        array.items()[2]
+            .as_ref()
+            .unwrap()
+            .as_list()
+            .unwrap()
+            .items()[0]
+            .as_obj_string()
+            .unwrap()
+            .value(),
+        "item"
+    );
+
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_COLLECTIONS_PATH") {
+        remove_if_exists(&path);
+    }
+}
+
+#[test]
+fn writes_directory_collection_object_that_reopens_through_froot() {
+    let path = output_path("directory-collection-object-write");
+    remove_if_exists(&path);
+
+    let summary = Object::Map(MapObject::new(
+        "summary",
+        vec![(
+            CollectionObject::ObjString(ObjStringObject::new("status")),
+            CollectionObject::ObjString(ObjStringObject::new("ok")),
+        )],
+    ));
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut directory = file.create_directory("meta", "metadata").unwrap();
+        directory.write_root_object(&summary).unwrap();
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let summary = reopened
+        .directory("meta")
+        .unwrap()
+        .object("summary")
+        .unwrap();
+    let summary = summary.as_map().unwrap();
+    assert_eq!(
+        summary
+            .get_str("status")
+            .unwrap()
+            .as_obj_string()
+            .unwrap()
+            .value(),
+        "ok"
+    );
+
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_DIRECTORY_COLLECTIONS_PATH") {
         remove_if_exists(&path);
     }
 }

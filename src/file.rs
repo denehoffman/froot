@@ -509,6 +509,29 @@ impl File {
             .write_object(value)
     }
 
+    /// Writes one top-level supported ROOT object in a file created with
+    /// [`File::create`].
+    ///
+    /// This currently supports schema-described dynamic objects plus the
+    /// shared collection wrappers `TObjString`, `TObjArray`, `TList`, and
+    /// `TMap`.
+    pub fn write_root_object(&mut self, value: &Object) -> Result<()> {
+        if self.pending_writer.borrow().is_none() {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "object writing requires File::create(path) before finalization",
+                },
+                context: Box::new(self.path_context()),
+            });
+        }
+
+        self.pending_writer
+            .borrow_mut()
+            .as_mut()
+            .expect("object writing requires a pending file writer")
+            .write_root_object(value)
+    }
+
     /// Registers one user-supplied class schema for later reads and writes.
     pub fn register_streamer(&self, streamer: StreamerInfo) {
         self.user_streamers
