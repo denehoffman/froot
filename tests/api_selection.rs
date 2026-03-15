@@ -73,6 +73,104 @@ struct SelectedStringVectorObject {
     label: String,
 }
 
+#[derive(Debug, PartialEq)]
+struct SelectedSplitStringInner {
+    note: String,
+}
+
+impl FromDynamicObject for SelectedSplitStringInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            note: value.get("note")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SelectedSplitStringValue {
+    id: i32,
+    label: String,
+    inner: SelectedSplitStringInner,
+}
+
+impl FromDynamicObject for SelectedSplitStringValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            label: value.get("label")?,
+            inner: value.get_object("inner")?.cast()?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SelectedSplitArrayInner {
+    axes: [f32; 3],
+}
+
+impl FromDynamicObject for SelectedSplitArrayInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            axes: value.get_array("axes")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SelectedSplitArrayValue {
+    id: i32,
+    coords: [f64; 2],
+    inner: SelectedSplitArrayInner,
+}
+
+impl FromDynamicObject for SelectedSplitArrayValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            coords: value.get_array("coords")?,
+            inner: value.get_object("inner")?.cast()?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SelectedSplitIntegerInner {
+    bits: [bool; 2],
+    wide: [u64; 2],
+}
+
+impl FromDynamicObject for SelectedSplitIntegerInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            bits: value.get_array("bits")?,
+            wide: value.get_array("wide")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SelectedSplitIntegerValue {
+    flag: bool,
+    i16v: i16,
+    u16v: u16,
+    i64v: i64,
+    u64v: u64,
+    inner: SelectedSplitIntegerInner,
+}
+
+impl FromDynamicObject for SelectedSplitIntegerValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            flag: value.get("flag")?,
+            i16v: value.get("i16v")?,
+            u16v: value.get("u16v")?,
+            i64v: value.get("i64v")?,
+            u64v: value.get("u64v")?,
+            inner: value.get_object("inner")?.cast()?,
+        })
+    }
+}
+
 impl FromDynamicObject for SelectedStringVectorObject {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -828,6 +926,124 @@ fn selects_reconstructed_split_jagged_objects() {
     assert_eq!(
         inner.get_vec::<f32>("weights").unwrap(),
         vec![20.5, 21.5, 22.5]
+    );
+}
+
+#[test]
+fn selects_reconstructed_split_tstring_objects() {
+    let file = File::open(fixture_path("split_tstring_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["value"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    let first = entries[0].get_object("value").unwrap();
+    assert_eq!(first.get::<String>("label").unwrap(), "alpha");
+    assert_eq!(
+        first
+            .get_object("inner")
+            .unwrap()
+            .get::<String>("note")
+            .unwrap(),
+        "first"
+    );
+
+    let typed = entries[2]
+        .cast_object::<SelectedSplitStringValue>("value")
+        .unwrap();
+    assert_eq!(
+        typed,
+        SelectedSplitStringValue {
+            id: 3,
+            label: "omega value".to_owned(),
+            inner: SelectedSplitStringInner {
+                note: "third".to_owned(),
+            },
+        }
+    );
+}
+
+#[test]
+fn selects_reconstructed_split_array_objects() {
+    let file = File::open(fixture_path("split_array_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["value"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    let first = entries[0].get_object("value").unwrap();
+    assert_eq!(first.get_array::<f64, 2>("coords").unwrap(), [1.0, 1.5]);
+    assert_eq!(
+        first
+            .get_object("inner")
+            .unwrap()
+            .get_array::<f32, 3>("axes")
+            .unwrap(),
+        [10.0, 11.0, 12.0]
+    );
+
+    let typed = entries[1]
+        .cast_object::<SelectedSplitArrayValue>("value")
+        .unwrap();
+    assert_eq!(
+        typed,
+        SelectedSplitArrayValue {
+            id: 2,
+            coords: [-2.0, -2.5],
+            inner: SelectedSplitArrayInner {
+                axes: [20.0, 21.0, 22.0],
+            },
+        }
+    );
+}
+
+#[test]
+fn selects_reconstructed_split_integer_objects() {
+    let file = File::open(fixture_path("split_integer_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["value"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    let first = entries[0].get_object("value").unwrap();
+    assert!(first.get::<bool>("flag").unwrap());
+    assert_eq!(
+        first
+            .get_object("inner")
+            .unwrap()
+            .get_array::<bool, 2>("bits")
+            .unwrap(),
+        [true, false]
+    );
+
+    let typed = entries[2]
+        .cast_object::<SelectedSplitIntegerValue>("value")
+        .unwrap();
+    assert_eq!(
+        typed,
+        SelectedSplitIntegerValue {
+            flag: true,
+            i16v: -998,
+            u16v: 2002,
+            i64v: -9_999_999_998,
+            u64v: 10_000_000_002,
+            inner: SelectedSplitIntegerInner {
+                bits: [true, true],
+                wide: [20_000_000_002, 30_000_000_002],
+            },
+        }
     );
 }
 

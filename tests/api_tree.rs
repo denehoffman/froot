@@ -194,6 +194,104 @@ struct SplitJaggedValue {
     inner: SplitJaggedInner,
 }
 
+#[derive(Debug, PartialEq)]
+struct SplitStringInner {
+    note: String,
+}
+
+impl FromDynamicObject for SplitStringInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            note: value.get("note")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitStringValue {
+    id: i32,
+    label: String,
+    inner: SplitStringInner,
+}
+
+impl FromDynamicObject for SplitStringValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            label: value.get("label")?,
+            inner: value.get_object("inner")?.cast()?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitArrayInner {
+    axes: [f32; 3],
+}
+
+impl FromDynamicObject for SplitArrayInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            axes: value.get_array("axes")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitArrayValue {
+    id: i32,
+    coords: [f64; 2],
+    inner: SplitArrayInner,
+}
+
+impl FromDynamicObject for SplitArrayValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            coords: value.get_array("coords")?,
+            inner: value.get_object("inner")?.cast()?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitIntegerInner {
+    bits: [bool; 2],
+    wide: [u64; 2],
+}
+
+impl FromDynamicObject for SplitIntegerInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            bits: value.get_array("bits")?,
+            wide: value.get_array("wide")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitIntegerValue {
+    flag: bool,
+    i16v: i16,
+    u16v: u16,
+    i64v: i64,
+    u64v: u64,
+    inner: SplitIntegerInner,
+}
+
+impl FromDynamicObject for SplitIntegerValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            flag: value.get("flag")?,
+            i16v: value.get("i16v")?,
+            u16v: value.get("u16v")?,
+            i64v: value.get("i64v")?,
+            u64v: value.get("u64v")?,
+            inner: value.get_object("inner")?.cast()?,
+        })
+    }
+}
+
 impl FromDynamicObject for SplitJaggedValue {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -1918,6 +2016,40 @@ fn reads_split_tstring_object_tree_branches() {
             "third".to_owned(),
         ]
     );
+
+    let values = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(values[0].get::<String>("label").unwrap(), "alpha");
+    assert_eq!(
+        values[1]
+            .get_object("inner")
+            .unwrap()
+            .get::<String>("note")
+            .unwrap(),
+        "second note"
+    );
+    let typed = tree
+        .branch("value")
+        .unwrap()
+        .iter_cast::<SplitStringValue>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed[2],
+        SplitStringValue {
+            id: 3,
+            label: "omega value".to_owned(),
+            inner: SplitStringInner {
+                note: "third".to_owned(),
+            },
+        }
+    );
 }
 
 #[test]
@@ -1979,6 +2111,40 @@ fn reads_split_array_object_tree_branches() {
     assert_eq!(
         axes_values,
         vec![[10.0, 11.0, 12.0], [20.0, 21.0, 22.0], [30.0, 31.0, 32.0],]
+    );
+
+    let values = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(values[0].get_array::<f64, 2>("coords").unwrap(), [1.0, 1.5]);
+    assert_eq!(
+        values[1]
+            .get_object("inner")
+            .unwrap()
+            .get_array::<f32, 3>("axes")
+            .unwrap(),
+        [20.0, 21.0, 22.0]
+    );
+    let typed = tree
+        .branch("value")
+        .unwrap()
+        .iter_cast::<SplitArrayValue>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed[2],
+        SplitArrayValue {
+            id: 3,
+            coords: [3.0, 3.5],
+            inner: SplitArrayInner {
+                axes: [30.0, 31.0, 32.0],
+            },
+        }
     );
 }
 
@@ -2057,6 +2223,45 @@ fn reads_split_integer_object_tree_branches() {
             [20_000_000_001, 30_000_000_001],
             [20_000_000_002, 30_000_000_002],
         ]
+    );
+
+    let values = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert!(values[0].get::<bool>("flag").unwrap());
+    assert_eq!(values[1].get::<u16>("u16v").unwrap(), 2001);
+    assert_eq!(
+        values[2]
+            .get_object("inner")
+            .unwrap()
+            .get_array::<u64, 2>("wide")
+            .unwrap(),
+        [20_000_000_002, 30_000_000_002]
+    );
+    let typed = tree
+        .branch("value")
+        .unwrap()
+        .iter_cast::<SplitIntegerValue>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed[0],
+        SplitIntegerValue {
+            flag: true,
+            i16v: -1000,
+            u16v: 2000,
+            i64v: -10_000_000_000,
+            u64v: 10_000_000_000,
+            inner: SplitIntegerInner {
+                bits: [true, false],
+                wide: [20_000_000_000, 30_000_000_000],
+            },
+        }
     );
 }
 
