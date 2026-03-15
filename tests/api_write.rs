@@ -683,6 +683,160 @@ fn writes_object_branch_tree_that_reopens_through_froot() {
 }
 
 #[test]
+fn writes_object_branch_tree_with_registered_encoder() {
+    let path = output_path("tree-object-branch-write-custom-encoder");
+    remove_if_exists(&path);
+
+    let first = CustomEncodedObject {
+        count: 17,
+        label: "custom".to_owned(),
+    };
+    let second = CustomEncodedObject {
+        count: 23,
+        label: "branch".to_owned(),
+    };
+
+    let mut file = File::create(&path).unwrap();
+    file.register_streamer(custom_encoded_object_streamer(5, 5_005));
+    file.register_encoder(CustomEncodedObjectEncoder);
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch::<i32>("event").unwrap();
+        tree.branch_object("FinalState", &first).unwrap();
+        tree.write_entry((&1_i32, &first)).unwrap();
+        tree.write_entry((&2_i32, &second)).unwrap();
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    reopened.register_decoder(CustomEncodedObjectDecoder);
+    let tree = reopened.tree("Events").unwrap();
+    let decoded = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<CustomEncodedObject>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(decoded, vec![first, second]);
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn custom_encoder_requires_matching_streamer_schema_for_object_branches() {
+    let path = output_path("tree-object-branch-write-custom-encoder-missing-streamer");
+    remove_if_exists(&path);
+
+    let value = CustomEncodedObject {
+        count: 17,
+        label: "custom".to_owned(),
+    };
+
+    let mut file = File::create(&path).unwrap();
+    file.register_encoder(CustomEncodedObjectEncoder);
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch_object("FinalState", &value).unwrap();
+        tree.write_entry((&value,)).unwrap();
+    }
+    let error = file.close().unwrap_err();
+    match error {
+        Error::Unsupported { kind, context } => {
+            assert_eq!(
+                kind,
+                UnsupportedKind::CustomEncoderMissingStreamer {
+                    class_name: "CustomEncodedObject".to_owned(),
+                }
+            );
+            assert_eq!(context.class_name.as_deref(), Some("CustomEncodedObject"));
+            assert_eq!(context.branch_path.as_deref(), Some("Events/FinalState"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn custom_encoder_reports_version_mismatch_for_object_branches() {
+    let path = output_path("tree-object-branch-write-custom-encoder-version-mismatch");
+    remove_if_exists(&path);
+
+    let value = CustomEncodedObject {
+        count: 17,
+        label: "custom".to_owned(),
+    };
+
+    let mut file = File::create(&path).unwrap();
+    file.register_streamer(custom_encoded_object_streamer(5, 5_005));
+    file.register_encoder(OtherVersionCustomEncodedObjectEncoder);
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch_object("FinalState", &value).unwrap();
+        tree.write_entry((&value,)).unwrap();
+    }
+    let error = file.close().unwrap_err();
+    match error {
+        Error::Unsupported { kind, context } => {
+            assert_eq!(
+                kind,
+                UnsupportedKind::CustomEncoderVersionMissing {
+                    class_name: "CustomEncodedObject".to_owned(),
+                    version: 5,
+                    available_versions: vec![7],
+                }
+            );
+            assert_eq!(context.class_name.as_deref(), Some("CustomEncodedObject"));
+            assert_eq!(context.class_version, Some(5));
+            assert_eq!(context.branch_path.as_deref(), Some("Events/FinalState"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn custom_encoder_reports_duplicate_registrations_for_object_branches() {
+    let path = output_path("tree-object-branch-write-custom-encoder-duplicate");
+    remove_if_exists(&path);
+
+    let value = CustomEncodedObject {
+        count: 17,
+        label: "custom".to_owned(),
+    };
+
+    let mut file = File::create(&path).unwrap();
+    file.register_streamer(custom_encoded_object_streamer(5, 5_005));
+    file.register_encoder(CustomEncodedObjectEncoder);
+    file.register_encoder(DuplicateCustomEncodedObjectEncoder);
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch_object("FinalState", &value).unwrap();
+        tree.write_entry((&value,)).unwrap();
+    }
+    let error = file.close().unwrap_err();
+    match error {
+        Error::Unsupported { kind, context } => {
+            assert_eq!(
+                kind,
+                UnsupportedKind::DuplicateCustomEncoder {
+                    class_name: "CustomEncodedObject".to_owned(),
+                    version: 5,
+                }
+            );
+            assert_eq!(context.class_name.as_deref(), Some("CustomEncodedObject"));
+            assert_eq!(context.class_version, Some(5));
+            assert_eq!(context.branch_path.as_deref(), Some("Events/FinalState"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    remove_if_exists(&path);
+}
+
+#[test]
 fn writes_clones_branch_tree_that_reopens_through_froot() {
     let path = output_path("tree-clones-branch-write");
     remove_if_exists(&path);

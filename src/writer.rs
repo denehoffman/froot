@@ -311,7 +311,9 @@ impl PendingWriter {
 
         match (self.content.tree.as_ref(), self.content.objects.is_empty()) {
             (None, true) => write_empty_root_file(self.path.as_path()),
-            (Some(tree), true) => write_tree_root_file(self.path.as_path(), tree, &user_streamers),
+            (Some(tree), true) => {
+                write_tree_root_file(self.path.as_path(), tree, &user_streamers, &user_encoders)
+            }
             (None, false) => write_objects_root_file(
                 self.path.as_path(),
                 &self.content.objects,
@@ -1286,6 +1288,7 @@ fn write_tree_root_file(
     path: &Path,
     tree: &PendingTree,
     user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
 ) -> Result<()> {
     if tree.branches.is_empty() {
         return Err(Error::Unsupported {
@@ -1312,17 +1315,22 @@ fn write_tree_root_file(
 
     let mut next_offset = u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes));
     let mut branch_baskets = Vec::with_capacity(tree.branches.len());
+    let basket_context = BranchBasketContext {
+        path,
+        tree_name: &tree.name,
+        user_streamers,
+        user_encoders,
+    };
     for branch in &tree.branches {
         let basket = if tree.entry_count == 0 {
             BranchBasket::empty()
         } else {
             BranchBasket::new(
                 branch,
-                &tree.name,
+                &basket_context,
                 tree.entry_count,
                 next_offset,
                 u64::from(DEFAULT_FILE_BEGIN),
-                user_streamers,
             )?
         };
         next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
@@ -1619,10 +1627,12 @@ fn build_object_records(
 
 fn build_tree_records(
     tree: &PendingTree,
+    path: &Path,
     start_offset: u64,
     seek_pdir: u64,
     datime: u32,
     user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
 ) -> Result<Option<BuiltTreeRecords>> {
     let Some(tree) = Some(tree).filter(|tree| !tree.branches.is_empty()) else {
         return Ok(None);
@@ -1630,17 +1640,22 @@ fn build_tree_records(
 
     let mut next_offset = start_offset;
     let mut branch_baskets = Vec::with_capacity(tree.branches.len());
+    let basket_context = BranchBasketContext {
+        path,
+        tree_name: &tree.name,
+        user_streamers,
+        user_encoders,
+    };
     for branch in &tree.branches {
         let basket = if tree.entry_count == 0 {
             BranchBasket::empty()
         } else {
             BranchBasket::new(
                 branch,
-                &tree.name,
+                &basket_context,
                 tree.entry_count,
                 next_offset,
                 seek_pdir,
-                user_streamers,
             )?
         };
         next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
@@ -1699,6 +1714,7 @@ fn build_tree_records(
 }
 
 fn build_directory_records(
+    path: &Path,
     directory: &PendingDirectory,
     start_offset: u64,
     seek_parent: u64,
@@ -1752,10 +1768,12 @@ fn build_directory_records(
     let tree = if let Some(tree) = directory.content.tree.as_ref() {
         build_tree_records(
             tree,
+            path,
             start_offset.saturating_add(u64::from(directory_record.nbytes)),
             directory_record.seek_key,
             datime,
             user_streamers,
+            user_encoders,
         )?
     } else {
         None
@@ -1792,6 +1810,7 @@ fn build_directory_records(
     let mut directories = Vec::with_capacity(directory.content.directories.len());
     for child in &directory.content.directories {
         let records = build_directory_records(
+            path,
             child,
             next_offset,
             directory_record.seek_key,
@@ -2145,17 +2164,22 @@ fn write_tree_and_objects_root_file(
 
     let mut next_offset = u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes));
     let mut branch_baskets = Vec::with_capacity(tree.branches.len());
+    let basket_context = BranchBasketContext {
+        path,
+        tree_name: &tree.name,
+        user_streamers,
+        user_encoders,
+    };
     for branch in &tree.branches {
         let basket = if tree.entry_count == 0 {
             BranchBasket::empty()
         } else {
             BranchBasket::new(
                 branch,
-                &tree.name,
+                &basket_context,
                 tree.entry_count,
                 next_offset,
                 u64::from(DEFAULT_FILE_BEGIN),
-                user_streamers,
             )?
         };
         next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
@@ -2475,10 +2499,12 @@ fn write_root_file_with_directories(
     let root_tree = if let Some(tree) = content.tree.as_ref() {
         build_tree_records(
             tree,
+            path,
             u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)),
             u64::from(DEFAULT_FILE_BEGIN),
             datime,
             user_streamers,
+            user_encoders,
         )?
     } else {
         None
@@ -2515,6 +2541,7 @@ fn write_root_file_with_directories(
     let mut directories = Vec::with_capacity(content.directories.len());
     for directory in &content.directories {
         let records = build_directory_records(
+            path,
             directory,
             next_offset,
             u64::from(DEFAULT_FILE_BEGIN),
@@ -3162,6 +3189,10 @@ fn serialize_dynamic_object_branch_entries(
     objects: &[DynamicObject],
     key_len: u16,
     user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
+    path: &Path,
+    tree_name: &str,
+    branch_name: &str,
 ) -> Result<(Vec<u8>, usize)> {
     let mut payload = Vec::new();
     let mut offsets = Vec::with_capacity(objects.len().saturating_add(1));
@@ -3172,6 +3203,10 @@ fn serialize_dynamic_object_branch_entries(
         payload.extend_from_slice(&serialize_dynamic_branch_object_body(
             object,
             user_streamers,
+            user_encoders,
+            path,
+            tree_name,
+            branch_name,
         )?);
     }
     let data_len = payload.len();
@@ -3272,7 +3307,22 @@ fn serialize_dynamic_clones_branch_entries(
 fn serialize_dynamic_branch_object_body(
     object: &DynamicObject,
     user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
+    path: &Path,
+    tree_name: &str,
+    branch_name: &str,
 ) -> Result<Vec<u8>> {
+    if let Some(payload) = maybe_encode_custom_branch_object(
+        object,
+        user_streamers,
+        user_encoders,
+        path,
+        tree_name,
+        branch_name,
+    )? {
+        return Ok(payload);
+    }
+
     if let Some(schema) = user_streamers.get_latest(object.class_name()) {
         let mut body = Vec::new();
         serialize_dynamic_object_schema_body(object, schema, &mut body, user_streamers)?;
@@ -3284,6 +3334,78 @@ fn serialize_dynamic_branch_object_body(
         }
         Ok(body)
     }
+}
+
+fn maybe_encode_custom_branch_object(
+    object: &DynamicObject,
+    user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
+    path: &Path,
+    tree_name: &str,
+    branch_name: &str,
+) -> Result<Option<Vec<u8>>> {
+    let encoders: Vec<_> = user_encoders
+        .iter()
+        .filter(|encoder| encoder.class_name() == object.class_name())
+        .collect();
+    if encoders.is_empty() {
+        return Ok(None);
+    }
+
+    let version = user_streamers
+        .get_latest(object.class_name())
+        .map(|schema| schema.version())
+        .ok_or_else(|| Error::Unsupported {
+            kind: UnsupportedKind::CustomEncoderMissingStreamer {
+                class_name: object.class_name().to_owned(),
+            },
+            context: Box::new(
+                branch_context(path, tree_name, branch_name)
+                    .with_class_name(object.class_name().to_owned()),
+            ),
+        })?;
+    let version = i16::try_from(version).unwrap_or(i16::MAX);
+    let matching: Vec<_> = encoders
+        .into_iter()
+        .filter(|encoder| encoder.class_version() == version)
+        .collect();
+    let encoder = if matching.len() > 1 {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::DuplicateCustomEncoder {
+                class_name: object.class_name().to_owned(),
+                version,
+            },
+            context: Box::new(
+                branch_context(path, tree_name, branch_name)
+                    .with_class_name(object.class_name().to_owned())
+                    .with_class_version(version),
+            ),
+        });
+    } else if let Some(encoder) = matching.into_iter().next() {
+        encoder
+    } else {
+        let mut available_versions: Vec<_> = user_encoders
+            .iter()
+            .filter(|encoder| encoder.class_name() == object.class_name())
+            .map(|encoder| encoder.class_version())
+            .collect();
+        available_versions.sort_unstable();
+        available_versions.dedup();
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::CustomEncoderVersionMissing {
+                class_name: object.class_name().to_owned(),
+                version,
+                available_versions,
+            },
+            context: Box::new(
+                branch_context(path, tree_name, branch_name)
+                    .with_class_name(object.class_name().to_owned())
+                    .with_class_version(version),
+            ),
+        });
+    };
+
+    encoder.encode_object(object).map(Some)
 }
 
 fn serialize_dynamic_clones_array(
@@ -3612,6 +3734,13 @@ struct BranchBasket {
     payload: Vec<u8>,
 }
 
+struct BranchBasketContext<'a> {
+    path: &'a Path,
+    tree_name: &'a str,
+    user_streamers: &'a StreamerRegistry,
+    user_encoders: &'a [Rc<dyn RootObjectEncoder>],
+}
+
 impl BranchBasket {
     fn empty() -> Self {
         Self {
@@ -3627,17 +3756,16 @@ impl BranchBasket {
 
     fn new(
         branch: &PendingBranch,
-        tree_name: &str,
+        context: &BranchBasketContext<'_>,
         entry_count: u64,
         seek_key: u64,
         seek_pdir: u64,
-        user_streamers: &StreamerRegistry,
     ) -> Result<Self> {
         let key_len = key_header_len(
             LARGE_KEY_VERSION,
             "TBasket",
             branch.name.as_bytes(),
-            tree_name.as_bytes(),
+            context.tree_name.as_bytes(),
             &[0_u8; TBASKET_FIXED_BYTES as usize],
         );
         let (payload, entry_size, data_len) = match &branch.storage {
@@ -3656,11 +3784,15 @@ impl BranchBasket {
                 let payload = serialize_string_branch_entries(branch.entries.as_slice(), key_len);
                 (payload.0, 0, payload.1)
             }
-            PendingBranchStorage::Object(branch) => {
+            PendingBranchStorage::Object(object_branch) => {
                 let payload = serialize_dynamic_object_branch_entries(
-                    branch.entries.as_slice(),
+                    object_branch.entries.as_slice(),
                     key_len,
-                    user_streamers,
+                    context.user_streamers,
+                    context.user_encoders,
+                    context.path,
+                    context.tree_name,
+                    &branch.name,
                 )?;
                 (payload.0, 0, payload.1)
             }
@@ -3669,7 +3801,7 @@ impl BranchBasket {
                     &branch.prototype,
                     branch.entries.as_slice(),
                     key_len,
-                    user_streamers,
+                    context.user_streamers,
                 )?;
                 (payload.0, 0, payload.1)
             }
