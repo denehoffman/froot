@@ -413,6 +413,41 @@ pub(crate) fn dynamic_writer_streamer_info_payload(
     }))
 }
 
+pub(crate) fn ensure_generated_dynamic_schema(
+    registry: &mut StreamerRegistry,
+    object: &DynamicObject,
+    include_tobject_base: bool,
+) -> Result<()> {
+    let mut pending = vec![(object.clone(), include_tobject_base)];
+
+    while let Some((object, include_tobject_base)) = pending.pop() {
+        if registry.get_latest(object.class_name()).is_some() {
+            continue;
+        }
+
+        collect_nested_dynamic_objects(&mut pending, &object, false);
+
+        let mut elements = Vec::new();
+        if include_tobject_base {
+            elements.push(tobject_base_streamer_element_schema());
+        }
+        for field in object.fields() {
+            elements.push(streamer_element_schema_from_owned(
+                dynamic_field_to_streamer_element(field)?,
+            ));
+        }
+
+        registry.register_schema(StreamerSchema::new(
+            object.class_name().to_owned(),
+            1,
+            0,
+            elements,
+        ));
+    }
+
+    Ok(())
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn decode_streamer_registry(
     payload: &[u8],
@@ -1111,10 +1146,14 @@ fn collect_dynamic_streamer_info(
     objects: &[DynamicObject],
     user_registry: &StreamerRegistry,
 ) -> Result<Vec<OwnedStreamerInfoDef>> {
-    let mut pending = objects.to_vec();
+    let mut pending = objects
+        .iter()
+        .cloned()
+        .map(|object| (object, false))
+        .collect::<Vec<_>>();
     let mut infos = BTreeMap::<String, OwnedStreamerInfoDef>::new();
 
-    while let Some(object) = pending.pop() {
+    while let Some((object, _include_tobject_base)) = pending.pop() {
         if infos.contains_key(object.class_name()) {
             continue;
         }
@@ -1136,20 +1175,26 @@ fn collect_dynamic_streamer_info(
             }
         };
 
-        collect_nested_dynamic_objects(&mut pending, &object);
+        collect_nested_dynamic_objects(&mut pending, &object, false);
         infos.insert(object.class_name().to_owned(), info);
     }
 
     Ok(infos.into_values().collect())
 }
 
-fn collect_nested_dynamic_objects(pending: &mut Vec<DynamicObject>, object: &DynamicObject) {
+fn collect_nested_dynamic_objects(
+    pending: &mut Vec<(DynamicObject, bool)>,
+    object: &DynamicObject,
+    include_tobject_base: bool,
+) {
     for field in object.fields() {
         match field.value() {
-            DynamicValue::Object(nested) => pending.push((**nested).clone()),
+            DynamicValue::Object(nested) => {
+                pending.push(((**nested).clone(), include_tobject_base))
+            }
             DynamicValue::Array(values) => {
                 if let Some(DynamicValue::Object(nested)) = values.first() {
-                    pending.push((**nested).clone());
+                    pending.push(((**nested).clone(), include_tobject_base));
                 }
             }
             DynamicValue::Bool(_)
@@ -1166,6 +1211,74 @@ fn collect_nested_dynamic_objects(pending: &mut Vec<DynamicObject>, object: &Dyn
             | DynamicValue::String(_) => {}
         }
     }
+}
+
+fn streamer_element_schema_from_owned(element: OwnedStreamerElementDef) -> StreamerElementSchema {
+    StreamerElementSchema::new(
+        streamer_element_class_name(&element.kind).to_owned(),
+        element.name,
+        element.title,
+        element.type_code,
+        element.type_name,
+        element.size,
+        element.array_length,
+        element.array_dim,
+        element.max_index,
+        streamer_element_schema_kind(element.kind),
+    )
+}
+
+fn streamer_element_class_name(kind: &StreamerElementKind) -> &'static str {
+    match kind {
+        StreamerElementKind::Base { .. } => "TStreamerBase",
+        StreamerElementKind::BasicType => "TStreamerBasicType",
+        StreamerElementKind::BasicPointer { .. } => "TStreamerBasicPointer",
+        StreamerElementKind::Object => "TStreamerObject",
+        StreamerElementKind::ObjectAny => "TStreamerObjectAny",
+        StreamerElementKind::ObjectPointer => "TStreamerObjectPointer",
+        StreamerElementKind::String => "TStreamerString",
+        StreamerElementKind::Stl { .. } => "TStreamerSTL",
+    }
+}
+
+fn streamer_element_schema_kind(kind: StreamerElementKind) -> StreamerElementSchemaKind {
+    match kind {
+        StreamerElementKind::Base { base_version } => {
+            StreamerElementSchemaKind::Base { base_version }
+        }
+        StreamerElementKind::BasicType => StreamerElementSchemaKind::BasicType,
+        StreamerElementKind::BasicPointer {
+            count_name,
+            count_class,
+            count_version,
+        } => StreamerElementSchemaKind::BasicPointer {
+            count_name: count_name.to_owned(),
+            count_class: count_class.to_owned(),
+            count_version,
+        },
+        StreamerElementKind::Object => StreamerElementSchemaKind::Object,
+        StreamerElementKind::ObjectAny => StreamerElementSchemaKind::ObjectAny,
+        StreamerElementKind::ObjectPointer => StreamerElementSchemaKind::ObjectPointer,
+        StreamerElementKind::String => StreamerElementSchemaKind::String,
+        StreamerElementKind::Stl { stl_type, c_type } => {
+            StreamerElementSchemaKind::Stl { stl_type, c_type }
+        }
+    }
+}
+
+fn tobject_base_streamer_element_schema() -> StreamerElementSchema {
+    StreamerElementSchema::new(
+        "TStreamerBase".to_owned(),
+        "TObject".to_owned(),
+        "Basic ROOT object".to_owned(),
+        0,
+        "BASE".to_owned(),
+        12,
+        0,
+        0,
+        [0; 5],
+        StreamerElementSchemaKind::Base { base_version: 1 },
+    )
 }
 
 fn owned_streamer_info_from_schema(schema: &StreamerSchema) -> OwnedStreamerInfoDef {

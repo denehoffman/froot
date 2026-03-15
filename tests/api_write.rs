@@ -337,64 +337,6 @@ fn written_object_streamer(version: i32, checksum: u32) -> StreamerInfo {
     )
 }
 
-fn written_tree_clone_streamer(version: i32, checksum: u32) -> StreamerInfo {
-    StreamerInfo::new(
-        "WrittenTreeClone",
-        version,
-        checksum,
-        vec![
-            StreamerElement::new(
-                "TStreamerBase",
-                "TObject",
-                "Basic ROOT object",
-                0,
-                "BASE",
-                12,
-                0,
-                0,
-                [0; 5],
-                StreamerElementKind::Base { base_version: 1 },
-            ),
-            StreamerElement::new(
-                "TStreamerBasicType",
-                "count",
-                "count",
-                3,
-                "Int_t",
-                4,
-                0,
-                0,
-                [0; 5],
-                StreamerElementKind::BasicType,
-            ),
-            StreamerElement::new(
-                "TStreamerBasicType",
-                "weight",
-                "weight",
-                5,
-                "Float_t",
-                4,
-                0,
-                0,
-                [0; 5],
-                StreamerElementKind::BasicType,
-            ),
-            StreamerElement::new(
-                "TStreamerString",
-                "label",
-                "label",
-                65,
-                "TString",
-                24,
-                0,
-                0,
-                [0; 5],
-                StreamerElementKind::String,
-            ),
-        ],
-    )
-}
-
 fn custom_encoded_object_streamer(version: i32, checksum: u32) -> StreamerInfo {
     StreamerInfo::new(
         "CustomEncodedObject",
@@ -767,7 +709,6 @@ fn writes_clones_branch_tree_that_reopens_through_froot() {
     }];
 
     let mut file = File::create(&path).unwrap();
-    file.register_streamer(written_tree_clone_streamer(1, 1_001));
     {
         let mut tree = file.create_tree("Events").unwrap();
         tree.branch::<i32>("event").unwrap();
@@ -778,6 +719,15 @@ fn writes_clones_branch_tree_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
+    let clones_streamer = reopened
+        .streamers()
+        .unwrap()
+        .into_iter()
+        .find(|streamer| streamer.class_name() == "WrittenTreeClone")
+        .unwrap();
+    assert_eq!(clones_streamer.version(), 1);
+    assert_eq!(clones_streamer.checksum(), 0);
+    assert_eq!(clones_streamer.elements()[0].name(), "TObject");
     let tree = reopened.tree("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
 

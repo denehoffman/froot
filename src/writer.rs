@@ -15,7 +15,7 @@ use crate::rootio::classes::tree::{
 };
 use crate::rootio::encode_framed_object;
 use crate::rootio::streamer::{
-    StreamerRegistry, dynamic_writer_streamer_info_payload,
+    StreamerRegistry, dynamic_writer_streamer_info_payload, ensure_generated_dynamic_schema,
     tree_and_dynamic_writer_streamer_info_payload, tree_writer_streamer_info_payload,
 };
 use crate::rootio::write::{
@@ -449,6 +449,12 @@ impl PendingTree {
         }
 
         let prototype = prototype.to_dynamic_object()?;
+        {
+            let mut user_streamers = self.user_streamers.borrow_mut();
+            if user_streamers.get_latest(prototype.class_name()).is_none() {
+                ensure_generated_dynamic_schema(&mut user_streamers, &prototype, true)?;
+            }
+        }
         self.branches.push(PendingBranch {
             name: name.to_owned(),
             title: name.to_owned(),
