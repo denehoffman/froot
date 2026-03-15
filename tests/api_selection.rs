@@ -541,6 +541,58 @@ fn selects_split_array_object_tree_branches() {
 }
 
 #[test]
+fn selects_split_integer_object_tree_branches() {
+    let file = File::open(fixture_path("split_integer_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select([
+            "flag",
+            "i16v",
+            "u16v",
+            "i64v",
+            "u64v",
+            "bits",
+            "value.inner.wide",
+        ])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    assert!(entries[0].get::<bool>("value.flag").unwrap());
+    assert_eq!(entries[0].get::<i16>("value.i16v").unwrap(), -1000);
+    assert_eq!(entries[0].get::<u16>("value.u16v").unwrap(), 2000);
+    assert_eq!(
+        entries[0].get::<i64>("value.i64v").unwrap(),
+        -10_000_000_000
+    );
+    assert_eq!(entries[0].get::<u64>("value.u64v").unwrap(), 10_000_000_000);
+    assert_eq!(
+        entries[0].get::<[bool; 2]>("value.inner.bits").unwrap(),
+        [true, false]
+    );
+    assert_eq!(
+        entries[0].get::<[u64; 2]>("value.inner.wide").unwrap(),
+        [20_000_000_000, 30_000_000_000]
+    );
+
+    assert!(!entries[1].get::<bool>("value.flag").unwrap());
+    assert_eq!(entries[1].get::<i16>("value.i16v").unwrap(), -999);
+    assert_eq!(entries[1].get::<u16>("value.u16v").unwrap(), 2001);
+    assert_eq!(entries[1].get::<i64>("value.i64v").unwrap(), -9_999_999_999);
+    assert_eq!(entries[1].get::<u64>("value.u64v").unwrap(), 10_000_000_001);
+    assert_eq!(
+        entries[1].get::<[bool; 2]>("value.inner.bits").unwrap(),
+        [false, false]
+    );
+    assert_eq!(
+        entries[1].get::<[u64; 2]>("value.inner.wide").unwrap(),
+        [20_000_000_001, 30_000_000_001]
+    );
+}
+
+#[test]
 fn selects_composite_object_entries() {
     let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
     let tree = file.tree("Events").unwrap();

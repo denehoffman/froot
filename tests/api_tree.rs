@@ -1524,6 +1524,84 @@ fn reads_split_array_object_tree_branches() {
 }
 
 #[test]
+fn reads_split_integer_object_tree_branches() {
+    let path = fixture_path("split_integer_object.root");
+    let file = File::open(&path).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let names = tree
+        .branches()
+        .iter()
+        .map(|branch| branch.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            "value.flag".to_owned(),
+            "value.i16v".to_owned(),
+            "value.u16v".to_owned(),
+            "value.i64v".to_owned(),
+            "value.u64v".to_owned(),
+            "value.inner.bits".to_owned(),
+            "value.inner.wide".to_owned(),
+        ]
+    );
+
+    assert_eq!(tree.branch("flag").unwrap().type_name(), "Bool_t");
+    assert_eq!(tree.branch("i16v").unwrap().type_name(), "Short_t");
+    assert_eq!(tree.branch("u16v").unwrap().type_name(), "UShort_t");
+    assert_eq!(tree.branch("i64v").unwrap().type_name(), "Long64_t");
+    assert_eq!(tree.branch("u64v").unwrap().type_name(), "ULong64_t");
+    assert_eq!(
+        tree.branch("bits").unwrap().kind(),
+        &BranchKind::FixedArray {
+            item: PrimitiveKind::Bool,
+            len: 2,
+        }
+    );
+    assert_eq!(
+        tree.branch("inner.wide").unwrap().kind(),
+        &BranchKind::FixedArray {
+            item: PrimitiveKind::UInt64,
+            len: 2,
+        }
+    );
+
+    let flags = tree
+        .branch("value.flag")
+        .unwrap()
+        .iter::<bool>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let bits = tree
+        .branch("bits")
+        .unwrap()
+        .iter::<[bool; 2]>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let wide = tree
+        .branch("wide")
+        .unwrap()
+        .iter::<[u64; 2]>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(flags, vec![true, false, true]);
+    assert_eq!(bits, vec![[true, false], [false, false], [true, true]]);
+    assert_eq!(
+        wide,
+        vec![
+            [20_000_000_000, 30_000_000_000],
+            [20_000_000_001, 30_000_000_001],
+            [20_000_000_002, 30_000_000_002],
+        ]
+    );
+}
+
+#[test]
 fn iterates_count_leaf_jagged_branches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();

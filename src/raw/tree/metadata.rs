@@ -486,6 +486,7 @@ impl TreeCursor<'_> {
             13 => LeafKind::Primitive(PrimitiveKind::UInt32),
             16 => LeafKind::Primitive(PrimitiveKind::Int64),
             17 => LeafKind::Primitive(PrimitiveKind::UInt64),
+            18 => LeafKind::Primitive(PrimitiveKind::Bool),
             ROOT_STREAMER_OBJECT => LeafKind::Object,
             ROOT_STREAMER_TSTRING => LeafKind::String(StringKind::TString),
             _other => {
@@ -608,7 +609,7 @@ impl TreeCursor<'_> {
 
 fn normalize_leaf_element_type_code(type_code: i32) -> i32 {
     match type_code {
-        21 | 22 | 23 | 25 | 28 | 31 | 32 | 33 | 36 | 37 => type_code - 20,
+        21 | 22 | 23 | 25 | 28 | 31 | 32 | 33 | 36 | 37 | 38 => type_code - 20,
         other => other,
     }
 }
