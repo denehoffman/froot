@@ -15,7 +15,7 @@ use crate::root_object::dynamic::{
 use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::payload::ObjectCursor;
 use crate::selection::Selection;
-use crate::{DynamicObject, FromDynamicObject};
+use crate::{DynamicField, DynamicObject, DynamicValue, FromDynamicObject};
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
 /// Metadata for a decoded `TTree`.
@@ -31,6 +31,7 @@ pub struct Tree {
     entry_count: u64,
     user_info: Vec<CollectionObject>,
     branches: Vec<Branch>,
+    split_branches: Vec<Branch>,
     split_objects: Vec<SplitObjectSpec>,
 }
 
@@ -44,6 +45,10 @@ impl Tree {
         branches: Vec<Branch>,
         split_objects: Vec<SplitObjectSpec>,
     ) -> Self {
+        let split_branches = split_objects
+            .iter()
+            .filter_map(|spec| Branch::from_split_object(&path, &branches, spec))
+            .collect();
         Self {
             path,
             name,
@@ -51,6 +56,7 @@ impl Tree {
             entry_count,
             user_info,
             branches,
+            split_branches,
             split_objects,
         }
     }
@@ -113,10 +119,18 @@ impl Tree {
         if let Some(branch) = self.branches.iter().find(|branch| branch.name() == name) {
             return Ok(branch);
         }
+        if let Some(branch) = self
+            .split_branches
+            .iter()
+            .find(|branch| branch.name() == name)
+        {
+            return Ok(branch);
+        }
 
         let mut matches = self
             .branches
             .iter()
+            .chain(self.split_branches.iter())
             .filter(|branch| branch_name_matches_lookup(branch.name(), name));
         let Some(branch) = matches.next() else {
             return Err(Error::MissingPath {
@@ -129,6 +143,7 @@ impl Tree {
             let candidates = self
                 .branches
                 .iter()
+                .chain(self.split_branches.iter())
                 .filter(|candidate| branch_name_matches_lookup(candidate.name(), name))
                 .map(|candidate| candidate.path().to_owned())
                 .collect();
@@ -274,6 +289,19 @@ impl SplitFieldSpec {
     pub(crate) fn object(name: String, object: SplitObjectSpec) -> Self {
         Self::Object { name, object }
     }
+}
+
+fn split_object_leaf_branches(spec: &SplitObjectSpec) -> Vec<&str> {
+    let mut names = Vec::new();
+    for field in spec.fields() {
+        match field {
+            SplitFieldSpec::Leaf { branch_name, .. } => names.push(branch_name.as_str()),
+            SplitFieldSpec::Object { object, .. } => {
+                names.extend(split_object_leaf_branches(object))
+            }
+        }
+    }
+    names
 }
 
 /// Metadata and read access for a decoded supported `TBranch`.
@@ -423,6 +451,37 @@ impl Branch {
                 baskets,
             }),
         }
+    }
+
+    pub(crate) fn from_split_object(
+        tree_path: &str,
+        branches: &[Branch],
+        spec: &SplitObjectSpec,
+    ) -> Option<Self> {
+        let leaves = split_object_leaf_branches(spec)
+            .into_iter()
+            .map(|leaf_name| {
+                branches
+                    .iter()
+                    .find(|branch| branch.name() == leaf_name)
+                    .cloned()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let first = leaves.first()?;
+        Some(Self {
+            state: Rc::clone(&first.state),
+            path: format!("{tree_path}/{}", spec.name()),
+            name: spec.name().to_owned(),
+            title: spec.title().to_owned(),
+            class_name: "TBranchElement".to_owned(),
+            object_class_name: Some(spec.class_name().to_owned()),
+            object_class_version: None,
+            kind: BranchKind::Object,
+            storage: BranchStorage::SplitObject(SplitObjectBranch {
+                spec: spec.clone(),
+                leaves,
+            }),
+        })
     }
 
     /// Returns the canonical branch path within its tree.
@@ -828,6 +887,10 @@ impl Branch {
         self.kind.is_object()
     }
 
+    pub(crate) fn is_split_object(&self) -> bool {
+        matches!(self.storage, BranchStorage::SplitObject(_))
+    }
+
     fn entry_count_internal(&self) -> u64 {
         self.storage.entry_count()
     }
@@ -913,6 +976,9 @@ impl Branch {
                     entry_count: branch.entry_count,
                     baskets: branch.baskets.clone(),
                 },
+                BranchStorage::SplitObject(_) => {
+                    unreachable!("synthetic split object branches are not snapshotted")
+                }
             },
         }
     }
@@ -1163,14 +1229,93 @@ impl Iterator for ClonesBranchIter {
 /// Lazy iterator over supported unsplit object branch values.
 #[derive(Debug)]
 pub struct ObjectBranchIter {
-    cursor: BranchCursor,
+    inner: ObjectBranchIterInner,
 }
 
 impl ObjectBranchIter {
     fn new(branch: Branch) -> Self {
+        let inner = match &branch.storage {
+            BranchStorage::SplitObject(split) => {
+                ObjectBranchIterInner::Split(SplitObjectIter::new(split.clone(), branch.context()))
+            }
+            _ => ObjectBranchIterInner::Direct(BranchCursor::new(branch)),
+        };
+        Self { inner }
+    }
+}
+
+#[derive(Debug)]
+enum ObjectBranchIterInner {
+    Direct(BranchCursor),
+    Split(SplitObjectIter),
+}
+
+#[derive(Debug)]
+struct SplitObjectIter {
+    context: ErrorContext,
+    next_entry: u64,
+    entry_count: u64,
+    spec: SplitObjectSpec,
+    cursors: Vec<(String, BranchCursor)>,
+    failed: bool,
+}
+
+impl SplitObjectIter {
+    fn new(branch: SplitObjectBranch, context: ErrorContext) -> Self {
+        let entry_count = branch.entry_count();
+        let cursors = branch
+            .leaves
+            .into_iter()
+            .map(|branch| (branch.name().to_owned(), BranchCursor::new(branch)))
+            .collect();
         Self {
-            cursor: BranchCursor::new(branch),
+            context,
+            next_entry: 0,
+            entry_count,
+            spec: branch.spec,
+            cursors,
+            failed: false,
         }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.failed || self.next_entry >= self.entry_count
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.failed {
+            return (0, Some(0));
+        }
+        let remaining = self.entry_count.saturating_sub(self.next_entry);
+        let remaining = usize::try_from(remaining).unwrap_or(usize::MAX);
+        if remaining == 0 {
+            (0, Some(0))
+        } else {
+            (1, Some(remaining))
+        }
+    }
+
+    fn advance_entries(&mut self, count: usize) -> Result<()> {
+        if self.failed || count == 0 {
+            return Ok(());
+        }
+        for (_, cursor) in &mut self.cursors {
+            cursor.advance_entries(count)?;
+        }
+        let delta = u64::try_from(count).unwrap_or(u64::MAX);
+        self.next_entry = self.next_entry.saturating_add(delta).min(self.entry_count);
+        Ok(())
+    }
+
+    fn fail(&mut self, error: Error) -> Error {
+        self.failed = true;
+        error
+    }
+
+    fn next_object(&mut self) -> Result<DynamicObject> {
+        let object = build_split_object_from_cursors(&self.spec, &mut self.cursors, &self.context)?;
+        self.next_entry = self.next_entry.saturating_add(1);
+        Ok(object)
     }
 }
 
@@ -1178,30 +1323,56 @@ impl Iterator for ObjectBranchIter {
     type Item = Result<DynamicObject>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.cursor.is_finished() {
-            return None;
-        }
-
-        match self.cursor.next_object() {
-            Ok(value) => Some(Ok(value)),
-            Err(error) => Some(Err(self.cursor.fail(error))),
+        match &mut self.inner {
+            ObjectBranchIterInner::Direct(cursor) => {
+                if cursor.is_finished() {
+                    return None;
+                }
+                match cursor.next_object() {
+                    Ok(value) => Some(Ok(value)),
+                    Err(error) => Some(Err(cursor.fail(error))),
+                }
+            }
+            ObjectBranchIterInner::Split(iter) => {
+                if iter.is_finished() {
+                    return None;
+                }
+                match iter.next_object() {
+                    Ok(value) => Some(Ok(value)),
+                    Err(error) => Some(Err(iter.fail(error))),
+                }
+            }
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.cursor.size_hint()
+        match &self.inner {
+            ObjectBranchIterInner::Direct(cursor) => cursor.size_hint(),
+            ObjectBranchIterInner::Split(iter) => iter.size_hint(),
+        }
     }
 
     fn nth(&mut self, n: usize) -> Option<Self::Item> {
-        if self.cursor.is_finished() {
-            return None;
+        match &mut self.inner {
+            ObjectBranchIterInner::Direct(cursor) => {
+                if cursor.is_finished() {
+                    return None;
+                }
+                if let Err(error) = cursor.advance_entries(n) {
+                    return Some(Err(cursor.fail(error)));
+                }
+                self.next()
+            }
+            ObjectBranchIterInner::Split(iter) => {
+                if iter.is_finished() {
+                    return None;
+                }
+                if let Err(error) = iter.advance_entries(n) {
+                    return Some(Err(iter.fail(error)));
+                }
+                self.next()
+            }
         }
-
-        if let Err(error) = self.cursor.advance_entries(n) {
-            return Some(Err(self.cursor.fail(error)));
-        }
-
-        self.next()
     }
 }
 
@@ -2107,6 +2278,7 @@ enum BranchStorage {
     String(StringBranch),
     ClonesArray(ClonesArrayBranch),
     Object(ObjectBranch),
+    SplitObject(SplitObjectBranch),
 }
 
 impl BranchStorage {
@@ -2114,7 +2286,7 @@ impl BranchStorage {
         match self {
             Self::Primitive(branch) => Some(branch.primitive),
             Self::Jagged(branch) => Some(branch.primitive),
-            Self::String(_) | Self::ClonesArray(_) | Self::Object(_) => None,
+            Self::String(_) | Self::ClonesArray(_) | Self::Object(_) | Self::SplitObject(_) => None,
         }
     }
 
@@ -2125,6 +2297,7 @@ impl BranchStorage {
             Self::String(branch) => branch.entry_count,
             Self::ClonesArray(branch) => branch.entry_count,
             Self::Object(branch) => branch.entry_count,
+            Self::SplitObject(branch) => branch.entry_count(),
         }
     }
 
@@ -2135,13 +2308,18 @@ impl BranchStorage {
             Self::String(branch) => &branch.baskets,
             Self::ClonesArray(branch) => &branch.baskets,
             Self::Object(branch) => &branch.baskets,
+            Self::SplitObject(_) => &[],
         }
     }
 
     fn storage_len(&self) -> usize {
         match self {
             Self::Primitive(branch) => branch.len,
-            Self::Jagged(_) | Self::String(_) | Self::ClonesArray(_) | Self::Object(_) => 1,
+            Self::Jagged(_)
+            | Self::String(_)
+            | Self::ClonesArray(_)
+            | Self::Object(_)
+            | Self::SplitObject(_) => 1,
         }
     }
 
@@ -2155,6 +2333,7 @@ impl BranchStorage {
                 | Self::String(_)
                 | Self::ClonesArray(_)
                 | Self::Object(_)
+                | Self::SplitObject(_)
         )
     }
 }
@@ -2193,6 +2372,21 @@ struct ClonesArrayBranch {
 struct ObjectBranch {
     entry_count: u64,
     baskets: Vec<BasketMetadata>,
+}
+
+#[derive(Clone, Debug)]
+struct SplitObjectBranch {
+    spec: SplitObjectSpec,
+    leaves: Vec<Branch>,
+}
+
+impl SplitObjectBranch {
+    fn entry_count(&self) -> u64 {
+        self.leaves
+            .first()
+            .map(Branch::entry_count_internal)
+            .unwrap_or_default()
+    }
 }
 
 /// Supported ROOT string encodings exposed through the read API.
@@ -2516,6 +2710,138 @@ fn parse_root_string_bytes(bytes: &[u8]) -> Result<&[u8]> {
         ));
     }
     Ok(string)
+}
+
+fn build_split_object_from_cursors(
+    spec: &SplitObjectSpec,
+    cursors: &mut [(String, BranchCursor)],
+    context: &ErrorContext,
+) -> Result<DynamicObject> {
+    let mut dynamic_fields = Vec::with_capacity(spec.fields().len());
+    for field in spec.fields() {
+        match field {
+            SplitFieldSpec::Leaf { name, branch_name } => {
+                let (_, cursor) = cursors
+                    .iter_mut()
+                    .find(|(cursor_name, _)| cursor_name == branch_name)
+                    .ok_or_else(|| Error::MissingPath {
+                        path: branch_name.clone(),
+                        context: Box::new(context.clone()),
+                    })?;
+                dynamic_fields.push(DynamicField::new(
+                    name.clone(),
+                    "",
+                    split_cursor_value(cursor)?,
+                ));
+            }
+            SplitFieldSpec::Object { name, object } => {
+                dynamic_fields.push(DynamicField::new(
+                    name.clone(),
+                    "",
+                    DynamicValue::from(build_split_object_from_cursors(object, cursors, context)?),
+                ));
+            }
+        }
+    }
+
+    Ok(DynamicObject::new(
+        spec.class_name().to_owned(),
+        spec.name().to_owned(),
+        spec.title().to_owned(),
+        dynamic_fields,
+    ))
+}
+
+fn split_cursor_value(cursor: &mut BranchCursor) -> Result<DynamicValue> {
+    match &cursor.branch.kind {
+        BranchKind::Primitive(_) => primitive_branch_value(cursor),
+        BranchKind::FixedArray { len, .. } => fixed_array_branch_value(cursor, *len),
+        BranchKind::Jagged { .. } => jagged_branch_value(cursor),
+        BranchKind::String(_) => string_branch_value(cursor),
+        BranchKind::ClonesArray | BranchKind::Object => Err(Error::SchemaMismatch {
+            expected: ExpectedType::Description("split object leaf".to_owned()),
+            found: cursor.branch.found_type(),
+            context: Box::new(cursor.branch.context()),
+        }),
+    }
+}
+
+fn primitive_branch_value(cursor: &mut BranchCursor) -> Result<DynamicValue> {
+    let bytes = cursor.next_flat_bytes()?;
+    primitive_bytes_to_dynamic(cursor.branch.type_name(), &bytes)
+}
+
+fn fixed_array_branch_value(cursor: &mut BranchCursor, len: usize) -> Result<DynamicValue> {
+    let bytes = cursor.next_flat_bytes()?;
+    let width = primitive_byte_width(cursor.branch.type_name())?;
+    let values = bytes
+        .chunks_exact(width)
+        .take(len)
+        .map(|chunk| primitive_bytes_to_dynamic(cursor.branch.type_name(), chunk))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(DynamicValue::from(values))
+}
+
+fn jagged_branch_value(cursor: &mut BranchCursor) -> Result<DynamicValue> {
+    let bytes = cursor.next_jagged_bytes()?;
+    let width = cursor.branch.jagged_item_width();
+    if bytes.len() % width != 0 {
+        return Err(Error::format(
+            FormatErrorKind::InvalidBasketLayout,
+            cursor.branch.context(),
+        ));
+    }
+    let values = bytes
+        .chunks_exact(width)
+        .map(|chunk| primitive_bytes_to_dynamic(cursor.branch.type_name(), chunk))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(DynamicValue::from(values))
+}
+
+fn string_branch_value(cursor: &mut BranchCursor) -> Result<DynamicValue> {
+    let bytes = cursor.next_string_bytes()?;
+    Ok(DynamicValue::from(String::from_utf8(bytes).map_err(
+        |_| Error::format(FormatErrorKind::InvalidUtf8, cursor.branch.context()),
+    )?))
+}
+
+fn primitive_bytes_to_dynamic(type_name: &str, bytes: &[u8]) -> Result<DynamicValue> {
+    Ok(match type_name {
+        "Char_t" => DynamicValue::from(decode_i8(bytes)),
+        "UChar_t" => DynamicValue::from(decode_u8(bytes)),
+        "Short_t" => DynamicValue::from(decode_i16(bytes)),
+        "UShort_t" => DynamicValue::from(decode_u16(bytes)),
+        "Int_t" => DynamicValue::from(decode_i32(bytes)),
+        "UInt_t" => DynamicValue::from(decode_u32(bytes)),
+        "Long64_t" => DynamicValue::from(decode_i64(bytes)),
+        "ULong64_t" => DynamicValue::from(decode_u64(bytes)),
+        "Bool_t" => DynamicValue::from(decode_u8(bytes) != 0),
+        "Float_t" => DynamicValue::from(decode_f32(bytes)),
+        "Double_t" => DynamicValue::from(decode_f64(bytes)),
+        other => {
+            return Err(Error::SchemaMismatch {
+                expected: ExpectedType::Description("supported primitive split field".to_owned()),
+                found: FoundType::Primitive(other.to_owned()),
+                context: Box::new(ErrorContext::default()),
+            });
+        }
+    })
+}
+
+fn primitive_byte_width(type_name: &str) -> Result<usize> {
+    Ok(match type_name {
+        "Char_t" | "UChar_t" | "Bool_t" => 1,
+        "Short_t" | "UShort_t" => 2,
+        "Int_t" | "UInt_t" | "Float_t" => 4,
+        "Long64_t" | "ULong64_t" | "Double_t" => 8,
+        other => {
+            return Err(Error::SchemaMismatch {
+                expected: ExpectedType::Description("supported primitive split field".to_owned()),
+                found: FoundType::Primitive(other.to_owned()),
+                context: Box::new(ErrorContext::default()),
+            });
+        }
+    })
 }
 
 fn strip_object_entry_prefix<'a>(

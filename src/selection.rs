@@ -59,6 +59,14 @@ impl Selection {
         for name in names {
             let name = name.as_ref();
             match tree.branch(name) {
+                Ok(branch) if branch.is_split_object() => {
+                    let spec = tree.split_object(name)?;
+                    for branch_name in split_object_leaf_branches(spec) {
+                        let branch = tree.branch(branch_name)?.clone();
+                        push_selection_column(&mut columns, branch)?;
+                    }
+                    objects.push(SelectionObject::new(name.to_owned(), spec.clone()));
+                }
                 Ok(branch) => push_selection_column(&mut columns, branch.clone())?,
                 Err(Error::MissingPath { .. }) => {
                     let spec = tree.split_object(name)?;

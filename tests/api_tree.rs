@@ -68,6 +68,21 @@ impl FromDynamicObject for CompositePoint {
 }
 
 #[derive(Debug, PartialEq)]
+struct CompositePointlessSplitValue {
+    id: i32,
+    point: CompositePoint,
+}
+
+impl FromDynamicObject for CompositePointlessSplitValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            point: value.get_object("point")?.cast()?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct CompositeTreeParticle {
     id: i32,
     note: String,
@@ -82,6 +97,38 @@ impl FromDynamicObject for CompositeTreeParticle {
             note: value.get("note")?,
             point: value.get_object("point")?.cast()?,
             flag: value.get("flag")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitJaggedInner {
+    m: i32,
+    weights: Vec<f32>,
+}
+
+impl FromDynamicObject for SplitJaggedInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            m: value.get("m")?,
+            weights: value.get_vec("weights")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitJaggedValue {
+    n: i32,
+    samples: Vec<f64>,
+    inner: SplitJaggedInner,
+}
+
+impl FromDynamicObject for SplitJaggedValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            n: value.get("n")?,
+            samples: value.get_vec("samples")?,
+            inner: value.get_object("inner")?.cast()?,
         })
     }
 }
@@ -1330,6 +1377,44 @@ fn reads_nested_split_object_tree_branches() {
     assert_eq!(ids, vec![10, 11, 12]);
     assert_eq!(xs, vec![1.25, 2.25, 3.25]);
     assert_eq!(ys, vec![2.5, 4.5, 6.5]);
+
+    let values = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(values[0].class_name(), "DemoNestedSplit");
+    assert_eq!(values[0].get::<i32>("id").unwrap(), 10);
+    let point = values[1].get_object("point").unwrap();
+    assert_eq!(point.get::<f64>("x").unwrap(), 2.25);
+    assert_eq!(point.get::<f64>("y").unwrap(), 4.5);
+
+    let typed = tree
+        .branch("value")
+        .unwrap()
+        .iter_cast::<CompositePointlessSplitValue>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            CompositePointlessSplitValue {
+                id: 10,
+                point: CompositePoint { x: 1.25, y: 2.5 },
+            },
+            CompositePointlessSplitValue {
+                id: 11,
+                point: CompositePoint { x: 2.25, y: 4.5 },
+            },
+            CompositePointlessSplitValue {
+                id: 12,
+                point: CompositePoint { x: 3.25, y: 6.5 },
+            },
+        ]
+    );
 }
 
 #[test]
@@ -1594,6 +1679,63 @@ fn reads_split_jagged_object_tree_branches() {
     assert_eq!(
         weight_values,
         vec![vec![10.5], vec![20.5, 21.5, 22.5], vec![30.5, 31.5]]
+    );
+
+    let values = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(values[0].class_name(), "DemoSplitJagged");
+    assert_eq!(values[0].get::<i32>("n").unwrap(), 0);
+    assert_eq!(
+        values[2].get_vec::<f64>("samples").unwrap(),
+        vec![-1.0, -2.0, -3.0]
+    );
+    let inner = values[1].get_object("inner").unwrap();
+    assert_eq!(inner.get::<i32>("m").unwrap(), 3);
+    assert_eq!(
+        inner.get_vec::<f32>("weights").unwrap(),
+        vec![20.5, 21.5, 22.5]
+    );
+
+    let typed = tree
+        .branch("value")
+        .unwrap()
+        .iter_cast::<SplitJaggedValue>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            SplitJaggedValue {
+                n: 0,
+                samples: vec![],
+                inner: SplitJaggedInner {
+                    m: 1,
+                    weights: vec![10.5],
+                },
+            },
+            SplitJaggedValue {
+                n: 2,
+                samples: vec![1.25, 2.5],
+                inner: SplitJaggedInner {
+                    m: 3,
+                    weights: vec![20.5, 21.5, 22.5],
+                },
+            },
+            SplitJaggedValue {
+                n: 3,
+                samples: vec![-1.0, -2.0, -3.0],
+                inner: SplitJaggedInner {
+                    m: 2,
+                    weights: vec![30.5, 31.5],
+                },
+            },
+        ]
     );
 }
 
