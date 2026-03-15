@@ -316,22 +316,6 @@ impl TreeCursor<'_> {
             });
         }
 
-        if object_class_name != "TClonesArray" {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::BranchShape {
-                    description: format!(
-                        "object branch `{}` uses unsupported class `{}`",
-                        branch.name, object_class_name
-                    ),
-                },
-                context: Box::new(
-                    self.branch_context_at(frame.start_offset, &branch.name)
-                        .with_class_name("TBranchObject")
-                        .with_class_version(frame.version),
-                ),
-            });
-        }
-
         Ok(BranchRecord {
             name: branch.name,
             title: branch.title,

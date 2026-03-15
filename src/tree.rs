@@ -9,7 +9,9 @@ use std::sync::Arc;
 use crate::error::unsupported_root_class_version;
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
-use crate::root_object::dynamic::{decode_dynamic_branch_object_body, decode_dynamic_clones_array};
+use crate::root_object::dynamic::{
+    decode_dynamic_branch_object_body, decode_dynamic_clones_array, decode_dynamic_object,
+};
 use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::payload::ObjectCursor;
 use crate::selection::Selection;
@@ -1499,7 +1501,6 @@ impl BranchCursor {
             .as_ref()
             .expect("basket payload should be loaded");
         let (bytes, entry_offset) = self.offset_layout_entry(&basket, loaded, entry)?;
-        let registry = self.branch.state.streamer_registry()?;
         let basket_context =
             self.branch
                 .basket_context(basket_index, basket.first_entry(), basket.seek_key());
@@ -1508,36 +1509,103 @@ impl BranchCursor {
             .object_class_name
             .as_deref()
             .expect("object branches always carry an object class name");
-        let decoded = decode_dynamic_branch_object_body(
-            bytes,
-            object_class_name,
-            self.branch.object_class_version.unwrap_or(1),
-            &self.branch.name,
-            &self.branch.title,
-            entry_offset,
-            registry.as_ref(),
-        )
-        .or_else(|_| {
-            let version =
-                i16::try_from(self.branch.object_class_version.unwrap_or(1)).unwrap_or(i16::MAX);
-            self.branch
-                .state
-                .user_decoder(object_class_name, version)
-                .ok_or_else(|| {
-                    unsupported_root_class_version(
+        let decoded = self
+            .decode_object_entry(
+                bytes,
+                entry_offset,
+                object_class_name,
+                basket_context.clone(),
+            )
+            .or_else(|_| {
+                let version = i16::try_from(self.object_branch_version(object_class_name)?)
+                    .unwrap_or(i16::MAX);
+                let decoder_payload = if self.branch.class_name == "TBranchObject" {
+                    let (payload, payload_offset) = strip_object_entry_prefix(
+                        bytes,
+                        entry_offset,
                         object_class_name,
-                        version,
-                        self.branch.state.streamer_versions(object_class_name),
-                        Some(self.branch.state.user_decoder_versions(object_class_name)),
                         basket_context.clone(),
+                    )?;
+                    (payload.to_vec(), payload_offset)
+                } else {
+                    (bytes.to_vec(), entry_offset)
+                };
+                self.branch
+                    .state
+                    .user_decoder(object_class_name, version)
+                    .ok_or_else(|| {
+                        unsupported_root_class_version(
+                            object_class_name,
+                            version,
+                            self.branch.state.streamer_versions(object_class_name),
+                            Some(self.branch.state.user_decoder_versions(object_class_name)),
+                            basket_context.clone(),
+                        )
+                    })?
+                    .decode_object(
+                        decoder_payload.0.as_slice(),
+                        &self.branch.name,
+                        &self.branch.title,
+                        decoder_payload.1,
                     )
-                })?
-                .decode_object(bytes, &self.branch.name, &self.branch.title, entry_offset)
-        })
-        .map_err(|error| error.with_context(basket_context.clone()))?;
+            })
+            .map_err(|error| error.with_context(basket_context.clone()))?;
 
         self.next_entry = self.next_entry.saturating_add(1);
         Ok(decoded)
+    }
+
+    fn decode_object_entry(
+        &self,
+        bytes: &[u8],
+        entry_offset: u64,
+        object_class_name: &str,
+        basket_context: ErrorContext,
+    ) -> Result<DynamicObject> {
+        if self.branch.class_name == "TBranchObject" {
+            let (payload, payload_offset) =
+                strip_object_entry_prefix(bytes, entry_offset, object_class_name, basket_context)?;
+            decode_dynamic_object(
+                payload,
+                object_class_name,
+                &self.branch.name,
+                &self.branch.title,
+                payload_offset,
+                self.branch.state.streamer_registry()?.as_ref(),
+            )
+        } else {
+            decode_dynamic_branch_object_body(
+                bytes,
+                object_class_name,
+                self.object_branch_version(object_class_name)?,
+                &self.branch.name,
+                &self.branch.title,
+                entry_offset,
+                self.branch.state.streamer_registry()?.as_ref(),
+            )
+        }
+    }
+
+    fn object_branch_version(&self, object_class_name: &str) -> Result<i32> {
+        if let Some(version) = self.branch.object_class_version {
+            return Ok(version);
+        }
+        self.branch
+            .state
+            .streamer_versions(object_class_name)
+            .and_then(|versions| versions.last().copied().map(i32::from))
+            .ok_or_else(|| {
+                unsupported_root_class_version(
+                    object_class_name,
+                    1,
+                    self.branch.state.streamer_versions(object_class_name),
+                    Some(self.branch.state.user_decoder_versions(object_class_name)),
+                    ErrorContext::default()
+                        .with_object_path("Events")
+                        .with_branch_path(self.branch.path.clone())
+                        .with_class_name(object_class_name),
+                )
+            })
     }
 
     fn locate_basket(&mut self, entry: u64) -> Result<usize> {

@@ -87,6 +87,38 @@ impl FromDynamicObject for CompositeTreeParticle {
 }
 
 #[derive(Debug, PartialEq)]
+struct LorentzPoint {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+impl FromDynamicObject for LorentzPoint {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            x: value.get("fX")?,
+            y: value.get("fY")?,
+            z: value.get("fZ")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct LorentzParticle {
+    p: LorentzPoint,
+    e: f64,
+}
+
+impl FromDynamicObject for LorentzParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            p: value.get_object("fP")?.cast()?,
+            e: value.get("fE")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct CloneParticle {
     count: i32,
     weight: f32,
@@ -547,6 +579,74 @@ fn iterates_composite_object_branch_entries() {
                 note: "base-two".to_owned(),
                 point: CompositePoint { x: 3.5, y: -4.75 },
                 flag: false,
+            },
+        ]
+    );
+}
+
+#[test]
+fn reads_branch_object_lorentz_metadata() {
+    let file = File::open(fixture_path("tree_branch_object_lorentz.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let branch = tree.branch("FinalState").unwrap();
+    assert_eq!(branch.path(), "Events/FinalState");
+    assert_eq!(branch.class_name(), "TBranchObject");
+    assert_eq!(branch.leaf_class_name(), "TLeafElement");
+    assert_eq!(branch.type_name(), "TLorentzVector");
+    assert_eq!(branch.object_class_name(), Some("TLorentzVector"));
+    assert_eq!(branch.kind(), &BranchKind::Object);
+    assert_eq!(branch.entry_count(), 2);
+    assert_eq!(branch.basket_count(), 1);
+}
+
+#[test]
+fn iterates_branch_object_lorentz_entries() {
+    let file = File::open(fixture_path("tree_branch_object_lorentz.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects.len(), 2);
+    assert_eq!(objects[0].class_name(), "TLorentzVector");
+    assert_eq!(objects[0].get::<f64>("fE").unwrap(), 4.0);
+    let point = objects[0].get_object("fP").unwrap();
+    assert_eq!(point.class_name(), "TVector3");
+    assert_eq!(point.get::<f64>("fX").unwrap(), 1.0);
+    assert_eq!(point.get::<f64>("fY").unwrap(), 2.0);
+    assert_eq!(point.get::<f64>("fZ").unwrap(), 3.0);
+
+    let typed = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<LorentzParticle>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            LorentzParticle {
+                p: LorentzPoint {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+                e: 4.0,
+            },
+            LorentzParticle {
+                p: LorentzPoint {
+                    x: -1.5,
+                    y: 0.5,
+                    z: 2.5,
+                },
+                e: 5.5,
             },
         ]
     );

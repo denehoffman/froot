@@ -236,6 +236,9 @@ impl<'a> DynamicCursor<'a> {
                 StreamerElementSchemaKind::String => {
                     fields.push(self.read_string_field(class_name, element)?);
                 }
+                StreamerElementSchemaKind::Base { .. } if element.name() == "TObject" => {
+                    fields.extend(self.read_inline_tobject_base_fields(class_name)?);
+                }
                 StreamerElementSchemaKind::Base { .. } => {
                     fields.extend(self.read_base_fields(class_name, element.name(), registry)?);
                 }
