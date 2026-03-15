@@ -86,6 +86,14 @@ struct AnotherWrittenObject {
 }
 
 #[derive(Debug, PartialEq)]
+struct WrittenTreeObject {
+    pt: f64,
+    eta: f64,
+    coords: [f64; 2],
+    label: String,
+}
+
+#[derive(Debug, PartialEq)]
 struct CustomEncodedObject {
     count: i32,
     label: String,
@@ -120,6 +128,37 @@ impl FromDynamicObject for CustomEncodedObject {
             count: object.get("count")?,
             label: object.get("label")?,
         })
+    }
+}
+
+impl FromDynamicObject for WrittenTreeObject {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            pt: object.get("pt")?,
+            eta: object.get("eta")?,
+            coords: object.get_array("coords")?,
+            label: object.get("label")?,
+        })
+    }
+}
+
+impl ToDynamicObject for WrittenTreeObject {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "WrittenTreeObject",
+            "FinalState",
+            "tree object",
+            vec![
+                DynamicField::new("pt", "pt", self.pt.into()),
+                DynamicField::new("eta", "eta", self.eta.into()),
+                DynamicField::new(
+                    "coords",
+                    "coords",
+                    vec![self.coords[0].into(), self.coords[1].into()].into(),
+                ),
+                DynamicField::new("label", "label", self.label.clone().into()),
+            ],
+        ))
     }
 }
 
@@ -552,6 +591,61 @@ fn writes_flat_tree_that_reopens_through_froot() {
     assert_eq!(cov, vec![[1.0, 0.0], [2.0, 0.5], [3.0, 1.0]]);
 
     remove_if_exists(&path);
+}
+
+#[test]
+fn writes_object_branch_tree_that_reopens_through_froot() {
+    let path = output_path("tree-object-branch-write");
+    remove_if_exists(&path);
+
+    let first = WrittenTreeObject {
+        pt: 10.5,
+        eta: -0.25,
+        coords: [1.0, 2.0],
+        label: "first".to_owned(),
+    };
+    let second = WrittenTreeObject {
+        pt: 20.5,
+        eta: 0.75,
+        coords: [3.0, 4.0],
+        label: "second".to_owned(),
+    };
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch::<i32>("event").unwrap();
+        tree.branch_object("FinalState", &first).unwrap();
+        tree.write_entry((&1_i32, &first)).unwrap();
+        tree.write_entry((&2_i32, &second)).unwrap();
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let tree = reopened.tree("Events").unwrap();
+    assert_eq!(tree.entry_count(), 2);
+
+    let events = tree
+        .branch("event")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(events, vec![1, 2]);
+
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<WrittenTreeObject>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(objects, vec![first, second]);
+
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_TREE_PATH") {
+        remove_if_exists(&path);
+    }
 }
 
 #[test]

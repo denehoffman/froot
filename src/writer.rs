@@ -10,7 +10,8 @@ use crate::codec::RootObjectEncoder;
 use crate::dynamic::{DynamicObject, DynamicValue, ToDynamicObject};
 use crate::raw::file::{DEFAULT_FILE_BEGIN, FileHeader};
 use crate::rootio::classes::tree::{
-    BranchBasketInfo, BranchSpec, TBasketHeaderV3, TBranchV13, TTreeV20,
+    BranchBasketInfo, ObjectBranchSpec, PrimitiveBranchSpec, TBasketHeaderV3, TBranchElementV10,
+    TBranchV13, TTreeV20, TreeBranchRecord,
 };
 use crate::rootio::encode_framed_object;
 use crate::rootio::streamer::{
@@ -77,6 +78,7 @@ struct PendingDirectory {
     name: String,
     title: String,
     content: PendingContent,
+    user_streamers: Rc<RefCell<StreamerRegistry>>,
 }
 
 #[derive(Debug)]
@@ -85,15 +87,33 @@ struct PendingTree {
     title: String,
     branches: Vec<PendingBranch>,
     entry_count: u64,
+    user_streamers: Rc<RefCell<StreamerRegistry>>,
 }
 
 #[derive(Debug)]
 struct PendingBranch {
     name: String,
+    title: String,
+    storage: PendingBranchStorage,
+}
+
+#[derive(Debug)]
+enum PendingBranchStorage {
+    Primitive(PrimitiveBranchData),
+    Object(ObjectBranchData),
+}
+
+#[derive(Debug)]
+struct PrimitiveBranchData {
     primitive: PrimitiveKind,
     len: usize,
-    title: String,
     data: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct ObjectBranchData {
+    prototype: DynamicObject,
+    entries: Vec<DynamicObject>,
 }
 
 #[derive(Debug)]
@@ -215,7 +235,7 @@ impl PendingWriter {
 
         match (self.content.tree.as_ref(), self.content.objects.is_empty()) {
             (None, true) => write_empty_root_file(self.path.as_path()),
-            (Some(tree), true) => write_tree_root_file(self.path.as_path(), tree),
+            (Some(tree), true) => write_tree_root_file(self.path.as_path(), tree, &user_streamers),
             (None, false) => write_objects_root_file(
                 self.path.as_path(),
                 &self.content.objects,
@@ -242,7 +262,9 @@ impl PendingWriter {
             });
         }
 
-        self.content.tree = Some(PendingTree::new(name));
+        self.content
+            .tree
+            .replace(PendingTree::new(name, Rc::clone(&self.user_streamers)));
         Ok(())
     }
 
@@ -285,6 +307,7 @@ impl PendingWriter {
                 objects: Vec::new(),
                 directories: Vec::new(),
             },
+            user_streamers: Rc::clone(&self.user_streamers),
         });
         Ok(self.content.directories.len() - 1)
     }
@@ -316,12 +339,13 @@ impl PendingWriter {
 }
 
 impl PendingTree {
-    fn new(name: &str) -> Self {
+    fn new(name: &str, user_streamers: Rc<RefCell<StreamerRegistry>>) -> Self {
         Self {
             name: name.to_owned(),
             title: String::new(),
             branches: Vec::new(),
             entry_count: 0,
+            user_streamers,
         }
     }
 
@@ -351,35 +375,65 @@ impl PendingTree {
         let len = T::storage_len();
         self.branches.push(PendingBranch {
             name: name.to_owned(),
-            primitive,
-            len,
             title: branch_title(name, primitive, len),
-            data: Vec::new(),
+            storage: PendingBranchStorage::Primitive(PrimitiveBranchData {
+                primitive,
+                len,
+                data: Vec::new(),
+            }),
         });
         Ok(())
     }
 
-    fn validate_branch_value<V>(&self, index: usize, _value: V, path: &Path) -> Result<()>
+    fn branch_object<T>(&mut self, name: &str, prototype: &T, path: &Path) -> Result<()>
+    where
+        T: ToDynamicObject,
+    {
+        if self.entry_count != 0 {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "declaring branches after writing entries",
+                },
+                context: Box::new(tree_context(path, &self.name)),
+            });
+        }
+
+        if self.branches.iter().any(|branch| branch.name == name) {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "duplicate branch names in a write session",
+                },
+                context: Box::new(tree_context(path, &self.name)),
+            });
+        }
+
+        let prototype = prototype.to_dynamic_object()?;
+        self.branches.push(PendingBranch {
+            name: name.to_owned(),
+            title: name.to_owned(),
+            storage: PendingBranchStorage::Object(ObjectBranchData {
+                prototype,
+                entries: Vec::new(),
+            }),
+        });
+        Ok(())
+    }
+
+    fn validate_branch_value<V>(&self, index: usize, value: &V, path: &Path) -> Result<()>
     where
         V: EntryValue,
     {
         let branch = &self.branches[index];
-        if branch.primitive == V::primitive_kind() && branch.len == V::storage_len() {
-            return Ok(());
-        }
-
-        Err(Error::SchemaMismatch {
-            expected: branch.expected_type(),
-            found: V::found_type(),
-            context: Box::new(branch_context(path, &self.name, &branch.name)),
-        })
+        let user_streamers = self.user_streamers.borrow();
+        value.validate(branch, &user_streamers, path, &self.name)
     }
 
-    fn write_branch_value<V>(&mut self, index: usize, value: V)
+    fn write_branch_value<V>(&mut self, index: usize, value: V, path: &Path) -> Result<()>
     where
         V: EntryValue,
     {
-        value.encode(&mut self.branches[index].data);
+        let user_streamers = self.user_streamers.borrow();
+        value.encode_into(&mut self.branches[index], &user_streamers, path, &self.name)
     }
 
     fn validate_entry_arity(&self, arity: usize, path: &Path) -> Result<()> {
@@ -431,6 +485,7 @@ impl PendingDirectory {
                 objects: Vec::new(),
                 directories: Vec::new(),
             },
+            user_streamers: Rc::clone(&self.user_streamers),
         });
         Ok(self.content.directories.len() - 1)
     }
@@ -445,7 +500,9 @@ impl PendingDirectory {
             });
         }
 
-        self.content.tree = Some(PendingTree::new(name));
+        self.content
+            .tree
+            .replace(PendingTree::new(name, Rc::clone(&self.user_streamers)));
         Ok(())
     }
 
@@ -469,10 +526,21 @@ impl PendingDirectory {
 
 impl PendingBranch {
     fn expected_type(&self) -> ExpectedType {
-        if self.len == 1 {
-            ExpectedType::Description(self.primitive.type_name().to_owned())
-        } else {
-            ExpectedType::Description(format!("{}[{}]", self.primitive.type_name(), self.len))
+        match &self.storage {
+            PendingBranchStorage::Primitive(branch) => {
+                if branch.len == 1 {
+                    ExpectedType::Description(branch.primitive.type_name().to_owned())
+                } else {
+                    ExpectedType::Description(format!(
+                        "{}[{}]",
+                        branch.primitive.type_name(),
+                        branch.len
+                    ))
+                }
+            }
+            PendingBranchStorage::Object(branch) => {
+                ExpectedType::Description(branch.prototype.class_name().to_owned())
+            }
         }
     }
 }
@@ -500,6 +568,20 @@ impl<'a> TreeWriter<'a> {
     {
         let path = self.path().to_path_buf();
         self.tree_mut().branch::<T>(name, path.as_path())
+    }
+
+    /// Declares one unsplit schema-described object branch.
+    ///
+    /// The prototype value is only used to declare the branch class and schema
+    /// shape. Written entries must produce compatible [`crate::DynamicObject`]
+    /// values through [`crate::ToDynamicObject`].
+    pub fn branch_object<T>(&mut self, name: &str, prototype: &T) -> Result<()>
+    where
+        T: ToDynamicObject,
+    {
+        let path = self.path().to_path_buf();
+        self.tree_mut()
+            .branch_object(name, prototype, path.as_path())
     }
 
     /// Writes one entry in declared branch order.
@@ -613,6 +695,19 @@ impl<'b, 'a> DirectoryTreeWriter<'b, 'a> {
         let path = self.directory.path();
         self.directory
             .with_directory_mut(|directory| directory.tree_mut().branch::<T>(name, path.as_path()))
+    }
+
+    /// Declares one unsplit schema-described object branch inside the directory tree.
+    pub fn branch_object<T>(&mut self, name: &str, prototype: &T) -> Result<()>
+    where
+        T: ToDynamicObject,
+    {
+        let path = self.directory.path();
+        self.directory.with_directory_mut(|directory| {
+            directory
+                .tree_mut()
+                .branch_object(name, prototype, path.as_path())
+        })
     }
 
     /// Writes one entry in declared branch order for the directory tree.
@@ -785,7 +880,11 @@ pub(crate) fn write_empty_root_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
+fn write_tree_root_file(
+    path: &Path,
+    tree: &PendingTree,
+    user_streamers: &StreamerRegistry,
+) -> Result<()> {
     if tree.branches.is_empty() {
         return Err(Error::Unsupported {
             kind: UnsupportedKind::Feature {
@@ -821,6 +920,7 @@ fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
                 tree.entry_count,
                 next_offset,
                 u64::from(DEFAULT_FILE_BEGIN),
+                user_streamers,
             )?
         };
         next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
@@ -834,7 +934,7 @@ fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
         tree.title.as_bytes(),
         b"",
     );
-    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len)?;
+    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len, user_streamers)?;
     let tree_record = KeyRecord {
         nbytes: key_record_nbytes(
             SMALL_KEY_VERSION,
@@ -867,14 +967,20 @@ fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
         STREAMER_LIST_TITLE.as_bytes(),
         b"",
     );
-    let tree_streamer_info_payload = tree_writer_streamer_info_payload();
+    let mut dynamic_objects = Vec::new();
+    collect_tree_dynamic_objects(&mut dynamic_objects, tree);
+    let tree_streamer_info_payload = if dynamic_objects.is_empty() {
+        tree_writer_streamer_info_payload().to_vec()
+    } else {
+        tree_and_dynamic_writer_streamer_info_payload(dynamic_objects.as_slice(), user_streamers)?
+    };
     let streamer_info_nbytes = key_record_nbytes(
         SMALL_KEY_VERSION,
         STREAMER_LIST_CLASS_NAME,
         STREAMER_LIST_NAME.as_bytes(),
         STREAMER_LIST_TITLE.as_bytes(),
         b"",
-        tree_streamer_info_payload,
+        tree_streamer_info_payload.as_slice(),
     );
     let seek_info = next_offset;
     next_offset = next_offset.saturating_add(u64::from(streamer_info_nbytes));
@@ -989,7 +1095,7 @@ fn write_tree_root_file(path: &Path, tree: &PendingTree) -> Result<()> {
             name: STREAMER_LIST_NAME.as_bytes(),
             title: STREAMER_LIST_TITLE.as_bytes(),
             extra_header: b"",
-            payload: tree_streamer_info_payload,
+            payload: tree_streamer_info_payload.as_slice(),
             datime,
         },
         path,
@@ -1114,6 +1220,7 @@ fn build_tree_records(
     start_offset: u64,
     seek_pdir: u64,
     datime: u32,
+    user_streamers: &StreamerRegistry,
 ) -> Result<Option<BuiltTreeRecords>> {
     let Some(tree) = Some(tree).filter(|tree| !tree.branches.is_empty()) else {
         return Ok(None);
@@ -1125,7 +1232,14 @@ fn build_tree_records(
         let basket = if tree.entry_count == 0 {
             BranchBasket::empty()
         } else {
-            BranchBasket::new(branch, &tree.name, tree.entry_count, next_offset, seek_pdir)?
+            BranchBasket::new(
+                branch,
+                &tree.name,
+                tree.entry_count,
+                next_offset,
+                seek_pdir,
+                user_streamers,
+            )?
         };
         next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
         branch_baskets.push(basket);
@@ -1138,7 +1252,7 @@ fn build_tree_records(
         tree.title.as_bytes(),
         b"",
     );
-    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len)?;
+    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len, user_streamers)?;
     let record = OwnedKeyRecord {
         nbytes: key_record_nbytes(
             SMALL_KEY_VERSION,
@@ -1239,6 +1353,7 @@ fn build_directory_records(
             start_offset.saturating_add(u64::from(directory_record.nbytes)),
             directory_record.seek_key,
             datime,
+            user_streamers,
         )?
     } else {
         None
@@ -1632,6 +1747,7 @@ fn write_tree_and_objects_root_file(
                 tree.entry_count,
                 next_offset,
                 u64::from(DEFAULT_FILE_BEGIN),
+                user_streamers,
             )?
         };
         next_offset = next_offset.saturating_add(u64::from(basket.nbytes));
@@ -1645,7 +1761,7 @@ fn write_tree_and_objects_root_file(
         tree.title.as_bytes(),
         b"",
     );
-    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len)?;
+    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len, user_streamers)?;
     let tree_record = KeyRecord {
         nbytes: key_record_nbytes(
             SMALL_KEY_VERSION,
@@ -1683,10 +1799,11 @@ fn write_tree_and_objects_root_file(
         .map(|(record, _, _)| record.seek_key.saturating_add(u64::from(record.nbytes)))
         .unwrap_or(next_offset);
 
-    let dynamic_objects: Vec<_> = objects_pending
+    let mut dynamic_objects: Vec<_> = objects_pending
         .iter()
         .map(|item| item.object.clone())
         .collect();
+    collect_tree_dynamic_objects(&mut dynamic_objects, tree);
     let streamer_payload =
         tree_and_dynamic_writer_streamer_info_payload(dynamic_objects.as_slice(), user_streamers)?;
     let streamer_info_key_len = key_header_len(
@@ -1950,6 +2067,7 @@ fn write_root_file_with_directories(
             u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)),
             u64::from(DEFAULT_FILE_BEGIN),
             datime,
+            user_streamers,
         )?
     } else {
         None
@@ -2005,6 +2123,9 @@ fn write_root_file_with_directories(
         .iter()
         .map(|item| item.object.clone())
         .collect();
+    if let Some(tree) = &content.tree {
+        collect_tree_dynamic_objects(&mut dynamic_objects, tree);
+    }
     for directory in &content.directories {
         collect_directory_dynamic_objects(&mut dynamic_objects, directory);
     }
@@ -2290,6 +2411,9 @@ fn collect_directory_dynamic_objects(
     buffer: &mut Vec<DynamicObject>,
     directory: &PendingDirectory,
 ) {
+    if let Some(tree) = &directory.content.tree {
+        collect_tree_dynamic_objects(buffer, tree);
+    }
     buffer.extend(
         directory
             .content
@@ -2299,6 +2423,15 @@ fn collect_directory_dynamic_objects(
     );
     for child in &directory.content.directories {
         collect_directory_dynamic_objects(buffer, child);
+    }
+}
+
+fn collect_tree_dynamic_objects(buffer: &mut Vec<DynamicObject>, tree: &PendingTree) {
+    for branch in &tree.branches {
+        if let PendingBranchStorage::Object(object_branch) = &branch.storage {
+            buffer.push(object_branch.prototype.clone());
+            buffer.extend(object_branch.entries.iter().cloned());
+        }
     }
 }
 
@@ -2510,6 +2643,148 @@ fn serialize_dynamic_object(
     ))
 }
 
+fn serialize_dynamic_object_branch_entries(
+    objects: &[DynamicObject],
+    key_len: u16,
+    user_streamers: &StreamerRegistry,
+) -> Result<(Vec<u8>, usize)> {
+    let mut payload = Vec::new();
+    let mut offsets = Vec::with_capacity(objects.len().saturating_add(1));
+    let key_len = u32::from(key_len);
+
+    for object in objects {
+        offsets.push(key_len.saturating_add(u32::try_from(payload.len()).unwrap_or(u32::MAX)));
+        payload.extend_from_slice(&serialize_dynamic_branch_object_body(
+            object,
+            user_streamers,
+        )?);
+    }
+    let data_len = payload.len();
+    offsets.push(key_len.saturating_add(u32::try_from(data_len).unwrap_or(u32::MAX)));
+
+    write_u32(
+        &mut payload,
+        u32::try_from(offsets.len()).unwrap_or(u32::MAX),
+    );
+    for offset in offsets {
+        write_u32(&mut payload, offset);
+    }
+
+    Ok((payload, data_len))
+}
+
+fn serialize_dynamic_branch_object_body(
+    object: &DynamicObject,
+    user_streamers: &StreamerRegistry,
+) -> Result<Vec<u8>> {
+    if let Some(schema) = user_streamers.get_latest(object.class_name()) {
+        let mut body = Vec::new();
+        serialize_dynamic_object_schema_body(object, schema, &mut body, user_streamers)?;
+        Ok(body)
+    } else {
+        let mut body = Vec::new();
+        for field in object.fields() {
+            serialize_dynamic_value(field.value(), &mut body, user_streamers)?;
+        }
+        Ok(body)
+    }
+}
+
+fn serialize_dynamic_object_schema_body(
+    object: &DynamicObject,
+    schema: &crate::rootio::streamer::StreamerSchema,
+    buffer: &mut Vec<u8>,
+    user_streamers: &StreamerRegistry,
+) -> Result<()> {
+    for element in schema.elements() {
+        match element.kind() {
+            crate::rootio::streamer::StreamerElementSchemaKind::Base { base_version: _ }
+                if element.name() == "TObject" =>
+            {
+                let unique_id = object
+                    .field("fUniqueID")
+                    .map_or(Ok(0_u32), |field| match field.value() {
+                        DynamicValue::UInt32(value) => Ok(*value),
+                        _ => Err(Error::SchemaMismatch {
+                            expected: ExpectedType::Description("u32".to_owned()),
+                            found: FoundType::Description("non-u32 TObject field".to_owned()),
+                            context: Box::new(
+                                ErrorContext::default()
+                                    .with_class_name(object.class_name().to_owned())
+                                    .with_branch_path("fUniqueID".to_owned()),
+                            ),
+                        }),
+                    })?;
+                let bits =
+                    object
+                        .field("fBits")
+                        .map_or(Ok(0_u32), |field| match field.value() {
+                            DynamicValue::UInt32(value) => Ok(*value),
+                            _ => Err(Error::SchemaMismatch {
+                                expected: ExpectedType::Description("u32".to_owned()),
+                                found: FoundType::Description("non-u32 TObject field".to_owned()),
+                                context: Box::new(
+                                    ErrorContext::default()
+                                        .with_class_name(object.class_name().to_owned())
+                                        .with_branch_path("fBits".to_owned()),
+                                ),
+                            }),
+                        })?;
+                write_u16(buffer, 1);
+                write_u32(buffer, unique_id);
+                write_u32(buffer, bits);
+            }
+            crate::rootio::streamer::StreamerElementSchemaKind::Base { base_version } => {
+                let base = user_streamers
+                    .get_exact(element.name(), *base_version)
+                    .ok_or_else(|| Error::Unsupported {
+                        kind: UnsupportedKind::RootClassVersion {
+                            class_name: element.name().to_owned(),
+                            version: i16::try_from(*base_version).unwrap_or(i16::MAX),
+                        },
+                        context: Box::new(
+                            ErrorContext::default()
+                                .with_class_name(object.class_name().to_owned())
+                                .with_branch_path(element.name().to_owned()),
+                        ),
+                    })?;
+                serialize_dynamic_object_schema_body(object, base, buffer, user_streamers)?;
+            }
+            crate::rootio::streamer::StreamerElementSchemaKind::BasicType
+            | crate::rootio::streamer::StreamerElementSchemaKind::String
+            | crate::rootio::streamer::StreamerElementSchemaKind::Object
+            | crate::rootio::streamer::StreamerElementSchemaKind::ObjectAny => {
+                let field = object
+                    .field(element.name())
+                    .ok_or_else(|| Error::MissingPath {
+                        path: element.name().to_owned(),
+                        context: Box::new(
+                            ErrorContext::default()
+                                .with_class_name(object.class_name().to_owned())
+                                .with_branch_path(element.name().to_owned()),
+                        ),
+                    })?;
+                serialize_dynamic_value(field.value(), buffer, user_streamers)?;
+            }
+            crate::rootio::streamer::StreamerElementSchemaKind::BasicPointer { .. }
+            | crate::rootio::streamer::StreamerElementSchemaKind::ObjectPointer
+            | crate::rootio::streamer::StreamerElementSchemaKind::Stl { .. } => {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::Feature {
+                        name: "writing unsupported object-branch schema elements",
+                    },
+                    context: Box::new(
+                        ErrorContext::default()
+                            .with_class_name(object.class_name().to_owned())
+                            .with_branch_path(element.name().to_owned()),
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn serialize_dynamic_value(
     value: &DynamicValue,
     buffer: &mut Vec<u8>,
@@ -2588,8 +2863,8 @@ impl BranchBasket {
         entry_count: u64,
         seek_key: u64,
         seek_pdir: u64,
+        user_streamers: &StreamerRegistry,
     ) -> Result<Self> {
-        let payload = branch.data.clone();
         let key_len = key_header_len(
             LARGE_KEY_VERSION,
             "TBasket",
@@ -2597,12 +2872,28 @@ impl BranchBasket {
             tree_name.as_bytes(),
             &[0_u8; TBASKET_FIXED_BYTES as usize],
         );
+        let (payload, entry_size, data_len) = match &branch.storage {
+            PendingBranchStorage::Primitive(branch) => (
+                branch.data.clone(),
+                u32::try_from(branch.primitive.byte_width().saturating_mul(branch.len))
+                    .unwrap_or(u32::MAX),
+                branch.data.len(),
+            ),
+            PendingBranchStorage::Object(branch) => {
+                let payload = serialize_dynamic_object_branch_entries(
+                    branch.entries.as_slice(),
+                    key_len,
+                    user_streamers,
+                )?;
+                (payload.0, 0, payload.1)
+            }
+        };
         let header = TBasketHeaderV3 {
-            entry_size: u32::try_from(branch.primitive.byte_width().saturating_mul(branch.len))
-                .unwrap_or(u32::MAX),
+            entry_size,
             entry_count,
             key_len,
             payload_len: payload.len(),
+            data_len,
         }
         .encode();
         let nbytes =
@@ -2624,23 +2915,47 @@ fn serialize_tree_payload(
     tree: &PendingTree,
     baskets: &[BranchBasket],
     tree_key_len: u16,
+    user_streamers: &StreamerRegistry,
 ) -> Result<Vec<u8>> {
     let branches = tree
         .branches
         .iter()
         .zip(baskets)
-        .map(|(branch, basket)| TBranchV13 {
-            spec: BranchSpec {
-                name: &branch.name,
-                title: &branch.title,
-                primitive: branch.primitive,
-                len: branch.len,
-            },
-            entry_count: tree.entry_count,
-            basket: (tree.entry_count != 0).then_some(BranchBasketInfo {
+        .map(|(branch, basket)| {
+            let basket = (tree.entry_count != 0).then_some(BranchBasketInfo {
                 nbytes: basket.nbytes,
                 seek_key: basket.seek_key,
-            }),
+            });
+            match &branch.storage {
+                PendingBranchStorage::Primitive(primitive) => {
+                    TreeBranchRecord::Primitive(TBranchV13 {
+                        spec: PrimitiveBranchSpec {
+                            name: &branch.name,
+                            title: &branch.title,
+                            primitive: primitive.primitive,
+                            len: primitive.len,
+                        },
+                        entry_count: tree.entry_count,
+                        basket,
+                    })
+                }
+                PendingBranchStorage::Object(object) => {
+                    let version = user_streamers
+                        .get_latest(object.prototype.class_name())
+                        .map(|schema| schema.version())
+                        .unwrap_or(1);
+                    TreeBranchRecord::Object(TBranchElementV10 {
+                        spec: ObjectBranchSpec {
+                            name: &branch.name,
+                            title: &branch.title,
+                            class_name: object.prototype.class_name(),
+                            class_version: i16::try_from(version).unwrap_or(i16::MAX),
+                        },
+                        entry_count: tree.entry_count,
+                        basket,
+                    })
+                }
+            }
         })
         .collect::<Vec<_>>();
 
@@ -2892,11 +3207,22 @@ fn serialize_key_header(record: &KeyRecord<'_>) -> Vec<u8> {
     bytes
 }
 
-trait EntryValue: Copy {
-    fn primitive_kind() -> PrimitiveKind;
-    fn storage_len() -> usize;
-    fn found_type() -> FoundType;
-    fn encode(self, buffer: &mut Vec<u8>);
+trait EntryValue {
+    fn validate(
+        &self,
+        branch: &PendingBranch,
+        _user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()>;
+
+    fn encode_into(
+        self,
+        branch: &mut PendingBranch,
+        user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()>;
 }
 
 mod private {
@@ -2949,20 +3275,52 @@ macro_rules! impl_scalar_branch_element {
         }
 
         impl EntryValue for &$ty {
-            fn primitive_kind() -> PrimitiveKind {
-                <$ty as private::ScalarBranchElement>::primitive_kind()
+            fn validate(
+                &self,
+                branch: &PendingBranch,
+                _user_streamers: &StreamerRegistry,
+                path: &Path,
+                tree_name: &str,
+            ) -> Result<()> {
+                match &branch.storage {
+                    PendingBranchStorage::Primitive(primitive) => {
+                        if primitive.primitive
+                            == <$ty as private::ScalarBranchElement>::primitive_kind()
+                            && primitive.len == 1
+                        {
+                            Ok(())
+                        } else {
+                            Err(Error::SchemaMismatch {
+                                expected: branch.expected_type(),
+                                found: <$ty as private::ScalarBranchElement>::found_type(),
+                                context: Box::new(branch_context(path, tree_name, &branch.name)),
+                            })
+                        }
+                    }
+                    PendingBranchStorage::Object(_) => Err(Error::SchemaMismatch {
+                        expected: branch.expected_type(),
+                        found: <$ty as private::ScalarBranchElement>::found_type(),
+                        context: Box::new(branch_context(path, tree_name, &branch.name)),
+                    }),
+                }
             }
 
-            fn storage_len() -> usize {
-                1
-            }
-
-            fn found_type() -> FoundType {
-                <$ty as private::ScalarBranchElement>::found_type()
-            }
-
-            fn encode(self, buffer: &mut Vec<u8>) {
-                <$ty as private::ScalarBranchElement>::encode_scalar(*self, buffer);
+            fn encode_into(
+                self,
+                branch: &mut PendingBranch,
+                _user_streamers: &StreamerRegistry,
+                path: &Path,
+                tree_name: &str,
+            ) -> Result<()> {
+                let PendingBranchStorage::Primitive(primitive) = &mut branch.storage else {
+                    return Err(Error::SchemaMismatch {
+                        expected: branch.expected_type(),
+                        found: <$ty as private::ScalarBranchElement>::found_type(),
+                        context: Box::new(branch_context(path, tree_name, &branch.name)),
+                    });
+                };
+                <$ty as private::ScalarBranchElement>::encode_scalar(*self, &mut primitive.data);
+                Ok(())
             }
         }
     };
@@ -3076,22 +3434,169 @@ impl<T, const N: usize> EntryValue for &[T; N]
 where
     T: private::ScalarBranchElement,
 {
-    fn primitive_kind() -> PrimitiveKind {
-        T::primitive_kind()
-    }
-
-    fn storage_len() -> usize {
-        N
-    }
-
-    fn found_type() -> FoundType {
-        FoundType::Description(format!("[{}; {}]", T::rust_type_name(), N))
-    }
-
-    fn encode(self, buffer: &mut Vec<u8>) {
-        for value in self.iter().copied() {
-            T::encode_scalar(value, buffer);
+    fn validate(
+        &self,
+        branch: &PendingBranch,
+        _user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        let found = FoundType::Description(format!("[{}; {}]", T::rust_type_name(), N));
+        match &branch.storage {
+            PendingBranchStorage::Primitive(primitive)
+                if primitive.primitive == T::primitive_kind() && primitive.len == N =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found,
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            }),
         }
+    }
+
+    fn encode_into(
+        self,
+        branch: &mut PendingBranch,
+        _user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        let PendingBranchStorage::Primitive(primitive) = &mut branch.storage else {
+            return Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found: FoundType::Description(format!("[{}; {}]", T::rust_type_name(), N)),
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            });
+        };
+        for value in self.iter().copied() {
+            T::encode_scalar(value, &mut primitive.data);
+        }
+        Ok(())
+    }
+}
+
+impl<T> EntryValue for &T
+where
+    T: ToDynamicObject,
+{
+    fn validate(
+        &self,
+        branch: &PendingBranch,
+        _user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        let object = self.to_dynamic_object()?;
+        let found = FoundType::Description(object.class_name().to_owned());
+        let PendingBranchStorage::Object(object_branch) = &branch.storage else {
+            return Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found,
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            });
+        };
+        if object.class_name() != object_branch.prototype.class_name() {
+            return Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found,
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            });
+        }
+        validate_object_branch_shape(
+            &object,
+            &object_branch.prototype,
+            path,
+            tree_name,
+            &branch.name,
+        )
+    }
+
+    fn encode_into(
+        self,
+        branch: &mut PendingBranch,
+        _user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        let object = self.to_dynamic_object()?;
+        let PendingBranchStorage::Object(object_branch) = &mut branch.storage else {
+            return Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found: FoundType::Description(object.class_name().to_owned()),
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            });
+        };
+        object_branch.entries.push(object);
+        Ok(())
+    }
+}
+
+fn validate_object_branch_shape(
+    object: &DynamicObject,
+    prototype: &DynamicObject,
+    path: &Path,
+    tree_name: &str,
+    branch_name: &str,
+) -> Result<()> {
+    if object.fields().len() != prototype.fields().len() {
+        return Err(Error::SchemaMismatch {
+            expected: ExpectedType::Description(prototype.class_name().to_owned()),
+            found: FoundType::Description(object.class_name().to_owned()),
+            context: Box::new(branch_context(path, tree_name, branch_name)),
+        });
+    }
+
+    for (field, expected) in object.fields().iter().zip(prototype.fields()) {
+        if field.name() != expected.name()
+            || !dynamic_value_matches_shape(field.value(), expected.value())
+        {
+            return Err(Error::SchemaMismatch {
+                expected: ExpectedType::Description(prototype.class_name().to_owned()),
+                found: FoundType::Description(object.class_name().to_owned()),
+                context: Box::new(branch_context(path, tree_name, branch_name)),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn dynamic_value_matches_shape(value: &DynamicValue, expected: &DynamicValue) -> bool {
+    match (value, expected) {
+        (DynamicValue::Bool(_), DynamicValue::Bool(_))
+        | (DynamicValue::Int8(_), DynamicValue::Int8(_))
+        | (DynamicValue::UInt8(_), DynamicValue::UInt8(_))
+        | (DynamicValue::Int16(_), DynamicValue::Int16(_))
+        | (DynamicValue::UInt16(_), DynamicValue::UInt16(_))
+        | (DynamicValue::Int32(_), DynamicValue::Int32(_))
+        | (DynamicValue::UInt32(_), DynamicValue::UInt32(_))
+        | (DynamicValue::Int64(_), DynamicValue::Int64(_))
+        | (DynamicValue::UInt64(_), DynamicValue::UInt64(_))
+        | (DynamicValue::Float32(_), DynamicValue::Float32(_))
+        | (DynamicValue::Float64(_), DynamicValue::Float64(_))
+        | (DynamicValue::String(_), DynamicValue::String(_)) => true,
+        (DynamicValue::Object(value), DynamicValue::Object(expected)) => {
+            value.class_name() == expected.class_name()
+                && value.fields().len() == expected.fields().len()
+                && value
+                    .fields()
+                    .iter()
+                    .zip(expected.fields())
+                    .all(|(field, expected_field)| {
+                        field.name() == expected_field.name()
+                            && dynamic_value_matches_shape(field.value(), expected_field.value())
+                    })
+        }
+        (DynamicValue::Array(values), DynamicValue::Array(expected)) => {
+            values.len() == expected.len()
+                && values
+                    .iter()
+                    .zip(expected)
+                    .all(|(value, expected)| dynamic_value_matches_shape(value, expected))
+        }
+        _ => false,
     }
 }
 
@@ -3148,8 +3653,8 @@ macro_rules! impl_tree_entry_tuple_values {
         {
             fn write_values(self, tree: &mut PendingTree, path: &Path) -> Result<()> {
                 let ($($value,)+) = self;
-                $(tree.validate_branch_value($index, $value, path)?;)+
-                $(tree.write_branch_value($index, $value);)+
+                $(tree.validate_branch_value($index, &$value, path)?;)+
+                $(tree.write_branch_value($index, $value, path)?;)+
                 Ok(())
             }
         }
