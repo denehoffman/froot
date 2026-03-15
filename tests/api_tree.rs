@@ -35,6 +35,23 @@ impl FromDynamicObject for TreeParticle {
 }
 
 #[derive(Debug, PartialEq)]
+struct TObjectTreeParticle {
+    pt: f64,
+    eta: f64,
+    label: String,
+}
+
+impl FromDynamicObject for TObjectTreeParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            pt: value.get("pt")?,
+            eta: value.get("eta")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct CloneParticle {
     count: i32,
     weight: f32,
@@ -385,6 +402,69 @@ fn iterates_object_branch_entries() {
                 pt: 20.5,
                 eta: 0.75,
                 coords: [3.0, 4.0],
+                label: "second".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn reads_tobject_object_branch_metadata() {
+    let file = File::open(fixture_path("tree_tobject_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let branch = tree.branch("FinalState").unwrap();
+    assert_eq!(branch.path(), "Events/FinalState");
+    assert_eq!(branch.class_name(), "TBranchElement");
+    assert_eq!(branch.leaf_class_name(), "TLeafElement");
+    assert_eq!(branch.type_name(), "DemoTObjectTreeObject");
+    assert_eq!(branch.object_class_name(), Some("DemoTObjectTreeObject"));
+    assert_eq!(branch.kind(), &BranchKind::Object);
+    assert_eq!(branch.entry_count(), 2);
+    assert_eq!(branch.basket_count(), 1);
+}
+
+#[test]
+fn iterates_tobject_object_branch_entries() {
+    let file = File::open(fixture_path("tree_tobject_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects.len(), 2);
+    assert_eq!(objects[0].class_name(), "DemoTObjectTreeObject");
+    assert_eq!(objects[0].name(), "FinalState");
+    assert_eq!(objects[0].get::<f64>("pt").unwrap(), 10.5);
+    assert_eq!(objects[0].get::<f64>("eta").unwrap(), -0.25);
+    assert_eq!(objects[0].get::<String>("label").unwrap(), "first");
+    assert_eq!(objects[0].get::<u32>("fUniqueID").unwrap(), 0);
+    assert_eq!(objects[1].get::<f64>("pt").unwrap(), 20.5);
+    assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
+
+    let typed = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<TObjectTreeParticle>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            TObjectTreeParticle {
+                pt: 10.5,
+                eta: -0.25,
+                label: "first".to_owned(),
+            },
+            TObjectTreeParticle {
+                pt: 20.5,
+                eta: 0.75,
                 label: "second".to_owned(),
             },
         ]

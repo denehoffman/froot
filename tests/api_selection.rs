@@ -289,6 +289,41 @@ fn selects_object_entries() {
 }
 
 #[test]
+fn selects_tobject_object_entries() {
+    let file = File::open(fixture_path("tree_tobject_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["event", "FinalState"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
+    let first = entries[0].get_object("FinalState").unwrap();
+    assert_eq!(first.class_name(), "DemoTObjectTreeObject");
+    assert_eq!(first.get::<f64>("pt").unwrap(), 10.5);
+    assert_eq!(first.get::<String>("label").unwrap(), "first");
+    assert_eq!(first.get::<u32>("fUniqueID").unwrap(), 0);
+    let first_typed = entries[0]
+        .cast_object::<SelectedParticle>("FinalState")
+        .unwrap();
+    assert_eq!(
+        first_typed,
+        SelectedParticle {
+            pt: 10.5,
+            label: "first".to_owned(),
+        }
+    );
+
+    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    let second = entries[1].get_object("FinalState").unwrap();
+    assert_eq!(second.get::<f64>("pt").unwrap(), 20.5);
+    assert_eq!(second.get::<String>("label").unwrap(), "second");
+}
+
+#[test]
 fn entry_get_reports_missing_paths_and_schema_mismatches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let tree = file.tree("Events").unwrap();

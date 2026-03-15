@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
-use crate::root_object::dynamic::{decode_dynamic_clones_array, decode_dynamic_object_body};
+use crate::root_object::dynamic::{decode_dynamic_branch_object_body, decode_dynamic_clones_array};
 use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::payload::ObjectCursor;
 use crate::selection::Selection;
@@ -1507,7 +1507,7 @@ impl BranchCursor {
             .object_class_name
             .as_deref()
             .expect("object branches always carry an object class name");
-        let decoded = decode_dynamic_object_body(
+        let decoded = decode_dynamic_branch_object_body(
             bytes,
             object_class_name,
             self.branch.object_class_version.unwrap_or(1),

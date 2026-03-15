@@ -18,7 +18,7 @@ pub(crate) fn decode_dynamic_object(
     cursor.read_dynamic_object(class_name, name, title, registry)
 }
 
-pub(crate) fn decode_dynamic_object_body(
+pub(crate) fn decode_dynamic_branch_object_body(
     payload: &[u8],
     class_name: &str,
     class_version: i32,
@@ -28,7 +28,7 @@ pub(crate) fn decode_dynamic_object_body(
     registry: &StreamerRegistry,
 ) -> Result<DynamicObject> {
     let mut cursor = DynamicCursor::new(payload, offset, class_name.to_owned());
-    cursor.read_dynamic_object_body(class_name, class_version, name, title, registry)
+    cursor.read_dynamic_branch_object_body(class_name, class_version, name, title, registry)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +85,7 @@ impl<'a> DynamicCursor<'a> {
         })
     }
 
-    fn read_dynamic_object_body(
+    fn read_dynamic_branch_object_body(
         &mut self,
         class_name: &str,
         class_version: i32,
@@ -104,7 +104,7 @@ impl<'a> DynamicCursor<'a> {
                         .with_class_version(i16::try_from(class_version).unwrap_or(i16::MAX)),
                 )
             })?;
-        let fields = self.read_schema_fields(class_name, schema, registry)?;
+        let fields = self.read_branch_object_schema_fields(class_name, schema, registry)?;
 
         Ok(DynamicObject {
             class_name: class_name.to_owned(),
@@ -264,6 +264,56 @@ impl<'a> DynamicCursor<'a> {
         Ok(fields)
     }
 
+    fn read_branch_object_schema_fields(
+        &mut self,
+        class_name: &str,
+        schema: &StreamerSchema,
+        registry: &StreamerRegistry,
+    ) -> Result<Vec<DynamicField>> {
+        let mut fields = Vec::new();
+        for element in schema.elements() {
+            match element.kind() {
+                StreamerElementSchemaKind::BasicType => {
+                    fields.push(self.read_basic_field(class_name, element)?);
+                }
+                StreamerElementSchemaKind::String => {
+                    fields.push(self.read_string_field(class_name, element)?);
+                }
+                StreamerElementSchemaKind::Base { .. } if element.name() == "TObject" => {
+                    fields.extend(self.read_inline_tobject_base_fields(class_name)?);
+                }
+                StreamerElementSchemaKind::Base { .. } => {
+                    fields.extend(self.read_base_fields(class_name, element.name(), registry)?);
+                }
+                StreamerElementSchemaKind::BasicPointer { .. } => {
+                    return Err(self.unsupported_feature(
+                        "dynamic object variable-length arrays",
+                        class_name,
+                        element.name(),
+                    ));
+                }
+                StreamerElementSchemaKind::Object | StreamerElementSchemaKind::ObjectAny => {
+                    fields.push(self.read_object_field(class_name, element, registry)?);
+                }
+                StreamerElementSchemaKind::ObjectPointer => {
+                    return Err(self.unsupported_feature(
+                        "dynamic object object-pointer fields",
+                        class_name,
+                        element.name(),
+                    ));
+                }
+                StreamerElementSchemaKind::Stl { .. } => {
+                    return Err(self.unsupported_feature(
+                        "dynamic object STL fields",
+                        class_name,
+                        element.name(),
+                    ));
+                }
+            }
+        }
+        Ok(fields)
+    }
+
     fn read_memberwise_schema_fields(
         &mut self,
         class_name: &str,
@@ -363,6 +413,30 @@ impl<'a> DynamicCursor<'a> {
             });
         }
         Ok(())
+    }
+
+    fn read_inline_tobject_base_fields(&mut self, class_name: &str) -> Result<Vec<DynamicField>> {
+        const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
+
+        let _version = self.read_u16("dynamic ROOT object")?;
+        let unique_id = self.read_u32("dynamic ROOT object")?;
+        let bits = self.read_u32("dynamic ROOT object")?;
+        if bits & OBJECT_REFERENCED_BIT != 0 {
+            let _pid = self.read_u16("dynamic ROOT object")?;
+        }
+
+        Ok(vec![
+            DynamicField {
+                name: "fUniqueID".to_owned(),
+                title: "object unique identifier".to_owned(),
+                value: DynamicValue::UInt32(unique_id),
+            },
+            DynamicField {
+                name: "fBits".to_owned(),
+                title: format!("{class_name} status word"),
+                value: DynamicValue::UInt32(bits),
+            },
+        ])
     }
 
     fn read_memberwise_basic_field(
