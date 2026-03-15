@@ -41,6 +41,23 @@ struct SelectedLorentzParticle {
     e: f64,
 }
 
+#[derive(Debug, PartialEq)]
+struct SelectedVectorObject {
+    id: i32,
+    items: Vec<i32>,
+    label: String,
+}
+
+impl FromDynamicObject for SelectedVectorObject {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            items: value.get_vec("items")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
 struct UnsupportedSelectionDecoder {
     next_event: Cell<i32>,
 }
@@ -805,6 +822,43 @@ fn selects_composite_object_entries() {
     assert_eq!(second.get::<i32>("id").unwrap(), 77);
     assert_eq!(second.get::<String>("note").unwrap(), "base-two");
     assert!(!second.get::<bool>("flag").unwrap());
+}
+
+#[test]
+fn selects_object_entries_with_vector_fields() {
+    let file = File::open(fixture_path("tree_stl_vector_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["event", "FinalState"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
+    let first = entries[0].get_object("FinalState").unwrap();
+    assert_eq!(first.class_name(), "DemoTreeVectorObject");
+    assert_eq!(first.get::<i32>("id").unwrap(), 11);
+    assert_eq!(first.get_vec::<i32>("items").unwrap(), vec![1, 2]);
+    assert_eq!(first.get::<String>("label").unwrap(), "first");
+    let typed = entries[0]
+        .cast_object::<SelectedVectorObject>("FinalState")
+        .unwrap();
+    assert_eq!(
+        typed,
+        SelectedVectorObject {
+            id: 11,
+            items: vec![1, 2],
+            label: "first".to_owned(),
+        }
+    );
+
+    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    let second = entries[1].get_object("FinalState").unwrap();
+    assert_eq!(second.get::<i32>("id").unwrap(), 22);
+    assert_eq!(second.get_vec::<i32>("items").unwrap(), vec![3, 5, 8]);
+    assert_eq!(second.get::<String>("label").unwrap(), "second");
 }
 
 #[test]

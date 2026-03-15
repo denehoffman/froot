@@ -7,12 +7,16 @@
 
 class DemoUnsupportedClone : public TObject {
 public:
-  std::vector<int> items;
+  std::vector<TString> items;
   TString label;
 
   DemoUnsupportedClone() = default;
-  DemoUnsupportedClone(std::initializer_list<int> values, const char *name)
-      : items(values), label(name) {}
+  DemoUnsupportedClone(std::initializer_list<const char *> values, const char *name)
+      : label(name) {
+    for (const char *value : values) {
+      items.emplace_back(value);
+    }
+  }
 
   ClassDef(DemoUnsupportedClone, 1);
 };
@@ -34,13 +38,13 @@ void generate_tree_unsupported_clones() {
 
   event = 1;
   clones->Clear("C");
-  new ((*clones)[0]) DemoUnsupportedClone({1, 2}, "first");
-  new ((*clones)[1]) DemoUnsupportedClone({3}, "second");
+  new ((*clones)[0]) DemoUnsupportedClone({"one", "two"}, "first");
+  new ((*clones)[1]) DemoUnsupportedClone({"three"}, "second");
   tree.Fill();
 
   event = 2;
   clones->Clear("C");
-  new ((*clones)[0]) DemoUnsupportedClone({4, 5, 6}, "third");
+  new ((*clones)[0]) DemoUnsupportedClone({"four", "five", "six"}, "third");
   tree.Fill();
 
   tree.Write();

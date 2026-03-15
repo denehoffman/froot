@@ -23,7 +23,7 @@ class DemoAuto {
 
 class DemoNested {
  public:
-  std::vector<int> items;
+  std::vector<TString> items;
 
   ClassDefNV(DemoNested, 1);
 };
@@ -63,7 +63,7 @@ void generate_unsupported_auto_streamed() {
   value.label = "demo";
 
   DemoNested nested;
-  nested.items = {1, 2, 3};
+  nested.items = {"one", "two", "three"};
 
   DemoComposite composite;
   composite.id = 42;

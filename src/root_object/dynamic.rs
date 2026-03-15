@@ -335,11 +335,7 @@ impl<'a> DynamicCursor<'a> {
                     ));
                 }
                 StreamerElementSchemaKind::Stl { .. } => {
-                    return Err(self.unsupported_feature(
-                        "dynamic object STL fields",
-                        class_name,
-                        element.name(),
-                    ));
+                    fields.push(self.read_stl_field(class_name, element)?);
                 }
             }
         }
@@ -385,11 +381,7 @@ impl<'a> DynamicCursor<'a> {
                     ));
                 }
                 StreamerElementSchemaKind::Stl { .. } => {
-                    return Err(self.unsupported_feature(
-                        "dynamic object STL fields",
-                        class_name,
-                        element.name(),
-                    ));
+                    fields.push(self.read_stl_field(class_name, element)?);
                 }
             }
         }
@@ -724,6 +716,108 @@ impl<'a> DynamicCursor<'a> {
         })
     }
 
+    fn read_stl_field(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+    ) -> Result<DynamicField> {
+        Ok(DynamicField {
+            name: element.name().to_owned(),
+            title: element.title().to_owned(),
+            value: self.read_stl_value(class_name, element)?,
+        })
+    }
+
+    fn read_stl_value(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+    ) -> Result<DynamicValue> {
+        let StreamerElementSchemaKind::Stl { stl_type, .. } = element.kind() else {
+            unreachable!("read_stl_value called on non-STL element");
+        };
+
+        if *stl_type != 1 {
+            return Err(self.unsupported_feature(
+                "dynamic object STL fields",
+                class_name,
+                element.name(),
+            ));
+        }
+
+        let Some(item_type) = supported_vector_item_type(element.type_name()) else {
+            return Err(self.unsupported_feature(
+                "dynamic object STL fields",
+                class_name,
+                element.name(),
+            ));
+        };
+
+        let frame = self.read_frame(
+            "dynamic ROOT object",
+            "dynamic object byte count",
+            "std::vector",
+        )?;
+        if frame.version <= 0 {
+            return Err(unsupported_root_class_version(
+                "std::vector",
+                frame.version,
+                None,
+                None,
+                self.context_at(frame.start_offset, class_name)
+                    .with_branch_path(element.name().to_owned()),
+            ));
+        }
+
+        let len = self.read_i32("dynamic ROOT object")?;
+        let len = usize::try_from(len).map_err(|_| {
+            Error::format(
+                FormatErrorKind::InvalidLength {
+                    field: "std::vector length",
+                    value: i64::from(len),
+                },
+                self.context_at(frame.start_offset, class_name)
+                    .with_branch_path(element.name().to_owned()),
+            )
+        })?;
+
+        let mut values = Vec::with_capacity(len);
+        for _ in 0..len {
+            values.push(self.read_stl_item_value(item_type)?);
+        }
+
+        self.finish_frame(frame, "dynamic ROOT object payload", "std::vector")
+            .map_err(|error| {
+                error.with_context(
+                    self.context_now(class_name)
+                        .with_branch_path(element.name().to_owned()),
+                )
+            })?;
+
+        Ok(DynamicValue::Array(values))
+    }
+
+    fn read_stl_item_value(&mut self, item_type: &str) -> Result<DynamicValue> {
+        match item_type {
+            "bool" => Ok(DynamicValue::Bool(
+                self.read_u8("dynamic ROOT object")? != 0,
+            )),
+            "char" => Ok(DynamicValue::Int8(
+                self.read_u8("dynamic ROOT object")? as i8
+            )),
+            "unsigned char" => Ok(DynamicValue::UInt8(self.read_u8("dynamic ROOT object")?)),
+            "short" => Ok(DynamicValue::Int16(self.read_i16("dynamic ROOT object")?)),
+            "unsigned short" => Ok(DynamicValue::UInt16(self.read_u16("dynamic ROOT object")?)),
+            "int" => Ok(DynamicValue::Int32(self.read_i32("dynamic ROOT object")?)),
+            "unsigned int" => Ok(DynamicValue::UInt32(self.read_u32("dynamic ROOT object")?)),
+            "long long" => Ok(DynamicValue::Int64(self.read_i64("dynamic ROOT object")?)),
+            "unsigned long long" => Ok(DynamicValue::UInt64(self.read_u64("dynamic ROOT object")?)),
+            "float" => Ok(DynamicValue::Float32(self.read_f32("dynamic ROOT object")?)),
+            "double" => Ok(DynamicValue::Float64(self.read_f64("dynamic ROOT object")?)),
+            _ => unreachable!("unsupported std::vector item type"),
+        }
+    }
+
     fn read_scalar_value(
         &mut self,
         class_name: &str,
@@ -920,6 +1014,23 @@ fn fixed_array_len(element: &StreamerElementSchema) -> usize {
         len = len.saturating_mul(dim);
     }
     len.max(1)
+}
+
+fn supported_vector_item_type(type_name: &str) -> Option<&'static str> {
+    match type_name.trim() {
+        "vector<bool>" => Some("bool"),
+        "vector<char>" => Some("char"),
+        "vector<unsigned char>" => Some("unsigned char"),
+        "vector<short>" => Some("short"),
+        "vector<unsigned short>" => Some("unsigned short"),
+        "vector<int>" => Some("int"),
+        "vector<unsigned int>" => Some("unsigned int"),
+        "vector<long long>" => Some("long long"),
+        "vector<unsigned long long>" => Some("unsigned long long"),
+        "vector<float>" => Some("float"),
+        "vector<double>" => Some("double"),
+        _ => None,
+    }
 }
 
 fn clones_array_uses_objectwise_layout(bytes: &[u8]) -> bool {

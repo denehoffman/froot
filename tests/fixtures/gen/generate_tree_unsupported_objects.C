@@ -5,7 +5,7 @@
 
 class DemoUnsupportedTreeObject {
 public:
-  std::vector<int> items;
+  std::vector<TString> items;
   TString label;
 
   ClassDefNV(DemoUnsupportedTreeObject, 1);
@@ -26,12 +26,12 @@ void generate_tree_unsupported_objects() {
   tree.Branch("FinalState", &final_state, 32000, 0);
 
   event = 1;
-  final_state->items = {1, 2};
+  final_state->items = {"one", "two"};
   final_state->label = "first";
   tree.Fill();
 
   event = 2;
-  final_state->items = {3, 4, 5};
+  final_state->items = {"three", "four", "five"};
   final_state->label = "second";
   tree.Fill();
 

@@ -109,6 +109,23 @@ struct CompositeTreeParticle {
     flag: bool,
 }
 
+#[derive(Debug, PartialEq)]
+struct TreeVectorObject {
+    id: i32,
+    items: Vec<i32>,
+    label: String,
+}
+
+impl FromDynamicObject for TreeVectorObject {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            items: value.get_vec("items")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
 impl FromDynamicObject for CompositeTreeParticle {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -674,6 +691,52 @@ fn iterates_object_branch_entries() {
                 pt: 20.5,
                 eta: 0.75,
                 coords: [3.0, 4.0],
+                label: "second".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn iterates_object_branch_entries_with_vector_fields() {
+    let file = File::open(fixture_path("tree_stl_vector_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects.len(), 2);
+    assert_eq!(objects[0].class_name(), "DemoTreeVectorObject");
+    assert_eq!(objects[0].get::<i32>("id").unwrap(), 11);
+    assert_eq!(objects[0].get_vec::<i32>("items").unwrap(), vec![1, 2]);
+    assert_eq!(objects[0].get::<String>("label").unwrap(), "first");
+    assert_eq!(objects[1].get::<i32>("id").unwrap(), 22);
+    assert_eq!(objects[1].get_vec::<i32>("items").unwrap(), vec![3, 5, 8]);
+    assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
+
+    let typed = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<TreeVectorObject>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            TreeVectorObject {
+                id: 11,
+                items: vec![1, 2],
+                label: "first".to_owned(),
+            },
+            TreeVectorObject {
+                id: 22,
+                items: vec![3, 5, 8],
                 label: "second".to_owned(),
             },
         ]

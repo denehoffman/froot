@@ -24,6 +24,23 @@ struct DemoParticle {
     label: String,
 }
 
+#[derive(Debug, PartialEq)]
+struct DemoVectorValue {
+    id: i32,
+    items: Vec<i32>,
+    label: String,
+}
+
+impl FromDynamicObject for DemoVectorValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            items: value.get_vec("items")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
 impl FromDynamicObject for DemoParticle {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -608,6 +625,40 @@ fn reads_nested_auto_streamed_object_and_base_fields_dynamically() {
     assert_eq!(point.name(), "point");
     assert_eq!(point.get::<f64>("x").unwrap(), -1.5);
     assert_eq!(point.get::<f64>("y").unwrap(), 9.25);
+}
+
+#[test]
+fn reads_auto_streamed_object_with_vector_field_dynamically() {
+    let path = fixture_path("stl_vector_object.root");
+    let file = File::open(&path).unwrap();
+    let object = file.key("value").unwrap().read().unwrap();
+
+    assert_eq!(object.class_name(), "DemoVectorObject");
+
+    let dynamic = object.as_dynamic().expect("dynamic object");
+    assert_eq!(dynamic.class_name(), "DemoVectorObject");
+    assert_eq!(dynamic.get::<i32>("id").unwrap(), 7);
+    assert_eq!(dynamic.get_vec::<i32>("items").unwrap(), vec![1, 2, 3, 5]);
+    assert_eq!(dynamic.get::<String>("label").unwrap(), "vector demo");
+    assert_eq!(
+        dynamic.field("items").unwrap().value(),
+        &DynamicValue::Array(vec![
+            DynamicValue::Int32(1),
+            DynamicValue::Int32(2),
+            DynamicValue::Int32(3),
+            DynamicValue::Int32(5),
+        ])
+    );
+
+    let typed: DemoVectorValue = dynamic.cast().unwrap();
+    assert_eq!(
+        typed,
+        DemoVectorValue {
+            id: 7,
+            items: vec![1, 2, 3, 5],
+            label: "vector demo".to_owned(),
+        }
+    );
 }
 
 #[test]
