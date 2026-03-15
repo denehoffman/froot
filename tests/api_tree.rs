@@ -1353,6 +1353,60 @@ fn reads_simple_split_object_tree_branches() {
 }
 
 #[test]
+fn reads_nested_split_object_tree_branches() {
+    let path = fixture_path("nested_split_object.root");
+    let file = File::open(&path).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let names = tree
+        .branches()
+        .iter()
+        .map(|branch| branch.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            "value.id".to_owned(),
+            "value.point.x".to_owned(),
+            "value.point.y".to_owned(),
+        ]
+    );
+
+    assert_eq!(tree.branch("value.id").unwrap().type_name(), "Int_t");
+    assert_eq!(
+        tree.branch("point.x").unwrap().path(),
+        "Events/value.point.x"
+    );
+    assert_eq!(tree.branch("y").unwrap().type_name(), "Double_t");
+
+    let ids = tree
+        .branch("id")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let xs = tree
+        .branch("value.point.x")
+        .unwrap()
+        .iter::<f64>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let ys = tree
+        .branch("point.y")
+        .unwrap()
+        .iter::<f64>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(ids, vec![10, 11, 12]);
+    assert_eq!(xs, vec![1.25, 2.25, 3.25]);
+    assert_eq!(ys, vec![2.5, 4.5, 6.5]);
+}
+
+#[test]
 fn iterates_count_leaf_jagged_branches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();

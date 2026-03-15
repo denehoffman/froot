@@ -442,6 +442,29 @@ fn selects_simple_split_object_tree_branches() {
 }
 
 #[test]
+fn selects_nested_split_object_tree_branches() {
+    let file = File::open(fixture_path("nested_split_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["id", "value.point.x", "point.y"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].get::<i32>("value.id").unwrap(), 10);
+    assert_eq!(entries[0].get::<f64>("value.point.x").unwrap(), 1.25);
+    assert_eq!(entries[0].get::<f64>("value.point.y").unwrap(), 2.5);
+    assert_eq!(entries[1].get::<i32>("value.id").unwrap(), 11);
+    assert_eq!(entries[1].get::<f64>("value.point.x").unwrap(), 2.25);
+    assert_eq!(entries[1].get::<f64>("value.point.y").unwrap(), 4.5);
+    assert_eq!(entries[2].get::<i32>("value.id").unwrap(), 12);
+    assert_eq!(entries[2].get::<f64>("value.point.x").unwrap(), 3.25);
+    assert_eq!(entries[2].get::<f64>("value.point.y").unwrap(), 6.5);
+}
+
+#[test]
 fn selects_composite_object_entries() {
     let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
     let tree = file.tree("Events").unwrap();

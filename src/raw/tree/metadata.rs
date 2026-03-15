@@ -98,18 +98,7 @@ impl TreeCursor<'_> {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        if split_level != 0 {
-            if split_children.is_empty() {
-                return Err(Error::Unsupported {
-                    kind: UnsupportedKind::SplitObjectLayout,
-                    context: Box::new(
-                        self.branch_context_at(frame.start_offset, &named.name)
-                            .with_class_name("TBranch")
-                            .with_class_version(frame.version),
-                    ),
-                });
-            }
-
+        if split_level != 0 && !split_children.is_empty() {
             return Ok(BranchRecord {
                 name: named.name,
                 title: named.title,
@@ -639,7 +628,15 @@ impl BranchRecord {
         prefix: Option<&str>,
     ) -> Vec<Branch> {
         let full_name = prefix
-            .map(|prefix| format!("{prefix}.{}", self.name))
+            .map(|prefix| {
+                let tail = prefix.rsplit('.').next().unwrap_or(prefix);
+                let child_name = self
+                    .name
+                    .strip_prefix(tail)
+                    .and_then(|remainder| remainder.strip_prefix('.'))
+                    .unwrap_or(&self.name);
+                format!("{prefix}.{child_name}")
+            })
             .unwrap_or_else(|| self.name.clone());
 
         if !self.split_children.is_empty() {
