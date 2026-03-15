@@ -2,7 +2,10 @@ use std::rc::Rc;
 
 use super::*;
 use crate::FormatErrorKind;
-use crate::tree::{BasketMetadata, Branch, BranchHeader, PrimitiveKind, StringKind};
+use crate::tree::{
+    BasketMetadata, Branch, BranchHeader, PrimitiveKind, SplitFieldSpec, SplitObjectSpec,
+    StringKind,
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct BranchRecord {
@@ -284,6 +287,8 @@ impl TreeCursor<'_> {
 
         if !branch.split_children.is_empty() {
             branch.class_name = "TBranchElement".to_owned();
+            branch.object_class_name = Some(element_class_name);
+            branch.object_class_version = Some(i32::from(class_version));
             return Ok(branch);
         }
 
@@ -680,6 +685,70 @@ impl BranchRecord {
         self.into_public_with_prefix(state, tree_path, None)
     }
 
+    pub(super) fn collect_split_objects(self) -> Vec<SplitObjectSpec> {
+        self.collect_split_objects_with_prefix(None)
+    }
+
+    fn collect_split_objects_with_prefix(self, prefix: Option<&str>) -> Vec<SplitObjectSpec> {
+        let full_name = flatten_split_name(prefix, &self.name);
+        if self.split_children.is_empty() {
+            return Vec::new();
+        }
+
+        let mut fields = Vec::new();
+        let mut nested = Vec::new();
+        for child in self.split_children {
+            let child_field_name = split_child_name(&full_name, &child.name);
+            if child.split_children.is_empty() {
+                let branch_name = flatten_split_name(Some(&full_name), &child.name);
+                fields.push(SplitFieldSpec::leaf(child_field_name, branch_name));
+            } else {
+                nested.extend(
+                    child
+                        .clone()
+                        .collect_split_objects_with_prefix(Some(&full_name)),
+                );
+                let object = child.into_split_object_with_prefix(Some(&full_name));
+                fields.push(SplitFieldSpec::object(child_field_name, object));
+            }
+        }
+
+        let mut objects = vec![SplitObjectSpec::new(
+            full_name,
+            self.title,
+            self.object_class_name
+                .unwrap_or_else(|| "ROOT split object".to_owned()),
+            fields,
+        )];
+        objects.extend(nested);
+        objects
+    }
+
+    fn into_split_object_with_prefix(self, prefix: Option<&str>) -> SplitObjectSpec {
+        let full_name = flatten_split_name(prefix, &self.name);
+        let mut fields = Vec::new();
+        for child in self.split_children {
+            let child_field_name = split_child_name(&full_name, &child.name);
+            if child.split_children.is_empty() {
+                let branch_name = flatten_split_name(Some(&full_name), &child.name);
+                fields.push(SplitFieldSpec::leaf(child_field_name, branch_name));
+            } else {
+                fields.push(SplitFieldSpec::object(
+                    child_field_name,
+                    child.into_split_object_with_prefix(Some(&full_name)),
+                ));
+            }
+        }
+
+        SplitObjectSpec::new(
+            full_name,
+            self.title,
+            self.object_class_name
+                .unwrap_or_else(|| "ROOT split object".to_owned()),
+            fields,
+        )
+    }
+
     fn into_public_with_prefix(
         self,
         state: Rc<FileState>,
@@ -761,4 +830,19 @@ impl BranchRecord {
 
         vec![branch]
     }
+}
+
+fn split_child_name(prefix: &str, name: &str) -> String {
+    let stripped = strip_fixed_array_suffix(name);
+    let tail = prefix.rsplit('.').next().unwrap_or(prefix);
+    stripped
+        .strip_prefix(prefix)
+        .and_then(|remainder| remainder.strip_prefix('.'))
+        .or_else(|| {
+            stripped
+                .strip_prefix(tail)
+                .and_then(|remainder| remainder.strip_prefix('.'))
+        })
+        .unwrap_or(stripped)
+        .to_owned()
 }

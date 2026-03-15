@@ -442,6 +442,32 @@ fn selects_nested_split_object_tree_branches() {
 }
 
 #[test]
+fn selects_reconstructed_nested_split_objects() {
+    let file = File::open(fixture_path("nested_split_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["value"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+
+    let first = entries[0].get_object("value").unwrap();
+    assert_eq!(first.get::<i32>("id").unwrap(), 10);
+    let point = first.get_object("point").unwrap();
+    assert_eq!(point.get::<f64>("x").unwrap(), 1.25);
+    assert_eq!(point.get::<f64>("y").unwrap(), 2.5);
+
+    let third = entries[2].get_object("value").unwrap();
+    assert_eq!(third.get::<i32>("id").unwrap(), 12);
+    let point = third.get_object("point").unwrap();
+    assert_eq!(point.get::<f64>("x").unwrap(), 3.25);
+    assert_eq!(point.get::<f64>("y").unwrap(), 6.5);
+}
+
+#[test]
 fn selects_split_tstring_object_tree_branches() {
     let file = File::open(fixture_path("split_tstring_object.root")).unwrap();
     let tree = file.tree("Events").unwrap();
@@ -615,6 +641,37 @@ fn selects_split_jagged_object_tree_branches() {
     assert_eq!(
         entries[2].get_slice::<f32>("value.inner.weights").unwrap(),
         &[30.5, 31.5]
+    );
+}
+
+#[test]
+fn selects_reconstructed_split_jagged_objects() {
+    let file = File::open(fixture_path("split_jagged_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["value"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+
+    let first = entries[0].get_object("value").unwrap();
+    assert_eq!(first.get::<i32>("n").unwrap(), 0);
+    assert_eq!(first.get_vec::<f64>("samples").unwrap(), Vec::<f64>::new());
+    let inner = first.get_object("inner").unwrap();
+    assert_eq!(inner.get::<i32>("m").unwrap(), 1);
+    assert_eq!(inner.get_vec::<f32>("weights").unwrap(), vec![10.5]);
+
+    let second = entries[1].get_object("value").unwrap();
+    assert_eq!(second.get::<i32>("n").unwrap(), 2);
+    assert_eq!(second.get_vec::<f64>("samples").unwrap(), vec![1.25, 2.5]);
+    let inner = second.get_object("inner").unwrap();
+    assert_eq!(inner.get::<i32>("m").unwrap(), 3);
+    assert_eq!(
+        inner.get_vec::<f32>("weights").unwrap(),
+        vec![20.5, 21.5, 22.5]
     );
 }
 

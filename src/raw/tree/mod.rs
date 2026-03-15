@@ -117,7 +117,7 @@ impl<'a> TreeCursor<'a> {
 
         self.finish_frame(frame, "TTree payload")?;
 
-        let branches = branch_objects
+        let branch_records = branch_objects
             .into_iter()
             .filter_map(|object| match object {
                 Some(ParsedObject::Branch(branch)) => Some(Ok(branch)),
@@ -131,7 +131,15 @@ impl<'a> TreeCursor<'a> {
                 ))),
                 None => None,
             })
-            .collect::<Result<Vec<_>>>()?
+            .collect::<Result<Vec<_>>>()?;
+
+        let split_objects = branch_records
+            .iter()
+            .cloned()
+            .flat_map(BranchRecord::collect_split_objects)
+            .collect();
+
+        let branches = branch_records
             .into_iter()
             .flat_map(|branch| branch.into_public(Rc::clone(&self.state), &self.object_path))
             .collect();
@@ -156,6 +164,7 @@ impl<'a> TreeCursor<'a> {
             entry_count,
             user_info,
             branches,
+            split_objects,
         ))
     }
 

@@ -1,7 +1,11 @@
 use crate::batch::{Batch, BatchColumn, BatchIter};
+use crate::dynamic::{DynamicField, DynamicValue};
 use crate::plan::{PlannedColumnSpec, SelectionPlan};
 use crate::root_object::ClonesArrayObject;
-use crate::tree::{Branch, BranchCursor, BranchItem, PrimitiveKind, Tree, open_state};
+use crate::tree::{
+    Branch, BranchCursor, BranchItem, PrimitiveKind, SplitFieldSpec, SplitObjectSpec, Tree,
+    open_state,
+};
 use crate::{DynamicObject, FromDynamicObject};
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 use std::any::Any;
@@ -40,6 +44,7 @@ pub struct Selection {
     entry_count: u64,
     next_entry: u64,
     columns: Vec<SelectionColumn>,
+    objects: Vec<SelectionObject>,
     failed: bool,
 }
 
@@ -50,9 +55,22 @@ impl Selection {
         S: AsRef<str>,
     {
         let mut columns = Vec::new();
+        let mut objects = Vec::new();
         for name in names {
-            let branch = tree.branch(name.as_ref())?.clone();
-            columns.push(SelectionColumn::new(branch)?);
+            let name = name.as_ref();
+            match tree.branch(name) {
+                Ok(branch) => push_selection_column(&mut columns, branch.clone())?,
+                Err(Error::MissingPath { .. }) => {
+                    let spec = tree.split_object(name)?;
+                    for branch_name in split_object_leaf_branches(spec) {
+                        let branch = tree.branch(branch_name)?.clone();
+                        push_selection_column(&mut columns, branch)?;
+                    }
+                    objects.push(SelectionObject::new(name.to_owned(), spec.clone()));
+                }
+                Err(error @ Error::AmbiguousPath { .. }) => return Err(error),
+                Err(error) => return Err(error),
+            }
         }
 
         let source_path = columns
@@ -70,6 +88,7 @@ impl Selection {
             entry_count: tree.entry_count(),
             next_entry: 0,
             columns,
+            objects,
             failed: false,
         })
     }
@@ -205,6 +224,15 @@ impl Selection {
     }
 
     pub(crate) fn next_batch(&mut self, entries_per_batch: usize) -> Result<Option<Batch>> {
+        if !self.objects.is_empty() {
+            return Err(self.fail(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "batching reconstructed split ROOT objects",
+                },
+                context: Box::new(self.batch_context()),
+            }));
+        }
+
         if self.failed || self.next_entry >= self.entry_count {
             return Ok(None);
         }
@@ -271,6 +299,15 @@ impl Selection {
         entries_per_batch: usize,
         missing_path_feature_name: &'static str,
     ) -> Result<SelectionPlan> {
+        if !self.objects.is_empty() {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "planned batches for reconstructed split ROOT objects",
+                },
+                context: Box::new(self.selection_context()),
+            });
+        }
+
         let remaining_entries = if self.failed {
             0
         } else {
@@ -316,6 +353,13 @@ impl Iterator for Selection {
             }
         }
 
+        for object in &self.objects {
+            match object.to_entry_field(&fields, self.entry_context(entry_index)) {
+                Ok(field) => fields.push(field),
+                Err(error) => return Some(Err(self.fail(error))),
+            }
+        }
+
         self.next_entry = self.next_entry.saturating_add(1);
         Some(Ok(Entry {
             entry_index,
@@ -338,6 +382,55 @@ impl Iterator for Selection {
         }
 
         self.next()
+    }
+}
+
+fn push_selection_column(columns: &mut Vec<SelectionColumn>, branch: Branch) -> Result<()> {
+    if columns.iter().any(|column| column.name == branch.name()) {
+        return Ok(());
+    }
+    columns.push(SelectionColumn::new(branch)?);
+    Ok(())
+}
+
+fn split_object_leaf_branches(spec: &SplitObjectSpec) -> Vec<&str> {
+    let mut names = Vec::new();
+    for field in spec.fields() {
+        match field {
+            SplitFieldSpec::Leaf { branch_name, .. } => names.push(branch_name.as_str()),
+            SplitFieldSpec::Object { object, .. } => {
+                names.extend(split_object_leaf_branches(object))
+            }
+        }
+    }
+    names
+}
+
+#[derive(Clone, Debug)]
+struct SelectionObject {
+    request_name: String,
+    spec: SplitObjectSpec,
+}
+
+impl SelectionObject {
+    fn new(request_name: String, spec: SplitObjectSpec) -> Self {
+        Self { request_name, spec }
+    }
+
+    fn to_entry_field(
+        &self,
+        fields: &[EntryField],
+        mut context: ErrorContext,
+    ) -> Result<EntryField> {
+        context.branch_path = Some(self.spec.name().to_owned());
+        let object = build_split_object(&self.spec, fields, &context)?;
+        Ok(EntryField {
+            name: self.request_name.clone(),
+            type_name: self.spec.class_name().to_owned(),
+            layout: FieldLayout::Object,
+            context,
+            value: EntryFieldValue::Object(object),
+        })
     }
 }
 
@@ -891,6 +984,210 @@ fn found_type(type_name: &str, layout: FieldLayout) -> FoundType {
         FieldLayout::ClonesArray => FoundType::Description("TClonesArray".to_owned()),
         FieldLayout::Object => FoundType::RootClass(type_name.to_owned()),
     }
+}
+
+fn build_split_object(
+    spec: &SplitObjectSpec,
+    fields: &[EntryField],
+    context: &ErrorContext,
+) -> Result<DynamicObject> {
+    let mut dynamic_fields = Vec::with_capacity(spec.fields().len());
+    for field in spec.fields() {
+        match field {
+            SplitFieldSpec::Leaf { name, branch_name } => {
+                let entry_field = fields
+                    .iter()
+                    .find(|field| field.name == *branch_name)
+                    .ok_or_else(|| Error::MissingPath {
+                        path: branch_name.clone(),
+                        context: Box::new(context.clone()),
+                    })?;
+                dynamic_fields.push(DynamicField::new(
+                    name.clone(),
+                    "",
+                    entry_field_to_dynamic_value(entry_field)?,
+                ));
+            }
+            SplitFieldSpec::Object { name, object } => {
+                dynamic_fields.push(DynamicField::new(
+                    name.clone(),
+                    "",
+                    DynamicValue::from(build_split_object(object, fields, context)?),
+                ));
+            }
+        }
+    }
+
+    Ok(DynamicObject::new(
+        spec.class_name().to_owned(),
+        spec.name().to_owned(),
+        spec.title().to_owned(),
+        dynamic_fields,
+    ))
+}
+
+fn entry_field_to_dynamic_value(field: &EntryField) -> Result<DynamicValue> {
+    match (&field.value, field.layout) {
+        (EntryFieldValue::Flat(bytes), FieldLayout::Flat(1)) => {
+            primitive_bytes_to_value(&field.type_name, bytes)
+        }
+        (EntryFieldValue::Flat(bytes), FieldLayout::Flat(len)) => {
+            let width = primitive_byte_width(&field.type_name)?;
+            let values = bytes
+                .chunks_exact(width)
+                .take(len)
+                .map(|chunk| primitive_bytes_to_value(&field.type_name, chunk))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(DynamicValue::from(values))
+        }
+        (EntryFieldValue::Jagged(values), FieldLayout::Jagged) => {
+            jagged_values_to_dynamic(&field.type_name, values)
+        }
+        (EntryFieldValue::String(bytes), FieldLayout::String) => Ok(DynamicValue::from(
+            String::from_utf8(bytes.clone())
+                .map_err(|_| Error::format(FormatErrorKind::InvalidUtf8, field.context.clone()))?,
+        )),
+        (EntryFieldValue::Object(object), FieldLayout::Object) => {
+            Ok(DynamicValue::from(object.clone()))
+        }
+        _ => Err(Error::SchemaMismatch {
+            expected: ExpectedType::Description("dynamic split object field".to_owned()),
+            found: found_type(&field.type_name, field.layout),
+            context: Box::new(field.context.clone()),
+        }),
+    }
+}
+
+fn primitive_byte_width(type_name: &str) -> Result<usize> {
+    Ok(match type_name {
+        "Char_t" | "UChar_t" | "Bool_t" => 1,
+        "Short_t" | "UShort_t" => 2,
+        "Int_t" | "UInt_t" | "Float_t" => 4,
+        "Long64_t" | "ULong64_t" | "Double_t" => 8,
+        other => {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "unsupported primitive split object field type",
+                },
+                context: Box::new(ErrorContext::default().with_class_name(other)),
+            });
+        }
+    })
+}
+
+fn primitive_bytes_to_value(type_name: &str, bytes: &[u8]) -> Result<DynamicValue> {
+    Ok(match type_name {
+        "Char_t" => DynamicValue::from(decode_i8(bytes)),
+        "UChar_t" => DynamicValue::from(decode_u8(bytes)),
+        "Short_t" => DynamicValue::from(decode_i16(bytes)),
+        "UShort_t" => DynamicValue::from(decode_u16(bytes)),
+        "Int_t" => DynamicValue::from(decode_i32(bytes)),
+        "UInt_t" => DynamicValue::from(decode_u32(bytes)),
+        "Long64_t" => DynamicValue::from(decode_i64(bytes)),
+        "ULong64_t" => DynamicValue::from(decode_u64(bytes)),
+        "Bool_t" => DynamicValue::from(decode_bool(bytes)),
+        "Float_t" => DynamicValue::from(decode_f32(bytes)),
+        "Double_t" => DynamicValue::from(decode_f64(bytes)),
+        other => {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "unsupported primitive split object field type",
+                },
+                context: Box::new(ErrorContext::default().with_class_name(other)),
+            });
+        }
+    })
+}
+
+fn jagged_values_to_dynamic(type_name: &str, values: &JaggedValues) -> Result<DynamicValue> {
+    let values = match type_name {
+        "Char_t" => values
+            .as_slice::<i8>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "UChar_t" => values
+            .as_slice::<u8>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "Short_t" => values
+            .as_slice::<i16>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "UShort_t" => values
+            .as_slice::<u16>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "Int_t" => values
+            .as_slice::<i32>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "UInt_t" => values
+            .as_slice::<u32>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "Long64_t" => values
+            .as_slice::<i64>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "ULong64_t" => values
+            .as_slice::<u64>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "Bool_t" => values
+            .as_slice::<bool>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "Float_t" => values
+            .as_slice::<f32>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        "Double_t" => values
+            .as_slice::<f64>()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(DynamicValue::from)
+            .collect::<Vec<_>>(),
+        other => {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "unsupported jagged split object field type",
+                },
+                context: Box::new(ErrorContext::default().with_class_name(other)),
+            });
+        }
+    };
+    Ok(DynamicValue::from(values))
 }
 
 fn decode_i8(bytes: &[u8]) -> i8 {

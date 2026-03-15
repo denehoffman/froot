@@ -31,6 +31,7 @@ pub struct Tree {
     entry_count: u64,
     user_info: Vec<CollectionObject>,
     branches: Vec<Branch>,
+    split_objects: Vec<SplitObjectSpec>,
 }
 
 impl Tree {
@@ -41,6 +42,7 @@ impl Tree {
         entry_count: u64,
         user_info: Vec<CollectionObject>,
         branches: Vec<Branch>,
+        split_objects: Vec<SplitObjectSpec>,
     ) -> Self {
         Self {
             path,
@@ -49,6 +51,7 @@ impl Tree {
             entry_count,
             user_info,
             branches,
+            split_objects,
         }
     }
 
@@ -171,6 +174,105 @@ impl Tree {
             branch_path: Some(format!("{}/{}", self.path, name)),
             ..ErrorContext::default()
         }
+    }
+
+    pub(crate) fn split_object(&self, name: &str) -> Result<&SplitObjectSpec> {
+        if let Some(object) = self
+            .split_objects
+            .iter()
+            .find(|object| object.name() == name)
+        {
+            return Ok(object);
+        }
+
+        let mut matches = self
+            .split_objects
+            .iter()
+            .filter(|object| branch_name_matches_lookup(object.name(), name));
+        let Some(object) = matches.next() else {
+            return Err(Error::MissingPath {
+                path: name.to_owned(),
+                context: Box::new(self.branch_context(name)),
+            });
+        };
+
+        if matches.next().is_some() {
+            let candidates = self
+                .split_objects
+                .iter()
+                .filter(|candidate| branch_name_matches_lookup(candidate.name(), name))
+                .map(|candidate| format!("{}/{}", self.path, candidate.name()))
+                .collect();
+            return Err(Error::AmbiguousPath {
+                path: name.to_owned(),
+                candidates,
+                context: Box::new(self.branch_context(name)),
+            });
+        }
+
+        Ok(object)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SplitObjectSpec {
+    name: String,
+    title: String,
+    class_name: String,
+    fields: Vec<SplitFieldSpec>,
+}
+
+impl SplitObjectSpec {
+    pub(crate) fn new(
+        name: String,
+        title: String,
+        class_name: String,
+        fields: Vec<SplitFieldSpec>,
+    ) -> Self {
+        Self {
+            name,
+            title,
+            class_name,
+            fields,
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub(crate) fn class_name(&self) -> &str {
+        &self.class_name
+    }
+
+    pub(crate) fn fields(&self) -> &[SplitFieldSpec] {
+        &self.fields
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum SplitFieldSpec {
+    Leaf {
+        name: String,
+        branch_name: String,
+    },
+    Object {
+        name: String,
+        object: SplitObjectSpec,
+    },
+}
+
+impl SplitFieldSpec {
+    pub(crate) fn leaf(name: String, branch_name: String) -> Self {
+        Self::Leaf { name, branch_name }
+    }
+
+    pub(crate) fn object(name: String, object: SplitObjectSpec) -> Self {
+        Self::Object { name, object }
     }
 }
 
