@@ -337,6 +337,34 @@ fn selects_object_entries() {
 }
 
 #[test]
+fn selects_composite_object_entries() {
+    let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["event", "FinalState"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
+    let first = entries[0].get_object("FinalState").unwrap();
+    assert_eq!(first.class_name(), "DemoTreeComposite");
+    assert_eq!(first.get::<i32>("id").unwrap(), 42);
+    assert_eq!(first.get::<String>("note").unwrap(), "base-one");
+    assert!(first.get::<bool>("flag").unwrap());
+    let point = first.get_object("point").unwrap();
+    assert_eq!(point.get::<f64>("x").unwrap(), -1.5);
+    assert_eq!(point.get::<f64>("y").unwrap(), 9.25);
+
+    let second = entries[1].get_object("FinalState").unwrap();
+    assert_eq!(second.get::<i32>("id").unwrap(), 77);
+    assert_eq!(second.get::<String>("note").unwrap(), "base-two");
+    assert!(!second.get::<bool>("flag").unwrap());
+}
+
+#[test]
 fn selects_tobject_object_entries() {
     let file = File::open(fixture_path("tree_tobject_objects.root")).unwrap();
     let tree = file.tree("Events").unwrap();

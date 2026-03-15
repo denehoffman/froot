@@ -53,6 +53,40 @@ impl FromDynamicObject for TObjectTreeParticle {
 }
 
 #[derive(Debug, PartialEq)]
+struct CompositePoint {
+    x: f64,
+    y: f64,
+}
+
+impl FromDynamicObject for CompositePoint {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            x: value.get("x")?,
+            y: value.get("y")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct CompositeTreeParticle {
+    id: i32,
+    note: String,
+    point: CompositePoint,
+    flag: bool,
+}
+
+impl FromDynamicObject for CompositeTreeParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            note: value.get("note")?,
+            point: value.get_object("point")?.cast()?,
+            flag: value.get("flag")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct CloneParticle {
     count: i32,
     weight: f32,
@@ -448,6 +482,71 @@ fn iterates_object_branch_entries() {
                 eta: 0.75,
                 coords: [3.0, 4.0],
                 label: "second".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn reads_composite_object_branch_metadata() {
+    let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let branch = tree.branch("FinalState").unwrap();
+    assert_eq!(branch.path(), "Events/FinalState");
+    assert_eq!(branch.class_name(), "TBranchElement");
+    assert_eq!(branch.leaf_class_name(), "TLeafElement");
+    assert_eq!(branch.type_name(), "DemoTreeComposite");
+    assert_eq!(branch.object_class_name(), Some("DemoTreeComposite"));
+    assert_eq!(branch.kind(), &BranchKind::Object);
+    assert_eq!(branch.entry_count(), 2);
+    assert_eq!(branch.basket_count(), 1);
+}
+
+#[test]
+fn iterates_composite_object_branch_entries() {
+    let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects.len(), 2);
+    assert_eq!(objects[0].class_name(), "DemoTreeComposite");
+    assert_eq!(objects[0].get::<i32>("id").unwrap(), 42);
+    assert_eq!(objects[0].get::<String>("note").unwrap(), "base-one");
+    assert!(objects[0].get::<bool>("flag").unwrap());
+    let point = objects[0].get_object("point").unwrap();
+    assert_eq!(point.class_name(), "DemoTreePoint");
+    assert_eq!(point.get::<f64>("x").unwrap(), -1.5);
+    assert_eq!(point.get::<f64>("y").unwrap(), 9.25);
+
+    let typed = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<CompositeTreeParticle>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            CompositeTreeParticle {
+                id: 42,
+                note: "base-one".to_owned(),
+                point: CompositePoint { x: -1.5, y: 9.25 },
+                flag: true,
+            },
+            CompositeTreeParticle {
+                id: 77,
+                note: "base-two".to_owned(),
+                point: CompositePoint { x: 3.5, y: -4.75 },
+                flag: false,
             },
         ]
     );
