@@ -16,6 +16,24 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+fn object_array_points(object: &DynamicObject, field_name: &str) -> Vec<(f64, f64)> {
+    object
+        .field(field_name)
+        .unwrap()
+        .value()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| {
+            let point = value.as_object().unwrap();
+            (
+                point.get::<f64>("x").unwrap(),
+                point.get::<f64>("y").unwrap(),
+            )
+        })
+        .collect()
+}
+
 #[derive(Debug, PartialEq)]
 struct TreeParticle {
     pt: f64,
@@ -810,6 +828,32 @@ fn iterates_object_branch_entries_with_tstring_vector_fields() {
             },
         ]
     );
+}
+
+#[test]
+fn iterates_object_branch_entries_with_object_vector_fields() {
+    let file = File::open(fixture_path("tree_stl_object_vector_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects.len(), 2);
+    assert_eq!(objects[0].class_name(), "DemoTreeObjectVectorObject");
+    assert_eq!(objects[0].get::<i32>("id").unwrap(), 111);
+    assert_eq!(
+        object_array_points(&objects[0], "items"),
+        vec![(1.0, 2.0), (3.0, 4.0)]
+    );
+    assert_eq!(objects[0].get::<String>("label").unwrap(), "first");
+    assert_eq!(objects[1].get::<i32>("id").unwrap(), 222);
+    assert_eq!(object_array_points(&objects[1], "items"), vec![(5.0, 6.0)]);
+    assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
 }
 
 #[test]

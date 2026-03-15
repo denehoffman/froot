@@ -244,6 +244,18 @@ fn reports_class_support_modes_from_reader_sources() {
 }
 
 #[test]
+fn reports_class_support_for_supported_object_vector_schema() {
+    let file = File::open(fixture_path("stl_object_vector_object.root")).unwrap();
+    let support = file.class_support().unwrap();
+
+    let object = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoObjectVectorObject")
+        .unwrap();
+    assert_eq!(object.mode(), &SupportMode::Dynamic);
+}
+
+#[test]
 fn reports_class_support_for_registered_custom_decoders() {
     let file = File::open(fixture_path("unsupported_auto_streamed.root")).unwrap();
     file.register_decoder(DemoNestedDecoder { version: 1 });

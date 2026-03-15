@@ -335,7 +335,7 @@ impl<'a> DynamicCursor<'a> {
                     ));
                 }
                 StreamerElementSchemaKind::Stl { .. } => {
-                    fields.push(self.read_stl_field(class_name, element)?);
+                    fields.push(self.read_stl_field(class_name, element, registry)?);
                 }
             }
         }
@@ -381,7 +381,7 @@ impl<'a> DynamicCursor<'a> {
                     ));
                 }
                 StreamerElementSchemaKind::Stl { .. } => {
-                    fields.push(self.read_stl_field(class_name, element)?);
+                    fields.push(self.read_stl_field(class_name, element, registry)?);
                 }
             }
         }
@@ -720,11 +720,12 @@ impl<'a> DynamicCursor<'a> {
         &mut self,
         class_name: &str,
         element: &StreamerElementSchema,
+        registry: &StreamerRegistry,
     ) -> Result<DynamicField> {
         Ok(DynamicField {
             name: element.name().to_owned(),
             title: element.title().to_owned(),
-            value: self.read_stl_value(class_name, element)?,
+            value: self.read_stl_value(class_name, element, registry)?,
         })
     }
 
@@ -732,6 +733,7 @@ impl<'a> DynamicCursor<'a> {
         &mut self,
         class_name: &str,
         element: &StreamerElementSchema,
+        registry: &StreamerRegistry,
     ) -> Result<DynamicValue> {
         let StreamerElementSchemaKind::Stl { stl_type, .. } = element.kind() else {
             unreachable!("read_stl_value called on non-STL element");
@@ -769,6 +771,49 @@ impl<'a> DynamicCursor<'a> {
             ));
         }
 
+        let values = if is_supported_vector_object_type(item_type) && (frame.version & 0x4000) != 0
+        {
+            self.read_stl_object_values(class_name, element, item_type, frame, registry)?
+        } else {
+            let len = self.read_i32("dynamic ROOT object")?;
+            let len = usize::try_from(len).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "std::vector length",
+                        value: i64::from(len),
+                    },
+                    self.context_at(frame.start_offset, class_name)
+                        .with_branch_path(element.name().to_owned()),
+                )
+            })?;
+
+            let mut values = Vec::with_capacity(len);
+            for _ in 0..len {
+                values.push(self.read_stl_item_value(class_name, item_type, registry)?);
+            }
+
+            self.finish_frame(frame, "dynamic ROOT object payload", "std::vector")
+                .map_err(|error| {
+                    error.with_context(
+                        self.context_now(class_name)
+                            .with_branch_path(element.name().to_owned()),
+                    )
+                })?;
+            values
+        };
+
+        Ok(DynamicValue::Array(values))
+    }
+
+    fn read_stl_object_values(
+        &mut self,
+        class_name: &str,
+        element: &StreamerElementSchema,
+        item_type: &str,
+        frame: ObjectFrame,
+        registry: &StreamerRegistry,
+    ) -> Result<Vec<DynamicValue>> {
+        let _class_version_hint = self.read_u16("dynamic ROOT object")?;
         let len = self.read_i32("dynamic ROOT object")?;
         let len = usize::try_from(len).map_err(|_| {
             Error::format(
@@ -781,10 +826,27 @@ impl<'a> DynamicCursor<'a> {
             )
         })?;
 
-        let mut values = Vec::with_capacity(len);
-        for _ in 0..len {
-            values.push(self.read_stl_item_value(item_type)?);
-        }
+        let schema = resolve_latest_schema(registry, item_type).ok_or_else(|| {
+            unsupported_root_class_version(
+                item_type,
+                0,
+                registry.versions(item_type),
+                None,
+                self.context_at(frame.start_offset, class_name)
+                    .with_branch_path(element.name().to_owned()),
+            )
+        })?;
+
+        let mut builders = (0..len)
+            .map(|_| DynamicObjectBuilder::new(item_type))
+            .collect::<Vec<_>>();
+        self.read_memberwise_schema_fields(item_type, schema, registry, &mut builders)
+            .map_err(|error| {
+                error.with_context(
+                    self.context_now(class_name)
+                        .with_branch_path(element.name().to_owned()),
+                )
+            })?;
 
         self.finish_frame(frame, "dynamic ROOT object payload", "std::vector")
             .map_err(|error| {
@@ -794,11 +856,24 @@ impl<'a> DynamicCursor<'a> {
                 )
             })?;
 
-        Ok(DynamicValue::Array(values))
+        Ok(builders
+            .into_iter()
+            .map(DynamicObjectBuilder::finish)
+            .map(|object| DynamicValue::Object(Box::new(object)))
+            .collect())
     }
 
-    fn read_stl_item_value(&mut self, item_type: &str) -> Result<DynamicValue> {
+    fn read_stl_item_value(
+        &mut self,
+        class_name: &str,
+        item_type: &str,
+        registry: &StreamerRegistry,
+    ) -> Result<DynamicValue> {
         match item_type {
+            class if is_supported_vector_object_type(class) => Ok(DynamicValue::Object(Box::new(
+                self.read_dynamic_object(class, "", "", registry)
+                    .map_err(|error| error.with_context(self.context_now(class_name)))?,
+            ))),
             "TString" => Ok(DynamicValue::String(
                 self.read_tstring("dynamic ROOT object")?,
             )),
@@ -1019,8 +1094,9 @@ fn fixed_array_len(element: &StreamerElementSchema) -> usize {
     len.max(1)
 }
 
-fn supported_vector_item_type(type_name: &str) -> Option<&'static str> {
-    match type_name.trim() {
+fn supported_vector_item_type(type_name: &str) -> Option<&str> {
+    let trimmed = type_name.trim();
+    match trimmed {
         "vector<TString>" => Some("TString"),
         "vector<bool>" => Some("bool"),
         "vector<char>" => Some("char"),
@@ -1033,8 +1109,53 @@ fn supported_vector_item_type(type_name: &str) -> Option<&'static str> {
         "vector<unsigned long long>" => Some("unsigned long long"),
         "vector<float>" => Some("float"),
         "vector<double>" => Some("double"),
-        _ => None,
+        _ => vector_object_type_name(trimmed),
     }
+}
+
+fn vector_object_type_name(type_name: &str) -> Option<&str> {
+    let inner = type_name.strip_prefix("vector<")?.strip_suffix('>')?.trim();
+    let inner = inner.split_once(',').map_or(inner, |(head, _)| head).trim();
+    if inner.is_empty()
+        || inner.starts_with("vector<")
+        || matches!(
+            inner,
+            "TString"
+                | "bool"
+                | "char"
+                | "unsigned char"
+                | "short"
+                | "unsigned short"
+                | "int"
+                | "unsigned int"
+                | "long long"
+                | "unsigned long long"
+                | "float"
+                | "double"
+        )
+    {
+        None
+    } else {
+        Some(inner)
+    }
+}
+
+fn is_supported_vector_object_type(type_name: &str) -> bool {
+    !matches!(
+        type_name,
+        "TString"
+            | "bool"
+            | "char"
+            | "unsigned char"
+            | "short"
+            | "unsigned short"
+            | "int"
+            | "unsigned int"
+            | "long long"
+            | "unsigned long long"
+            | "float"
+            | "double"
+    )
 }
 
 fn clones_array_uses_objectwise_layout(bytes: &[u8]) -> bool {

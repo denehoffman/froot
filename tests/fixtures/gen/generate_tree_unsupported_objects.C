@@ -13,14 +13,13 @@ public:
 
 class DemoUnsupportedTreeObject {
 public:
-  std::vector<DemoUnsupportedTreePoint> items;
+  std::vector<std::vector<int>> items;
   TString label;
 
   ClassDefNV(DemoUnsupportedTreeObject, 1);
 };
 
 #ifdef __CLING__
-#pragma link C++ class DemoUnsupportedTreePoint+;
 #pragma link C++ class DemoUnsupportedTreeObject+;
 #endif
 
@@ -36,15 +35,15 @@ void generate_tree_unsupported_objects() {
 
   event = 1;
   final_state->items = {
-      DemoUnsupportedTreePoint{1.0, 2.0},
-      DemoUnsupportedTreePoint{3.0, 4.0},
+      {1, 2},
+      {3, 4},
   };
   final_state->label = "first";
   tree.Fill();
 
   event = 2;
   final_state->items = {
-      DemoUnsupportedTreePoint{5.0, 6.0},
+      {5, 6, 7},
   };
   final_state->label = "second";
   tree.Fill();

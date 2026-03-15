@@ -14,6 +14,24 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+fn object_array_points(object: &DynamicObject, field_name: &str) -> Vec<(f64, f64)> {
+    object
+        .field(field_name)
+        .unwrap()
+        .value()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| {
+            let point = value.as_object().unwrap();
+            (
+                point.get::<f64>("x").unwrap(),
+                point.get::<f64>("y").unwrap(),
+            )
+        })
+        .collect()
+}
+
 #[derive(Debug, PartialEq)]
 struct SelectedParticle {
     pt: f64,
@@ -918,6 +936,35 @@ fn selects_object_entries_with_tstring_vector_fields() {
         second.get_vec::<String>("items").unwrap(),
         vec!["blue".to_owned(), "violet".to_owned(), "gold".to_owned()]
     );
+    assert_eq!(second.get::<String>("label").unwrap(), "second");
+}
+
+#[test]
+fn selects_object_entries_with_object_vector_fields() {
+    let file = File::open(fixture_path("tree_stl_object_vector_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["event", "FinalState"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
+    let first = entries[0].get_object("FinalState").unwrap();
+    assert_eq!(first.class_name(), "DemoTreeObjectVectorObject");
+    assert_eq!(first.get::<i32>("id").unwrap(), 111);
+    assert_eq!(
+        object_array_points(first, "items"),
+        vec![(1.0, 2.0), (3.0, 4.0)]
+    );
+    assert_eq!(first.get::<String>("label").unwrap(), "first");
+
+    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    let second = entries[1].get_object("FinalState").unwrap();
+    assert_eq!(second.get::<i32>("id").unwrap(), 222);
+    assert_eq!(object_array_points(second, "items"), vec![(5.0, 6.0)]);
     assert_eq!(second.get::<String>("label").unwrap(), "second");
 }
 

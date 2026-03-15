@@ -345,16 +345,17 @@ pub(crate) fn supports_dynamic_schema(
                     .is_some_and(|nested| supports_dynamic_schema(nested, registry))
             }
             StreamerElementSchemaKind::Stl { stl_type, .. } => {
-                *stl_type == 1 && supported_dynamic_stl_type(element.type_name())
+                *stl_type == 1 && supported_dynamic_stl_type(element.type_name(), registry)
             }
             StreamerElementSchemaKind::BasicPointer { .. }
             | StreamerElementSchemaKind::ObjectPointer => false,
         })
 }
 
-fn supported_dynamic_stl_type(type_name: &str) -> bool {
+fn supported_dynamic_stl_type(type_name: &str, registry: &StreamerRegistry) -> bool {
+    let trimmed = type_name.trim();
     matches!(
-        type_name.trim(),
+        trimmed,
         "vector<TString>"
             | "vector<bool>"
             | "vector<char>"
@@ -367,7 +368,40 @@ fn supported_dynamic_stl_type(type_name: &str) -> bool {
             | "vector<unsigned long long>"
             | "vector<float>"
             | "vector<double>"
-    )
+    ) || vector_object_type_name(trimmed).is_some_and(|nested| {
+        registry
+            .versions(nested)
+            .and_then(|versions| versions.last().copied())
+            .and_then(|version| registry.get_exact(nested, i32::from(version)))
+            .is_some_and(|nested_schema| supports_dynamic_schema(nested_schema, registry))
+    })
+}
+
+fn vector_object_type_name(type_name: &str) -> Option<&str> {
+    let inner = type_name.strip_prefix("vector<")?.strip_suffix('>')?.trim();
+    let inner = inner.split_once(',').map_or(inner, |(head, _)| head).trim();
+    if inner.is_empty()
+        || inner.starts_with("vector<")
+        || matches!(
+            inner,
+            "TString"
+                | "bool"
+                | "char"
+                | "unsigned char"
+                | "short"
+                | "unsigned short"
+                | "int"
+                | "unsigned int"
+                | "long long"
+                | "unsigned long long"
+                | "float"
+                | "double"
+        )
+    {
+        None
+    } else {
+        Some(inner)
+    }
 }
 
 fn nested_class_name(type_name: &str) -> Option<&str> {

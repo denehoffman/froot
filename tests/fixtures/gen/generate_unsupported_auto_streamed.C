@@ -31,7 +31,7 @@ class DemoPoint {
 
 class DemoNested {
  public:
-  std::vector<DemoPoint> items;
+  std::vector<std::vector<int>> items;
 
   ClassDefNV(DemoNested, 1);
 };
@@ -64,8 +64,8 @@ void generate_unsupported_auto_streamed() {
 
   DemoNested nested;
   nested.items = {
-      DemoPoint{1.0, 2.0},
-      DemoPoint{3.0, 4.0},
+      {1, 2},
+      {3, 4, 5},
   };
 
   DemoComposite composite;

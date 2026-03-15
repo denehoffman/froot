@@ -17,6 +17,24 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+fn object_array_points(object: &DynamicObject, field_name: &str) -> Vec<(f64, f64)> {
+    object
+        .field(field_name)
+        .unwrap()
+        .value()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| {
+            let point = value.as_object().unwrap();
+            (
+                point.get::<f64>("x").unwrap(),
+                point.get::<f64>("y").unwrap(),
+            )
+        })
+        .collect()
+}
+
 #[derive(Debug, PartialEq)]
 struct DemoParticle {
     count: i32,
@@ -706,6 +724,27 @@ fn reads_auto_streamed_object_with_tstring_vector_field_dynamically() {
             items: vec!["alpha".to_owned(), "beta".to_owned(), "gamma".to_owned()],
             label: "string vector demo".to_owned(),
         }
+    );
+}
+
+#[test]
+fn reads_auto_streamed_object_with_object_vector_field_dynamically() {
+    let path = fixture_path("stl_object_vector_object.root");
+    let file = File::open(&path).unwrap();
+    let object = file.key("value").unwrap().read().unwrap();
+
+    assert_eq!(object.class_name(), "DemoObjectVectorObject");
+
+    let dynamic = object.as_dynamic().expect("dynamic object");
+    assert_eq!(dynamic.class_name(), "DemoObjectVectorObject");
+    assert_eq!(dynamic.get::<i32>("id").unwrap(), 13);
+    assert_eq!(
+        object_array_points(dynamic, "items"),
+        vec![(1.0, 2.0), (3.0, 5.0)]
+    );
+    assert_eq!(
+        dynamic.get::<String>("label").unwrap(),
+        "object vector demo"
     );
 }
 

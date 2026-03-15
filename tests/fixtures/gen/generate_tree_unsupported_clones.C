@@ -5,30 +5,19 @@
 #include "TTree.h"
 #include <vector>
 
-class DemoUnsupportedClonePoint {
-public:
-  Double_t x = 0.0;
-  Double_t y = 0.0;
-
-  ClassDefNV(DemoUnsupportedClonePoint, 1);
-};
-
 class DemoUnsupportedClone : public TObject {
 public:
-  std::vector<DemoUnsupportedClonePoint> items;
+  std::vector<std::vector<int>> items;
   TString label;
 
   DemoUnsupportedClone() = default;
   DemoUnsupportedClone(std::initializer_list<const char *> values, const char *name)
       : label(name) {
-    Double_t seed = 1.0;
+    int seed = 1;
     for (const char *ignored : values) {
       (void)ignored;
-      DemoUnsupportedClonePoint point;
-      point.x = seed;
-      point.y = seed + 0.5;
-      items.push_back(point);
-      seed += 1.0;
+      items.push_back({seed, seed + 1});
+      seed += 2;
     }
   }
 
@@ -36,7 +25,6 @@ public:
 };
 
 #ifdef __CLING__
-#pragma link C++ class DemoUnsupportedClonePoint+;
 #pragma link C++ class DemoUnsupportedClone+;
 #endif
 
