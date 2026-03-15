@@ -116,6 +116,23 @@ struct TreeVectorObject {
     label: String,
 }
 
+#[derive(Debug, PartialEq)]
+struct TreeStringVectorObject {
+    id: i32,
+    items: Vec<String>,
+    label: String,
+}
+
+impl FromDynamicObject for TreeStringVectorObject {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            items: value.get_vec("items")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
 impl FromDynamicObject for TreeVectorObject {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -737,6 +754,58 @@ fn iterates_object_branch_entries_with_vector_fields() {
             TreeVectorObject {
                 id: 22,
                 items: vec![3, 5, 8],
+                label: "second".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn iterates_object_branch_entries_with_tstring_vector_fields() {
+    let file = File::open(fixture_path("tree_stl_tstring_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects.len(), 2);
+    assert_eq!(objects[0].class_name(), "DemoTreeStringVectorObject");
+    assert_eq!(objects[0].get::<i32>("id").unwrap(), 101);
+    assert_eq!(
+        objects[0].get_vec::<String>("items").unwrap(),
+        vec!["red".to_owned(), "green".to_owned()]
+    );
+    assert_eq!(objects[0].get::<String>("label").unwrap(), "first");
+    assert_eq!(objects[1].get::<i32>("id").unwrap(), 202);
+    assert_eq!(
+        objects[1].get_vec::<String>("items").unwrap(),
+        vec!["blue".to_owned(), "violet".to_owned(), "gold".to_owned()]
+    );
+    assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
+
+    let typed = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<TreeStringVectorObject>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            TreeStringVectorObject {
+                id: 101,
+                items: vec!["red".to_owned(), "green".to_owned()],
+                label: "first".to_owned(),
+            },
+            TreeStringVectorObject {
+                id: 202,
+                items: vec!["blue".to_owned(), "violet".to_owned(), "gold".to_owned()],
                 label: "second".to_owned(),
             },
         ]

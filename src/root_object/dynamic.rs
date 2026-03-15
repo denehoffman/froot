@@ -799,6 +799,9 @@ impl<'a> DynamicCursor<'a> {
 
     fn read_stl_item_value(&mut self, item_type: &str) -> Result<DynamicValue> {
         match item_type {
+            "TString" => Ok(DynamicValue::String(
+                self.read_tstring("dynamic ROOT object")?,
+            )),
             "bool" => Ok(DynamicValue::Bool(
                 self.read_u8("dynamic ROOT object")? != 0,
             )),
@@ -1018,6 +1021,7 @@ fn fixed_array_len(element: &StreamerElementSchema) -> usize {
 
 fn supported_vector_item_type(type_name: &str) -> Option<&'static str> {
     match type_name.trim() {
+        "vector<TString>" => Some("TString"),
         "vector<bool>" => Some("bool"),
         "vector<char>" => Some("char"),
         "vector<unsigned char>" => Some("unsigned char"),

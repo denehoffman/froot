@@ -21,19 +21,19 @@ class DemoAuto {
   ClassDefNV(DemoAuto, 1);
 };
 
-class DemoNested {
- public:
-  std::vector<TString> items;
-
-  ClassDefNV(DemoNested, 1);
-};
-
 class DemoPoint {
  public:
   Double_t x = 0.0;
   Double_t y = 0.0;
 
   ClassDefNV(DemoPoint, 1);
+};
+
+class DemoNested {
+ public:
+  std::vector<DemoPoint> items;
+
+  ClassDefNV(DemoNested, 1);
 };
 
 class DemoBase {
@@ -63,7 +63,10 @@ void generate_unsupported_auto_streamed() {
   value.label = "demo";
 
   DemoNested nested;
-  nested.items = {"one", "two", "three"};
+  nested.items = {
+      DemoPoint{1.0, 2.0},
+      DemoPoint{3.0, 4.0},
+  };
 
   DemoComposite composite;
   composite.id = 42;

@@ -31,6 +31,23 @@ struct DemoVectorValue {
     label: String,
 }
 
+#[derive(Debug, PartialEq)]
+struct DemoStringVectorValue {
+    id: i32,
+    items: Vec<String>,
+    label: String,
+}
+
+impl FromDynamicObject for DemoStringVectorValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            items: value.get_vec("items")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
 impl FromDynamicObject for DemoVectorValue {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -657,6 +674,37 @@ fn reads_auto_streamed_object_with_vector_field_dynamically() {
             id: 7,
             items: vec![1, 2, 3, 5],
             label: "vector demo".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn reads_auto_streamed_object_with_tstring_vector_field_dynamically() {
+    let path = fixture_path("stl_tstring_object.root");
+    let file = File::open(&path).unwrap();
+    let object = file.key("value").unwrap().read().unwrap();
+
+    assert_eq!(object.class_name(), "DemoStringVectorObject");
+
+    let dynamic = object.as_dynamic().expect("dynamic object");
+    assert_eq!(dynamic.class_name(), "DemoStringVectorObject");
+    assert_eq!(dynamic.get::<i32>("id").unwrap(), 9);
+    assert_eq!(
+        dynamic.get_vec::<String>("items").unwrap(),
+        vec!["alpha".to_owned(), "beta".to_owned(), "gamma".to_owned()]
+    );
+    assert_eq!(
+        dynamic.get::<String>("label").unwrap(),
+        "string vector demo"
+    );
+
+    let typed: DemoStringVectorValue = dynamic.cast().unwrap();
+    assert_eq!(
+        typed,
+        DemoStringVectorValue {
+            id: 9,
+            items: vec!["alpha".to_owned(), "beta".to_owned(), "gamma".to_owned()],
+            label: "string vector demo".to_owned(),
         }
     );
 }

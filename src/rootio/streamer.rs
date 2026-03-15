@@ -344,10 +344,30 @@ pub(crate) fn supports_dynamic_schema(
                     })
                     .is_some_and(|nested| supports_dynamic_schema(nested, registry))
             }
+            StreamerElementSchemaKind::Stl { stl_type, .. } => {
+                *stl_type == 1 && supported_dynamic_stl_type(element.type_name())
+            }
             StreamerElementSchemaKind::BasicPointer { .. }
-            | StreamerElementSchemaKind::ObjectPointer
-            | StreamerElementSchemaKind::Stl { .. } => false,
+            | StreamerElementSchemaKind::ObjectPointer => false,
         })
+}
+
+fn supported_dynamic_stl_type(type_name: &str) -> bool {
+    matches!(
+        type_name.trim(),
+        "vector<TString>"
+            | "vector<bool>"
+            | "vector<char>"
+            | "vector<unsigned char>"
+            | "vector<short>"
+            | "vector<unsigned short>"
+            | "vector<int>"
+            | "vector<unsigned int>"
+            | "vector<long long>"
+            | "vector<unsigned long long>"
+            | "vector<float>"
+            | "vector<double>"
+    )
 }
 
 fn nested_class_name(type_name: &str) -> Option<&str> {

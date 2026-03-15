@@ -48,6 +48,23 @@ struct SelectedVectorObject {
     label: String,
 }
 
+#[derive(Debug, PartialEq)]
+struct SelectedStringVectorObject {
+    id: i32,
+    items: Vec<String>,
+    label: String,
+}
+
+impl FromDynamicObject for SelectedStringVectorObject {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            items: value.get_vec("items")?,
+            label: value.get("label")?,
+        })
+    }
+}
+
 impl FromDynamicObject for SelectedVectorObject {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -858,6 +875,49 @@ fn selects_object_entries_with_vector_fields() {
     let second = entries[1].get_object("FinalState").unwrap();
     assert_eq!(second.get::<i32>("id").unwrap(), 22);
     assert_eq!(second.get_vec::<i32>("items").unwrap(), vec![3, 5, 8]);
+    assert_eq!(second.get::<String>("label").unwrap(), "second");
+}
+
+#[test]
+fn selects_object_entries_with_tstring_vector_fields() {
+    let file = File::open(fixture_path("tree_stl_tstring_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["event", "FinalState"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
+    let first = entries[0].get_object("FinalState").unwrap();
+    assert_eq!(first.class_name(), "DemoTreeStringVectorObject");
+    assert_eq!(first.get::<i32>("id").unwrap(), 101);
+    assert_eq!(
+        first.get_vec::<String>("items").unwrap(),
+        vec!["red".to_owned(), "green".to_owned()]
+    );
+    assert_eq!(first.get::<String>("label").unwrap(), "first");
+    let typed = entries[0]
+        .cast_object::<SelectedStringVectorObject>("FinalState")
+        .unwrap();
+    assert_eq!(
+        typed,
+        SelectedStringVectorObject {
+            id: 101,
+            items: vec!["red".to_owned(), "green".to_owned()],
+            label: "first".to_owned(),
+        }
+    );
+
+    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    let second = entries[1].get_object("FinalState").unwrap();
+    assert_eq!(second.get::<i32>("id").unwrap(), 202);
+    assert_eq!(
+        second.get_vec::<String>("items").unwrap(),
+        vec!["blue".to_owned(), "violet".to_owned(), "gold".to_owned()]
+    );
     assert_eq!(second.get::<String>("label").unwrap(), "second");
 }
 
