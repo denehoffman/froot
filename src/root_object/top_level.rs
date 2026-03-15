@@ -37,13 +37,14 @@ impl TopLevelObjectPlan {
             return Err(unsupported_root_class_with_streamers(
                 class_name,
                 available_versions,
+                None,
                 context,
             ));
         }
 
         if available_versions.is_none() {
             return Err(unsupported_root_class_with_streamers(
-                class_name, None, context,
+                class_name, None, None, context,
             ));
         }
 
@@ -114,6 +115,8 @@ impl TopLevelObjectPlan {
                         unsupported_root_class_with_streamers(
                             raw.class_name(),
                             (!versions.is_empty()).then_some(versions.clone()),
+                            Some(state.user_decoder_versions(raw.class_name()))
+                                .filter(|decoder_versions| !decoder_versions.is_empty()),
                             ErrorContext::default().with_class_name(raw.class_name().to_owned()),
                         )
                     })?;

@@ -95,6 +95,7 @@ impl TreeCursor<'_> {
                     "ROOT::TIOFeatures",
                     version,
                     self.state.streamer_versions("ROOT::TIOFeatures"),
+                    None,
                     self.context_at(version_offset)
                         .with_class_name("ROOT::TIOFeatures")
                         .with_class_version(version),
@@ -129,6 +130,7 @@ impl TreeCursor<'_> {
                 class_name,
                 frame.version,
                 self.state.streamer_versions(class_name),
+                None,
                 self.context_at(frame.start_offset)
                     .with_class_name(class_name)
                     .with_class_version(frame.version),
@@ -151,6 +153,7 @@ impl TreeCursor<'_> {
                 class_name,
                 frame.version,
                 self.state.streamer_versions(class_name),
+                None,
                 self.context_at(frame.start_offset)
                     .with_class_name(class_name)
                     .with_class_version(frame.version),
@@ -182,6 +185,7 @@ impl TreeCursor<'_> {
                     class_name,
                     frame.version,
                     self.state.streamer_versions(class_name),
+                    None,
                     self.context_at(frame.start_offset)
                         .with_class_name(class_name)
                         .with_class_version(frame.version),

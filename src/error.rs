@@ -213,28 +213,35 @@ impl From<io::Error> for Error {
 pub(crate) fn unsupported_root_class_with_streamers(
     class_name: &str,
     available_versions: Option<Vec<i16>>,
+    decoder_versions: Option<Vec<i16>>,
     mut context: ErrorContext,
 ) -> Error {
     if context.class_name.is_none() {
         context.class_name = Some(class_name.to_owned());
     }
 
-    let kind = if has_known_custom_streamer(class_name) {
-        UnsupportedKind::CustomStreamer {
-            class_name: class_name.to_owned(),
-        }
-    } else if let Some(available_versions) =
-        available_versions.filter(|versions| !versions.is_empty())
-    {
-        UnsupportedKind::RootClassWithStreamer {
-            class_name: class_name.to_owned(),
-            available_versions,
-        }
-    } else {
-        UnsupportedKind::RootClass {
-            class_name: class_name.to_owned(),
-        }
-    };
+    let kind =
+        if let Some(decoder_versions) = decoder_versions.filter(|versions| !versions.is_empty()) {
+            UnsupportedKind::RootClassWithCustomDecoder {
+                class_name: class_name.to_owned(),
+                available_versions: decoder_versions,
+            }
+        } else if has_known_custom_streamer(class_name) {
+            UnsupportedKind::CustomStreamer {
+                class_name: class_name.to_owned(),
+            }
+        } else if let Some(available_versions) =
+            available_versions.filter(|versions| !versions.is_empty())
+        {
+            UnsupportedKind::RootClassWithStreamer {
+                class_name: class_name.to_owned(),
+                available_versions,
+            }
+        } else {
+            UnsupportedKind::RootClass {
+                class_name: class_name.to_owned(),
+            }
+        };
 
     Error::Unsupported {
         kind,
@@ -246,6 +253,7 @@ pub(crate) fn unsupported_root_class_version(
     class_name: &str,
     version: i16,
     available_versions: Option<Vec<i16>>,
+    decoder_versions: Option<Vec<i16>>,
     mut context: ErrorContext,
 ) -> Error {
     if context.class_name.is_none() {
@@ -255,20 +263,27 @@ pub(crate) fn unsupported_root_class_version(
         context.class_version = Some(version);
     }
 
-    let kind = if let Some(available_versions) =
-        available_versions.filter(|versions| !versions.is_empty())
-    {
-        UnsupportedKind::RootClassVersionWithStreamer {
-            class_name: class_name.to_owned(),
-            version,
-            available_versions,
-        }
-    } else {
-        UnsupportedKind::RootClassVersion {
-            class_name: class_name.to_owned(),
-            version,
-        }
-    };
+    let kind =
+        if let Some(decoder_versions) = decoder_versions.filter(|versions| !versions.is_empty()) {
+            UnsupportedKind::RootClassVersionWithCustomDecoder {
+                class_name: class_name.to_owned(),
+                version,
+                available_versions: decoder_versions,
+            }
+        } else if let Some(available_versions) =
+            available_versions.filter(|versions| !versions.is_empty())
+        {
+            UnsupportedKind::RootClassVersionWithStreamer {
+                class_name: class_name.to_owned(),
+                version,
+                available_versions,
+            }
+        } else {
+            UnsupportedKind::RootClassVersion {
+                class_name: class_name.to_owned(),
+                version,
+            }
+        };
 
     Error::Unsupported {
         kind,
@@ -325,6 +340,13 @@ pub enum UnsupportedKind {
         class_name: String,
         available_versions: Vec<i16>,
     },
+    /// ROOT class not yet implemented, but a user decoder is registered for
+    /// one or more versions.
+    #[error("ROOT class `{class_name}` (registered decoder versions {available_versions:?})")]
+    RootClassWithCustomDecoder {
+        class_name: String,
+        available_versions: Vec<i16>,
+    },
     /// Specific version of a ROOT class not yet implemented.
     #[error("ROOT class `{class_name}` version {version}")]
     RootClassVersion { class_name: String, version: i16 },
@@ -334,6 +356,16 @@ pub enum UnsupportedKind {
         "ROOT class `{class_name}` version {version} (file provides streamer versions {available_versions:?})"
     )]
     RootClassVersionWithStreamer {
+        class_name: String,
+        version: i16,
+        available_versions: Vec<i16>,
+    },
+    /// Specific version of a ROOT class not yet implemented, but a user
+    /// decoder is registered for one or more versions.
+    #[error(
+        "ROOT class `{class_name}` version {version} (registered decoder versions {available_versions:?})"
+    )]
+    RootClassVersionWithCustomDecoder {
         class_name: String,
         version: i16,
         available_versions: Vec<i16>,

@@ -150,6 +150,19 @@ impl FileState {
                 .map(|decoder| (*version, decoder))
         })
     }
+
+    pub(crate) fn user_decoder_versions(&self, class_name: &str) -> Vec<i16> {
+        let mut versions: Vec<_> = self
+            .user_decoders
+            .borrow()
+            .iter()
+            .filter(|decoder| decoder.class_name() == class_name)
+            .map(|decoder| decoder.class_version())
+            .collect();
+        versions.sort_unstable();
+        versions.dedup();
+        versions
+    }
 }
 
 impl File {
@@ -356,6 +369,10 @@ impl File {
         let (state, _) = self.read_state()?;
         Ok(ClassSupport::from_registry(
             state.streamer_registry()?.as_ref(),
+            |class_name, version| {
+                let decoder_versions = state.user_decoder_versions(class_name);
+                (decoder_versions.contains(&version), decoder_versions)
+            },
         ))
     }
 

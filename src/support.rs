@@ -26,13 +26,22 @@ impl ClassSupport {
         &self.mode
     }
 
-    pub(crate) fn from_registry(registry: &StreamerRegistry) -> Vec<Self> {
+    pub(crate) fn from_registry<F>(registry: &StreamerRegistry, decoder_lookup: F) -> Vec<Self>
+    where
+        F: Fn(&str, i16) -> (bool, Vec<i16>),
+    {
         registry
             .iter()
             .map(|schema| Self {
                 class_name: schema.class_name().to_owned(),
                 version: schema.version(),
-                mode: SupportMode::from_internal(classify_schema_support(schema, registry)),
+                mode: SupportMode::from_internal(
+                    classify_schema_support(schema, registry),
+                    decoder_lookup(
+                        schema.class_name(),
+                        i16::try_from(schema.version()).unwrap_or(i16::MAX),
+                    ),
+                ),
             })
             .collect()
     }
@@ -45,6 +54,8 @@ pub enum SupportMode {
     BuiltIn,
     /// Decoded through the schema-driven dynamic object path.
     Dynamic,
+    /// Decoded through a user-registered custom object decoder.
+    CustomDecoder,
     /// Not currently supported.
     Unsupported(UnsupportedSupportReason),
 }
@@ -54,21 +65,35 @@ pub enum SupportMode {
 pub enum UnsupportedSupportReason {
     CustomStreamer,
     UnsupportedSchema,
+    RegisteredDecoder { available_versions: Vec<i16> },
 }
 
 impl SupportMode {
-    fn from_internal(mode: InternalSupportMode) -> Self {
+    fn from_internal(
+        mode: InternalSupportMode,
+        (has_exact_decoder, decoder_versions): (bool, Vec<i16>),
+    ) -> Self {
         match mode {
             InternalSupportMode::BuiltIn => Self::BuiltIn,
             InternalSupportMode::Dynamic => Self::Dynamic,
-            InternalSupportMode::Unsupported(reason) => Self::Unsupported(match reason {
-                InternalUnsupportedReason::CustomStreamer => {
-                    UnsupportedSupportReason::CustomStreamer
+            InternalSupportMode::Unsupported(reason) => {
+                if has_exact_decoder {
+                    Self::CustomDecoder
+                } else if !decoder_versions.is_empty() {
+                    Self::Unsupported(UnsupportedSupportReason::RegisteredDecoder {
+                        available_versions: decoder_versions,
+                    })
+                } else {
+                    Self::Unsupported(match reason {
+                        InternalUnsupportedReason::CustomStreamer => {
+                            UnsupportedSupportReason::CustomStreamer
+                        }
+                        InternalUnsupportedReason::UnsupportedSchema => {
+                            UnsupportedSupportReason::UnsupportedSchema
+                        }
+                    })
                 }
-                InternalUnsupportedReason::UnsupportedSchema => {
-                    UnsupportedSupportReason::UnsupportedSchema
-                }
-            }),
+            }
         }
     }
 }

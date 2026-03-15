@@ -255,6 +255,7 @@ impl TreeCursor<'_> {
             return Err(unsupported_root_class_with_streamers(
                 &element_class_name,
                 self.state.streamer_versions(&element_class_name),
+                None,
                 self.branch_context_at(frame.start_offset, &branch.name)
                     .with_class_version(frame.version),
             ));

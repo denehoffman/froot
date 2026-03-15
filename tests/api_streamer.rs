@@ -2,7 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use froot::{File, StreamerElementKind, SupportMode, UnsupportedSupportReason};
+use froot::{
+    DynamicField, DynamicObject, Error, File, RootObjectDecoder, StreamerElementKind, SupportMode,
+    UnsupportedSupportReason,
+};
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -27,6 +30,35 @@ fn output_path(stem: &str) -> PathBuf {
 fn remove_if_exists(path: &Path) {
     if path.exists() {
         fs::remove_file(path).unwrap();
+    }
+}
+
+struct DemoNestedDecoder {
+    version: i16,
+}
+
+impl RootObjectDecoder for DemoNestedDecoder {
+    fn class_name(&self) -> &str {
+        "DemoNested"
+    }
+
+    fn class_version(&self) -> i16 {
+        self.version
+    }
+
+    fn decode_object(
+        &self,
+        _payload: &[u8],
+        name: &str,
+        title: &str,
+        _offset: u64,
+    ) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "DemoNested",
+            name,
+            title,
+            vec![DynamicField::new("decoded_by", "", "streamer-test".into())],
+        ))
     }
 }
 
@@ -179,5 +211,36 @@ fn reports_class_support_modes_from_reader_sources() {
     assert_eq!(
         nested.mode(),
         &SupportMode::Unsupported(UnsupportedSupportReason::UnsupportedSchema)
+    );
+}
+
+#[test]
+fn reports_class_support_for_registered_custom_decoders() {
+    let file = File::open(fixture_path("unsupported_auto_streamed.root")).unwrap();
+    file.register_decoder(DemoNestedDecoder { version: 1 });
+    let support = file.class_support().unwrap();
+
+    let nested = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoNested")
+        .unwrap();
+    assert_eq!(nested.mode(), &SupportMode::CustomDecoder);
+}
+
+#[test]
+fn reports_registered_decoder_version_mismatches_in_support() {
+    let file = File::open(fixture_path("unsupported_auto_streamed.root")).unwrap();
+    file.register_decoder(DemoNestedDecoder { version: 2 });
+    let support = file.class_support().unwrap();
+
+    let nested = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoNested")
+        .unwrap();
+    assert_eq!(
+        nested.mode(),
+        &SupportMode::Unsupported(UnsupportedSupportReason::RegisteredDecoder {
+            available_versions: vec![2],
+        })
     );
 }

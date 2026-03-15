@@ -6,6 +6,7 @@ use std::rc::Rc;
 #[cfg(feature = "rayon")]
 use std::sync::Arc;
 
+use crate::error::unsupported_root_class_version;
 use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
 use crate::root_object::dynamic::{decode_dynamic_branch_object_body, decode_dynamic_clones_array};
@@ -13,9 +14,7 @@ use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::payload::ObjectCursor;
 use crate::selection::Selection;
 use crate::{DynamicObject, FromDynamicObject};
-use crate::{
-    Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
-};
+use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
 /// Metadata for a decoded `TTree`.
 ///
@@ -1524,12 +1523,14 @@ impl BranchCursor {
             self.branch
                 .state
                 .user_decoder(object_class_name, version)
-                .ok_or_else(|| Error::Unsupported {
-                    kind: UnsupportedKind::RootClassVersion {
-                        class_name: object_class_name.to_owned(),
+                .ok_or_else(|| {
+                    unsupported_root_class_version(
+                        object_class_name,
                         version,
-                    },
-                    context: Box::new(basket_context.clone()),
+                        self.branch.state.streamer_versions(object_class_name),
+                        Some(self.branch.state.user_decoder_versions(object_class_name)),
+                        basket_context.clone(),
+                    )
                 })?
                 .decode_object(bytes, &self.branch.name, &self.branch.title, entry_offset)
         })

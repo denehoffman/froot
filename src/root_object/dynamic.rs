@@ -100,6 +100,7 @@ impl<'a> DynamicCursor<'a> {
                     class_name,
                     i16::try_from(class_version).unwrap_or(i16::MAX),
                     registry.versions(class_name),
+                    None,
                     self.context_now(class_name)
                         .with_class_version(i16::try_from(class_version).unwrap_or(i16::MAX)),
                 )
@@ -128,6 +129,7 @@ impl<'a> DynamicCursor<'a> {
                 "TClonesArray",
                 frame.version,
                 Some(vec![1, 2, 3, 4]),
+                None,
                 self.context_at(frame.start_offset, "TClonesArray"),
             ));
         }
@@ -195,6 +197,7 @@ impl<'a> DynamicCursor<'a> {
                         class_name,
                         frame.version,
                         registry.versions(class_name),
+                        None,
                         ErrorContext::default()
                             .with_class_name(class_name)
                             .with_class_version(frame.version)
@@ -208,6 +211,7 @@ impl<'a> DynamicCursor<'a> {
                     class_name,
                     frame.version,
                     registry.versions(class_name),
+                    None,
                     ErrorContext::default()
                         .with_class_name(class_name)
                         .with_class_version(frame.version)
@@ -341,6 +345,7 @@ impl<'a> DynamicCursor<'a> {
                                 element.name(),
                                 i16::try_from(*base_version).unwrap_or(i16::MAX),
                                 registry.versions(element.name()),
+                                None,
                                 self.context_now(class_name)
                                     .with_branch_path(element.name().to_owned()),
                             )
@@ -510,6 +515,7 @@ impl<'a> DynamicCursor<'a> {
                     nested_class_name,
                     0,
                     registry.versions(nested_class_name),
+                    None,
                     self.context_now(class_name)
                         .with_branch_path(element.name().to_owned()),
                 )
@@ -867,6 +873,7 @@ fn resolve_clones_array_schema<'a>(
                 class_name,
                 i16::try_from(version).unwrap_or(i16::MAX),
                 registry.versions(class_name),
+                None,
                 ErrorContext::default()
                     .with_class_name(class_name.to_owned())
                     .with_class_version(i16::try_from(version).unwrap_or(i16::MAX))
@@ -880,6 +887,7 @@ fn resolve_clones_array_schema<'a>(
             class_name,
             0,
             registry.versions(class_name),
+            None,
             ErrorContext::default()
                 .with_class_name(class_name.to_owned())
                 .with_offset(offset),

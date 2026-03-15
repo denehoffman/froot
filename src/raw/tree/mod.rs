@@ -230,6 +230,7 @@ impl<'a> TreeCursor<'a> {
             other => Err(unsupported_root_class_with_streamers(
                 other,
                 self.state.streamer_versions(other),
+                None,
                 self.context_now().with_class_name(other),
             )),
         }
@@ -349,6 +350,7 @@ impl CollectionDecodeBackend for TreeCursor<'_> {
         unsupported_root_class_with_streamers(
             class_name,
             self.state.streamer_versions(class_name),
+            None,
             self.context_now().with_class_name(class_name),
         )
     }
@@ -363,6 +365,7 @@ impl CollectionDecodeBackend for TreeCursor<'_> {
             class_name,
             version,
             self.state.streamer_versions(class_name),
+            None,
             self.context_at(offset)
                 .with_class_name(class_name)
                 .with_class_version(version),
