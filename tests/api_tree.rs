@@ -1,10 +1,11 @@
+use std::cell::Cell;
 use std::fs::File as FsFile;
 use std::path::PathBuf;
 
 use froot::UnsupportedKind;
 use froot::{
-    BranchKind, DynamicObject, Error, ExpectedType, File, FoundType, FromDynamicObject,
-    PrimitiveKind, Result as FrootResult,
+    BranchKind, DynamicField, DynamicObject, Error, ExpectedType, File, FoundType,
+    FromDynamicObject, PrimitiveKind, Result as FrootResult, RootObjectDecoder,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -56,6 +57,50 @@ struct CloneParticle {
     count: i32,
     weight: f32,
     label: String,
+}
+
+struct UnsupportedTreeDecoder {
+    next_event: Cell<i32>,
+}
+
+impl UnsupportedTreeDecoder {
+    fn new() -> Self {
+        Self {
+            next_event: Cell::new(1),
+        }
+    }
+}
+
+impl RootObjectDecoder for UnsupportedTreeDecoder {
+    fn class_name(&self) -> &str {
+        "DemoUnsupportedTreeObject"
+    }
+
+    fn class_version(&self) -> i16 {
+        1
+    }
+
+    fn decode_object(
+        &self,
+        _payload: &[u8],
+        name: &str,
+        title: &str,
+        _offset: u64,
+    ) -> Result<DynamicObject, Error> {
+        let event = self.next_event.get();
+        self.next_event.set(event + 1);
+        let label = if event == 1 { "first" } else { "second" };
+
+        Ok(DynamicObject::new(
+            "DemoUnsupportedTreeObject",
+            name,
+            title,
+            vec![
+                DynamicField::new("decoded_event", "decoded_event", event.into()),
+                DynamicField::new("label", "label", label.into()),
+            ],
+        ))
+    }
 }
 
 impl FromDynamicObject for CloneParticle {
@@ -469,6 +514,28 @@ fn iterates_tobject_object_branch_entries() {
             },
         ]
     );
+}
+
+#[test]
+fn registered_decoder_reads_otherwise_unsupported_object_branch_entries() {
+    let file = File::open(fixture_path("tree_unsupported_objects.root")).unwrap();
+    file.register_decoder(UnsupportedTreeDecoder::new());
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects.len(), 2);
+    assert_eq!(objects[0].class_name(), "DemoUnsupportedTreeObject");
+    assert_eq!(objects[0].get::<i32>("decoded_event").unwrap(), 1);
+    assert_eq!(objects[0].get::<String>("label").unwrap(), "first");
+    assert_eq!(objects[1].get::<i32>("decoded_event").unwrap(), 2);
+    assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
 }
 
 #[test]

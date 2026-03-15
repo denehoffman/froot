@@ -7,6 +7,7 @@
 //! will reuse.
 
 mod batch;
+mod codec;
 mod directory;
 mod dynamic;
 mod error;
@@ -26,6 +27,7 @@ mod tree;
 mod writer;
 
 pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow, StringColumn};
+pub use crate::codec::RootObjectDecoder;
 pub use crate::directory::Directory;
 pub use crate::dynamic::{
     DynamicField, DynamicFieldValue, DynamicObject, DynamicValue, FromDynamicObject,

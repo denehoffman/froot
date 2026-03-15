@@ -1,6 +1,10 @@
+use std::cell::Cell;
 use std::path::PathBuf;
 
-use froot::{DynamicObject, Error, File, FoundType, FromDynamicObject, Result as FrootResult};
+use froot::{
+    DynamicField, DynamicObject, Error, File, FoundType, FromDynamicObject, Result as FrootResult,
+    RootObjectDecoder,
+};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -29,6 +33,50 @@ impl FromDynamicObject for SelectedParticle {
 struct SelectedCloneParticle {
     count: i32,
     label: String,
+}
+
+struct UnsupportedSelectionDecoder {
+    next_event: Cell<i32>,
+}
+
+impl UnsupportedSelectionDecoder {
+    fn new() -> Self {
+        Self {
+            next_event: Cell::new(1),
+        }
+    }
+}
+
+impl RootObjectDecoder for UnsupportedSelectionDecoder {
+    fn class_name(&self) -> &str {
+        "DemoUnsupportedTreeObject"
+    }
+
+    fn class_version(&self) -> i16 {
+        1
+    }
+
+    fn decode_object(
+        &self,
+        _payload: &[u8],
+        name: &str,
+        title: &str,
+        _offset: u64,
+    ) -> Result<DynamicObject, Error> {
+        let event = self.next_event.get();
+        self.next_event.set(event + 1);
+        let label = if event == 1 { "first" } else { "second" };
+
+        Ok(DynamicObject::new(
+            "DemoUnsupportedTreeObject",
+            name,
+            title,
+            vec![
+                DynamicField::new("decoded_event", "", event.into()),
+                DynamicField::new("label", "", label.into()),
+            ],
+        ))
+    }
 }
 
 impl FromDynamicObject for SelectedCloneParticle {
@@ -320,6 +368,30 @@ fn selects_tobject_object_entries() {
     assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
     let second = entries[1].get_object("FinalState").unwrap();
     assert_eq!(second.get::<f64>("pt").unwrap(), 20.5);
+    assert_eq!(second.get::<String>("label").unwrap(), "second");
+}
+
+#[test]
+fn selects_object_entries_through_registered_decoder() {
+    let file = File::open(fixture_path("tree_unsupported_objects.root")).unwrap();
+    file.register_decoder(UnsupportedSelectionDecoder::new());
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["event", "FinalState"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
+    let first = entries[0].get_object("FinalState").unwrap();
+    assert_eq!(first.get::<i32>("decoded_event").unwrap(), 1);
+    assert_eq!(first.get::<String>("label").unwrap(), "first");
+
+    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    let second = entries[1].get_object("FinalState").unwrap();
+    assert_eq!(second.get::<i32>("decoded_event").unwrap(), 2);
     assert_eq!(second.get::<String>("label").unwrap(), "second");
 }
 

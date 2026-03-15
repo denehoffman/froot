@@ -14,6 +14,7 @@ use crate::{ErrorContext, Result};
 pub(crate) enum TopLevelObjectPlan {
     BuiltIn(BuiltinRootObjectClass),
     Dynamic,
+    Custom,
 }
 
 impl TopLevelObjectPlan {
@@ -27,6 +28,12 @@ impl TopLevelObjectPlan {
         }
 
         if has_known_custom_streamer(class_name) {
+            if available_versions
+                .as_ref()
+                .is_some_and(|versions| !versions.is_empty())
+            {
+                return Ok(Self::Custom);
+            }
             return Err(unsupported_root_class_with_streamers(
                 class_name,
                 available_versions,
@@ -46,7 +53,7 @@ impl TopLevelObjectPlan {
     pub(crate) fn needs_payload(self) -> bool {
         match self {
             Self::BuiltIn(class) => class.needs_payload(),
-            Self::Dynamic => true,
+            Self::Dynamic | Self::Custom => true,
         }
     }
 
@@ -54,6 +61,7 @@ impl TopLevelObjectPlan {
         match self {
             Self::BuiltIn(class) => class.needs_streamer_registry(),
             Self::Dynamic => true,
+            Self::Custom => false,
         }
     }
 
@@ -69,15 +77,57 @@ impl TopLevelObjectPlan {
             Self::BuiltIn(class) => {
                 class.decode_payload_object(payload, raw, path, state, registry)
             }
-            Self::Dynamic => decode_dynamic_object(
-                payload,
-                raw.class_name(),
-                raw.name(),
-                raw.title(),
-                raw.payload_offset(),
-                registry.expect("dynamic top-level decoding requires streamer registry"),
-            )
-            .map(Object::Dynamic),
+            Self::Dynamic => {
+                let registry =
+                    registry.expect("dynamic top-level decoding requires streamer registry");
+                match decode_dynamic_object(
+                    payload,
+                    raw.class_name(),
+                    raw.name(),
+                    raw.title(),
+                    raw.payload_offset(),
+                    registry,
+                ) {
+                    Ok(object) => Ok(Object::Dynamic(object)),
+                    Err(error) => {
+                        let versions = state
+                            .streamer_versions(raw.class_name())
+                            .unwrap_or_default();
+                        let Some((_, decoder)) =
+                            state.user_decoder_for_versions(raw.class_name(), &versions)
+                        else {
+                            return Err(error);
+                        };
+                        decoder
+                            .decode_object(payload, raw.name(), raw.title(), raw.payload_offset())
+                            .map(Object::Dynamic)
+                    }
+                }
+            }
+            Self::Custom => {
+                let versions = state
+                    .streamer_versions(raw.class_name())
+                    .unwrap_or_default();
+                let (version, decoder) = state
+                    .user_decoder_for_versions(raw.class_name(), &versions)
+                    .ok_or_else(|| {
+                        unsupported_root_class_with_streamers(
+                            raw.class_name(),
+                            (!versions.is_empty()).then_some(versions.clone()),
+                            ErrorContext::default().with_class_name(raw.class_name().to_owned()),
+                        )
+                    })?;
+                decoder
+                    .decode_object(payload, raw.name(), raw.title(), raw.payload_offset())
+                    .map_err(|error| {
+                        error.with_context(
+                            ErrorContext::default()
+                                .with_class_name(raw.class_name().to_owned())
+                                .with_class_version(version),
+                        )
+                    })
+                    .map(Object::Dynamic)
+            }
         }
     }
 
@@ -94,7 +144,9 @@ impl TopLevelObjectPlan {
             Self::BuiltIn(class) => {
                 class.decode_directory_object(state, file_version, header, path, name, title)
             }
-            Self::Dynamic => unreachable!("dynamic objects are always payload-backed"),
+            Self::Dynamic | Self::Custom => {
+                unreachable!("payload-backed objects are never decoded as directories")
+            }
         }
     }
 

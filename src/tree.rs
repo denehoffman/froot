@@ -13,7 +13,9 @@ use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::payload::ObjectCursor;
 use crate::selection::Selection;
 use crate::{DynamicObject, FromDynamicObject};
-use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
+use crate::{
+    Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
+};
 
 /// Metadata for a decoded `TTree`.
 ///
@@ -1516,6 +1518,21 @@ impl BranchCursor {
             entry_offset,
             registry.as_ref(),
         )
+        .or_else(|_| {
+            let version =
+                i16::try_from(self.branch.object_class_version.unwrap_or(1)).unwrap_or(i16::MAX);
+            self.branch
+                .state
+                .user_decoder(object_class_name, version)
+                .ok_or_else(|| Error::Unsupported {
+                    kind: UnsupportedKind::RootClassVersion {
+                        class_name: object_class_name.to_owned(),
+                        version,
+                    },
+                    context: Box::new(basket_context.clone()),
+                })?
+                .decode_object(bytes, &self.branch.name, &self.branch.title, entry_offset)
+        })
         .map_err(|error| error.with_context(basket_context.clone()))?;
 
         self.next_entry = self.next_entry.saturating_add(1);

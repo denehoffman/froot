@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use froot::UnsupportedKind;
 use froot::{
     DynamicField, DynamicObject, DynamicValue, Error, File, FoundType, FromDynamicObject, Object,
-    StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
+    RootObjectDecoder, StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
 };
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
@@ -92,6 +92,38 @@ fn demo_particle_streamer() -> StreamerInfo {
             ),
         ],
     )
+}
+
+#[derive(Debug, Default)]
+struct DemoNestedDecoder;
+
+impl RootObjectDecoder for DemoNestedDecoder {
+    fn class_name(&self) -> &str {
+        "DemoNested"
+    }
+
+    fn class_version(&self) -> i16 {
+        1
+    }
+
+    fn decode_object(
+        &self,
+        _payload: &[u8],
+        name: &str,
+        title: &str,
+        _offset: u64,
+    ) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "DemoNested",
+            name,
+            title,
+            vec![DynamicField::new(
+                "decoded_by",
+                "decoded_by",
+                "custom decoder".into(),
+            )],
+        ))
+    }
 }
 
 #[test]
@@ -637,4 +669,20 @@ fn rejects_nested_auto_streamed_object_with_streamer_schema_details() {
         }
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+#[test]
+fn registered_decoder_reads_otherwise_unsupported_top_level_object() {
+    let file = File::open(fixture_path("unsupported_auto_streamed.root")).unwrap();
+    file.register_decoder(DemoNestedDecoder);
+
+    let object = file.object("nested").unwrap();
+    assert_eq!(object.class_name(), "DemoNested");
+
+    let dynamic = object.as_dynamic().expect("dynamic object");
+    assert_eq!(dynamic.name(), "nested");
+    assert_eq!(
+        dynamic.get::<String>("decoded_by").unwrap(),
+        "custom decoder"
+    );
 }
