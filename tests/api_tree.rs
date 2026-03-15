@@ -1407,6 +1407,61 @@ fn reads_nested_split_object_tree_branches() {
 }
 
 #[test]
+fn reads_split_tstring_object_tree_branches() {
+    let path = fixture_path("split_tstring_object.root");
+    let file = File::open(&path).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let names = tree
+        .branches()
+        .iter()
+        .map(|branch| branch.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            "value.id".to_owned(),
+            "value.label".to_owned(),
+            "value.inner.note".to_owned(),
+        ]
+    );
+
+    assert_eq!(tree.branch("label").unwrap().type_name(), "TString");
+    assert_eq!(
+        tree.branch("inner.note").unwrap().path(),
+        "Events/value.inner.note"
+    );
+
+    let labels = tree
+        .branch("value.label")
+        .unwrap()
+        .iter::<String>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let notes = tree
+        .branch("note")
+        .unwrap()
+        .iter::<String>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        labels,
+        vec!["alpha".to_owned(), "".to_owned(), "omega value".to_owned()]
+    );
+    assert_eq!(
+        notes,
+        vec![
+            "first".to_owned(),
+            "second note".to_owned(),
+            "third".to_owned(),
+        ]
+    );
+}
+
+#[test]
 fn iterates_count_leaf_jagged_branches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();

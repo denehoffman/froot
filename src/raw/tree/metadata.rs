@@ -224,7 +224,7 @@ impl TreeCursor<'_> {
         let class_version = self.read_i16(section)?;
         let _id = self.read_i32(section)?;
         let _branch_type = self.read_i32(section)?;
-        let _streamer_type = self.read_i32(section)?;
+        let streamer_type = self.read_i32(section)?;
         let _maximum = self.read_i32(section)?;
         let branch_count = self.read_object_any(section)?;
         let branch_count2 = self.read_object_any(section)?;
@@ -268,7 +268,7 @@ impl TreeCursor<'_> {
         }
 
         if branch.split_children.is_empty()
-            && element_class_name == "TString"
+            && (streamer_type == ROOT_STREAMER_TSTRING || element_class_name == "TString")
             && let Some(leaf) = branch.leaf.as_mut()
         {
             leaf.kind = LeafKind::String(StringKind::TString);
@@ -284,10 +284,8 @@ impl TreeCursor<'_> {
             .as_ref()
             .expect("non-split TBranchElement branches always carry a leaf");
 
-        let supported = matches!(
-            (&leaf.kind, element_class_name.as_str()),
-            (LeafKind::String(StringKind::TString), "TString")
-        ) || matches!(leaf.kind, LeafKind::Object | LeafKind::Primitive(_));
+        let supported = matches!(leaf.kind, LeafKind::String(StringKind::TString))
+            || matches!(leaf.kind, LeafKind::Object | LeafKind::Primitive(_));
 
         if !supported {
             return Err(unsupported_root_class_with_streamers(

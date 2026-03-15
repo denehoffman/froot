@@ -465,6 +465,41 @@ fn selects_nested_split_object_tree_branches() {
 }
 
 #[test]
+fn selects_split_tstring_object_tree_branches() {
+    let file = File::open(fixture_path("split_tstring_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["id", "label", "value.inner.note"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].get::<i32>("value.id").unwrap(), 1);
+    assert_eq!(entries[0].get::<String>("value.label").unwrap(), "alpha");
+    assert_eq!(
+        entries[0].get::<String>("value.inner.note").unwrap(),
+        "first"
+    );
+    assert_eq!(entries[1].get::<i32>("value.id").unwrap(), 2);
+    assert_eq!(entries[1].get::<String>("value.label").unwrap(), "");
+    assert_eq!(
+        entries[1].get::<String>("value.inner.note").unwrap(),
+        "second note"
+    );
+    assert_eq!(entries[2].get::<i32>("value.id").unwrap(), 3);
+    assert_eq!(
+        entries[2].get::<String>("value.label").unwrap(),
+        "omega value"
+    );
+    assert_eq!(
+        entries[2].get::<String>("value.inner.note").unwrap(),
+        "third"
+    );
+}
+
+#[test]
 fn selects_composite_object_entries() {
     let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
     let tree = file.tree("Events").unwrap();
