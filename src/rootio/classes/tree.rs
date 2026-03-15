@@ -530,7 +530,7 @@ fn encode_leaf_element_payload(spec: ObjectBranchSpec<'_>) -> Vec<u8> {
         false,
     ));
     body.write_i32(-1);
-    body.write_i32(-1);
+    body.write_i32(if spec.class_name == "TString" { 65 } else { -1 });
     frame_bytes(1, &body.into_bytes())
 }
 

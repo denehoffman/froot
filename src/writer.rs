@@ -22,7 +22,7 @@ use crate::rootio::write::{
     append_tstring, frame_bytes, tstring_size, tstring_size_bytes, write_f32, write_f64, write_i16,
     write_i32, write_i64, write_u16, write_u32, write_u64,
 };
-use crate::tree::PrimitiveKind;
+use crate::tree::{PrimitiveKind, StringKind};
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result, UnsupportedKind};
 
 const SMALL_KEY_VERSION: u16 = 4;
@@ -100,6 +100,7 @@ struct PendingBranch {
 #[derive(Debug)]
 enum PendingBranchStorage {
     Primitive(PrimitiveBranchData),
+    String(StringBranchData),
     Object(ObjectBranchData),
     Clones(ClonesBranchData),
 }
@@ -109,6 +110,12 @@ struct PrimitiveBranchData {
     primitive: PrimitiveKind,
     len: usize,
     data: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct StringBranchData {
+    kind: StringKind,
+    entries: Vec<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -426,6 +433,36 @@ impl PendingTree {
         Ok(())
     }
 
+    fn branch_string(&mut self, name: &str, path: &Path) -> Result<()> {
+        if self.entry_count != 0 {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "declaring branches after writing entries",
+                },
+                context: Box::new(tree_context(path, &self.name)),
+            });
+        }
+
+        if self.branches.iter().any(|branch| branch.name == name) {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "duplicate branch names in a write session",
+                },
+                context: Box::new(tree_context(path, &self.name)),
+            });
+        }
+
+        self.branches.push(PendingBranch {
+            name: name.to_owned(),
+            title: name.to_owned(),
+            storage: PendingBranchStorage::String(StringBranchData {
+                kind: StringKind::TString,
+                entries: Vec::new(),
+            }),
+        });
+        Ok(())
+    }
+
     fn branch_clones<T>(&mut self, name: &str, prototype: &T, path: &Path) -> Result<()>
     where
         T: ToDynamicObject,
@@ -588,6 +625,9 @@ impl PendingBranch {
             PendingBranchStorage::Object(branch) => {
                 ExpectedType::Description(branch.prototype.class_name().to_owned())
             }
+            PendingBranchStorage::String(branch) => {
+                ExpectedType::Description(branch.kind.type_name().to_owned())
+            }
             PendingBranchStorage::Clones(branch) => ExpectedType::Description(format!(
                 "TClonesArray<{}>",
                 branch.prototype.class_name()
@@ -633,6 +673,12 @@ impl<'a> TreeWriter<'a> {
         let path = self.path().to_path_buf();
         self.tree_mut()
             .branch_object(name, prototype, path.as_path())
+    }
+
+    /// Declares one scalar `TString` branch.
+    pub fn branch_string(&mut self, name: &str) -> Result<()> {
+        let path = self.path().to_path_buf();
+        self.tree_mut().branch_string(name, path.as_path())
     }
 
     /// Declares one `TClonesArray` object branch.
@@ -768,6 +814,14 @@ impl<'b, 'a> DirectoryTreeWriter<'b, 'a> {
             directory
                 .tree_mut()
                 .branch_object(name, prototype, path.as_path())
+        })
+    }
+
+    /// Declares one scalar `TString` branch inside the directory tree.
+    pub fn branch_string(&mut self, name: &str) -> Result<()> {
+        let path = self.directory.path();
+        self.directory.with_directory_mut(|directory| {
+            directory.tree_mut().branch_string(name, path.as_path())
         })
     }
 
@@ -2505,6 +2559,8 @@ fn collect_tree_dynamic_objects(buffer: &mut Vec<DynamicObject>, tree: &PendingT
         if let PendingBranchStorage::Object(object_branch) = &branch.storage {
             buffer.push(object_branch.prototype.clone());
             buffer.extend(object_branch.entries.iter().cloned());
+        } else if let PendingBranchStorage::String(_) = &branch.storage {
+            continue;
         } else if let PendingBranchStorage::Clones(clones_branch) = &branch.storage {
             buffer.push(clones_branch.prototype.clone());
             for entry in &clones_branch.entries {
@@ -2750,6 +2806,29 @@ fn serialize_dynamic_object_branch_entries(
     }
 
     Ok((payload, data_len))
+}
+
+fn serialize_string_branch_entries(entries: &[Vec<u8>], key_len: u16) -> (Vec<u8>, usize) {
+    let mut payload = Vec::new();
+    let mut offsets = Vec::with_capacity(entries.len().saturating_add(1));
+    let key_len = u32::from(key_len);
+
+    for entry in entries {
+        offsets.push(key_len.saturating_add(u32::try_from(payload.len()).unwrap_or(u32::MAX)));
+        append_tstring(&mut payload, entry);
+    }
+    let data_len = payload.len();
+    offsets.push(key_len.saturating_add(u32::try_from(data_len).unwrap_or(u32::MAX)));
+
+    write_u32(
+        &mut payload,
+        u32::try_from(offsets.len()).unwrap_or(u32::MAX),
+    );
+    for offset in offsets {
+        write_u32(&mut payload, offset);
+    }
+
+    (payload, data_len)
 }
 
 fn serialize_dynamic_clones_branch_entries(
@@ -3162,6 +3241,10 @@ impl BranchBasket {
                     .unwrap_or(u32::MAX),
                 branch.data.len(),
             ),
+            PendingBranchStorage::String(branch) => {
+                let payload = serialize_string_branch_entries(branch.entries.as_slice(), key_len);
+                (payload.0, 0, payload.1)
+            }
             PendingBranchStorage::Object(branch) => {
                 let payload = serialize_dynamic_object_branch_entries(
                     branch.entries.as_slice(),
@@ -3226,6 +3309,18 @@ fn serialize_tree_payload(
                             title: &branch.title,
                             primitive: primitive.primitive,
                             len: primitive.len,
+                        },
+                        entry_count: tree.entry_count,
+                        basket,
+                    })
+                }
+                PendingBranchStorage::String(string) => {
+                    TreeBranchRecord::Object(TBranchElementV10 {
+                        spec: ObjectBranchSpec {
+                            name: &branch.name,
+                            title: &branch.title,
+                            class_name: string.kind.type_name(),
+                            class_version: 2,
                         },
                         entry_count: tree.entry_count,
                         basket,
@@ -3601,13 +3696,13 @@ macro_rules! impl_scalar_branch_element {
                             })
                         }
                     }
-                    PendingBranchStorage::Object(_) | PendingBranchStorage::Clones(_) => {
-                        Err(Error::SchemaMismatch {
-                            expected: branch.expected_type(),
-                            found: <$ty as private::ScalarBranchElement>::found_type(),
-                            context: Box::new(branch_context(path, tree_name, &branch.name)),
-                        })
-                    }
+                    PendingBranchStorage::String(_)
+                    | PendingBranchStorage::Object(_)
+                    | PendingBranchStorage::Clones(_) => Err(Error::SchemaMismatch {
+                        expected: branch.expected_type(),
+                        found: <$ty as private::ScalarBranchElement>::found_type(),
+                        context: Box::new(branch_context(path, tree_name, &branch.name)),
+                    }),
                 }
             }
 
@@ -3813,13 +3908,13 @@ where
                     &branch.name,
                 )
             }
-            PendingBranchStorage::Primitive(_) | PendingBranchStorage::Clones(_) => {
-                Err(Error::SchemaMismatch {
-                    expected: branch.expected_type(),
-                    found,
-                    context: Box::new(branch_context(path, tree_name, &branch.name)),
-                })
-            }
+            PendingBranchStorage::Primitive(_)
+            | PendingBranchStorage::String(_)
+            | PendingBranchStorage::Clones(_) => Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found,
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            }),
         }
     }
 
@@ -3836,13 +3931,13 @@ where
                 object_branch.entries.push(object);
                 Ok(())
             }
-            PendingBranchStorage::Primitive(_) | PendingBranchStorage::Clones(_) => {
-                Err(Error::SchemaMismatch {
-                    expected: branch.expected_type(),
-                    found: FoundType::Description(object.class_name().to_owned()),
-                    context: Box::new(branch_context(path, tree_name, &branch.name)),
-                })
-            }
+            PendingBranchStorage::Primitive(_)
+            | PendingBranchStorage::String(_)
+            | PendingBranchStorage::Clones(_) => Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found: FoundType::Description(object.class_name().to_owned()),
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            }),
         }
     }
 }
@@ -3905,6 +4000,71 @@ where
         }
         clones_branch.entries.push(entry);
         Ok(())
+    }
+}
+
+impl EntryValue for &str {
+    fn validate(
+        &self,
+        branch: &PendingBranch,
+        _user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        match &branch.storage {
+            PendingBranchStorage::String(string_branch)
+                if string_branch.kind == StringKind::TString =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found: FoundType::Primitive("str".to_owned()),
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            }),
+        }
+    }
+
+    fn encode_into(
+        self,
+        branch: &mut PendingBranch,
+        _user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        let PendingBranchStorage::String(string_branch) = &mut branch.storage else {
+            return Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found: FoundType::Primitive("str".to_owned()),
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            });
+        };
+        string_branch.entries.push(self.as_bytes().to_vec());
+        Ok(())
+    }
+}
+
+impl EntryValue for &String {
+    fn validate(
+        &self,
+        branch: &PendingBranch,
+        user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        self.as_str()
+            .validate(branch, user_streamers, path, tree_name)
+    }
+
+    fn encode_into(
+        self,
+        branch: &mut PendingBranch,
+        user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        self.as_str()
+            .encode_into(branch, user_streamers, path, tree_name)
     }
 }
 

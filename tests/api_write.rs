@@ -746,6 +746,48 @@ fn writes_clones_branch_tree_that_reopens_through_froot() {
 }
 
 #[test]
+fn writes_tstring_branch_tree_that_reopens_through_froot() {
+    let path = output_path("tree-tstring-write");
+    remove_if_exists(&path);
+
+    let values = vec![
+        String::new(),
+        "alpha".to_owned(),
+        "L".repeat(300),
+        "omega value".to_owned(),
+    ];
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch::<i32>("id").unwrap();
+        tree.branch_string("label").unwrap();
+        for (index, value) in values.iter().enumerate() {
+            tree.write_entry((&(index as i32), value)).unwrap();
+        }
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let tree = reopened.tree("Events").unwrap();
+    let branch = tree.branch("label").unwrap();
+    assert_eq!(branch.class_name(), "TBranchElement");
+    assert_eq!(branch.leaf_class_name(), "TLeafElement");
+    assert_eq!(branch.type_name(), "TString");
+
+    let read = branch
+        .iter::<String>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(read, values);
+
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_TSTRING_TREE_PATH") {
+        remove_if_exists(&path);
+    }
+}
+
+#[test]
 fn writes_top_level_dynamic_object_that_reopens_through_froot() {
     let path = output_path("object-write");
     remove_if_exists(&path);
