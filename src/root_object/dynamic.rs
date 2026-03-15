@@ -235,9 +235,10 @@ impl<'a> DynamicCursor<'a> {
                         "dynamic object byte count",
                         element_class_name,
                     )?;
-                    self.cursor.set_position(item_start);
+                    let payload_start = self.cursor.position();
+                    self.cursor.set_position(payload_start);
                     let payload = self.cursor.read_bytes(
-                        frame.end - item_start,
+                        frame.end - payload_start,
                         "dynamic ROOT object",
                         self.context_now(element_class_name),
                     )?;

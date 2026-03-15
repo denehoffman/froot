@@ -3276,7 +3276,7 @@ fn serialize_dynamic_clones_branch_entries(
     prototype: &DynamicObject,
     entries: &[Vec<DynamicObject>],
     key_len: u16,
-    user_streamers: &StreamerRegistry,
+    context: &ClonesBranchWriteContext<'_>,
 ) -> Result<(Vec<u8>, usize)> {
     let mut payload = Vec::new();
     let mut offsets = Vec::with_capacity(entries.len().saturating_add(1));
@@ -3287,7 +3287,7 @@ fn serialize_dynamic_clones_branch_entries(
         payload.extend_from_slice(&serialize_dynamic_clones_array(
             prototype,
             entry.as_slice(),
-            user_streamers,
+            context,
         )?);
     }
     let data_len = payload.len();
@@ -3411,13 +3411,15 @@ fn maybe_encode_custom_branch_object(
 fn serialize_dynamic_clones_array(
     prototype: &DynamicObject,
     items: &[DynamicObject],
-    user_streamers: &StreamerRegistry,
+    context: &ClonesBranchWriteContext<'_>,
 ) -> Result<Vec<u8>> {
     for item in items {
         validate_object_branch_shape(item, prototype, Path::new(""), "", prototype.name())?;
     }
 
-    let element_version = user_streamers
+    let element_version = context
+        .basket
+        .user_streamers
         .get_latest(prototype.class_name())
         .map(|schema| schema.version())
         .unwrap_or(1);
@@ -3432,11 +3434,44 @@ fn serialize_dynamic_clones_array(
     write_i32(&mut body, i32::try_from(items.len()).unwrap_or(i32::MAX));
     write_i32(&mut body, 0);
 
-    if let Some(schema) = user_streamers
+    let uses_custom_encoder = context
+        .basket
+        .user_encoders
+        .iter()
+        .any(|encoder| encoder.class_name() == prototype.class_name());
+    if uses_custom_encoder {
+        for item in items {
+            let payload = maybe_encode_custom_branch_object(
+                item,
+                context.basket.user_streamers,
+                context.basket.user_encoders,
+                context.basket.path,
+                context.basket.tree_name,
+                context.branch_name,
+            )?
+            .expect("custom encoder must exist when selected");
+            body.extend_from_slice(&frame_bytes(
+                i16::try_from(element_version).unwrap_or(i16::MAX),
+                &payload,
+            ));
+        }
+    } else if let Some(schema) = context
+        .basket
+        .user_streamers
         .get_exact(prototype.class_name(), element_version)
-        .or_else(|| user_streamers.get_latest(prototype.class_name()))
+        .or_else(|| {
+            context
+                .basket
+                .user_streamers
+                .get_latest(prototype.class_name())
+        })
     {
-        serialize_memberwise_dynamic_objects(schema, items, &mut body, user_streamers)?;
+        serialize_memberwise_dynamic_objects(
+            schema,
+            items,
+            &mut body,
+            context.basket.user_streamers,
+        )?;
     } else {
         return Err(Error::Unsupported {
             kind: UnsupportedKind::Feature {
@@ -3741,6 +3776,11 @@ struct BranchBasketContext<'a> {
     user_encoders: &'a [Rc<dyn RootObjectEncoder>],
 }
 
+struct ClonesBranchWriteContext<'a> {
+    basket: &'a BranchBasketContext<'a>,
+    branch_name: &'a str,
+}
+
 impl BranchBasket {
     fn empty() -> Self {
         Self {
@@ -3796,12 +3836,16 @@ impl BranchBasket {
                 )?;
                 (payload.0, 0, payload.1)
             }
-            PendingBranchStorage::Clones(branch) => {
+            PendingBranchStorage::Clones(clones_branch) => {
+                let clones_context = ClonesBranchWriteContext {
+                    basket: context,
+                    branch_name: &branch.name,
+                };
                 let payload = serialize_dynamic_clones_branch_entries(
-                    &branch.prototype,
-                    branch.entries.as_slice(),
+                    &clones_branch.prototype,
+                    clones_branch.entries.as_slice(),
                     key_len,
-                    context.user_streamers,
+                    &clones_context,
                 )?;
                 (payload.0, 0, payload.1)
             }
