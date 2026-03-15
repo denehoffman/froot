@@ -2,6 +2,7 @@ use std::cell::{RefCell, RefMut};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dynamic::{DynamicObject, DynamicValue, ToDynamicObject};
@@ -11,8 +12,8 @@ use crate::rootio::classes::tree::{
 };
 use crate::rootio::encode_framed_object;
 use crate::rootio::streamer::{
-    dynamic_writer_streamer_info_payload, tree_and_dynamic_writer_streamer_info_payload,
-    tree_writer_streamer_info_payload,
+    StreamerRegistry, dynamic_writer_streamer_info_payload,
+    tree_and_dynamic_writer_streamer_info_payload, tree_writer_streamer_info_payload,
 };
 use crate::rootio::write::{
     append_tstring, frame_bytes, tstring_size, tstring_size_bytes, write_f32, write_f64, write_i16,
@@ -47,6 +48,7 @@ const UUID_PREFIX: [u8; 2] = [0x00, 0x01];
 pub(crate) struct PendingWriter {
     path: PathBuf,
     content: PendingContent,
+    user_streamers: Rc<RefCell<StreamerRegistry>>,
 }
 
 #[derive(Debug)]
@@ -168,7 +170,7 @@ struct BuiltDirectoryRecords {
 }
 
 impl PendingWriter {
-    pub(crate) fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf, user_streamers: Rc<RefCell<StreamerRegistry>>) -> Self {
         Self {
             path,
             content: PendingContent {
@@ -176,21 +178,32 @@ impl PendingWriter {
                 objects: Vec::new(),
                 directories: Vec::new(),
             },
+            user_streamers,
         }
     }
 
     pub(crate) fn finalize(&self) -> Result<()> {
+        let user_streamers = self.user_streamers.borrow();
         if !self.content.directories.is_empty() {
-            return write_root_file_with_directories(self.path.as_path(), &self.content);
+            return write_root_file_with_directories(
+                self.path.as_path(),
+                &self.content,
+                &user_streamers,
+            );
         }
 
         match (self.content.tree.as_ref(), self.content.objects.is_empty()) {
             (None, true) => write_empty_root_file(self.path.as_path()),
             (Some(tree), true) => write_tree_root_file(self.path.as_path(), tree),
-            (None, false) => write_objects_root_file(self.path.as_path(), &self.content.objects),
-            (Some(tree), false) => {
-                write_tree_and_objects_root_file(self.path.as_path(), tree, &self.content.objects)
+            (None, false) => {
+                write_objects_root_file(self.path.as_path(), &self.content.objects, &user_streamers)
             }
+            (Some(tree), false) => write_tree_and_objects_root_file(
+                self.path.as_path(),
+                tree,
+                &self.content.objects,
+                &user_streamers,
+            ),
         }
     }
 
@@ -1017,12 +1030,13 @@ fn build_object_records(
     start_offset: u64,
     seek_pdir: u64,
     datime: u32,
+    user_streamers: &StreamerRegistry,
 ) -> Result<Vec<SerializedObjectRecord>> {
     let mut next_offset = start_offset;
     let mut objects: Vec<SerializedObjectRecord> = Vec::with_capacity(pending.len());
     for pending_object in pending {
         let object = &pending_object.object;
-        let payload = serialize_dynamic_object(object)?;
+        let payload = serialize_dynamic_object(object, user_streamers)?;
         let record = OwnedKeyRecord {
             nbytes: key_record_nbytes(
                 SMALL_KEY_VERSION,
@@ -1147,6 +1161,7 @@ fn build_directory_records(
     start_offset: u64,
     seek_parent: u64,
     datime: u32,
+    user_streamers: &StreamerRegistry,
 ) -> Result<BuiltDirectoryRecords> {
     let directory_key_len = key_header_len(
         SMALL_KEY_VERSION,
@@ -1214,6 +1229,7 @@ fn build_directory_records(
         objects_start,
         directory_record.seek_key,
         datime,
+        user_streamers,
     )?;
 
     let mut next_offset = objects
@@ -1230,8 +1246,13 @@ fn build_directory_records(
 
     let mut directories = Vec::with_capacity(directory.content.directories.len());
     for child in &directory.content.directories {
-        let records =
-            build_directory_records(child, next_offset, directory_record.seek_key, datime)?;
+        let records = build_directory_records(
+            child,
+            next_offset,
+            directory_record.seek_key,
+            datime,
+            user_streamers,
+        )?;
         next_offset = records
             .keys_record
             .seek_key
@@ -1309,7 +1330,11 @@ fn build_directory_records(
     })
 }
 
-fn write_objects_root_file(path: &Path, pending: &[PendingObject]) -> Result<()> {
+fn write_objects_root_file(
+    path: &Path,
+    pending: &[PendingObject],
+    user_streamers: &StreamerRegistry,
+) -> Result<()> {
     if pending.is_empty() {
         return write_empty_root_file(path);
     }
@@ -1344,11 +1369,12 @@ fn write_objects_root_file(path: &Path, pending: &[PendingObject]) -> Result<()>
         u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)),
         u64::from(DEFAULT_FILE_BEGIN),
         datime,
+        user_streamers,
     )?;
 
     let dynamic_objects: Vec<_> = pending.iter().map(|item| item.object.clone()).collect();
     let tree_streamer_info_payload =
-        dynamic_writer_streamer_info_payload(dynamic_objects.as_slice())?;
+        dynamic_writer_streamer_info_payload(dynamic_objects.as_slice(), user_streamers)?;
     let streamer_info_key_len = key_header_len(
         SMALL_KEY_VERSION,
         STREAMER_LIST_CLASS_NAME,
@@ -1537,6 +1563,7 @@ fn write_tree_and_objects_root_file(
     path: &Path,
     tree: &PendingTree,
     objects_pending: &[PendingObject],
+    user_streamers: &StreamerRegistry,
 ) -> Result<()> {
     if tree.branches.is_empty() {
         return Err(Error::Unsupported {
@@ -1616,6 +1643,7 @@ fn write_tree_and_objects_root_file(
         next_offset,
         u64::from(DEFAULT_FILE_BEGIN),
         datime,
+        user_streamers,
     )?;
     let seek_info = objects
         .last()
@@ -1627,7 +1655,7 @@ fn write_tree_and_objects_root_file(
         .map(|item| item.object.clone())
         .collect();
     let streamer_payload =
-        tree_and_dynamic_writer_streamer_info_payload(dynamic_objects.as_slice())?;
+        tree_and_dynamic_writer_streamer_info_payload(dynamic_objects.as_slice(), user_streamers)?;
     let streamer_info_key_len = key_header_len(
         SMALL_KEY_VERSION,
         STREAMER_LIST_CLASS_NAME,
@@ -1837,7 +1865,11 @@ fn write_tree_and_objects_root_file(
     Ok(())
 }
 
-fn write_root_file_with_directories(path: &Path, content: &PendingContent) -> Result<()> {
+fn write_root_file_with_directories(
+    path: &Path,
+    content: &PendingContent,
+    user_streamers: &StreamerRegistry,
+) -> Result<()> {
     if let Some(tree) = content.tree.as_ref()
         && tree.branches.is_empty()
     {
@@ -1901,6 +1933,7 @@ fn write_root_file_with_directories(path: &Path, content: &PendingContent) -> Re
         root_objects_start,
         u64::from(DEFAULT_FILE_BEGIN),
         datime,
+        user_streamers,
     )?;
 
     let mut next_offset = root_objects
@@ -1922,6 +1955,7 @@ fn write_root_file_with_directories(path: &Path, content: &PendingContent) -> Re
             next_offset,
             u64::from(DEFAULT_FILE_BEGIN),
             datime,
+            user_streamers,
         )?;
         next_offset = records
             .keys_record
@@ -1940,9 +1974,9 @@ fn write_root_file_with_directories(path: &Path, content: &PendingContent) -> Re
     }
     let has_tree = content.tree.is_some() || content.directories.iter().any(directory_has_tree);
     let streamer_payload = if has_tree {
-        tree_and_dynamic_writer_streamer_info_payload(dynamic_objects.as_slice())?
+        tree_and_dynamic_writer_streamer_info_payload(dynamic_objects.as_slice(), user_streamers)?
     } else {
-        dynamic_writer_streamer_info_payload(dynamic_objects.as_slice())?
+        dynamic_writer_streamer_info_payload(dynamic_objects.as_slice(), user_streamers)?
     };
     let streamer_info_key_len = key_header_len(
         SMALL_KEY_VERSION,
@@ -2351,15 +2385,29 @@ fn write_directory_records_recursive(
     )
 }
 
-fn serialize_dynamic_object(object: &DynamicObject) -> Result<Vec<u8>> {
+fn serialize_dynamic_object(
+    object: &DynamicObject,
+    user_streamers: &StreamerRegistry,
+) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     for field in object.fields() {
-        serialize_dynamic_value(field.value(), &mut body)?;
+        serialize_dynamic_value(field.value(), &mut body, user_streamers)?;
     }
-    Ok(frame_bytes(1, &body))
+    let version = user_streamers
+        .get_latest(object.class_name())
+        .map(|schema| schema.version())
+        .unwrap_or(1);
+    Ok(frame_bytes(
+        i16::try_from(version).unwrap_or(i16::MAX),
+        &body,
+    ))
 }
 
-fn serialize_dynamic_value(value: &DynamicValue, buffer: &mut Vec<u8>) -> Result<()> {
+fn serialize_dynamic_value(
+    value: &DynamicValue,
+    buffer: &mut Vec<u8>,
+    user_streamers: &StreamerRegistry,
+) -> Result<()> {
     match value {
         DynamicValue::Bool(value) => buffer.push(u8::from(*value)),
         DynamicValue::Int8(value) => buffer.push(*value as u8),
@@ -2374,7 +2422,7 @@ fn serialize_dynamic_value(value: &DynamicValue, buffer: &mut Vec<u8>) -> Result
         DynamicValue::Float64(value) => write_f64(buffer, *value),
         DynamicValue::String(value) => append_tstring(buffer, value.as_bytes()),
         DynamicValue::Object(object) => {
-            buffer.extend_from_slice(&serialize_dynamic_object(object)?)
+            buffer.extend_from_slice(&serialize_dynamic_object(object, user_streamers)?)
         }
         DynamicValue::Array(values) => {
             if values.is_empty() {
@@ -2395,7 +2443,7 @@ fn serialize_dynamic_value(value: &DynamicValue, buffer: &mut Vec<u8>) -> Result
                             context: Box::new(file_context(Path::new(""))),
                         });
                     }
-                    _ => serialize_dynamic_value(value, buffer)?,
+                    _ => serialize_dynamic_value(value, buffer, user_streamers)?,
                 }
             }
         }

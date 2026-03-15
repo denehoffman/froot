@@ -2,7 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use froot::{DynamicField, DynamicObject, Error, File, FromDynamicObject, ToDynamicObject};
+use froot::{
+    DynamicField, DynamicObject, Error, File, FromDynamicObject, StreamerElement,
+    StreamerElementKind, StreamerInfo, ToDynamicObject,
+};
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -139,6 +142,98 @@ impl ToDynamicObject for WrittenObject {
             ],
         ))
     }
+}
+
+fn written_nested_streamer(version: i32, checksum: u32) -> StreamerInfo {
+    StreamerInfo::new(
+        "WrittenNestedObject",
+        version,
+        checksum,
+        vec![
+            StreamerElement::new(
+                "TStreamerBasicType",
+                "ratio",
+                "ratio",
+                8,
+                "Double_t",
+                8,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::BasicType,
+            ),
+            StreamerElement::new(
+                "TStreamerString",
+                "name",
+                "name",
+                65,
+                "TString",
+                24,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::String,
+            ),
+        ],
+    )
+}
+
+fn written_object_streamer(version: i32, checksum: u32) -> StreamerInfo {
+    StreamerInfo::new(
+        "WrittenObject",
+        version,
+        checksum,
+        vec![
+            StreamerElement::new(
+                "TStreamerBasicType",
+                "count",
+                "count",
+                3,
+                "Int_t",
+                4,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::BasicType,
+            ),
+            StreamerElement::new(
+                "TStreamerString",
+                "label",
+                "label",
+                65,
+                "TString",
+                24,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::String,
+            ),
+            StreamerElement::new(
+                "TStreamerBasicType",
+                "coords",
+                "coords",
+                28,
+                "Double_t",
+                24,
+                3,
+                1,
+                [3, 0, 0, 0, 0],
+                StreamerElementKind::BasicType,
+            ),
+            StreamerElement::new(
+                "TStreamerObject",
+                "nested",
+                "nested",
+                61,
+                "WrittenNestedObject",
+                0,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::Object,
+            ),
+        ],
+    )
 }
 
 #[test]
@@ -307,6 +402,54 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_PATH") {
         remove_if_exists(&path);
     }
+}
+
+#[test]
+fn writes_top_level_dynamic_object_with_registered_streamers() {
+    let path = output_path("object-write-registered");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    file.register_streamers([
+        written_nested_streamer(7, 7_001),
+        written_object_streamer(3, 3_001),
+    ]);
+
+    let value = WrittenObject {
+        count: 7,
+        label: "registered".to_owned(),
+        coords: [9.0, 8.0, 7.0],
+        nested: WrittenNestedObject {
+            ratio: 2.5,
+            name: "inner".to_owned(),
+        },
+    };
+
+    file.write_object(&value).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let object = reopened.object("event").unwrap();
+    let decoded = object.cast::<WrittenObject>().unwrap();
+    assert_eq!(decoded, value);
+
+    let streamers = reopened.streamers().unwrap();
+    assert!(
+        streamers
+            .iter()
+            .any(|info| info.class_name() == "WrittenObject"
+                && info.version() == 3
+                && info.checksum() == 3_001)
+    );
+    assert!(
+        streamers
+            .iter()
+            .any(|info| info.class_name() == "WrittenNestedObject"
+                && info.version() == 7
+                && info.checksum() == 7_001)
+    );
+
+    remove_if_exists(&path);
 }
 
 #[test]

@@ -12,6 +12,22 @@ pub struct StreamerInfo {
 }
 
 impl StreamerInfo {
+    /// Creates one class schema description.
+    #[must_use]
+    pub fn new(
+        class_name: impl Into<String>,
+        version: i32,
+        checksum: u32,
+        elements: Vec<StreamerElement>,
+    ) -> Self {
+        Self {
+            class_name: class_name.into(),
+            version,
+            checksum,
+            elements,
+        }
+    }
+
     #[must_use]
     pub fn class_name(&self) -> &str {
         &self.class_name
@@ -34,6 +50,18 @@ impl StreamerInfo {
 
     pub(crate) fn from_registry(registry: &StreamerRegistry) -> Vec<Self> {
         registry.iter().map(Self::from_schema).collect()
+    }
+
+    pub(crate) fn into_schema(self) -> StreamerSchema {
+        StreamerSchema::new(
+            self.class_name,
+            self.version,
+            self.checksum,
+            self.elements
+                .into_iter()
+                .map(StreamerElement::into_schema)
+                .collect(),
+        )
     }
 
     fn from_schema(schema: &StreamerSchema) -> Self {
@@ -66,6 +94,35 @@ pub struct StreamerElement {
 }
 
 impl StreamerElement {
+    /// Creates one streamer element description.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        class_name: impl Into<String>,
+        name: impl Into<String>,
+        title: impl Into<String>,
+        type_code: i32,
+        type_name: impl Into<String>,
+        size: i32,
+        array_length: i32,
+        array_dim: i32,
+        max_index: [i32; 5],
+        kind: StreamerElementKind,
+    ) -> Self {
+        Self {
+            class_name: class_name.into(),
+            name: name.into(),
+            title: title.into(),
+            type_code,
+            type_name: type_name.into(),
+            size,
+            array_length,
+            array_dim,
+            max_index,
+            kind,
+        }
+    }
+
     #[must_use]
     pub fn class_name(&self) -> &str {
         &self.class_name
@@ -130,6 +187,21 @@ impl StreamerElement {
             kind: StreamerElementKind::from_schema(schema.kind()),
         }
     }
+
+    fn into_schema(self) -> StreamerElementSchema {
+        StreamerElementSchema::new(
+            self.class_name,
+            self.name,
+            self.title,
+            self.type_code,
+            self.type_name,
+            self.size,
+            self.array_length,
+            self.array_dim,
+            self.max_index,
+            self.kind.into_schema(),
+        )
+    }
 }
 
 /// High-level kind for one parsed streamer element.
@@ -178,6 +250,27 @@ impl StreamerElementKind {
                 stl_type: *stl_type,
                 c_type: *c_type,
             },
+        }
+    }
+
+    fn into_schema(self) -> StreamerElementSchemaKind {
+        match self {
+            Self::Base { base_version } => StreamerElementSchemaKind::Base { base_version },
+            Self::BasicType => StreamerElementSchemaKind::BasicType,
+            Self::BasicPointer {
+                count_name,
+                count_class,
+                count_version,
+            } => StreamerElementSchemaKind::BasicPointer {
+                count_name,
+                count_class,
+                count_version,
+            },
+            Self::Object => StreamerElementSchemaKind::Object,
+            Self::ObjectAny => StreamerElementSchemaKind::ObjectAny,
+            Self::ObjectPointer => StreamerElementSchemaKind::ObjectPointer,
+            Self::String => StreamerElementSchemaKind::String,
+            Self::Stl { stl_type, c_type } => StreamerElementSchemaKind::Stl { stl_type, c_type },
         }
     }
 }

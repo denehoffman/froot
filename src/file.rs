@@ -41,6 +41,7 @@ pub struct File {
     state: RefCell<Option<Rc<FileState>>>,
     header: RefCell<Option<FileHeader>>,
     pending_writer: RefCell<Option<PendingWriter>>,
+    user_streamers: Rc<RefCell<StreamerRegistry>>,
     is_closed: Cell<bool>,
 }
 
@@ -49,13 +50,15 @@ pub(crate) struct FileState {
     pub(crate) path: Option<PathBuf>,
     pub(crate) source: RefCell<Source>,
     streamer_record: Option<(u64, u32)>,
-    streamer_registry: RefCell<Option<Rc<StreamerRegistry>>>,
+    file_streamer_registry: RefCell<Option<Rc<StreamerRegistry>>>,
+    user_streamers: Rc<RefCell<StreamerRegistry>>,
 }
 
 impl FileState {
     pub(crate) fn open(path: PathBuf) -> Result<Rc<Self>> {
         let source = Source::open(path.as_path())?;
-        let (state, _header) = File::open_reader_state(source)?;
+        let (state, _header) =
+            File::open_reader_state(source, Rc::new(RefCell::new(StreamerRegistry::default())))?;
         Ok(state)
     }
 
@@ -68,30 +71,34 @@ impl FileState {
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn streamer_registry(&self) -> Result<Rc<StreamerRegistry>> {
-        if let Some(registry) = self.streamer_registry.borrow().as_ref() {
-            return Ok(Rc::clone(registry));
-        }
-
-        let registry = if let Some((seek_info, nbytes_info)) = self.streamer_record {
-            let mut source = self.source.borrow_mut();
-            let key = read_key_record(source.reader_mut(), seek_info, nbytes_info)
-                .map_err(|error| error.with_context(self.path_context()))?;
-            let payload = read_object_payload(source.reader_mut(), &key)
-                .map_err(|error| error.with_context(self.path_context()))?;
-
-            crate::rootio::streamer::decode_streamer_registry(
-                &payload,
-                key.payload_offset(),
-                u32::from(key.key_len()),
-            )
-            .map_err(|error| error.with_context(self.path_context()))?
+        let file_registry = if let Some(registry) = self.file_streamer_registry.borrow().as_ref() {
+            Rc::clone(registry)
         } else {
-            StreamerRegistry::default()
+            let registry = if let Some((seek_info, nbytes_info)) = self.streamer_record {
+                let mut source = self.source.borrow_mut();
+                let key = read_key_record(source.reader_mut(), seek_info, nbytes_info)
+                    .map_err(|error| error.with_context(self.path_context()))?;
+                let payload = read_object_payload(source.reader_mut(), &key)
+                    .map_err(|error| error.with_context(self.path_context()))?;
+
+                crate::rootio::streamer::decode_streamer_registry(
+                    &payload,
+                    key.payload_offset(),
+                    u32::from(key.key_len()),
+                )
+                .map_err(|error| error.with_context(self.path_context()))?
+            } else {
+                StreamerRegistry::default()
+            };
+
+            let registry = Rc::new(registry);
+            *self.file_streamer_registry.borrow_mut() = Some(Rc::clone(&registry));
+            registry
         };
 
-        let registry = Rc::new(registry);
-        *self.streamer_registry.borrow_mut() = Some(Rc::clone(&registry));
-        Ok(registry)
+        let mut merged = file_registry.as_ref().clone();
+        merged.extend_from(&self.user_streamers.borrow());
+        Ok(Rc::new(merged))
     }
 
     pub(crate) fn streamer_versions(&self, class_name: &str) -> Option<Vec<i16>> {
@@ -116,6 +123,7 @@ impl File {
     /// ```
     pub fn create(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
+        let user_streamers = Rc::new(RefCell::new(StreamerRegistry::default()));
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -129,7 +137,11 @@ impl File {
             path: Some(path.clone()),
             state: RefCell::new(None),
             header: RefCell::new(None),
-            pending_writer: RefCell::new(Some(PendingWriter::new(path))),
+            pending_writer: RefCell::new(Some(PendingWriter::new(
+                path,
+                Rc::clone(&user_streamers),
+            ))),
+            user_streamers,
             is_closed: Cell::new(false),
         })
     }
@@ -428,6 +440,23 @@ impl File {
             .write_object(value)
     }
 
+    /// Registers one user-supplied class schema for later reads and writes.
+    pub fn register_streamer(&self, streamer: StreamerInfo) {
+        self.user_streamers
+            .borrow_mut()
+            .register_schema(streamer.into_schema());
+    }
+
+    /// Registers several user-supplied class schemas.
+    pub fn register_streamers<I>(&self, streamers: I)
+    where
+        I: IntoIterator<Item = StreamerInfo>,
+    {
+        for streamer in streamers {
+            self.register_streamer(streamer);
+        }
+    }
+
     /// Closes the file handle.
     ///
     /// For files opened through [`File::create`], `close()` finalizes the
@@ -446,13 +475,15 @@ impl File {
 
     fn from_source(source: Source) -> Result<Self> {
         let path = source.path().map(Path::to_path_buf);
-        let (state, header) = Self::open_reader_state(source)?;
+        let user_streamers = Rc::new(RefCell::new(StreamerRegistry::default()));
+        let (state, header) = Self::open_reader_state(source, Rc::clone(&user_streamers))?;
 
         Ok(Self {
             path,
             state: RefCell::new(Some(state)),
             header: RefCell::new(Some(header)),
             pending_writer: RefCell::new(None),
+            user_streamers,
             is_closed: Cell::new(false),
         })
     }
@@ -505,13 +536,16 @@ impl File {
 
         pending_writer.finalize()?;
         let source = Source::open(pending_writer.path())?;
-        let (state, header) = Self::open_reader_state(source)?;
+        let (state, header) = Self::open_reader_state(source, Rc::clone(&self.user_streamers))?;
         *self.state.borrow_mut() = Some(state);
         *self.header.borrow_mut() = Some(header);
         Ok(())
     }
 
-    fn open_reader_state(mut source: Source) -> Result<(Rc<FileState>, FileHeader)> {
+    fn open_reader_state(
+        mut source: Source,
+        user_streamers: Rc<RefCell<StreamerRegistry>>,
+    ) -> Result<(Rc<FileState>, FileHeader)> {
         let path = source.path().map(Path::to_path_buf);
         let path_context = path
             .clone()
@@ -532,7 +566,8 @@ impl File {
             } else {
                 None
             },
-            streamer_registry: RefCell::new(None),
+            file_streamer_registry: RefCell::new(None),
+            user_streamers,
         });
 
         Ok((state, header))

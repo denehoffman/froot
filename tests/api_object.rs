@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use froot::UnsupportedKind;
 use froot::{
     DynamicField, DynamicObject, DynamicValue, Error, File, FoundType, FromDynamicObject, Object,
-    ToDynamicObject,
+    StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
 };
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
@@ -46,6 +46,52 @@ impl ToDynamicObject for DemoParticle {
             ],
         ))
     }
+}
+
+fn demo_particle_streamer() -> StreamerInfo {
+    StreamerInfo::new(
+        "DemoParticle",
+        4,
+        4_444,
+        vec![
+            StreamerElement::new(
+                "TStreamerBasicType",
+                "count",
+                "count",
+                3,
+                "Int_t",
+                4,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::BasicType,
+            ),
+            StreamerElement::new(
+                "TStreamerBasicType",
+                "weight",
+                "weight",
+                5,
+                "Float_t",
+                4,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::BasicType,
+            ),
+            StreamerElement::new(
+                "TStreamerString",
+                "label",
+                "label",
+                65,
+                "TString",
+                24,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::String,
+            ),
+        ],
+    )
 }
 
 #[test]
@@ -242,6 +288,28 @@ fn dynamic_object_traits_support_in_memory_roundtrip() {
     );
     assert_eq!(nested.get_object("particle").unwrap(), &dynamic);
     assert_eq!(nested.get_vec::<f64>("coords").unwrap(), vec![1.0, 2.0]);
+}
+
+#[test]
+fn registered_streamers_show_up_in_public_metadata_and_support() {
+    let file = File::open(fixture_path("empty.root")).unwrap();
+    file.register_streamer(demo_particle_streamer());
+
+    let streamers = file.streamers().unwrap();
+    assert!(
+        streamers
+            .iter()
+            .any(|info| info.class_name() == "DemoParticle"
+                && info.version() == 4
+                && info.checksum() == 4_444)
+    );
+
+    let support = file.class_support().unwrap();
+    assert!(support.iter().any(|entry| {
+        entry.class_name() == "DemoParticle"
+            && entry.version() == 4
+            && matches!(entry.mode(), froot::SupportMode::Dynamic)
+    }));
 }
 
 #[test]

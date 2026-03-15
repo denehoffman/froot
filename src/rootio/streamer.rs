@@ -36,6 +36,10 @@ impl StreamerRegistry {
         self.classes.get(class_name)?.get(&version)
     }
 
+    pub(crate) fn get_latest(&self, class_name: &str) -> Option<&StreamerSchema> {
+        self.classes.get(class_name)?.values().next_back()
+    }
+
     pub(crate) fn get_by_checksum(
         &self,
         class_name: &str,
@@ -66,6 +70,16 @@ impl StreamerRegistry {
             .or_default()
             .insert(schema.version, schema);
     }
+
+    pub(crate) fn register_schema(&mut self, schema: StreamerSchema) {
+        self.insert(schema);
+    }
+
+    pub(crate) fn extend_from(&mut self, other: &StreamerRegistry) {
+        for schema in other.iter() {
+            self.insert(schema.clone());
+        }
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -79,6 +93,20 @@ pub(crate) struct StreamerSchema {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl StreamerSchema {
+    pub(crate) fn new(
+        class_name: String,
+        version: i32,
+        checksum: u32,
+        elements: Vec<StreamerElementSchema>,
+    ) -> Self {
+        Self {
+            class_name,
+            version,
+            checksum,
+            elements,
+        }
+    }
+
     pub(crate) fn class_name(&self) -> &str {
         &self.class_name
     }
@@ -127,6 +155,33 @@ pub(crate) struct StreamerElementSchema {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl StreamerElementSchema {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        class_name: String,
+        name: String,
+        title: String,
+        type_code: i32,
+        type_name: String,
+        size: i32,
+        array_length: i32,
+        array_dim: i32,
+        max_index: [i32; 5],
+        kind: StreamerElementSchemaKind,
+    ) -> Self {
+        Self {
+            class_name,
+            name,
+            title,
+            type_code,
+            type_name,
+            size,
+            array_length,
+            array_dim,
+            max_index,
+            kind,
+        }
+    }
+
     pub(crate) fn class_name(&self) -> &str {
         &self.class_name
     }
@@ -313,6 +368,7 @@ pub(crate) fn tree_writer_streamer_info_payload() -> &'static [u8] {
 
 pub(crate) fn tree_and_dynamic_writer_streamer_info_payload(
     objects: &[DynamicObject],
+    user_registry: &StreamerRegistry,
 ) -> Result<Vec<u8>> {
     let mut encoded = Vec::new();
     encoded.extend(TREE_WRITER_STREAMERS.iter().map(|info| {
@@ -322,7 +378,7 @@ pub(crate) fn tree_and_dynamic_writer_streamer_info_payload(
         )
     }));
 
-    let infos = collect_dynamic_streamer_info(objects)?;
+    let infos = collect_dynamic_streamer_info(objects, user_registry)?;
     encoded.extend(infos.iter().map(|info| {
         wrap_object_any_new_class(
             "TStreamerInfo",
@@ -336,8 +392,11 @@ pub(crate) fn tree_and_dynamic_writer_streamer_info_payload(
     }))
 }
 
-pub(crate) fn dynamic_writer_streamer_info_payload(objects: &[DynamicObject]) -> Result<Vec<u8>> {
-    let infos = collect_dynamic_streamer_info(objects)?;
+pub(crate) fn dynamic_writer_streamer_info_payload(
+    objects: &[DynamicObject],
+    user_registry: &StreamerRegistry,
+) -> Result<Vec<u8>> {
+    let infos = collect_dynamic_streamer_info(objects, user_registry)?;
     let objects = infos
         .iter()
         .map(|info| {
@@ -1048,7 +1107,10 @@ fn build_tree_writer_streamer_info_payload() -> Vec<u8> {
     })
 }
 
-fn collect_dynamic_streamer_info(objects: &[DynamicObject]) -> Result<Vec<OwnedStreamerInfoDef>> {
+fn collect_dynamic_streamer_info(
+    objects: &[DynamicObject],
+    user_registry: &StreamerRegistry,
+) -> Result<Vec<OwnedStreamerInfoDef>> {
     let mut pending = objects.to_vec();
     let mut infos = BTreeMap::<String, OwnedStreamerInfoDef>::new();
 
@@ -1057,43 +1119,279 @@ fn collect_dynamic_streamer_info(objects: &[DynamicObject]) -> Result<Vec<OwnedS
             continue;
         }
 
-        let mut elements = Vec::new();
-        for field in object.fields() {
-            elements.push(dynamic_field_to_streamer_element(field)?);
-            match field.value() {
-                DynamicValue::Object(nested) => pending.push((**nested).clone()),
-                DynamicValue::Array(values) => {
-                    if let Some(DynamicValue::Object(nested)) = values.first() {
-                        pending.push((**nested).clone());
-                    }
-                }
-                DynamicValue::Bool(_)
-                | DynamicValue::Int8(_)
-                | DynamicValue::UInt8(_)
-                | DynamicValue::Int16(_)
-                | DynamicValue::UInt16(_)
-                | DynamicValue::Int32(_)
-                | DynamicValue::UInt32(_)
-                | DynamicValue::Int64(_)
-                | DynamicValue::UInt64(_)
-                | DynamicValue::Float32(_)
-                | DynamicValue::Float64(_)
-                | DynamicValue::String(_) => {}
+        let info = if let Some(schema) = user_registry.get_latest(object.class_name()) {
+            validate_dynamic_object_against_schema(&object, schema, user_registry)?;
+            owned_streamer_info_from_schema(schema)
+        } else {
+            let mut elements = Vec::new();
+            for field in object.fields() {
+                elements.push(dynamic_field_to_streamer_element(field)?);
             }
-        }
 
-        infos.insert(
-            object.class_name().to_owned(),
             OwnedStreamerInfoDef {
                 class_name: object.class_name().to_owned(),
                 class_version: 1,
                 checksum: 0,
                 elements,
-            },
-        );
+            }
+        };
+
+        collect_nested_dynamic_objects(&mut pending, &object);
+        infos.insert(object.class_name().to_owned(), info);
     }
 
     Ok(infos.into_values().collect())
+}
+
+fn collect_nested_dynamic_objects(pending: &mut Vec<DynamicObject>, object: &DynamicObject) {
+    for field in object.fields() {
+        match field.value() {
+            DynamicValue::Object(nested) => pending.push((**nested).clone()),
+            DynamicValue::Array(values) => {
+                if let Some(DynamicValue::Object(nested)) = values.first() {
+                    pending.push((**nested).clone());
+                }
+            }
+            DynamicValue::Bool(_)
+            | DynamicValue::Int8(_)
+            | DynamicValue::UInt8(_)
+            | DynamicValue::Int16(_)
+            | DynamicValue::UInt16(_)
+            | DynamicValue::Int32(_)
+            | DynamicValue::UInt32(_)
+            | DynamicValue::Int64(_)
+            | DynamicValue::UInt64(_)
+            | DynamicValue::Float32(_)
+            | DynamicValue::Float64(_)
+            | DynamicValue::String(_) => {}
+        }
+    }
+}
+
+fn owned_streamer_info_from_schema(schema: &StreamerSchema) -> OwnedStreamerInfoDef {
+    OwnedStreamerInfoDef {
+        class_name: schema.class_name().to_owned(),
+        class_version: schema.version(),
+        checksum: schema.checksum(),
+        elements: schema
+            .elements()
+            .iter()
+            .map(owned_streamer_element_from_schema)
+            .collect(),
+    }
+}
+
+fn owned_streamer_element_from_schema(schema: &StreamerElementSchema) -> OwnedStreamerElementDef {
+    let kind = match schema.kind() {
+        StreamerElementSchemaKind::Base { base_version } => StreamerElementKind::Base {
+            base_version: *base_version,
+        },
+        StreamerElementSchemaKind::BasicType => StreamerElementKind::BasicType,
+        StreamerElementSchemaKind::BasicPointer {
+            count_name: _,
+            count_class: _,
+            count_version: _,
+        } => StreamerElementKind::BasicPointer {
+            count_name: "",
+            count_class: "",
+            count_version: 0,
+        },
+        StreamerElementSchemaKind::Object => StreamerElementKind::Object,
+        StreamerElementSchemaKind::ObjectAny => StreamerElementKind::ObjectAny,
+        StreamerElementSchemaKind::ObjectPointer => StreamerElementKind::ObjectPointer,
+        StreamerElementSchemaKind::String => StreamerElementKind::String,
+        StreamerElementSchemaKind::Stl { stl_type, c_type } => StreamerElementKind::Stl {
+            stl_type: *stl_type,
+            c_type: *c_type,
+        },
+    };
+
+    OwnedStreamerElementDef {
+        kind,
+        name: schema.name().to_owned(),
+        title: schema.title().to_owned(),
+        type_code: schema.type_code(),
+        type_name: schema.type_name().to_owned(),
+        size: schema.size(),
+        array_length: schema.array_length(),
+        array_dim: schema.array_dim(),
+        max_index: *schema.max_index(),
+    }
+}
+
+fn validate_dynamic_object_against_schema(
+    object: &DynamicObject,
+    schema: &StreamerSchema,
+    registry: &StreamerRegistry,
+) -> Result<()> {
+    if object.fields().len() != schema.elements().len() {
+        return Err(dynamic_object_schema_error(
+            object,
+            format!(
+                "field count does not match registered schema for `{}`",
+                schema.class_name()
+            ),
+        ));
+    }
+
+    for (field, element) in object.fields().iter().zip(schema.elements()) {
+        if field.name() != element.name() {
+            return Err(dynamic_object_schema_error(
+                object,
+                format!(
+                    "field `{}` does not match registered schema field `{}`",
+                    field.name(),
+                    element.name()
+                ),
+            ));
+        }
+
+        match element.kind() {
+            StreamerElementSchemaKind::BasicType => {
+                validate_basic_field_against_schema(field, element, object)?;
+            }
+            StreamerElementSchemaKind::String => {
+                if !matches!(field.value(), DynamicValue::String(_)) {
+                    return Err(dynamic_object_schema_error(
+                        object,
+                        format!(
+                            "field `{}` is not compatible with registered string schema",
+                            field.name()
+                        ),
+                    ));
+                }
+            }
+            StreamerElementSchemaKind::Object | StreamerElementSchemaKind::ObjectAny => {
+                let DynamicValue::Object(nested) = field.value() else {
+                    return Err(dynamic_object_schema_error(
+                        object,
+                        format!(
+                            "field `{}` is not compatible with registered object schema",
+                            field.name()
+                        ),
+                    ));
+                };
+
+                let Some(nested_schema) = registry.get_latest(nested.class_name()) else {
+                    return Err(dynamic_object_schema_error(
+                        object,
+                        format!(
+                            "field `{}` refers to nested class `{}` without a registered schema",
+                            field.name(),
+                            nested.class_name()
+                        ),
+                    ));
+                };
+                validate_dynamic_object_against_schema(nested, nested_schema, registry)?;
+            }
+            StreamerElementSchemaKind::Base { .. }
+            | StreamerElementSchemaKind::BasicPointer { .. }
+            | StreamerElementSchemaKind::ObjectPointer
+            | StreamerElementSchemaKind::Stl { .. } => {
+                return Err(dynamic_object_schema_error(
+                    object,
+                    format!(
+                        "registered schema for `{}` uses unsupported writer element kind on field `{}`",
+                        schema.class_name(),
+                        element.name()
+                    ),
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_basic_field_against_schema(
+    field: &DynamicField,
+    element: &StreamerElementSchema,
+    object: &DynamicObject,
+) -> Result<()> {
+    let array_len = element
+        .max_index()
+        .first()
+        .copied()
+        .unwrap_or(0)
+        .max(element.array_length());
+    let is_array = element.array_dim() > 0 || array_len > 0;
+
+    if is_array {
+        let DynamicValue::Array(values) = field.value() else {
+            return Err(dynamic_object_schema_error(
+                object,
+                format!(
+                    "field `{}` is not compatible with registered array schema",
+                    field.name()
+                ),
+            ));
+        };
+        if usize::try_from(array_len).unwrap_or(usize::MAX) != values.len() {
+            return Err(dynamic_object_schema_error(
+                object,
+                format!(
+                    "field `{}` length does not match registered array schema",
+                    field.name()
+                ),
+            ));
+        }
+        for value in values {
+            if !dynamic_value_matches_primitive_type(value, element.type_name()) {
+                return Err(dynamic_object_schema_error(
+                    object,
+                    format!(
+                        "field `{}` element type does not match registered schema type `{}`",
+                        field.name(),
+                        element.type_name()
+                    ),
+                ));
+            }
+        }
+        return Ok(());
+    }
+
+    if dynamic_value_matches_primitive_type(field.value(), element.type_name()) {
+        Ok(())
+    } else {
+        Err(dynamic_object_schema_error(
+            object,
+            format!(
+                "field `{}` does not match registered schema type `{}`",
+                field.name(),
+                element.type_name()
+            ),
+        ))
+    }
+}
+
+fn dynamic_value_matches_primitive_type(value: &DynamicValue, type_name: &str) -> bool {
+    matches!(
+        (value, type_name),
+        (DynamicValue::Bool(_), "Bool_t")
+            | (DynamicValue::Int8(_), "Char_t")
+            | (DynamicValue::UInt8(_), "UChar_t")
+            | (DynamicValue::Int16(_), "Short_t")
+            | (DynamicValue::UInt16(_), "UShort_t")
+            | (DynamicValue::Int32(_), "Int_t")
+            | (DynamicValue::UInt32(_), "UInt_t")
+            | (DynamicValue::Int64(_), "Long64_t")
+            | (DynamicValue::UInt64(_), "ULong64_t")
+            | (DynamicValue::Float32(_), "Float_t")
+            | (DynamicValue::Float64(_), "Double_t")
+    )
+}
+
+fn dynamic_object_schema_error(object: &DynamicObject, message: String) -> Error {
+    Error::Unsupported {
+        kind: UnsupportedKind::BranchShape {
+            description: message,
+        },
+        context: Box::new(
+            ErrorContext::default()
+                .with_class_name(object.class_name().to_owned())
+                .with_object_path(object.name().to_owned()),
+        ),
+    }
 }
 
 fn dynamic_field_to_streamer_element(field: &DynamicField) -> Result<OwnedStreamerElementDef> {
