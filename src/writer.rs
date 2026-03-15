@@ -94,12 +94,14 @@ struct PendingTree {
 struct PendingBranch {
     name: String,
     title: String,
+    hidden_from_entries: bool,
     storage: PendingBranchStorage,
 }
 
 #[derive(Debug)]
 enum PendingBranchStorage {
     Primitive(PrimitiveBranchData),
+    JaggedPrimitive(JaggedPrimitiveBranchData),
     String(StringBranchData),
     Object(ObjectBranchData),
     Clones(ClonesBranchData),
@@ -110,6 +112,14 @@ struct PrimitiveBranchData {
     primitive: PrimitiveKind,
     len: usize,
     data: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct JaggedPrimitiveBranchData {
+    primitive: PrimitiveKind,
+    count_branch_index: usize,
+    count_branch_name: String,
+    entries: Vec<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -145,6 +155,27 @@ pub trait TreeBranchType: private::Sealed {
 
     #[doc(hidden)]
     fn expected_type() -> ExpectedType;
+}
+
+/// Declares a supported scalar element type for count-based jagged tree branches.
+pub trait JaggedBranchType: private::Sealed {
+    #[doc(hidden)]
+    fn primitive_kind() -> PrimitiveKind;
+
+    #[doc(hidden)]
+    fn expected_type() -> ExpectedType;
+}
+
+/// One variable-length primitive branch entry passed to [`TreeWriter::write_entry`].
+#[derive(Clone, Copy, Debug)]
+pub struct Jagged<'a, T> {
+    values: &'a [T],
+}
+
+/// Wraps one variable-length primitive slice for a jagged tree branch entry.
+#[must_use]
+pub fn jagged<T>(values: &[T]) -> Jagged<'_, T> {
+    Jagged { values }
 }
 
 /// One entry passed to [`TreeWriter::write_entry`].
@@ -390,6 +421,7 @@ impl PendingTree {
         self.branches.push(PendingBranch {
             name: name.to_owned(),
             title: branch_title(name, primitive, len),
+            hidden_from_entries: false,
             storage: PendingBranchStorage::Primitive(PrimitiveBranchData {
                 primitive,
                 len,
@@ -397,6 +429,71 @@ impl PendingTree {
             }),
         });
         Ok(())
+    }
+
+    fn branch_jagged_with_count_name<T>(
+        &mut self,
+        name: &str,
+        count_branch_name: &str,
+        path: &Path,
+    ) -> Result<()>
+    where
+        T: JaggedBranchType,
+    {
+        if self.entry_count != 0 {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "declaring branches after writing entries",
+                },
+                context: Box::new(tree_context(path, &self.name)),
+            });
+        }
+
+        if self
+            .branches
+            .iter()
+            .any(|branch| branch.name == name || branch.name == count_branch_name)
+        {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "duplicate branch names in a write session",
+                },
+                context: Box::new(tree_context(path, &self.name)),
+            });
+        }
+
+        let count_branch_index = self.branches.len();
+        self.branches.push(PendingBranch {
+            name: count_branch_name.to_owned(),
+            title: branch_title(count_branch_name, PrimitiveKind::Int32, 1),
+            hidden_from_entries: true,
+            storage: PendingBranchStorage::Primitive(PrimitiveBranchData {
+                primitive: PrimitiveKind::Int32,
+                len: 1,
+                data: Vec::new(),
+            }),
+        });
+
+        let primitive = T::primitive_kind();
+        self.branches.push(PendingBranch {
+            name: name.to_owned(),
+            title: format!("{name}[{count_branch_name}]/{}", leaflist_code(primitive)),
+            hidden_from_entries: false,
+            storage: PendingBranchStorage::JaggedPrimitive(JaggedPrimitiveBranchData {
+                primitive,
+                count_branch_index,
+                count_branch_name: count_branch_name.to_owned(),
+                entries: Vec::new(),
+            }),
+        });
+        Ok(())
+    }
+
+    fn branch_jagged<T>(&mut self, name: &str, count_branch_name: &str, path: &Path) -> Result<()>
+    where
+        T: JaggedBranchType,
+    {
+        self.branch_jagged_with_count_name::<T>(name, count_branch_name, path)
     }
 
     fn branch_object<T>(&mut self, name: &str, prototype: &T, path: &Path) -> Result<()>
@@ -425,6 +522,7 @@ impl PendingTree {
         self.branches.push(PendingBranch {
             name: name.to_owned(),
             title: name.to_owned(),
+            hidden_from_entries: false,
             storage: PendingBranchStorage::Object(ObjectBranchData {
                 prototype,
                 entries: Vec::new(),
@@ -455,6 +553,7 @@ impl PendingTree {
         self.branches.push(PendingBranch {
             name: name.to_owned(),
             title: name.to_owned(),
+            hidden_from_entries: false,
             storage: PendingBranchStorage::String(StringBranchData {
                 kind: StringKind::TString,
                 entries: Vec::new(),
@@ -495,6 +594,7 @@ impl PendingTree {
         self.branches.push(PendingBranch {
             name: name.to_owned(),
             title: name.to_owned(),
+            hidden_from_entries: false,
             storage: PendingBranchStorage::Clones(ClonesBranchData {
                 prototype,
                 entries: Vec::new(),
@@ -507,32 +607,63 @@ impl PendingTree {
     where
         V: EntryValue,
     {
-        let branch = &self.branches[index];
+        let index = self.visible_branch_index(index)?;
         let user_streamers = self.user_streamers.borrow();
-        value.validate(branch, &user_streamers, path, &self.name)
+        value.validate(self, index, &user_streamers, path, &self.name)
     }
 
     fn write_branch_value<V>(&mut self, index: usize, value: V, path: &Path) -> Result<()>
     where
         V: EntryValue,
     {
-        let user_streamers = self.user_streamers.borrow();
-        value.encode_into(&mut self.branches[index], &user_streamers, path, &self.name)
+        let index = self.visible_branch_index(index)?;
+        let user_streamers = self.user_streamers.borrow().clone();
+        let tree_name = self.name.clone();
+        value.encode_into(self, index, &user_streamers, path, &tree_name)
     }
 
     fn validate_entry_arity(&self, arity: usize, path: &Path) -> Result<()> {
-        if self.branches.len() == arity {
+        if self
+            .branches
+            .iter()
+            .filter(|branch| !branch.hidden_from_entries)
+            .count()
+            == arity
+        {
             return Ok(());
         }
 
         Err(Error::SchemaMismatch {
             expected: ExpectedType::Description(format!(
                 "{} declared branches",
-                self.branches.len()
+                self.branches
+                    .iter()
+                    .filter(|branch| !branch.hidden_from_entries)
+                    .count()
             )),
             found: FoundType::Description(format!("{arity} entry values")),
             context: Box::new(tree_context(path, &self.name)),
         })
+    }
+
+    fn visible_branch_index(&self, visible_index: usize) -> Result<usize> {
+        self.branches
+            .iter()
+            .enumerate()
+            .filter(|(_, branch)| !branch.hidden_from_entries)
+            .nth(visible_index)
+            .map(|(index, _)| index)
+            .ok_or_else(|| Error::SchemaMismatch {
+                expected: ExpectedType::Description(format!(
+                    "{} declared branches",
+                    self.branches
+                        .iter()
+                        .filter(|branch| !branch.hidden_from_entries)
+                        .count()
+                )),
+                found: FoundType::Description(format!("missing branch index {visible_index}")),
+                context: Box::new(ErrorContext::default().with_object_path(self.name.clone())),
+            })
     }
 }
 
@@ -622,6 +753,11 @@ impl PendingBranch {
                     ))
                 }
             }
+            PendingBranchStorage::JaggedPrimitive(branch) => ExpectedType::Description(format!(
+                "{}[{}]",
+                branch.primitive.type_name(),
+                branch.count_branch_name
+            )),
             PendingBranchStorage::Object(branch) => {
                 ExpectedType::Description(branch.prototype.class_name().to_owned())
             }
@@ -634,6 +770,10 @@ impl PendingBranch {
             )),
         }
     }
+}
+
+fn generated_jagged_count_branch_name(branch_name: &str) -> String {
+    format!("n{branch_name}")
 }
 
 impl<'a> TreeWriter<'a> {
@@ -679,6 +819,33 @@ impl<'a> TreeWriter<'a> {
     pub fn branch_string(&mut self, name: &str) -> Result<()> {
         let path = self.path().to_path_buf();
         self.tree_mut().branch_string(name, path.as_path())
+    }
+
+    /// Declares one count-based jagged primitive branch.
+    ///
+    /// `froot` writes and manages the corresponding count branch
+    /// automatically. The on-file count branch name defaults to `n{name}`.
+    /// Entry values for this branch are passed with [`jagged`].
+    pub fn branch_jagged<T>(&mut self, name: &str) -> Result<()>
+    where
+        T: JaggedBranchType,
+    {
+        let path = self.path().to_path_buf();
+        self.tree_mut().branch_jagged::<T>(
+            name,
+            generated_jagged_count_branch_name(name).as_str(),
+            path.as_path(),
+        )
+    }
+
+    /// Declares one count-based jagged primitive branch with an explicit count branch name.
+    pub fn branch_jagged_with_count<T>(&mut self, name: &str, count_branch_name: &str) -> Result<()>
+    where
+        T: JaggedBranchType,
+    {
+        let path = self.path().to_path_buf();
+        self.tree_mut()
+            .branch_jagged::<T>(name, count_branch_name, path.as_path())
     }
 
     /// Declares one `TClonesArray` object branch.
@@ -822,6 +989,34 @@ impl<'b, 'a> DirectoryTreeWriter<'b, 'a> {
         let path = self.directory.path();
         self.directory.with_directory_mut(|directory| {
             directory.tree_mut().branch_string(name, path.as_path())
+        })
+    }
+
+    /// Declares one count-based jagged primitive branch inside the directory tree.
+    pub fn branch_jagged<T>(&mut self, name: &str) -> Result<()>
+    where
+        T: JaggedBranchType,
+    {
+        let path = self.directory.path();
+        self.directory.with_directory_mut(|directory| {
+            directory.tree_mut().branch_jagged::<T>(
+                name,
+                generated_jagged_count_branch_name(name).as_str(),
+                path.as_path(),
+            )
+        })
+    }
+
+    /// Declares one count-based jagged primitive branch with an explicit count branch name inside the directory tree.
+    pub fn branch_jagged_with_count<T>(&mut self, name: &str, count_branch_name: &str) -> Result<()>
+    where
+        T: JaggedBranchType,
+    {
+        let path = self.directory.path();
+        self.directory.with_directory_mut(|directory| {
+            directory
+                .tree_mut()
+                .branch_jagged::<T>(name, count_branch_name, path.as_path())
         })
     }
 
@@ -2559,6 +2754,8 @@ fn collect_tree_dynamic_objects(buffer: &mut Vec<DynamicObject>, tree: &PendingT
         if let PendingBranchStorage::Object(object_branch) = &branch.storage {
             buffer.push(object_branch.prototype.clone());
             buffer.extend(object_branch.entries.iter().cloned());
+        } else if let PendingBranchStorage::JaggedPrimitive(_) = &branch.storage {
+            continue;
         } else if let PendingBranchStorage::String(_) = &branch.storage {
             continue;
         } else if let PendingBranchStorage::Clones(clones_branch) = &branch.storage {
@@ -2819,6 +3016,32 @@ fn serialize_string_branch_entries(entries: &[Vec<u8>], key_len: u16) -> (Vec<u8
     }
     let data_len = payload.len();
     offsets.push(key_len.saturating_add(u32::try_from(data_len).unwrap_or(u32::MAX)));
+
+    write_u32(
+        &mut payload,
+        u32::try_from(offsets.len()).unwrap_or(u32::MAX),
+    );
+    for offset in offsets {
+        write_u32(&mut payload, offset);
+    }
+
+    (payload, data_len)
+}
+
+fn serialize_jagged_primitive_branch_entries(
+    entries: &[Vec<u8>],
+    key_len: u16,
+) -> (Vec<u8>, usize) {
+    let mut payload = Vec::new();
+    let mut offsets = Vec::with_capacity(entries.len().saturating_add(1));
+    let key_len = u32::from(key_len);
+
+    for entry in entries {
+        offsets.push(key_len.saturating_add(u32::try_from(payload.len()).unwrap_or(u32::MAX)));
+        payload.extend_from_slice(entry);
+    }
+    let data_len = payload.len();
+    offsets.push(0);
 
     write_u32(
         &mut payload,
@@ -3241,6 +3464,11 @@ impl BranchBasket {
                     .unwrap_or(u32::MAX),
                 branch.data.len(),
             ),
+            PendingBranchStorage::JaggedPrimitive(branch) => {
+                let payload =
+                    serialize_jagged_primitive_branch_entries(branch.entries.as_slice(), key_len);
+                (payload.0, 0, payload.1)
+            }
             PendingBranchStorage::String(branch) => {
                 let payload = serialize_string_branch_entries(branch.entries.as_slice(), key_len);
                 (payload.0, 0, payload.1)
@@ -3292,11 +3520,48 @@ fn serialize_tree_payload(
     tree_key_len: u16,
     user_streamers: &StreamerRegistry,
 ) -> Result<Vec<u8>> {
+    let mut count_branch_maxima_i32 = std::collections::BTreeMap::new();
+    let mut count_branch_maxima_u32 = std::collections::BTreeMap::new();
+    for branch in &tree.branches {
+        if let PendingBranchStorage::JaggedPrimitive(jagged) = &branch.storage {
+            let max_count = jagged
+                .entries
+                .iter()
+                .map(|entry| entry.len() / jagged.primitive.byte_width())
+                .max()
+                .unwrap_or(0);
+            match &tree.branches[jagged.count_branch_index].storage {
+                PendingBranchStorage::Primitive(primitive)
+                    if primitive.primitive == PrimitiveKind::Int32 && primitive.len == 1 =>
+                {
+                    count_branch_maxima_i32
+                        .entry(jagged.count_branch_index)
+                        .and_modify(|current: &mut i32| {
+                            *current = (*current).max(i32::try_from(max_count).unwrap_or(i32::MAX))
+                        })
+                        .or_insert(i32::try_from(max_count).unwrap_or(i32::MAX));
+                }
+                PendingBranchStorage::Primitive(primitive)
+                    if primitive.primitive == PrimitiveKind::UInt32 && primitive.len == 1 =>
+                {
+                    count_branch_maxima_u32
+                        .entry(jagged.count_branch_index)
+                        .and_modify(|current: &mut u32| {
+                            *current = (*current).max(u32::try_from(max_count).unwrap_or(u32::MAX))
+                        })
+                        .or_insert(u32::try_from(max_count).unwrap_or(u32::MAX));
+                }
+                _ => {}
+            }
+        }
+    }
+
     let branches = tree
         .branches
         .iter()
+        .enumerate()
         .zip(baskets)
-        .map(|(branch, basket)| {
+        .map(|((branch_index, branch), basket)| {
             let basket = (tree.entry_count != 0).then_some(BranchBasketInfo {
                 nbytes: basket.nbytes,
                 seek_key: basket.seek_key,
@@ -3309,6 +3574,35 @@ fn serialize_tree_payload(
                             title: &branch.title,
                             primitive: primitive.primitive,
                             len: primitive.len,
+                            counter_name: None,
+                            counter_branch_index: None,
+                            counter_max: None,
+                            leaf_max_i32: count_branch_maxima_i32.get(&branch_index).copied(),
+                            leaf_max_u32: count_branch_maxima_u32.get(&branch_index).copied(),
+                        },
+                        entry_count: tree.entry_count,
+                        basket,
+                    })
+                }
+                PendingBranchStorage::JaggedPrimitive(primitive) => {
+                    TreeBranchRecord::Primitive(TBranchV13 {
+                        spec: PrimitiveBranchSpec {
+                            name: &branch.name,
+                            title: &branch.title,
+                            primitive: primitive.primitive,
+                            len: 1,
+                            counter_name: Some(&primitive.count_branch_name),
+                            counter_branch_index: Some(primitive.count_branch_index),
+                            counter_max: Some(
+                                primitive
+                                    .entries
+                                    .iter()
+                                    .map(|entry| entry.len() / primitive.primitive.byte_width())
+                                    .max()
+                                    .unwrap_or(0),
+                            ),
+                            leaf_max_i32: None,
+                            leaf_max_u32: None,
                         },
                         entry_count: tree.entry_count,
                         basket,
@@ -3524,6 +3818,30 @@ fn branch_title(name: &str, primitive: PrimitiveKind, len: usize) -> String {
     }
 }
 
+fn branch_found_type(branch: &PendingBranch) -> String {
+    match &branch.storage {
+        PendingBranchStorage::Primitive(primitive) => {
+            if primitive.len == 1 {
+                primitive.primitive.type_name().to_owned()
+            } else {
+                format!("{}[{}]", primitive.primitive.type_name(), primitive.len)
+            }
+        }
+        PendingBranchStorage::JaggedPrimitive(jagged) => {
+            format!(
+                "{}[{}]",
+                jagged.primitive.type_name(),
+                jagged.count_branch_name
+            )
+        }
+        PendingBranchStorage::String(string) => string.kind.type_name().to_owned(),
+        PendingBranchStorage::Object(object) => object.prototype.class_name().to_owned(),
+        PendingBranchStorage::Clones(clones) => {
+            format!("TClonesArray<{}>", clones.prototype.class_name())
+        }
+    }
+}
+
 fn leaflist_code(kind: PrimitiveKind) -> char {
     match kind {
         PrimitiveKind::Int8 => 'B',
@@ -3609,7 +3927,8 @@ fn serialize_key_header(record: &KeyRecord<'_>) -> Vec<u8> {
 trait EntryValue {
     fn validate(
         &self,
-        branch: &PendingBranch,
+        tree: &PendingTree,
+        index: usize,
         _user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
@@ -3617,7 +3936,8 @@ trait EntryValue {
 
     fn encode_into(
         self,
-        branch: &mut PendingBranch,
+        tree: &mut PendingTree,
+        index: usize,
         user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
@@ -3673,14 +3993,29 @@ macro_rules! impl_scalar_branch_element {
             }
         }
 
+        impl JaggedBranchType for $ty {
+            fn primitive_kind() -> PrimitiveKind {
+                <$ty as private::ScalarBranchElement>::primitive_kind()
+            }
+
+            fn expected_type() -> ExpectedType {
+                ExpectedType::Description(format!(
+                    "{}[]",
+                    <$ty as private::ScalarBranchElement>::rust_type_name()
+                ))
+            }
+        }
+
         impl EntryValue for &$ty {
             fn validate(
                 &self,
-                branch: &PendingBranch,
+                tree: &PendingTree,
+                index: usize,
                 _user_streamers: &StreamerRegistry,
                 path: &Path,
                 tree_name: &str,
             ) -> Result<()> {
+                let branch = &tree.branches[index];
                 match &branch.storage {
                     PendingBranchStorage::Primitive(primitive) => {
                         if primitive.primitive
@@ -3696,7 +4031,8 @@ macro_rules! impl_scalar_branch_element {
                             })
                         }
                     }
-                    PendingBranchStorage::String(_)
+                    PendingBranchStorage::JaggedPrimitive(_)
+                    | PendingBranchStorage::String(_)
                     | PendingBranchStorage::Object(_)
                     | PendingBranchStorage::Clones(_) => Err(Error::SchemaMismatch {
                         expected: branch.expected_type(),
@@ -3708,11 +4044,13 @@ macro_rules! impl_scalar_branch_element {
 
             fn encode_into(
                 self,
-                branch: &mut PendingBranch,
+                tree: &mut PendingTree,
+                index: usize,
                 _user_streamers: &StreamerRegistry,
                 path: &Path,
                 tree_name: &str,
             ) -> Result<()> {
+                let branch = &mut tree.branches[index];
                 let PendingBranchStorage::Primitive(primitive) = &mut branch.storage else {
                     return Err(Error::SchemaMismatch {
                         expected: branch.expected_type(),
@@ -3837,11 +4175,13 @@ where
 {
     fn validate(
         &self,
-        branch: &PendingBranch,
+        tree: &PendingTree,
+        index: usize,
         _user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
+        let branch = &tree.branches[index];
         let found = FoundType::Description(format!("[{}; {}]", T::rust_type_name(), N));
         match &branch.storage {
             PendingBranchStorage::Primitive(primitive)
@@ -3859,11 +4199,13 @@ where
 
     fn encode_into(
         self,
-        branch: &mut PendingBranch,
+        tree: &mut PendingTree,
+        index: usize,
         _user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
+        let branch = &mut tree.branches[index];
         let PendingBranchStorage::Primitive(primitive) = &mut branch.storage else {
             return Err(Error::SchemaMismatch {
                 expected: branch.expected_type(),
@@ -3884,13 +4226,15 @@ where
 {
     fn validate(
         &self,
-        branch: &PendingBranch,
+        tree: &PendingTree,
+        index: usize,
         _user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
         let object = self.to_dynamic_object()?;
         let found = FoundType::Description(object.class_name().to_owned());
+        let branch = &tree.branches[index];
         match &branch.storage {
             PendingBranchStorage::Object(object_branch) => {
                 if object.class_name() != object_branch.prototype.class_name() {
@@ -3908,7 +4252,8 @@ where
                     &branch.name,
                 )
             }
-            PendingBranchStorage::Primitive(_)
+            PendingBranchStorage::JaggedPrimitive(_)
+            | PendingBranchStorage::Primitive(_)
             | PendingBranchStorage::String(_)
             | PendingBranchStorage::Clones(_) => Err(Error::SchemaMismatch {
                 expected: branch.expected_type(),
@@ -3920,18 +4265,21 @@ where
 
     fn encode_into(
         self,
-        branch: &mut PendingBranch,
+        tree: &mut PendingTree,
+        index: usize,
         _user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
         let object = self.to_dynamic_object()?;
+        let branch = &mut tree.branches[index];
         match &mut branch.storage {
             PendingBranchStorage::Object(object_branch) => {
                 object_branch.entries.push(object);
                 Ok(())
             }
-            PendingBranchStorage::Primitive(_)
+            PendingBranchStorage::JaggedPrimitive(_)
+            | PendingBranchStorage::Primitive(_)
             | PendingBranchStorage::String(_)
             | PendingBranchStorage::Clones(_) => Err(Error::SchemaMismatch {
                 expected: branch.expected_type(),
@@ -3942,17 +4290,113 @@ where
     }
 }
 
+impl<T> EntryValue for Jagged<'_, T>
+where
+    T: private::ScalarBranchElement,
+{
+    fn validate(
+        &self,
+        tree: &PendingTree,
+        index: usize,
+        _user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        let branch = &tree.branches[index];
+        match &branch.storage {
+            PendingBranchStorage::JaggedPrimitive(jagged)
+                if jagged.primitive == T::primitive_kind() =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found: FoundType::Description(format!("{}[]", T::rust_type_name())),
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            }),
+        }
+    }
+
+    fn encode_into(
+        self,
+        tree: &mut PendingTree,
+        index: usize,
+        _user_streamers: &StreamerRegistry,
+        path: &Path,
+        tree_name: &str,
+    ) -> Result<()> {
+        let branch_name = tree.branches[index].name.clone();
+        let (count_branch_index, count_branch_name) = match &tree.branches[index].storage {
+            PendingBranchStorage::JaggedPrimitive(jagged) => {
+                (jagged.count_branch_index, jagged.count_branch_name.clone())
+            }
+            _ => {
+                return Err(Error::SchemaMismatch {
+                    expected: tree.branches[index].expected_type(),
+                    found: FoundType::Description(format!("{}[]", T::rust_type_name())),
+                    context: Box::new(branch_context(path, tree_name, &branch_name)),
+                });
+            }
+        };
+
+        let count_len = i32::try_from(self.values.len()).map_err(|_| Error::SchemaMismatch {
+            expected: ExpectedType::Description("jagged count fitting in i32".to_owned()),
+            found: FoundType::Description(format!("{} items", self.values.len())),
+            context: Box::new(branch_context(path, tree_name, &count_branch_name)),
+        })?;
+
+        let count_branch = &mut tree.branches[count_branch_index];
+        let PendingBranchStorage::Primitive(count_primitive) = &mut count_branch.storage else {
+            return Err(Error::SchemaMismatch {
+                expected: ExpectedType::Description("scalar integer count branch".to_owned()),
+                found: FoundType::Description(branch_found_type(count_branch)),
+                context: Box::new(branch_context(path, tree_name, &count_branch_name)),
+            });
+        };
+        if count_primitive.primitive != PrimitiveKind::Int32 || count_primitive.len != 1 {
+            return Err(Error::SchemaMismatch {
+                expected: ExpectedType::Description("scalar Int_t count branch".to_owned()),
+                found: FoundType::Description(branch_found_type(count_branch)),
+                context: Box::new(branch_context(path, tree_name, &count_branch_name)),
+            });
+        }
+        write_i32(&mut count_primitive.data, count_len);
+
+        let branch = &mut tree.branches[index];
+        let PendingBranchStorage::JaggedPrimitive(jagged) = &mut branch.storage else {
+            return Err(Error::SchemaMismatch {
+                expected: branch.expected_type(),
+                found: FoundType::Description(format!("{}[]", T::rust_type_name())),
+                context: Box::new(branch_context(path, tree_name, &branch.name)),
+            });
+        };
+
+        let mut entry = Vec::with_capacity(
+            self.values
+                .len()
+                .saturating_mul(T::primitive_kind().byte_width()),
+        );
+        for value in self.values.iter().copied() {
+            T::encode_scalar(value, &mut entry);
+        }
+        jagged.entries.push(entry);
+        Ok(())
+    }
+}
+
 impl<T> EntryValue for &[T]
 where
     T: ToDynamicObject,
 {
     fn validate(
         &self,
-        branch: &PendingBranch,
+        tree: &PendingTree,
+        index: usize,
         _user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
+        let branch = &tree.branches[index];
         let PendingBranchStorage::Clones(clones_branch) = &branch.storage else {
             return Err(Error::SchemaMismatch {
                 expected: branch.expected_type(),
@@ -3982,11 +4426,13 @@ where
 
     fn encode_into(
         self,
-        branch: &mut PendingBranch,
+        tree: &mut PendingTree,
+        index: usize,
         _user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
+        let branch = &mut tree.branches[index];
         let PendingBranchStorage::Clones(clones_branch) = &mut branch.storage else {
             return Err(Error::SchemaMismatch {
                 expected: branch.expected_type(),
@@ -4006,11 +4452,13 @@ where
 impl EntryValue for &str {
     fn validate(
         &self,
-        branch: &PendingBranch,
+        tree: &PendingTree,
+        index: usize,
         _user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
+        let branch = &tree.branches[index];
         match &branch.storage {
             PendingBranchStorage::String(string_branch)
                 if string_branch.kind == StringKind::TString =>
@@ -4027,11 +4475,13 @@ impl EntryValue for &str {
 
     fn encode_into(
         self,
-        branch: &mut PendingBranch,
+        tree: &mut PendingTree,
+        index: usize,
         _user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
+        let branch = &mut tree.branches[index];
         let PendingBranchStorage::String(string_branch) = &mut branch.storage else {
             return Err(Error::SchemaMismatch {
                 expected: branch.expected_type(),
@@ -4047,24 +4497,26 @@ impl EntryValue for &str {
 impl EntryValue for &String {
     fn validate(
         &self,
-        branch: &PendingBranch,
+        tree: &PendingTree,
+        index: usize,
         user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
         self.as_str()
-            .validate(branch, user_streamers, path, tree_name)
+            .validate(tree, index, user_streamers, path, tree_name)
     }
 
     fn encode_into(
         self,
-        branch: &mut PendingBranch,
+        tree: &mut PendingTree,
+        index: usize,
         user_streamers: &StreamerRegistry,
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
         self.as_str()
-            .encode_into(branch, user_streamers, path, tree_name)
+            .encode_into(tree, index, user_streamers, path, tree_name)
     }
 }
 

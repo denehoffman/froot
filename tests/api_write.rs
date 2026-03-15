@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use froot::jagged;
 use froot::{
     DynamicField, DynamicObject, Error, File, FromDynamicObject, RootObjectDecoder,
     RootObjectEncoder, StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
@@ -785,6 +786,85 @@ fn writes_tstring_branch_tree_that_reopens_through_froot() {
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_TSTRING_TREE_PATH") {
         remove_if_exists(&path);
     }
+}
+
+#[test]
+fn writes_jagged_primitive_tree_that_reopens_through_froot() {
+    let path = output_path("tree-jagged-write");
+    remove_if_exists(&path);
+
+    let values = [
+        vec![1.5_f64, 2.5_f64],
+        vec![],
+        vec![3.5_f64, 4.5_f64, 5.5_f64],
+    ];
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch_jagged::<f64>("values").unwrap();
+        for entry in &values {
+            tree.write_entry((jagged(entry.as_slice()),)).unwrap();
+        }
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let tree = reopened.tree("Events").unwrap();
+    let count_values = tree
+        .branch("nvalues")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(count_values, vec![2, 0, 3]);
+
+    let branch = tree.branch("values").unwrap();
+    assert_eq!(branch.counter_name(), Some("nvalues"));
+    let read_values = branch
+        .iter_jagged::<f64>()
+        .unwrap()
+        .map(|entry| entry.map(|slice| slice.to_vec()))
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(read_values, values);
+
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_JAGGED_TREE_PATH") {
+        remove_if_exists(&path);
+    }
+}
+
+#[test]
+fn writes_jagged_primitive_tree_with_explicit_count_name() {
+    let path = output_path("tree-jagged-write-explicit");
+    remove_if_exists(&path);
+
+    let values = [vec![1_i16, 2_i16], vec![3_i16]];
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch_jagged_with_count::<i16>("values", "n").unwrap();
+        for entry in &values {
+            tree.write_entry((jagged(entry.as_slice()),)).unwrap();
+        }
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let tree = reopened.tree("Events").unwrap();
+    assert_eq!(tree.branch("values").unwrap().counter_name(), Some("n"));
+    let counts = tree
+        .branch("n")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(counts, vec![2, 1]);
+
+    remove_if_exists(&path);
 }
 
 #[test]

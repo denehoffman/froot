@@ -500,7 +500,18 @@ impl TreeCursor<'_> {
         let _offset = self.read_i32(section)?;
         let _is_range = self.read_bool(section)?;
         let is_unsigned = self.read_bool(section)?;
-        let leaf_count = self.read_object_any(section)?;
+        let leaf_count = match self.read_object_any(section) {
+            Ok(object) => object,
+            Err(Error::Format {
+                kind:
+                    FormatErrorKind::InvalidOffset {
+                        field: "object reference tag",
+                        ..
+                    },
+                ..
+            }) => None,
+            Err(error) => return Err(error),
+        };
 
         self.finish_frame(frame, "TLeaf payload")?;
 
@@ -542,7 +553,7 @@ impl TreeCursor<'_> {
                     ),
                 });
             }
-            None => None,
+            None => infer_leaf_count_from_title(&named.name, &named.title),
         };
 
         Ok(LeafBase {
@@ -552,6 +563,19 @@ impl TreeCursor<'_> {
             counter_name,
         })
     }
+}
+
+fn infer_leaf_count_from_title(name: &str, title: &str) -> Option<String> {
+    let prefix = format!("{name}[");
+    let remainder = title.strip_prefix(&prefix)?;
+    let counter = remainder.strip_suffix(']')?;
+    if counter.is_empty() {
+        return None;
+    }
+    if counter.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    Some(counter.to_owned())
 }
 
 impl BranchRecord {
