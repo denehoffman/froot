@@ -428,6 +428,92 @@ fn iterates_clones_array_branch_entries() {
 }
 
 #[test]
+fn iterates_objectwise_clones_array_branch_entries() {
+    let file = File::open(fixture_path("tree_clones_lorentz.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let clones = tree
+        .branch("clones")
+        .unwrap()
+        .iter_clones()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(clones.len(), 2);
+    assert_eq!(clones[0].element_class_name(), "TLorentzVector");
+    assert_eq!(clones[0].items().len(), 2);
+    assert_eq!(clones[0].items()[0].get::<f64>("fE").unwrap(), 4.0);
+    let point = clones[0].items()[0].get_object("fP").unwrap();
+    assert_eq!(point.get::<f64>("fX").unwrap(), 1.0);
+    assert_eq!(point.get::<f64>("fY").unwrap(), 2.0);
+    assert_eq!(point.get::<f64>("fZ").unwrap(), 3.0);
+    assert_eq!(clones[0].items()[1].get::<f64>("fE").unwrap(), 5.5);
+
+    let first_typed = clones[0].cast_items::<LorentzParticle>().unwrap();
+    assert_eq!(
+        first_typed,
+        vec![
+            LorentzParticle {
+                p: LorentzPoint {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+                e: 4.0,
+            },
+            LorentzParticle {
+                p: LorentzPoint {
+                    x: -1.5,
+                    y: 0.5,
+                    z: 2.5,
+                },
+                e: 5.5,
+            },
+        ]
+    );
+
+    let typed_by_entry = tree
+        .branch("clones")
+        .unwrap()
+        .iter_cast_clones::<LorentzParticle>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed_by_entry,
+        vec![
+            vec![
+                LorentzParticle {
+                    p: LorentzPoint {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 3.0,
+                    },
+                    e: 4.0,
+                },
+                LorentzParticle {
+                    p: LorentzPoint {
+                        x: -1.5,
+                        y: 0.5,
+                        z: 2.5,
+                    },
+                    e: 5.5,
+                },
+            ],
+            vec![LorentzParticle {
+                p: LorentzPoint {
+                    x: 0.25,
+                    y: -0.5,
+                    z: 1.25,
+                },
+                e: 2.0,
+            }],
+        ]
+    );
+}
+
+#[test]
 fn reads_object_branch_metadata() {
     let file = File::open(fixture_path("tree_objects.root")).unwrap();
     let tree = file.tree("Events").unwrap();

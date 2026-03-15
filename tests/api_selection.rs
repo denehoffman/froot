@@ -35,6 +35,19 @@ struct SelectedCloneParticle {
     label: String,
 }
 
+#[derive(Debug, PartialEq)]
+struct SelectedLorentzPoint {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[derive(Debug, PartialEq)]
+struct SelectedLorentzParticle {
+    p: SelectedLorentzPoint,
+    e: f64,
+}
+
 struct UnsupportedSelectionDecoder {
     next_event: Cell<i32>,
 }
@@ -84,6 +97,20 @@ impl FromDynamicObject for SelectedCloneParticle {
         Ok(Self {
             count: value.get("count")?,
             label: value.get("label")?,
+        })
+    }
+}
+
+impl FromDynamicObject for SelectedLorentzParticle {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        let point = value.get_object("fP")?;
+        Ok(Self {
+            p: SelectedLorentzPoint {
+                x: point.get("fX")?,
+                y: point.get("fY")?,
+                z: point.get("fZ")?,
+            },
+            e: value.get("fE")?,
         })
     }
 }
@@ -282,6 +309,64 @@ fn selects_clones_array_entries() {
                 label: "two".to_owned(),
             },
         ]
+    );
+}
+
+#[test]
+fn selects_objectwise_clones_array_entries() {
+    let file = File::open(fixture_path("tree_clones_lorentz.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["clones"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    let first = entries[0].get_clones("clones").unwrap();
+    assert_eq!(first.element_class_name(), "TLorentzVector");
+    assert_eq!(first.items().len(), 2);
+    assert_eq!(first.items()[0].get::<f64>("fE").unwrap(), 4.0);
+    let typed = first
+        .iter_cast::<SelectedLorentzParticle>()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            SelectedLorentzParticle {
+                p: SelectedLorentzPoint {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+                e: 4.0,
+            },
+            SelectedLorentzParticle {
+                p: SelectedLorentzPoint {
+                    x: -1.5,
+                    y: 0.5,
+                    z: 2.5,
+                },
+                e: 5.5,
+            },
+        ]
+    );
+
+    let second_typed = entries[1]
+        .cast_clones::<SelectedLorentzParticle>("clones")
+        .unwrap();
+    assert_eq!(
+        second_typed,
+        vec![SelectedLorentzParticle {
+            p: SelectedLorentzPoint {
+                x: 0.25,
+                y: -0.5,
+                z: 1.25,
+            },
+            e: 2.0,
+        }]
     );
 }
 

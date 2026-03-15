@@ -168,6 +168,19 @@ impl<'a> DynamicCursor<'a> {
         let mut builders = (0..nobjects)
             .map(|_| DynamicObjectBuilder::new(&element_class_name))
             .collect::<Vec<_>>();
+        if clones_array_uses_objectwise_layout(self.cursor.remaining_bytes()) {
+            let items =
+                self.read_objectwise_clones_array_items(&element_class_name, nobjects, registry)?;
+            self.finish_frame(frame, "dynamic ROOT object payload", "TClonesArray")?;
+
+            return Ok(DynamicClonesArrayData {
+                name,
+                element_class_name,
+                element_class_version,
+                items,
+            });
+        }
+
         self.read_memberwise_schema_fields(&element_class_name, schema, registry, &mut builders)?;
         self.finish_frame(frame, "dynamic ROOT object payload", "TClonesArray")?;
 
@@ -180,6 +193,27 @@ impl<'a> DynamicCursor<'a> {
                 .map(DynamicObjectBuilder::finish)
                 .collect(),
         })
+    }
+
+    fn read_objectwise_clones_array_items(
+        &mut self,
+        element_class_name: &str,
+        nobjects: usize,
+        registry: &StreamerRegistry,
+    ) -> Result<Vec<DynamicObject>> {
+        let mut items = Vec::with_capacity(nobjects);
+        for _ in 0..nobjects {
+            if self.cursor.remaining_bytes().first().copied() == Some(1) {
+                self.cursor.skip(
+                    1,
+                    "dynamic ROOT object",
+                    self.context_now(&self.object_class_name),
+                )?;
+            }
+
+            items.push(self.read_dynamic_object(element_class_name, "", "", registry)?);
+        }
+        Ok(items)
     }
 
     fn resolve_schema<'b>(
@@ -845,6 +879,24 @@ fn fixed_array_len(element: &StreamerElementSchema) -> usize {
         len = len.saturating_mul(dim);
     }
     len.max(1)
+}
+
+fn clones_array_uses_objectwise_layout(bytes: &[u8]) -> bool {
+    if bytes.len() >= 4 {
+        let mut header = [0_u8; 4];
+        header.copy_from_slice(&bytes[..4]);
+        if u32::from_be_bytes(header) & 0x4000_0000 != 0 {
+            return true;
+        }
+    }
+
+    if bytes.len() >= 5 && bytes[0] == 1 {
+        let mut header = [0_u8; 4];
+        header.copy_from_slice(&bytes[1..5]);
+        return u32::from_be_bytes(header) & 0x4000_0000 != 0;
+    }
+
+    false
 }
 
 fn nested_class_name(element: &StreamerElementSchema) -> Option<&str> {
