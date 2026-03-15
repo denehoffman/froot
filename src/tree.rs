@@ -194,6 +194,7 @@ impl Branch {
         header: BranchHeader,
         primitive: PrimitiveKind,
         len: usize,
+        uses_offset_layout: bool,
         entry_count: u64,
         baskets: Vec<BasketMetadata>,
     ) -> Self {
@@ -216,6 +217,7 @@ impl Branch {
             storage: BranchStorage::Primitive(PrimitiveBranch {
                 primitive,
                 len,
+                uses_offset_layout,
                 entry_count,
                 baskets,
             }),
@@ -786,6 +788,7 @@ impl Branch {
                 BranchStorage::Primitive(branch) => BranchSnapshotKind::Primitive {
                     primitive: branch.primitive,
                     len: branch.len,
+                    uses_offset_layout: branch.uses_offset_layout,
                     entry_count: branch.entry_count,
                     baskets: branch.baskets.clone(),
                 },
@@ -1154,11 +1157,13 @@ impl BranchSnapshot {
                 BranchSnapshotKind::Primitive {
                     primitive,
                     len,
+                    uses_offset_layout,
                     entry_count,
                     baskets,
                 } => BranchStorage::Primitive(PrimitiveBranch {
                     primitive,
                     len,
+                    uses_offset_layout,
                     entry_count,
                     baskets,
                 }),
@@ -1206,6 +1211,7 @@ pub(crate) enum BranchSnapshotKind {
     Primitive {
         primitive: PrimitiveKind,
         len: usize,
+        uses_offset_layout: bool,
         entry_count: u64,
         baskets: Vec<BasketMetadata>,
     },
@@ -1312,6 +1318,24 @@ impl BranchCursor {
             .loaded_basket
             .as_ref()
             .expect("basket payload should be loaded");
+        if let Some(layout) = loaded.offset_layout.as_ref() {
+            let bytes = self.offset_layout_bytes(&basket, loaded, layout, entry)?;
+            let width = self.branch.flat_item_width();
+            if bytes.len() != width {
+                return Err(Error::format(
+                    FormatErrorKind::InvalidBasketLayout,
+                    self.branch.basket_context(
+                        basket_index,
+                        basket.first_entry(),
+                        basket.seek_key(),
+                    ),
+                ));
+            }
+
+            self.next_entry = self.next_entry.saturating_add(1);
+            return decode(bytes);
+        }
+
         let payload = &loaded.payload;
         let expected_bytes = usize::try_from(basket.entry_count())
             .ok()
@@ -2006,7 +2030,13 @@ impl BranchStorage {
     fn uses_offset_layout(&self) -> bool {
         matches!(
             self,
-            Self::Jagged(_) | Self::String(_) | Self::ClonesArray(_) | Self::Object(_)
+            Self::Primitive(PrimitiveBranch {
+                uses_offset_layout: true,
+                ..
+            }) | Self::Jagged(_)
+                | Self::String(_)
+                | Self::ClonesArray(_)
+                | Self::Object(_)
         )
     }
 }
@@ -2015,6 +2045,7 @@ impl BranchStorage {
 struct PrimitiveBranch {
     primitive: PrimitiveKind,
     len: usize,
+    uses_offset_layout: bool,
     entry_count: u64,
     baskets: Vec<BasketMetadata>,
 }

@@ -1462,6 +1462,68 @@ fn reads_split_tstring_object_tree_branches() {
 }
 
 #[test]
+fn reads_split_array_object_tree_branches() {
+    let path = fixture_path("split_array_object.root");
+    let file = File::open(&path).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let names = tree
+        .branches()
+        .iter()
+        .map(|branch| branch.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            "value.id".to_owned(),
+            "value.coords".to_owned(),
+            "value.inner.axes".to_owned(),
+        ]
+    );
+
+    let coords = tree.branch("coords").unwrap();
+    assert_eq!(coords.path(), "Events/value.coords");
+    assert_eq!(
+        coords.kind(),
+        &BranchKind::FixedArray {
+            item: PrimitiveKind::Float64,
+            len: 2,
+        }
+    );
+
+    let axes = tree.branch("inner.axes").unwrap();
+    assert_eq!(axes.path(), "Events/value.inner.axes");
+    assert_eq!(
+        axes.kind(),
+        &BranchKind::FixedArray {
+            item: PrimitiveKind::Float32,
+            len: 3,
+        }
+    );
+
+    let coord_values = tree
+        .branch("value.coords")
+        .unwrap()
+        .iter::<[f64; 2]>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let axes_values = tree
+        .branch("axes")
+        .unwrap()
+        .iter::<[f32; 3]>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(coord_values, vec![[1.0, 1.5], [-2.0, -2.5], [3.0, 3.5]]);
+    assert_eq!(
+        axes_values,
+        vec![[10.0, 11.0, 12.0], [20.0, 21.0, 22.0], [30.0, 31.0, 32.0],]
+    );
+}
+
+#[test]
 fn iterates_count_leaf_jagged_branches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();

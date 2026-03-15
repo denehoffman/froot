@@ -13,6 +13,7 @@ pub(super) struct BranchRecord {
     pub(super) object_class_version: Option<i32>,
     pub(super) leaf: Option<LeafRecord>,
     pub(super) split_children: Vec<BranchRecord>,
+    pub(super) uses_offset_layout: bool,
     pub(super) entry_count: u64,
     pub(super) baskets: Vec<BasketMetadata>,
 }
@@ -56,7 +57,7 @@ impl TreeCursor<'_> {
 
         let _compress = self.read_i32(section)?;
         let _basket_size = self.read_i32(section)?;
-        let _entry_offset_len = self.read_i32(section)?;
+        let entry_offset_len = self.read_i32(section)?;
         let write_basket = self.read_len_i32("TBranch::fWriteBasket", section)?;
         let _entry_number = self.read_i64(section)?;
         self.read_tio_features(section)?;
@@ -107,6 +108,7 @@ impl TreeCursor<'_> {
                 object_class_version: None,
                 leaf: None,
                 split_children,
+                uses_offset_layout: false,
                 entry_count: entries,
                 baskets: Vec::new(),
             });
@@ -206,6 +208,7 @@ impl TreeCursor<'_> {
             object_class_version: None,
             leaf: Some(leaf),
             split_children: Vec::new(),
+            uses_offset_layout: entry_offset_len != 0,
             entry_count: entries,
             baskets,
         })
@@ -306,6 +309,7 @@ impl TreeCursor<'_> {
                 .then_some(i32::from(class_version)),
             leaf: branch.leaf,
             split_children: Vec::new(),
+            uses_offset_layout: branch.uses_offset_layout,
             entry_count: branch.entry_count,
             baskets: branch.baskets,
         })
@@ -365,6 +369,7 @@ impl TreeCursor<'_> {
             object_class_version: None,
             leaf: branch.leaf,
             split_children: Vec::new(),
+            uses_offset_layout: branch.uses_offset_layout,
             entry_count: branch.entry_count,
             baskets: branch.baskets,
         })
@@ -470,7 +475,7 @@ impl TreeCursor<'_> {
 
         self.finish_frame(frame, "leaf payload")?;
 
-        let kind = match leaf_type {
+        let kind = match normalize_leaf_element_type_code(leaf_type) {
             1 => LeafKind::Primitive(PrimitiveKind::Int8),
             2 => LeafKind::Primitive(PrimitiveKind::Int16),
             3 => LeafKind::Primitive(PrimitiveKind::Int32),
@@ -483,10 +488,10 @@ impl TreeCursor<'_> {
             17 => LeafKind::Primitive(PrimitiveKind::UInt64),
             ROOT_STREAMER_OBJECT => LeafKind::Object,
             ROOT_STREAMER_TSTRING => LeafKind::String(StringKind::TString),
-            other => {
+            _other => {
                 return Err(Error::Unsupported {
                     kind: UnsupportedKind::LeafType {
-                        root_type: format!("TLeafElement type {other}"),
+                        root_type: format!("TLeafElement type {leaf_type}"),
                     },
                     context: Box::new(
                         self.branch_context_at(frame.start_offset, &base.name)
@@ -601,6 +606,31 @@ impl TreeCursor<'_> {
     }
 }
 
+fn normalize_leaf_element_type_code(type_code: i32) -> i32 {
+    match type_code {
+        21 | 22 | 23 | 25 | 28 | 31 | 32 | 33 | 36 | 37 => type_code - 20,
+        other => other,
+    }
+}
+
+fn strip_fixed_array_suffix(name: &str) -> &str {
+    let Some(open) = name.rfind('[') else {
+        return name;
+    };
+    let Some(close_rel) = name[open..].find(']') else {
+        return name;
+    };
+    let close = open + close_rel;
+    if close != name.len() - 1 {
+        return name;
+    }
+    let width = &name[(open + 1)..close];
+    if width.is_empty() || !width.chars().all(|ch| ch.is_ascii_digit()) {
+        return name;
+    }
+    &name[..open]
+}
+
 fn infer_leaf_count_from_title(name: &str, title: &str) -> Option<String> {
     let prefix = format!("{name}[");
     let remainder = title.strip_prefix(&prefix)?;
@@ -633,9 +663,9 @@ impl BranchRecord {
                     .strip_prefix(tail)
                     .and_then(|remainder| remainder.strip_prefix('.'))
                     .unwrap_or(&self.name);
-                format!("{prefix}.{child_name}")
+                format!("{prefix}.{}", strip_fixed_array_suffix(child_name))
             })
-            .unwrap_or_else(|| self.name.clone());
+            .unwrap_or_else(|| strip_fixed_array_suffix(&self.name).to_owned());
 
         if !self.split_children.is_empty() {
             return self
@@ -671,6 +701,7 @@ impl BranchRecord {
                 header,
                 primitive,
                 leaf.len,
+                self.uses_offset_layout,
                 self.entry_count,
                 self.baskets,
             ),

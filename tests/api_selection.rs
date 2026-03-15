@@ -500,6 +500,47 @@ fn selects_split_tstring_object_tree_branches() {
 }
 
 #[test]
+fn selects_split_array_object_tree_branches() {
+    let file = File::open(fixture_path("split_array_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["id", "coords", "value.inner.axes"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].get::<i32>("value.id").unwrap(), 1);
+    assert_eq!(
+        entries[0].get::<[f64; 2]>("value.coords").unwrap(),
+        [1.0, 1.5]
+    );
+    assert_eq!(
+        entries[0].get::<[f32; 3]>("value.inner.axes").unwrap(),
+        [10.0, 11.0, 12.0]
+    );
+    assert_eq!(entries[1].get::<i32>("value.id").unwrap(), 2);
+    assert_eq!(
+        entries[1].get::<[f64; 2]>("value.coords").unwrap(),
+        [-2.0, -2.5]
+    );
+    assert_eq!(
+        entries[1].get::<[f32; 3]>("value.inner.axes").unwrap(),
+        [20.0, 21.0, 22.0]
+    );
+    assert_eq!(entries[2].get::<i32>("value.id").unwrap(), 3);
+    assert_eq!(
+        entries[2].get::<[f64; 2]>("value.coords").unwrap(),
+        [3.0, 3.5]
+    );
+    assert_eq!(
+        entries[2].get::<[f32; 3]>("value.inner.axes").unwrap(),
+        [30.0, 31.0, 32.0]
+    );
+}
+
+#[test]
 fn selects_composite_object_entries() {
     let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
     let tree = file.tree("Events").unwrap();
