@@ -62,6 +62,35 @@ impl RootObjectDecoder for DemoNestedDecoder {
     }
 }
 
+struct DemoUnsupportedCloneDecoder {
+    version: i16,
+}
+
+impl RootObjectDecoder for DemoUnsupportedCloneDecoder {
+    fn class_name(&self) -> &str {
+        "DemoUnsupportedClone"
+    }
+
+    fn class_version(&self) -> i16 {
+        self.version
+    }
+
+    fn decode_object(
+        &self,
+        _payload: &[u8],
+        name: &str,
+        title: &str,
+        _offset: u64,
+    ) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "DemoUnsupportedClone",
+            name,
+            title,
+            vec![DynamicField::new("decoded_by", "", "clone-decoder".into())],
+        ))
+    }
+}
+
 #[test]
 fn lists_root_generated_streamers() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
@@ -239,6 +268,37 @@ fn reports_registered_decoder_version_mismatches_in_support() {
         .unwrap();
     assert_eq!(
         nested.mode(),
+        &SupportMode::Unsupported(UnsupportedSupportReason::RegisteredDecoder {
+            available_versions: vec![2],
+        })
+    );
+}
+
+#[test]
+fn reports_class_support_for_registered_clones_element_decoders() {
+    let file = File::open(fixture_path("tree_unsupported_clones.root")).unwrap();
+    file.register_decoder(DemoUnsupportedCloneDecoder { version: 1 });
+    let support = file.class_support().unwrap();
+
+    let clone = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoUnsupportedClone")
+        .unwrap();
+    assert_eq!(clone.mode(), &SupportMode::CustomDecoder);
+}
+
+#[test]
+fn reports_clones_element_decoder_version_mismatches_in_support() {
+    let file = File::open(fixture_path("tree_unsupported_clones.root")).unwrap();
+    file.register_decoder(DemoUnsupportedCloneDecoder { version: 2 });
+    let support = file.class_support().unwrap();
+
+    let clone = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoUnsupportedClone")
+        .unwrap();
+    assert_eq!(
+        clone.mode(),
         &SupportMode::Unsupported(UnsupportedSupportReason::RegisteredDecoder {
             available_versions: vec![2],
         })

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use froot::{
     BranchKind, DynamicField, DynamicObject, Error, ExpectedType, File, FoundType,
     FromDynamicObject, LorentzVectorObject, PrimitiveKind, Result as FrootResult,
-    RootObjectDecoder,
+    RootObjectDecoder, UnsupportedKind,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -197,6 +197,28 @@ impl RootObjectDecoder for UnsupportedCloneDecoder {
                 DynamicField::new("label", "label", label.into()),
             ],
         ))
+    }
+}
+
+struct UnsupportedCloneWrongVersionDecoder;
+
+impl RootObjectDecoder for UnsupportedCloneWrongVersionDecoder {
+    fn class_name(&self) -> &str {
+        "DemoUnsupportedClone"
+    }
+
+    fn class_version(&self) -> i16 {
+        2
+    }
+
+    fn decode_object(
+        &self,
+        _payload: &[u8],
+        _name: &str,
+        _title: &str,
+        _offset: u64,
+    ) -> Result<DynamicObject, Error> {
+        unreachable!("version-mismatched decoder should not be used")
     }
 }
 
@@ -885,6 +907,39 @@ fn registered_decoder_reads_otherwise_unsupported_clones_entries() {
         entries[1].items()[0].get::<String>("label").unwrap(),
         "third"
     );
+}
+
+#[test]
+fn clones_decoder_version_mismatches_surface_registered_versions() {
+    let file = File::open(fixture_path("tree_unsupported_clones.root")).unwrap();
+    file.register_decoder(UnsupportedCloneWrongVersionDecoder);
+    let tree = file.tree("Events").unwrap();
+
+    let error = tree
+        .branch("clones")
+        .unwrap()
+        .iter_clones()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap_err();
+
+    match error {
+        Error::Unsupported { kind, context } => {
+            assert_eq!(
+                kind,
+                UnsupportedKind::RootClassVersionWithCustomDecoder {
+                    class_name: "DemoUnsupportedClone".to_owned(),
+                    version: 1,
+                    available_versions: vec![2],
+                }
+            );
+            assert_eq!(context.class_name.as_deref(), Some("DemoUnsupportedClone"));
+            assert_eq!(context.class_version, Some(1));
+            assert_eq!(context.branch_path.as_deref(), Some("Events/clones"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }
 
 #[test]
