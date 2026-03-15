@@ -1641,6 +1641,42 @@ fn validate_stl_field_against_schema(
             ),
         ));
     }
+    if c_type == 61 {
+        let Some(item_class_name) = vector_object_type_name(element.type_name()) else {
+            return Err(dynamic_object_schema_error(
+                object,
+                format!(
+                    "field `{}` has unsupported registered STL object schema type `{}`",
+                    field.name(),
+                    element.type_name()
+                ),
+            ));
+        };
+        for value in values {
+            let DynamicValue::Object(nested) = value else {
+                return Err(dynamic_object_schema_error(
+                    object,
+                    format!(
+                        "field `{}` element type does not match registered STL object schema type `{}`",
+                        field.name(),
+                        element.type_name()
+                    ),
+                ));
+            };
+            if nested.class_name() != item_class_name {
+                return Err(dynamic_object_schema_error(
+                    object,
+                    format!(
+                        "field `{}` element class `{}` does not match registered STL object schema `{}`",
+                        field.name(),
+                        nested.class_name(),
+                        item_class_name
+                    ),
+                ));
+            }
+        }
+        return Ok(());
+    }
     for value in values {
         if !dynamic_value_matches_stl_item_type(value, c_type) {
             return Err(dynamic_object_schema_error(
@@ -1676,7 +1712,8 @@ fn dynamic_value_matches_primitive_type(value: &DynamicValue, type_name: &str) -
 fn dynamic_value_matches_stl_item_type(value: &DynamicValue, c_type: i32) -> bool {
     matches!(
         (value, c_type),
-        (DynamicValue::String(_), 65)
+        (DynamicValue::Object(_), 61)
+            | (DynamicValue::String(_), 65)
             | (DynamicValue::Bool(_), 18)
             | (DynamicValue::Int8(_), 1)
             | (DynamicValue::UInt8(_), 11)
@@ -1952,6 +1989,15 @@ fn dynamic_vector_to_streamer_element(
     }
 
     match first {
+        DynamicValue::Object(object) => Ok(OwnedStreamerElementDef::stl(
+            field.name(),
+            field.title(),
+            500,
+            &format!("vector<{}>", object.class_name()),
+            24,
+            1,
+            61,
+        )),
         DynamicValue::String(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
             field.title(),
@@ -2060,7 +2106,7 @@ fn dynamic_vector_to_streamer_element(
             1,
             8,
         )),
-        DynamicValue::Object(_) | DynamicValue::Array(_) => Err(Error::Unsupported {
+        DynamicValue::Array(_) => Err(Error::Unsupported {
             kind: UnsupportedKind::Feature {
                 name: "writing non-primitive STL vectors",
             },

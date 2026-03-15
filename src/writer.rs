@@ -3823,7 +3823,10 @@ fn serialize_dynamic_stl_value(
     for value in values {
         match value {
             DynamicValue::String(text) => append_tstring(&mut body, text.as_bytes()),
-            DynamicValue::Object(_) | DynamicValue::Array(_) | DynamicValue::Vector(_) => {
+            DynamicValue::Object(object) => {
+                body.extend_from_slice(&serialize_dynamic_object(object, user_streamers)?);
+            }
+            DynamicValue::Array(_) | DynamicValue::Vector(_) => {
                 return Err(Error::Unsupported {
                     kind: UnsupportedKind::Feature {
                         name: "writing non-primitive STL vectors",

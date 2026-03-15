@@ -110,6 +110,19 @@ struct WrittenStringVectorObject {
 }
 
 #[derive(Debug, PartialEq, Clone)]
+struct WrittenVectorPoint {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+struct WrittenObjectVectorObject {
+    count: i32,
+    items: Vec<WrittenVectorPoint>,
+    label: String,
+}
+
+#[derive(Debug, PartialEq, Clone)]
 struct WrittenTreeClone {
     count: i32,
     weight: f32,
@@ -250,6 +263,78 @@ impl ToDynamicObject for WrittenStringVectorObject {
                     ),
                 ),
                 DynamicField::new("title", "title", self.title.clone().into()),
+            ],
+        ))
+    }
+}
+
+impl FromDynamicObject for WrittenVectorPoint {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            x: object.get("x")?,
+            y: object.get("y")?,
+        })
+    }
+}
+
+impl ToDynamicObject for WrittenVectorPoint {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "WrittenVectorPoint",
+            "point",
+            "vector point",
+            vec![
+                DynamicField::new("x", "x", self.x.into()),
+                DynamicField::new("y", "y", self.y.into()),
+            ],
+        ))
+    }
+}
+
+impl FromDynamicObject for WrittenObjectVectorObject {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        let items = object
+            .field("items")
+            .and_then(|field| field.value().as_array())
+            .ok_or_else(|| Error::SchemaMismatch {
+                expected: froot::ExpectedType::Description("Vec<dynamic object>".to_owned()),
+                found: froot::FoundType::Description("non-array field".to_owned()),
+                context: Box::new(froot::ErrorContext::default()),
+            })?
+            .iter()
+            .map(|value| {
+                let point = value.as_object().ok_or_else(|| Error::SchemaMismatch {
+                    expected: froot::ExpectedType::Description("dynamic object".to_owned()),
+                    found: froot::FoundType::Description("non-object field".to_owned()),
+                    context: Box::new(froot::ErrorContext::default()),
+                })?;
+                point.cast::<WrittenVectorPoint>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Self {
+            count: object.get("count")?,
+            items,
+            label: object.get("label")?,
+        })
+    }
+}
+
+impl ToDynamicObject for WrittenObjectVectorObject {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        let items = self
+            .items
+            .iter()
+            .map(|point| point.to_dynamic_object().map(DynamicValue::from))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(DynamicObject::new(
+            "WrittenObjectVectorObject",
+            "object_vector_object",
+            "object vector object",
+            vec![
+                DynamicField::new("count", "count", self.count.into()),
+                DynamicField::new("items", "items", DynamicValue::stl_vector(items)),
+                DynamicField::new("label", "label", self.label.clone().into()),
             ],
         ))
     }
@@ -838,6 +923,49 @@ fn writes_object_branch_tree_with_tstring_vector_field() {
         .branch("FinalState")
         .unwrap()
         .iter_cast::<WrittenStringVectorObject>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(objects, vec![first, second]);
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn writes_object_branch_tree_with_object_vector_field() {
+    let path = output_path("tree-object-branch-write-object-vector");
+    remove_if_exists(&path);
+
+    let first = WrittenObjectVectorObject {
+        count: 2,
+        items: vec![
+            WrittenVectorPoint { x: 1.0, y: 2.0 },
+            WrittenVectorPoint { x: 3.0, y: 5.0 },
+        ],
+        label: "first".to_owned(),
+    };
+    let second = WrittenObjectVectorObject {
+        count: 1,
+        items: vec![WrittenVectorPoint { x: 8.0, y: 13.0 }],
+        label: "second".to_owned(),
+    };
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch::<i32>("event").unwrap();
+        tree.branch_object("FinalState", &first).unwrap();
+        tree.write_entry((&1_i32, &first)).unwrap();
+        tree.write_entry((&2_i32, &second)).unwrap();
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let tree = reopened.tree("Events").unwrap();
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<WrittenObjectVectorObject>()
         .unwrap()
         .collect::<froot::Result<Vec<_>>>()
         .unwrap();
@@ -1467,6 +1595,45 @@ fn writes_top_level_dynamic_object_with_tstring_vector_field() {
         .unwrap();
     assert_eq!(labels.class_name(), "TStreamerSTL");
     assert_eq!(labels.type_name(), "vector<TString>");
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn writes_top_level_dynamic_object_with_object_vector_field() {
+    let path = output_path("object-write-object-vector");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    let value = WrittenObjectVectorObject {
+        count: 2,
+        items: vec![
+            WrittenVectorPoint { x: 1.0, y: 2.0 },
+            WrittenVectorPoint { x: 3.0, y: 5.0 },
+        ],
+        label: "demo".to_owned(),
+    };
+    file.write_object(&value).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let object = reopened.object("object_vector_object").unwrap();
+    let decoded = object.cast::<WrittenObjectVectorObject>().unwrap();
+    assert_eq!(decoded, value);
+
+    let streamers = reopened.streamers().unwrap();
+    let info = streamers
+        .iter()
+        .find(|info| info.class_name() == "WrittenObjectVectorObject")
+        .unwrap();
+    let items = info
+        .elements()
+        .iter()
+        .find(|element| element.name() == "items")
+        .unwrap();
+    assert_eq!(items.class_name(), "TStreamerSTL");
+    assert_eq!(items.type_name(), "vector<WrittenVectorPoint>");
+    assert_eq!(items.type_code(), 500);
 
     remove_if_exists(&path);
 }
