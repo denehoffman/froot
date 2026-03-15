@@ -1,5 +1,6 @@
 use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
 use crate::error::unsupported_root_class_version;
+use crate::file::FileState;
 use crate::rootio::payload::{ObjectCursor, ObjectFrame};
 use crate::rootio::streamer::{
     StreamerElementSchema, StreamerElementSchemaKind, StreamerRegistry, StreamerSchema,
@@ -43,9 +44,10 @@ pub(crate) fn decode_dynamic_clones_array(
     payload: &[u8],
     offset: u64,
     registry: &StreamerRegistry,
+    state: Option<&FileState>,
 ) -> Result<DynamicClonesArrayData> {
     let mut cursor = DynamicCursor::new(payload, offset, "TClonesArray".to_owned());
-    cursor.read_dynamic_clones_array(registry)
+    cursor.read_dynamic_clones_array(registry, state)
 }
 
 struct DynamicCursor<'a> {
@@ -118,6 +120,7 @@ impl<'a> DynamicCursor<'a> {
     fn read_dynamic_clones_array(
         &mut self,
         registry: &StreamerRegistry,
+        state: Option<&FileState>,
     ) -> Result<DynamicClonesArrayData> {
         let frame = self.read_frame(
             "dynamic ROOT object",
@@ -146,12 +149,6 @@ impl<'a> DynamicCursor<'a> {
 
         let declared = self.read_tstring("dynamic ROOT object")?;
         let (element_class_name, element_class_version) = parse_clones_array_element(&declared);
-        let schema = resolve_clones_array_schema(
-            registry,
-            &element_class_name,
-            element_class_version,
-            frame.start_offset,
-        )?;
 
         let nobjects = self.read_i32("dynamic ROOT object")?;
         let nobjects = usize::try_from(nobjects.abs()).map_err(|_| {
@@ -169,8 +166,13 @@ impl<'a> DynamicCursor<'a> {
             .map(|_| DynamicObjectBuilder::new(&element_class_name))
             .collect::<Vec<_>>();
         if clones_array_uses_objectwise_layout(self.cursor.remaining_bytes()) {
-            let items =
-                self.read_objectwise_clones_array_items(&element_class_name, nobjects, registry)?;
+            let items = self.read_objectwise_clones_array_items(
+                &element_class_name,
+                element_class_version,
+                nobjects,
+                registry,
+                state,
+            )?;
             self.finish_frame(frame, "dynamic ROOT object payload", "TClonesArray")?;
 
             return Ok(DynamicClonesArrayData {
@@ -181,6 +183,12 @@ impl<'a> DynamicCursor<'a> {
             });
         }
 
+        let schema = resolve_clones_array_schema(
+            registry,
+            &element_class_name,
+            element_class_version,
+            frame.start_offset,
+        )?;
         self.read_memberwise_schema_fields(&element_class_name, schema, registry, &mut builders)?;
         self.finish_frame(frame, "dynamic ROOT object payload", "TClonesArray")?;
 
@@ -198,8 +206,10 @@ impl<'a> DynamicCursor<'a> {
     fn read_objectwise_clones_array_items(
         &mut self,
         element_class_name: &str,
+        element_class_version: Option<i32>,
         nobjects: usize,
         registry: &StreamerRegistry,
+        state: Option<&FileState>,
     ) -> Result<Vec<DynamicObject>> {
         let mut items = Vec::with_capacity(nobjects);
         for _ in 0..nobjects {
@@ -211,7 +221,37 @@ impl<'a> DynamicCursor<'a> {
                 )?;
             }
 
-            items.push(self.read_dynamic_object(element_class_name, "", "", registry)?);
+            let item_start = self.cursor.position();
+            match self.read_dynamic_object(element_class_name, "", "", registry) {
+                Ok(item) => items.push(item),
+                Err(error) => {
+                    let Some(state) = state else {
+                        return Err(error);
+                    };
+                    self.cursor.set_position(item_start);
+                    let payload_offset = self.cursor.offset();
+                    let frame = self.read_frame(
+                        "dynamic ROOT object",
+                        "dynamic object byte count",
+                        element_class_name,
+                    )?;
+                    self.cursor.set_position(item_start);
+                    let payload = self.cursor.read_bytes(
+                        frame.end - item_start,
+                        "dynamic ROOT object",
+                        self.context_now(element_class_name),
+                    )?;
+                    let decoder = resolve_clones_array_decoder(
+                        state,
+                        registry,
+                        element_class_name,
+                        element_class_version,
+                        payload_offset,
+                    )?;
+                    let item = decoder.decode_object(payload, "", "", payload_offset)?;
+                    items.push(item);
+                }
+            }
         }
         Ok(items)
     }
@@ -948,6 +988,47 @@ fn resolve_clones_array_schema<'a>(
                 .with_offset(offset),
         )
     })
+}
+
+fn resolve_clones_array_decoder(
+    state: &FileState,
+    registry: &StreamerRegistry,
+    class_name: &str,
+    version: Option<i32>,
+    offset: u64,
+) -> Result<std::rc::Rc<dyn crate::codec::RootObjectDecoder>> {
+    if let Some(version) = version {
+        let version = i16::try_from(version).unwrap_or(i16::MAX);
+        return state.user_decoder(class_name, version).ok_or_else(|| {
+            unsupported_root_class_version(
+                class_name,
+                version,
+                registry.versions(class_name),
+                Some(state.user_decoder_versions(class_name)),
+                ErrorContext::default()
+                    .with_class_name(class_name.to_owned())
+                    .with_class_version(version)
+                    .with_offset(offset),
+            )
+        });
+    }
+
+    let versions = registry.versions(class_name).unwrap_or_default();
+    state
+        .user_decoder_for_versions(class_name, &versions)
+        .map(|(_, decoder)| decoder)
+        .ok_or_else(|| {
+            unsupported_root_class_version(
+                class_name,
+                0,
+                (!versions.is_empty()).then_some(versions),
+                Some(state.user_decoder_versions(class_name))
+                    .filter(|decoder_versions| !decoder_versions.is_empty()),
+                ErrorContext::default()
+                    .with_class_name(class_name.to_owned())
+                    .with_offset(offset),
+            )
+        })
 }
 
 fn resolve_latest_schema<'a>(

@@ -1,0 +1,48 @@
+#include "TClonesArray.h"
+#include "TFile.h"
+#include "TObject.h"
+#include "TString.h"
+#include "TTree.h"
+#include <vector>
+
+class DemoUnsupportedClone : public TObject {
+public:
+  std::vector<int> items;
+  TString label;
+
+  DemoUnsupportedClone() = default;
+  DemoUnsupportedClone(std::initializer_list<int> values, const char *name)
+      : items(values), label(name) {}
+
+  ClassDef(DemoUnsupportedClone, 1);
+};
+
+#ifdef __CLING__
+#pragma link C++ class DemoUnsupportedClone+;
+#endif
+
+void generate_tree_unsupported_clones() {
+  TFile file("tests/fixtures/data/tree_unsupported_clones.root", "RECREATE");
+  TTree tree("Events", "unsupported clones branches");
+
+  Int_t event = 0;
+  auto *clones = new TClonesArray("DemoUnsupportedClone");
+  clones->BypassStreamer(kFALSE);
+
+  tree.Branch("event", &event, "event/I");
+  tree.Branch("clones", &clones, 32000, 0);
+
+  event = 1;
+  clones->Clear("C");
+  new ((*clones)[0]) DemoUnsupportedClone({1, 2}, "first");
+  new ((*clones)[1]) DemoUnsupportedClone({3}, "second");
+  tree.Fill();
+
+  event = 2;
+  clones->Clear("C");
+  new ((*clones)[0]) DemoUnsupportedClone({4, 5, 6}, "third");
+  tree.Fill();
+
+  tree.Write();
+  file.Close();
+}

@@ -53,6 +53,54 @@ impl UnsupportedSelectionDecoder {
     }
 }
 
+struct UnsupportedClonesSelectionDecoder {
+    next_item: Cell<i32>,
+}
+
+impl UnsupportedClonesSelectionDecoder {
+    fn new() -> Self {
+        Self {
+            next_item: Cell::new(1),
+        }
+    }
+}
+
+impl RootObjectDecoder for UnsupportedClonesSelectionDecoder {
+    fn class_name(&self) -> &str {
+        "DemoUnsupportedClone"
+    }
+
+    fn class_version(&self) -> i16 {
+        1
+    }
+
+    fn decode_object(
+        &self,
+        _payload: &[u8],
+        name: &str,
+        title: &str,
+        _offset: u64,
+    ) -> Result<DynamicObject, Error> {
+        let index = self.next_item.get();
+        self.next_item.set(index + 1);
+        let label = match index {
+            1 => "first",
+            2 => "second",
+            _ => "third",
+        };
+
+        Ok(DynamicObject::new(
+            "DemoUnsupportedClone",
+            name,
+            title,
+            vec![
+                DynamicField::new("decoded_index", "", index.into()),
+                DynamicField::new("label", "", label.into()),
+            ],
+        ))
+    }
+}
+
 impl RootObjectDecoder for UnsupportedSelectionDecoder {
     fn class_name(&self) -> &str {
         "DemoUnsupportedTreeObject"
@@ -791,6 +839,33 @@ fn selects_object_entries_through_registered_decoder() {
     let second = entries[1].get_object("FinalState").unwrap();
     assert_eq!(second.get::<i32>("decoded_event").unwrap(), 2);
     assert_eq!(second.get::<String>("label").unwrap(), "second");
+}
+
+#[test]
+fn selects_clones_entries_through_registered_decoder() {
+    let file = File::open(fixture_path("tree_unsupported_clones.root")).unwrap();
+    file.register_decoder(UnsupportedClonesSelectionDecoder::new());
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["event", "clones"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
+    let first = entries[0].get_clones("clones").unwrap();
+    assert_eq!(first.element_class_name(), "DemoUnsupportedClone");
+    assert_eq!(first.items()[0].get::<i32>("decoded_index").unwrap(), 1);
+    assert_eq!(first.items()[0].get::<String>("label").unwrap(), "first");
+    assert_eq!(first.items()[1].get::<i32>("decoded_index").unwrap(), 2);
+    assert_eq!(first.items()[1].get::<String>("label").unwrap(), "second");
+
+    assert_eq!(entries[1].get::<i32>("event").unwrap(), 2);
+    let second = entries[1].get_clones("clones").unwrap();
+    assert_eq!(second.items()[0].get::<i32>("decoded_index").unwrap(), 3);
+    assert_eq!(second.items()[0].get::<String>("label").unwrap(), "third");
 }
 
 #[test]

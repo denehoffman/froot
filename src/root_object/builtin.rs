@@ -76,6 +76,7 @@ impl BuiltinRootObjectClass {
                 payload,
                 raw.payload_offset(),
                 registry.expect("TClonesArray decoding requires streamer registry"),
+                state.as_ref(),
             ),
             Self::Tree => decode_tree_payload(
                 payload,
@@ -137,13 +138,14 @@ pub(crate) fn decode_tclones_array(
     payload: &[u8],
     offset: u64,
     registry: &StreamerRegistry,
+    state: &FileState,
 ) -> Result<Object> {
     let DynamicClonesArrayData {
         name,
         element_class_name,
         element_class_version,
         items,
-    } = decode_dynamic_clones_array(payload, offset, registry)?;
+    } = decode_dynamic_clones_array(payload, offset, registry, Some(state))?;
 
     Ok(Object::ClonesArray(ClonesArrayObject::new(
         name,

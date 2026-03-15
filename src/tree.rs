@@ -1790,8 +1790,13 @@ impl BranchCursor {
                 .basket_context(basket_index, basket.first_entry(), basket.seek_key());
         let (payload, payload_offset) =
             strip_clones_array_entry_prefix(bytes, entry_offset, basket_context.clone())?;
-        let decoded = decode_dynamic_clones_array(payload, payload_offset, registry.as_ref())
-            .map_err(|error| error.with_context(basket_context.clone()))?;
+        let decoded = decode_dynamic_clones_array(
+            payload,
+            payload_offset,
+            registry.as_ref(),
+            Some(self.branch.state.as_ref()),
+        )
+        .map_err(|error| error.with_context(basket_context.clone()))?;
 
         self.next_entry = self.next_entry.saturating_add(1);
         Ok(ClonesArrayObject::new(
