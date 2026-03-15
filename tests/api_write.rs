@@ -103,6 +103,13 @@ struct WrittenVectorObject {
 }
 
 #[derive(Debug, PartialEq, Clone)]
+struct WrittenStringVectorObject {
+    count: i32,
+    labels: Vec<String>,
+    title: String,
+}
+
+#[derive(Debug, PartialEq, Clone)]
 struct WrittenTreeClone {
     count: i32,
     weight: f32,
@@ -208,6 +215,41 @@ impl ToDynamicObject for WrittenVectorObject {
                     ),
                 ),
                 DynamicField::new("label", "label", self.label.clone().into()),
+            ],
+        ))
+    }
+}
+
+impl FromDynamicObject for WrittenStringVectorObject {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            count: object.get("count")?,
+            labels: object.get_vec("labels")?,
+            title: object.get("title")?,
+        })
+    }
+}
+
+impl ToDynamicObject for WrittenStringVectorObject {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "WrittenStringVectorObject",
+            "string_vector_object",
+            "string vector object",
+            vec![
+                DynamicField::new("count", "count", self.count.into()),
+                DynamicField::new(
+                    "labels",
+                    "labels",
+                    DynamicValue::stl_vector(
+                        self.labels
+                            .iter()
+                            .cloned()
+                            .map(DynamicValue::from)
+                            .collect(),
+                    ),
+                ),
+                DynamicField::new("title", "title", self.title.clone().into()),
             ],
         ))
     }
@@ -756,6 +798,46 @@ fn writes_object_branch_tree_with_stl_vector_field() {
         .branch("FinalState")
         .unwrap()
         .iter_cast::<WrittenVectorObject>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(objects, vec![first, second]);
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn writes_object_branch_tree_with_tstring_vector_field() {
+    let path = output_path("tree-object-branch-write-tstring-vector");
+    remove_if_exists(&path);
+
+    let first = WrittenStringVectorObject {
+        count: 2,
+        labels: vec!["alpha".to_owned(), "beta".to_owned()],
+        title: "first".to_owned(),
+    };
+    let second = WrittenStringVectorObject {
+        count: 3,
+        labels: vec!["gamma".to_owned(), "delta".to_owned(), "epsilon".to_owned()],
+        title: "second".to_owned(),
+    };
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch::<i32>("event").unwrap();
+        tree.branch_object("FinalState", &first).unwrap();
+        tree.write_entry((&1_i32, &first)).unwrap();
+        tree.write_entry((&2_i32, &second)).unwrap();
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let tree = reopened.tree("Events").unwrap();
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<WrittenStringVectorObject>()
         .unwrap()
         .collect::<froot::Result<Vec<_>>>()
         .unwrap();
@@ -1350,6 +1432,41 @@ fn writes_top_level_dynamic_object_with_stl_vector_field() {
         .find(|element| element.name() == "values")
         .unwrap();
     assert_eq!(values.class_name(), "TStreamerSTL");
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn writes_top_level_dynamic_object_with_tstring_vector_field() {
+    let path = output_path("object-write-tstring-vector");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    let value = WrittenStringVectorObject {
+        count: 7,
+        labels: vec!["one".to_owned(), "two".to_owned(), "three".to_owned()],
+        title: "demo".to_owned(),
+    };
+    file.write_object(&value).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let object = reopened.object("string_vector_object").unwrap();
+    let decoded = object.cast::<WrittenStringVectorObject>().unwrap();
+    assert_eq!(decoded, value);
+
+    let streamers = reopened.streamers().unwrap();
+    let info = streamers
+        .iter()
+        .find(|info| info.class_name() == "WrittenStringVectorObject")
+        .unwrap();
+    let labels = info
+        .elements()
+        .iter()
+        .find(|element| element.name() == "labels")
+        .unwrap();
+    assert_eq!(labels.class_name(), "TStreamerSTL");
+    assert_eq!(labels.type_name(), "vector<TString>");
 
     remove_if_exists(&path);
 }

@@ -3822,10 +3822,8 @@ fn serialize_dynamic_stl_value(
     write_i32(&mut body, i32::try_from(values.len()).unwrap_or(i32::MAX));
     for value in values {
         match value {
-            DynamicValue::String(_)
-            | DynamicValue::Object(_)
-            | DynamicValue::Array(_)
-            | DynamicValue::Vector(_) => {
+            DynamicValue::String(text) => append_tstring(&mut body, text.as_bytes()),
+            DynamicValue::Object(_) | DynamicValue::Array(_) | DynamicValue::Vector(_) => {
                 return Err(Error::Unsupported {
                     kind: UnsupportedKind::Feature {
                         name: "writing non-primitive STL vectors",

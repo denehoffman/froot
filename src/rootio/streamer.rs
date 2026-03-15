@@ -1676,7 +1676,8 @@ fn dynamic_value_matches_primitive_type(value: &DynamicValue, type_name: &str) -
 fn dynamic_value_matches_stl_item_type(value: &DynamicValue, c_type: i32) -> bool {
     matches!(
         (value, c_type),
-        (DynamicValue::Bool(_), 18)
+        (DynamicValue::String(_), 65)
+            | (DynamicValue::Bool(_), 18)
             | (DynamicValue::Int8(_), 1)
             | (DynamicValue::UInt8(_), 11)
             | (DynamicValue::Int16(_), 2)
@@ -1951,6 +1952,15 @@ fn dynamic_vector_to_streamer_element(
     }
 
     match first {
+        DynamicValue::String(_) => Ok(OwnedStreamerElementDef::stl(
+            field.name(),
+            field.title(),
+            300,
+            "vector<TString>",
+            24,
+            1,
+            65,
+        )),
         DynamicValue::Bool(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
             field.title(),
@@ -2050,16 +2060,12 @@ fn dynamic_vector_to_streamer_element(
             1,
             8,
         )),
-        DynamicValue::String(_) | DynamicValue::Object(_) | DynamicValue::Array(_) => {
-            Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "writing non-primitive STL vectors",
-                },
-                context: Box::new(
-                    ErrorContext::default().with_branch_path(field.name().to_owned()),
-                ),
-            })
-        }
+        DynamicValue::Object(_) | DynamicValue::Array(_) => Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing non-primitive STL vectors",
+            },
+            context: Box::new(ErrorContext::default().with_branch_path(field.name().to_owned())),
+        }),
         DynamicValue::Vector(_) => unreachable!("nested vectors are handled separately"),
     }
 }
