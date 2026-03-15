@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::codec::{RootObjectDecoder, RootObjectEncoder};
+use crate::codec::{RootObjectDecoder, RootObjectEncoder, RootRegistry};
 use crate::directory::Directory;
 use crate::dynamic::ToDynamicObject;
 use crate::key::Key;
@@ -42,9 +42,7 @@ pub struct File {
     state: RefCell<Option<Rc<FileState>>>,
     header: RefCell<Option<FileHeader>>,
     pending_writer: RefCell<Option<PendingWriter>>,
-    user_streamers: Rc<RefCell<StreamerRegistry>>,
-    user_decoders: Rc<RefCell<Vec<Rc<dyn RootObjectDecoder>>>>,
-    user_encoders: Rc<RefCell<Vec<Rc<dyn RootObjectEncoder>>>>,
+    registry: RootRegistry,
     is_closed: Cell<bool>,
 }
 
@@ -53,8 +51,7 @@ pub(crate) struct FileState {
     pub(crate) source: RefCell<Source>,
     streamer_record: Option<(u64, u32)>,
     file_streamer_registry: RefCell<Option<Rc<StreamerRegistry>>>,
-    user_streamers: Rc<RefCell<StreamerRegistry>>,
-    user_decoders: Rc<RefCell<Vec<Rc<dyn RootObjectDecoder>>>>,
+    registry: RootRegistry,
 }
 
 impl fmt::Debug for FileState {
@@ -67,8 +64,14 @@ impl fmt::Debug for FileState {
                 "has_cached_streamers",
                 &self.file_streamer_registry.borrow().is_some(),
             )
-            .field("user_streamer_count", &self.user_streamers.borrow().len())
-            .field("user_decoder_count", &self.user_decoders.borrow().len())
+            .field(
+                "user_streamer_count",
+                &self.registry.user_streamers.borrow().len(),
+            )
+            .field(
+                "user_decoder_count",
+                &self.registry.user_decoders.borrow().len(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -76,11 +79,7 @@ impl fmt::Debug for FileState {
 impl FileState {
     pub(crate) fn open(path: PathBuf) -> Result<Rc<Self>> {
         let source = Source::open(path.as_path())?;
-        let (state, _header) = File::open_reader_state(
-            source,
-            Rc::new(RefCell::new(StreamerRegistry::default())),
-            Rc::new(RefCell::new(Vec::new())),
-        )?;
+        let (state, _header) = File::open_reader_state(source, RootRegistry::new())?;
         Ok(state)
     }
 
@@ -119,7 +118,7 @@ impl FileState {
         };
 
         let mut merged = file_registry.as_ref().clone();
-        merged.extend_from(&self.user_streamers.borrow());
+        merged.extend_from(&self.registry.user_streamers.borrow());
         Ok(Rc::new(merged))
     }
 
@@ -132,7 +131,8 @@ impl FileState {
         class_name: &str,
         class_version: i16,
     ) -> Option<Rc<dyn RootObjectDecoder>> {
-        self.user_decoders
+        self.registry
+            .user_decoders
             .borrow()
             .iter()
             .find(|decoder| {
@@ -154,6 +154,7 @@ impl FileState {
 
     pub(crate) fn user_decoder_versions(&self, class_name: &str) -> Vec<i16> {
         let mut versions: Vec<_> = self
+            .registry
             .user_decoders
             .borrow()
             .iter()
@@ -182,10 +183,12 @@ impl File {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn create(path: impl AsRef<Path>) -> Result<Self> {
+        Self::create_with_registry(path, RootRegistry::new())
+    }
+
+    /// Creates a new empty ROOT file using a shared user extension registry.
+    pub fn create_with_registry(path: impl AsRef<Path>, registry: RootRegistry) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let user_streamers = Rc::new(RefCell::new(StreamerRegistry::default()));
-        let user_decoders = Rc::new(RefCell::new(Vec::new()));
-        let user_encoders = Rc::new(RefCell::new(Vec::new()));
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -199,14 +202,8 @@ impl File {
             path: Some(path.clone()),
             state: RefCell::new(None),
             header: RefCell::new(None),
-            pending_writer: RefCell::new(Some(PendingWriter::new(
-                path,
-                Rc::clone(&user_streamers),
-                Rc::clone(&user_encoders),
-            ))),
-            user_streamers,
-            user_decoders,
-            user_encoders,
+            pending_writer: RefCell::new(Some(PendingWriter::new(path, registry.clone()))),
+            registry,
             is_closed: Cell::new(false),
         })
     }
@@ -222,8 +219,13 @@ impl File {
     /// # Ok::<(), froot::Error>(())
     /// ```
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_registry(path, RootRegistry::new())
+    }
+
+    /// Opens a ROOT file from a local filesystem path using a shared registry.
+    pub fn open_with_registry(path: impl AsRef<Path>, registry: RootRegistry) -> Result<Self> {
         let source = Source::open(path.as_ref())?;
-        Self::from_source(source)
+        Self::from_source(source, registry)
     }
 
     /// Opens a ROOT file from an existing `Read + Seek` handle.
@@ -248,7 +250,15 @@ impl File {
     where
         R: Read + Seek + 'static,
     {
-        Self::from_source(Source::from_reader(reader))
+        Self::from_reader_with_registry(reader, RootRegistry::new())
+    }
+
+    /// Opens a ROOT file from an existing `Read + Seek` handle using a shared registry.
+    pub fn from_reader_with_registry<R>(reader: R, registry: RootRegistry) -> Result<Self>
+    where
+        R: Read + Seek + 'static,
+    {
+        Self::from_source(Source::from_reader(reader), registry)
     }
 
     /// Returns the backing local path when the file was opened with
@@ -256,6 +266,12 @@ impl File {
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// Returns the shared user extension registry attached to this file.
+    #[must_use]
+    pub fn registry(&self) -> RootRegistry {
+        self.registry.clone()
     }
 
     /// Returns the parsed ROOT file format version.
@@ -534,9 +550,7 @@ impl File {
 
     /// Registers one user-supplied class schema for later reads and writes.
     pub fn register_streamer(&self, streamer: StreamerInfo) {
-        self.user_streamers
-            .borrow_mut()
-            .register_schema(streamer.into_schema());
+        self.registry.register_streamer(streamer);
     }
 
     /// Registers several user-supplied class schemas.
@@ -554,7 +568,7 @@ impl File {
     where
         D: RootObjectDecoder + 'static,
     {
-        self.user_decoders.borrow_mut().push(Rc::new(decoder));
+        self.registry.register_decoder(decoder);
     }
 
     /// Registers one user-supplied custom object encoder.
@@ -562,7 +576,7 @@ impl File {
     where
         E: RootObjectEncoder + 'static,
     {
-        self.user_encoders.borrow_mut().push(Rc::new(encoder));
+        self.registry.register_encoder(encoder);
     }
 
     /// Closes the file handle.
@@ -581,25 +595,16 @@ impl File {
         self.finish_impl()
     }
 
-    fn from_source(source: Source) -> Result<Self> {
+    fn from_source(source: Source, registry: RootRegistry) -> Result<Self> {
         let path = source.path().map(Path::to_path_buf);
-        let user_streamers = Rc::new(RefCell::new(StreamerRegistry::default()));
-        let user_decoders = Rc::new(RefCell::new(Vec::new()));
-        let user_encoders = Rc::new(RefCell::new(Vec::new()));
-        let (state, header) = Self::open_reader_state(
-            source,
-            Rc::clone(&user_streamers),
-            Rc::clone(&user_decoders),
-        )?;
+        let (state, header) = Self::open_reader_state(source, registry.clone())?;
 
         Ok(Self {
             path,
             state: RefCell::new(Some(state)),
             header: RefCell::new(Some(header)),
             pending_writer: RefCell::new(None),
-            user_streamers,
-            user_decoders,
-            user_encoders,
+            registry,
             is_closed: Cell::new(false),
         })
     }
@@ -652,11 +657,7 @@ impl File {
 
         pending_writer.finalize()?;
         let source = Source::open(pending_writer.path())?;
-        let (state, header) = Self::open_reader_state(
-            source,
-            Rc::clone(&self.user_streamers),
-            Rc::clone(&self.user_decoders),
-        )?;
+        let (state, header) = Self::open_reader_state(source, self.registry.clone())?;
         *self.state.borrow_mut() = Some(state);
         *self.header.borrow_mut() = Some(header);
         Ok(())
@@ -664,8 +665,7 @@ impl File {
 
     fn open_reader_state(
         mut source: Source,
-        user_streamers: Rc<RefCell<StreamerRegistry>>,
-        user_decoders: Rc<RefCell<Vec<Rc<dyn RootObjectDecoder>>>>,
+        registry: RootRegistry,
     ) -> Result<(Rc<FileState>, FileHeader)> {
         let path = source.path().map(Path::to_path_buf);
         let path_context = path
@@ -688,8 +688,7 @@ impl File {
                 None
             },
             file_streamer_registry: RefCell::new(None),
-            user_streamers,
-            user_decoders,
+            registry,
         });
 
         Ok((state, header))

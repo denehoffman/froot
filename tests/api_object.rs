@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use froot::UnsupportedKind;
 use froot::{
     DynamicField, DynamicObject, DynamicValue, Error, File, FoundType, FromDynamicObject,
-    LorentzVectorObject, Object, RootObjectDecoder, StreamerElement, StreamerElementKind,
-    StreamerInfo, ToDynamicObject, Vector3Object,
+    LorentzVectorObject, Object, RootObjectDecoder, RootRegistry, StreamerElement,
+    StreamerElementKind, StreamerInfo, ToDynamicObject, Vector3Object,
 };
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
@@ -714,5 +714,31 @@ fn registered_decoder_reads_otherwise_unsupported_top_level_object() {
     assert_eq!(
         dynamic.get::<String>("decoded_by").unwrap(),
         "custom decoder"
+    );
+}
+
+#[test]
+fn opens_with_shared_registry_for_registered_extensions() {
+    let registry = RootRegistry::new();
+    registry.register_streamer(demo_particle_streamer());
+    registry.register_decoder(DemoNestedDecoder);
+
+    let empty = File::open_with_registry(fixture_path("empty.root"), registry.clone()).unwrap();
+    let support = empty
+        .class_support()
+        .unwrap()
+        .into_iter()
+        .find(|support| support.class_name() == "DemoParticle")
+        .unwrap();
+    assert_eq!(support.version(), 4);
+
+    let unsupported =
+        File::open_with_registry(fixture_path("unsupported_auto_streamed.root"), registry).unwrap();
+    let object = unsupported.object("nested").unwrap();
+    let decoded = object.as_dynamic().expect("dynamic object");
+    assert_eq!(decoded.class_name(), "DemoNested");
+    assert_eq!(
+        decoded.get::<String>("decoded_by").unwrap(),
+        "custom decoder".to_owned()
     );
 }

@@ -1,5 +1,11 @@
+use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
+
 use crate::Result;
 use crate::dynamic::DynamicObject;
+use crate::rootio::streamer::StreamerRegistry;
+use crate::streamer::StreamerInfo;
 
 /// Read-side hook for user-supplied custom ROOT object decoders.
 ///
@@ -38,4 +44,68 @@ pub trait RootObjectEncoder {
     /// Encodes one dynamic object into the full ROOT object payload bytes
     /// stored under a `TKey`.
     fn encode_object(&self, object: &DynamicObject) -> Result<Vec<u8>>;
+}
+
+/// Shared user extension registry for custom ROOT schemas and codecs.
+///
+/// A `RootRegistry` can be cloned and reused across multiple files so the same
+/// registered streamers, decoders, and encoders are available for reads and
+/// writes without repeating setup on each [`crate::File`] handle.
+#[derive(Clone, Default)]
+pub struct RootRegistry {
+    pub(crate) user_streamers: Rc<RefCell<StreamerRegistry>>,
+    pub(crate) user_decoders: Rc<RefCell<Vec<Rc<dyn RootObjectDecoder>>>>,
+    pub(crate) user_encoders: Rc<RefCell<Vec<Rc<dyn RootObjectEncoder>>>>,
+}
+
+impl RootRegistry {
+    /// Creates an empty shared registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers one user-supplied class schema.
+    pub fn register_streamer(&self, streamer: StreamerInfo) {
+        self.user_streamers
+            .borrow_mut()
+            .register_schema(streamer.into_schema());
+    }
+
+    /// Registers several user-supplied class schemas.
+    pub fn register_streamers<I>(&self, streamers: I)
+    where
+        I: IntoIterator<Item = StreamerInfo>,
+    {
+        for streamer in streamers {
+            self.register_streamer(streamer);
+        }
+    }
+
+    /// Registers one user-supplied custom object decoder.
+    pub fn register_decoder<D>(&self, decoder: D)
+    where
+        D: RootObjectDecoder + 'static,
+    {
+        self.user_decoders.borrow_mut().push(Rc::new(decoder));
+    }
+
+    /// Registers one user-supplied custom object encoder.
+    pub fn register_encoder<E>(&self, encoder: E)
+    where
+        E: RootObjectEncoder + 'static,
+    {
+        self.user_encoders.borrow_mut().push(Rc::new(encoder));
+    }
+}
+
+impl fmt::Debug for RootRegistry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RootRegistry")
+            .field("streamer_count", &self.user_streamers.borrow().len())
+            .field("decoder_count", &self.user_decoders.borrow().len())
+            .field("encoder_count", &self.user_encoders.borrow().len())
+            .finish()
+    }
 }

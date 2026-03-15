@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::codec::RootObjectEncoder;
+use crate::codec::{RootObjectEncoder, RootRegistry};
 use crate::dynamic::{DynamicObject, DynamicValue, ToDynamicObject};
 use crate::object::Object;
 use crate::raw::file::{DEFAULT_FILE_BEGIN, FileHeader};
@@ -52,8 +52,7 @@ const UUID_PREFIX: [u8; 2] = [0x00, 0x01];
 pub(crate) struct PendingWriter {
     path: PathBuf,
     content: PendingContent,
-    user_streamers: Rc<RefCell<StreamerRegistry>>,
-    user_encoders: Rc<RefCell<Vec<Rc<dyn RootObjectEncoder>>>>,
+    registry: RootRegistry,
 }
 
 impl fmt::Debug for PendingWriter {
@@ -62,8 +61,14 @@ impl fmt::Debug for PendingWriter {
             .debug_struct("PendingWriter")
             .field("path", &self.path)
             .field("content", &self.content)
-            .field("user_streamer_count", &self.user_streamers.borrow().len())
-            .field("user_encoder_count", &self.user_encoders.borrow().len())
+            .field(
+                "user_streamer_count",
+                &self.registry.user_streamers.borrow().len(),
+            )
+            .field(
+                "user_encoder_count",
+                &self.registry.user_encoders.borrow().len(),
+            )
             .finish()
     }
 }
@@ -280,11 +285,7 @@ struct BuiltDirectoryRecords {
 }
 
 impl PendingWriter {
-    pub(crate) fn new(
-        path: PathBuf,
-        user_streamers: Rc<RefCell<StreamerRegistry>>,
-        user_encoders: Rc<RefCell<Vec<Rc<dyn RootObjectEncoder>>>>,
-    ) -> Self {
+    pub(crate) fn new(path: PathBuf, registry: RootRegistry) -> Self {
         Self {
             path,
             content: PendingContent {
@@ -292,14 +293,13 @@ impl PendingWriter {
                 objects: Vec::new(),
                 directories: Vec::new(),
             },
-            user_streamers,
-            user_encoders,
+            registry,
         }
     }
 
     pub(crate) fn finalize(&self) -> Result<()> {
-        let user_streamers = self.user_streamers.borrow();
-        let user_encoders = self.user_encoders.borrow();
+        let user_streamers = self.registry.user_streamers.borrow();
+        let user_encoders = self.registry.user_encoders.borrow();
         if !self.content.directories.is_empty() {
             return write_root_file_with_directories(
                 self.path.as_path(),
@@ -338,9 +338,10 @@ impl PendingWriter {
             });
         }
 
-        self.content
-            .tree
-            .replace(PendingTree::new(name, Rc::clone(&self.user_streamers)));
+        self.content.tree.replace(PendingTree::new(
+            name,
+            Rc::clone(&self.registry.user_streamers),
+        ));
         Ok(())
     }
 
@@ -383,7 +384,7 @@ impl PendingWriter {
                 objects: Vec::new(),
                 directories: Vec::new(),
             },
-            user_streamers: Rc::clone(&self.user_streamers),
+            user_streamers: Rc::clone(&self.registry.user_streamers),
         });
         Ok(self.content.directories.len() - 1)
     }

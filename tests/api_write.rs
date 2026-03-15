@@ -6,8 +6,8 @@ use froot::jagged;
 use froot::{CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject, Object};
 use froot::{
     DynamicField, DynamicObject, Error, File, FromDynamicObject, RootObjectDecoder,
-    RootObjectEncoder, StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
-    UnsupportedKind,
+    RootObjectEncoder, RootRegistry, StreamerElement, StreamerElementKind, StreamerInfo,
+    ToDynamicObject, UnsupportedKind,
 };
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
@@ -949,6 +949,42 @@ fn writes_top_level_dynamic_object_with_registered_streamers() {
                 && info.version() == 7
                 && info.checksum() == 7_001)
     );
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn creates_with_shared_registry_for_registered_extensions() {
+    let path = output_path("object-write-shared-registry");
+    remove_if_exists(&path);
+
+    let registry = RootRegistry::new();
+    registry.register_streamers([
+        written_nested_streamer(7, 7_001),
+        written_object_streamer(3, 3_001),
+    ]);
+
+    let mut file = File::create_with_registry(&path, registry.clone()).unwrap();
+    let value = WrittenObject {
+        count: 9,
+        label: "shared".to_owned(),
+        coords: [4.0, 5.0, 6.0],
+        nested: WrittenNestedObject {
+            ratio: 1.25,
+            name: "inside".to_owned(),
+        },
+    };
+
+    file.write_object(&value).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open_with_registry(&path, registry).unwrap();
+    let decoded = reopened
+        .object("event")
+        .unwrap()
+        .cast::<WrittenObject>()
+        .unwrap();
+    assert_eq!(decoded, value);
 
     remove_if_exists(&path);
 }
