@@ -397,7 +397,7 @@ impl Entry {
             {
                 T::decode(bytes).map_err(|error| error.with_context(field.context.clone()))
             }
-            _ => Err(self.schema_mismatch(field, T::expected_type())),
+            _ => Err(self.get_mismatch(field, T::expected_type())),
         }
     }
 
@@ -426,7 +426,7 @@ impl Entry {
             EntryFieldValue::Jagged(values) if field.type_name == T::root_type_name() => values
                 .as_slice::<T>()
                 .ok_or_else(|| self.schema_mismatch(field, T::expected_type())),
-            _ => Err(self.schema_mismatch(field, T::expected_type())),
+            _ => Err(self.get_slice_mismatch(field, T::expected_type())),
         }
     }
 
@@ -438,10 +438,7 @@ impl Entry {
             EntryFieldValue::ClonesArray(object) if field.layout == FieldLayout::ClonesArray => {
                 Ok(object)
             }
-            _ => {
-                Err(self
-                    .schema_mismatch(field, ExpectedType::Description("TClonesArray".to_owned())))
-            }
+            _ => Err(self.get_clones_mismatch(field)),
         }
     }
 
@@ -480,10 +477,7 @@ impl Entry {
 
         match &field.value {
             EntryFieldValue::Object(object) if field.layout == FieldLayout::Object => Ok(object),
-            _ => {
-                Err(self
-                    .schema_mismatch(field, ExpectedType::Description("ROOT object".to_owned())))
-            }
+            _ => Err(self.get_object_mismatch(field)),
         }
     }
 
@@ -533,6 +527,82 @@ impl Entry {
             expected,
             found: found_type(&field.type_name, field.layout),
             context: Box::new(context),
+        }
+    }
+
+    fn get_mismatch(&self, field: &EntryField, expected: ExpectedType) -> Error {
+        match field.layout {
+            FieldLayout::Jagged => self.schema_mismatch(
+                field,
+                ExpectedType::Description("slice via Entry::get_slice(...)".to_owned()),
+            ),
+            FieldLayout::ClonesArray => self.schema_mismatch(
+                field,
+                ExpectedType::Description("TClonesArray via Entry::get_clones(...)".to_owned()),
+            ),
+            FieldLayout::Object => self.schema_mismatch(
+                field,
+                ExpectedType::Description("ROOT object via Entry::get_object(...)".to_owned()),
+            ),
+            _ => self.schema_mismatch(field, expected),
+        }
+    }
+
+    fn get_slice_mismatch(&self, field: &EntryField, expected: ExpectedType) -> Error {
+        match field.layout {
+            FieldLayout::Flat(_) | FieldLayout::String => self.schema_mismatch(
+                field,
+                ExpectedType::Description("scalar value via Entry::get(...)".to_owned()),
+            ),
+            FieldLayout::ClonesArray => self.schema_mismatch(
+                field,
+                ExpectedType::Description("TClonesArray via Entry::get_clones(...)".to_owned()),
+            ),
+            FieldLayout::Object => self.schema_mismatch(
+                field,
+                ExpectedType::Description("ROOT object via Entry::get_object(...)".to_owned()),
+            ),
+            FieldLayout::Jagged => self.schema_mismatch(field, expected),
+        }
+    }
+
+    fn get_object_mismatch(&self, field: &EntryField) -> Error {
+        match field.layout {
+            FieldLayout::ClonesArray => self.schema_mismatch(
+                field,
+                ExpectedType::Description("TClonesArray via Entry::get_clones(...)".to_owned()),
+            ),
+            FieldLayout::Jagged => self.schema_mismatch(
+                field,
+                ExpectedType::Description("slice via Entry::get_slice(...)".to_owned()),
+            ),
+            FieldLayout::Flat(_) | FieldLayout::String => self.schema_mismatch(
+                field,
+                ExpectedType::Description("scalar value via Entry::get(...)".to_owned()),
+            ),
+            FieldLayout::Object => {
+                self.schema_mismatch(field, ExpectedType::Description("ROOT object".to_owned()))
+            }
+        }
+    }
+
+    fn get_clones_mismatch(&self, field: &EntryField) -> Error {
+        match field.layout {
+            FieldLayout::Object => self.schema_mismatch(
+                field,
+                ExpectedType::Description("ROOT object via Entry::get_object(...)".to_owned()),
+            ),
+            FieldLayout::Jagged => self.schema_mismatch(
+                field,
+                ExpectedType::Description("slice via Entry::get_slice(...)".to_owned()),
+            ),
+            FieldLayout::Flat(_) | FieldLayout::String => self.schema_mismatch(
+                field,
+                ExpectedType::Description("scalar value via Entry::get(...)".to_owned()),
+            ),
+            FieldLayout::ClonesArray => {
+                self.schema_mismatch(field, ExpectedType::Description("TClonesArray".to_owned()))
+            }
         }
     }
 }

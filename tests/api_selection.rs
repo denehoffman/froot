@@ -664,7 +664,7 @@ fn entry_get_slice_reports_schema_mismatches() {
         Error::SchemaMismatch {
             expected, found, ..
         } => {
-            assert_eq!(expected.to_string(), "i32");
+            assert_eq!(expected.to_string(), "scalar value via Entry::get(...)");
             assert_eq!(found, FoundType::Primitive("Int_t".to_owned()));
         }
         other => panic!("unexpected error: {other:?}"),
@@ -676,6 +676,78 @@ fn entry_get_slice_reports_schema_mismatches() {
             expected, found, ..
         } => {
             assert_eq!(expected.to_string(), "f64");
+            assert_eq!(found, FoundType::Primitive("Float_t[]".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn entry_accessor_errors_suggest_the_right_method() {
+    let file = File::open(fixture_path("tree_objects.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+    let object_entry = tree
+        .select(["FinalState"])
+        .unwrap()
+        .next()
+        .transpose()
+        .unwrap()
+        .unwrap();
+
+    let object_mismatch = object_entry.get::<f64>("FinalState").unwrap_err();
+    match object_mismatch {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(
+                expected.to_string(),
+                "ROOT object via Entry::get_object(...)"
+            );
+            assert_eq!(found, FoundType::RootClass("DemoTreeObject".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let clones_file = File::open(fixture_path("tree_clones.root")).unwrap();
+    let clones_tree = clones_file.tree("Events").unwrap();
+    let clones_entry = clones_tree
+        .select(["clones"])
+        .unwrap()
+        .next()
+        .transpose()
+        .unwrap()
+        .unwrap();
+
+    let clones_mismatch = clones_entry.get_object("clones").unwrap_err();
+    match clones_mismatch {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(
+                expected.to_string(),
+                "TClonesArray via Entry::get_clones(...)"
+            );
+            assert_eq!(found, FoundType::Description("TClonesArray".to_owned()));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let jagged_file = File::open(fixture_path("jagged_counts.root")).unwrap();
+    let jagged_tree = jagged_file.tree("Events").unwrap();
+    let jagged_entry = jagged_tree
+        .select(["values"])
+        .unwrap()
+        .next()
+        .transpose()
+        .unwrap()
+        .unwrap();
+
+    let jagged_mismatch = jagged_entry.get::<f32>("values").unwrap_err();
+    match jagged_mismatch {
+        Error::SchemaMismatch {
+            expected, found, ..
+        } => {
+            assert_eq!(expected.to_string(), "slice via Entry::get_slice(...)");
             assert_eq!(found, FoundType::Primitive("Float_t[]".to_owned()));
         }
         other => panic!("unexpected error: {other:?}"),
