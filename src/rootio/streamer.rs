@@ -1224,7 +1224,10 @@ fn validate_dynamic_object_against_schema(
     schema: &StreamerSchema,
     registry: &StreamerRegistry,
 ) -> Result<()> {
-    if object.fields().len() != schema.elements().len() {
+    let mut field_index = 0_usize;
+    validate_dynamic_object_against_schema_elements(object, schema, registry, &mut field_index)?;
+
+    if field_index != object.fields().len() {
         return Err(dynamic_object_schema_error(
             object,
             format!(
@@ -1233,8 +1236,79 @@ fn validate_dynamic_object_against_schema(
             ),
         ));
     }
+    Ok(())
+}
 
-    for (field, element) in object.fields().iter().zip(schema.elements()) {
+fn validate_dynamic_object_against_schema_elements(
+    object: &DynamicObject,
+    schema: &StreamerSchema,
+    registry: &StreamerRegistry,
+    field_index: &mut usize,
+) -> Result<()> {
+    for element in schema.elements() {
+        match element.kind() {
+            StreamerElementSchemaKind::Base { .. } if element.name() == "TObject" => {
+                if let Some(field) = object.fields().get(*field_index)
+                    && field.name() == "fUniqueID"
+                {
+                    validate_tobject_field(object, field, "fUniqueID")?;
+                    *field_index += 1;
+                }
+                if let Some(field) = object.fields().get(*field_index)
+                    && field.name() == "fBits"
+                {
+                    validate_tobject_field(object, field, "fBits")?;
+                    *field_index += 1;
+                }
+                continue;
+            }
+            StreamerElementSchemaKind::Base { base_version } => {
+                let Some(base_schema) = registry.get_exact(element.name(), *base_version) else {
+                    return Err(dynamic_object_schema_error(
+                        object,
+                        format!(
+                            "field `{}` refers to base class `{}` without a registered schema",
+                            element.name(),
+                            element.name()
+                        ),
+                    ));
+                };
+                validate_dynamic_object_against_schema_elements(
+                    object,
+                    base_schema,
+                    registry,
+                    field_index,
+                )?;
+                continue;
+            }
+            StreamerElementSchemaKind::BasicPointer { .. }
+            | StreamerElementSchemaKind::ObjectPointer
+            | StreamerElementSchemaKind::Stl { .. } => {
+                return Err(dynamic_object_schema_error(
+                    object,
+                    format!(
+                        "registered schema for `{}` uses unsupported writer element kind on field `{}`",
+                        schema.class_name(),
+                        element.name()
+                    ),
+                ));
+            }
+            StreamerElementSchemaKind::BasicType
+            | StreamerElementSchemaKind::String
+            | StreamerElementSchemaKind::Object
+            | StreamerElementSchemaKind::ObjectAny => {}
+        }
+
+        let Some(field) = object.fields().get(*field_index) else {
+            return Err(dynamic_object_schema_error(
+                object,
+                format!(
+                    "field count does not match registered schema for `{}`",
+                    schema.class_name()
+                ),
+            ));
+        };
+
         if field.name() != element.name() {
             return Err(dynamic_object_schema_error(
                 object,
@@ -1248,7 +1322,7 @@ fn validate_dynamic_object_against_schema(
 
         match element.kind() {
             StreamerElementSchemaKind::BasicType => {
-                validate_basic_field_against_schema(field, element, object)?;
+                validate_basic_field_against_schema(field, element, object)?
             }
             StreamerElementSchemaKind::String => {
                 if !matches!(field.value(), DynamicValue::String(_)) {
@@ -1287,20 +1361,24 @@ fn validate_dynamic_object_against_schema(
             StreamerElementSchemaKind::Base { .. }
             | StreamerElementSchemaKind::BasicPointer { .. }
             | StreamerElementSchemaKind::ObjectPointer
-            | StreamerElementSchemaKind::Stl { .. } => {
-                return Err(dynamic_object_schema_error(
-                    object,
-                    format!(
-                        "registered schema for `{}` uses unsupported writer element kind on field `{}`",
-                        schema.class_name(),
-                        element.name()
-                    ),
-                ));
-            }
+            | StreamerElementSchemaKind::Stl { .. } => unreachable!(),
         }
+
+        *field_index += 1;
     }
 
     Ok(())
+}
+
+fn validate_tobject_field(object: &DynamicObject, field: &DynamicField, name: &str) -> Result<()> {
+    if matches!(field.value(), DynamicValue::UInt32(_)) {
+        Ok(())
+    } else {
+        Err(dynamic_object_schema_error(
+            object,
+            format!("field `{name}` does not match registered TObject schema"),
+        ))
+    }
 }
 
 fn validate_basic_field_against_schema(

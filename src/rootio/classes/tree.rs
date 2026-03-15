@@ -84,9 +84,17 @@ pub(crate) struct TBranchElementV10<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct TBranchObjectV1<'a> {
+    pub(crate) spec: ObjectBranchSpec<'a>,
+    pub(crate) entry_count: u64,
+    pub(crate) basket: Option<BranchBasketInfo>,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum TreeBranchRecord<'a> {
     Primitive(TBranchV13<'a>),
     Object(TBranchElementV10<'a>),
+    Clones(TBranchObjectV1<'a>),
 }
 
 #[derive(Clone, Debug)]
@@ -194,11 +202,59 @@ impl RootObjectCodec for TBranchElementV10<'_> {
     }
 }
 
+impl<'a> TBranchObjectV1<'a> {
+    fn basket_total_bytes(self) -> u64 {
+        self.basket.map_or(0, |basket| u64::from(basket.nbytes))
+    }
+
+    fn encode_body_with_leaf_offset(self) -> (Vec<u8>, usize) {
+        let leaf = wrap_object_any_new_class("TLeafObject", &encode_leaf_object_payload(self.spec));
+        let (base_body, base_leaf_wrapper_offset) = encode_branch_body_with_leaf(
+            self.spec.name,
+            self.spec.title,
+            self.entry_count,
+            self.basket,
+            DEFAULT_TREE_ENTRY_OFFSET_LEN,
+            leaf,
+        );
+        let base = frame_bytes(TBranchV13::VERSION, &base_body);
+
+        let mut buffer = WriteBuffer::new();
+        buffer.extend_from_slice(&base);
+        buffer.write_tstring(self.spec.class_name.as_bytes());
+
+        (
+            buffer.into_bytes(),
+            base_leaf_wrapper_offset.saturating_add(6),
+        )
+    }
+
+    fn encode_framed_with_leaf_offset(self) -> EncodedBranch {
+        let (body, leaf_wrapper_offset) = self.encode_body_with_leaf_offset();
+        EncodedBranch {
+            class_name: Self::CLASS_NAME,
+            payload: frame_bytes(Self::VERSION, &body),
+            leaf_wrapper_offset: leaf_wrapper_offset.saturating_add(6),
+        }
+    }
+}
+
+impl RootObjectCodec for TBranchObjectV1<'_> {
+    const CLASS_NAME: &'static str = "TBranchObject";
+    const VERSION: i16 = 1;
+
+    fn encode_into(&self, buffer: &mut WriteBuffer, _context: &mut WriteContext) {
+        let (body, _) = (*self).encode_body_with_leaf_offset();
+        buffer.extend_from_slice(&body);
+    }
+}
+
 impl TreeBranchRecord<'_> {
     fn basket_total_bytes(self) -> u64 {
         match self {
             Self::Primitive(branch) => branch.basket_total_bytes(),
             Self::Object(branch) => branch.basket_total_bytes(),
+            Self::Clones(branch) => branch.basket_total_bytes(),
         }
     }
 
@@ -206,6 +262,7 @@ impl TreeBranchRecord<'_> {
         match self {
             Self::Primitive(branch) => branch.encode_framed_with_leaf_offset(),
             Self::Object(branch) => branch.encode_framed_with_leaf_offset(),
+            Self::Clones(branch) => branch.encode_framed_with_leaf_offset(),
         }
     }
 }
@@ -475,6 +532,19 @@ fn encode_leaf_element_payload(spec: ObjectBranchSpec<'_>) -> Vec<u8> {
     body.write_i32(-1);
     body.write_i32(-1);
     frame_bytes(1, &body.into_bytes())
+}
+
+fn encode_leaf_object_payload(spec: ObjectBranchSpec<'_>) -> Vec<u8> {
+    let mut body = WriteBuffer::new();
+    body.extend_from_slice(&encode_leaf_base(
+        spec.name,
+        spec.class_name.to_owned(),
+        1,
+        1,
+        false,
+    ));
+    body.push_u8(0);
+    frame_bytes(4, &body.into_bytes())
 }
 
 fn encode_leaf_base(

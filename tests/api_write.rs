@@ -93,6 +93,13 @@ struct WrittenTreeObject {
     label: String,
 }
 
+#[derive(Debug, PartialEq, Clone)]
+struct WrittenTreeClone {
+    count: i32,
+    weight: f32,
+    label: String,
+}
+
 #[derive(Debug, PartialEq)]
 struct CustomEncodedObject {
     count: i32,
@@ -156,6 +163,31 @@ impl ToDynamicObject for WrittenTreeObject {
                     "coords",
                     vec![self.coords[0].into(), self.coords[1].into()].into(),
                 ),
+                DynamicField::new("label", "label", self.label.clone().into()),
+            ],
+        ))
+    }
+}
+
+impl FromDynamicObject for WrittenTreeClone {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            count: object.get("count")?,
+            weight: object.get("weight")?,
+            label: object.get("label")?,
+        })
+    }
+}
+
+impl ToDynamicObject for WrittenTreeClone {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "WrittenTreeClone",
+            "item",
+            "clone object",
+            vec![
+                DynamicField::new("count", "count", self.count.into()),
+                DynamicField::new("weight", "weight", self.weight.into()),
                 DynamicField::new("label", "label", self.label.clone().into()),
             ],
         ))
@@ -300,6 +332,64 @@ fn written_object_streamer(version: i32, checksum: u32) -> StreamerInfo {
                 0,
                 [0; 5],
                 StreamerElementKind::Object,
+            ),
+        ],
+    )
+}
+
+fn written_tree_clone_streamer(version: i32, checksum: u32) -> StreamerInfo {
+    StreamerInfo::new(
+        "WrittenTreeClone",
+        version,
+        checksum,
+        vec![
+            StreamerElement::new(
+                "TStreamerBase",
+                "TObject",
+                "Basic ROOT object",
+                0,
+                "BASE",
+                12,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::Base { base_version: 1 },
+            ),
+            StreamerElement::new(
+                "TStreamerBasicType",
+                "count",
+                "count",
+                3,
+                "Int_t",
+                4,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::BasicType,
+            ),
+            StreamerElement::new(
+                "TStreamerBasicType",
+                "weight",
+                "weight",
+                5,
+                "Float_t",
+                4,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::BasicType,
+            ),
+            StreamerElement::new(
+                "TStreamerString",
+                "label",
+                "label",
+                65,
+                "TString",
+                24,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::String,
             ),
         ],
     )
@@ -644,6 +734,63 @@ fn writes_object_branch_tree_that_reopens_through_froot() {
     assert_eq!(objects, vec![first, second]);
 
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_TREE_PATH") {
+        remove_if_exists(&path);
+    }
+}
+
+#[test]
+fn writes_clones_branch_tree_that_reopens_through_froot() {
+    let path = output_path("tree-clones-branch-write");
+    remove_if_exists(&path);
+
+    let prototype = WrittenTreeClone {
+        count: 0,
+        weight: 0.0,
+        label: String::new(),
+    };
+    let first = vec![
+        WrittenTreeClone {
+            count: 1,
+            weight: 1.5,
+            label: "one".to_owned(),
+        },
+        WrittenTreeClone {
+            count: 2,
+            weight: 2.5,
+            label: "two".to_owned(),
+        },
+    ];
+    let second = vec![WrittenTreeClone {
+        count: 3,
+        weight: 3.5,
+        label: "three".to_owned(),
+    }];
+
+    let mut file = File::create(&path).unwrap();
+    file.register_streamer(written_tree_clone_streamer(1, 1_001));
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch::<i32>("event").unwrap();
+        tree.branch_clones("clones", &prototype).unwrap();
+        tree.write_entry((&1_i32, first.as_slice())).unwrap();
+        tree.write_entry((&2_i32, second.as_slice())).unwrap();
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let tree = reopened.tree("Events").unwrap();
+    assert_eq!(tree.entry_count(), 2);
+
+    let clones = tree
+        .branch("clones")
+        .unwrap()
+        .iter_cast_clones::<WrittenTreeClone>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(clones, vec![first.clone(), second.clone()]);
+
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_CLONES_TREE_PATH") {
         remove_if_exists(&path);
     }
 }
