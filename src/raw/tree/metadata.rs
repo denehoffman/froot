@@ -234,7 +234,14 @@ impl TreeCursor<'_> {
 
         self.finish_frame(frame, "TBranchElement payload")?;
 
-        if branch_count.is_some() || branch_count2.is_some() {
+        let supports_count_linked_primitive_leaf = branch.split_children.is_empty()
+            && branch.leaf.as_ref().is_some_and(|leaf| {
+                leaf.counter_name.is_some() && matches!(leaf.kind, LeafKind::Primitive(_))
+            });
+
+        if (branch_count.is_some() || branch_count2.is_some())
+            && !supports_count_linked_primitive_leaf
+        {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::BranchShape {
                     description: format!(
@@ -250,11 +257,9 @@ impl TreeCursor<'_> {
             });
         }
 
-        if branch
-            .leaf
-            .as_ref()
-            .is_some_and(|leaf| leaf.counter_name.is_some())
-        {
+        if branch.leaf.as_ref().is_some_and(|leaf| {
+            leaf.counter_name.is_some() && !matches!(leaf.kind, LeafKind::Primitive(_))
+        }) {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::BranchShape {
                     description: format!(
@@ -479,6 +484,7 @@ impl TreeCursor<'_> {
             1 => LeafKind::Primitive(PrimitiveKind::Int8),
             2 => LeafKind::Primitive(PrimitiveKind::Int16),
             3 => LeafKind::Primitive(PrimitiveKind::Int32),
+            6 => LeafKind::Primitive(PrimitiveKind::Int32),
             5 => LeafKind::Primitive(PrimitiveKind::Float32),
             8 => LeafKind::Primitive(PrimitiveKind::Float64),
             11 => LeafKind::Primitive(PrimitiveKind::UInt8),
@@ -567,20 +573,6 @@ impl TreeCursor<'_> {
             ));
         }
 
-        let len = if raw_len == 0 {
-            1
-        } else {
-            usize::try_from(raw_len).map_err(|_| {
-                Error::format(
-                    FormatErrorKind::InvalidLength {
-                        field: "TLeaf::fLen",
-                        value: i64::from(raw_len),
-                    },
-                    self.context_at(frame.start_offset),
-                )
-            })?
-        };
-
         let counter_name = match leaf_count {
             Some(ParsedObject::Leaf(leaf)) => Some(leaf.name),
             Some(ParsedObject::Branch(_)) | Some(ParsedObject::UserInfo(_)) => {
@@ -598,6 +590,20 @@ impl TreeCursor<'_> {
             None => infer_leaf_count_from_title(&named.name, &named.title),
         };
 
+        let len = if raw_len == 0 || (raw_len < 0 && counter_name.is_some()) {
+            1
+        } else {
+            usize::try_from(raw_len).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "TLeaf::fLen",
+                        value: i64::from(raw_len),
+                    },
+                    self.context_at(frame.start_offset),
+                )
+            })?
+        };
+
         Ok(LeafBase {
             name: named.name,
             len,
@@ -610,6 +616,7 @@ impl TreeCursor<'_> {
 fn normalize_leaf_element_type_code(type_code: i32) -> i32 {
     match type_code {
         21 | 22 | 23 | 25 | 28 | 31 | 32 | 33 | 36 | 37 | 38 => type_code - 20,
+        41 | 42 | 43 | 45 | 46 | 48 | 51 | 52 | 53 | 56 | 57 | 58 => type_code - 40,
         other => other,
     }
 }
@@ -630,6 +637,29 @@ fn strip_fixed_array_suffix(name: &str) -> &str {
         return name;
     }
     &name[..open]
+}
+
+fn flatten_split_name(prefix: Option<&str>, name: &str) -> String {
+    let stripped = strip_fixed_array_suffix(name);
+    let Some(prefix) = prefix else {
+        return stripped.to_owned();
+    };
+
+    if stripped == prefix
+        || stripped
+            .strip_prefix(prefix)
+            .and_then(|remainder| remainder.strip_prefix('.'))
+            .is_some()
+    {
+        return stripped.to_owned();
+    }
+
+    let tail = prefix.rsplit('.').next().unwrap_or(prefix);
+    let child_name = stripped
+        .strip_prefix(tail)
+        .and_then(|remainder| remainder.strip_prefix('.'))
+        .unwrap_or(stripped);
+    format!("{prefix}.{child_name}")
 }
 
 fn infer_leaf_count_from_title(name: &str, title: &str) -> Option<String> {
@@ -656,17 +686,7 @@ impl BranchRecord {
         tree_path: &str,
         prefix: Option<&str>,
     ) -> Vec<Branch> {
-        let full_name = prefix
-            .map(|prefix| {
-                let tail = prefix.rsplit('.').next().unwrap_or(prefix);
-                let child_name = self
-                    .name
-                    .strip_prefix(tail)
-                    .and_then(|remainder| remainder.strip_prefix('.'))
-                    .unwrap_or(&self.name);
-                format!("{prefix}.{}", strip_fixed_array_suffix(child_name))
-            })
-            .unwrap_or_else(|| strip_fixed_array_suffix(&self.name).to_owned());
+        let full_name = flatten_split_name(prefix, &self.name);
 
         if !self.split_children.is_empty() {
             return self
@@ -681,6 +701,12 @@ impl BranchRecord {
         let leaf = self
             .leaf
             .expect("non-split public branch records always carry a leaf");
+        let counter_name = leaf.counter_name.as_deref().map(|counter_name| {
+            flatten_split_name(
+                full_name.rsplit_once('.').map(|(parent, _)| parent),
+                counter_name,
+            )
+        });
         let header = BranchHeader::new(
             format!("{tree_path}/{full_name}"),
             full_name,
@@ -688,7 +714,7 @@ impl BranchRecord {
             self.class_name,
         );
 
-        let branch = match (leaf.kind, leaf.counter_name) {
+        let branch = match (leaf.kind, counter_name) {
             (LeafKind::Primitive(primitive), Some(counter_name)) => Branch::from_jagged(
                 state,
                 header,

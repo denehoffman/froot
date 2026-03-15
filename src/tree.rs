@@ -1475,6 +1475,21 @@ impl BranchCursor {
         })?;
         let bytes = self.offset_layout_bytes(&basket, loaded, layout, entry)?;
         let width = self.branch.jagged_item_width();
+        let bytes = if bytes.len() % width == 0 {
+            bytes
+        } else if bytes
+            .len()
+            .checked_sub(1)
+            .is_some_and(|len| len % width == 0)
+        {
+            &bytes[1..]
+        } else {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                self.branch
+                    .basket_context(basket_index, basket.first_entry(), basket.seek_key()),
+            ));
+        };
         self.next_entry = self.next_entry.saturating_add(1);
         decode(bytes, width).map_err(|error| {
             error.with_context(self.branch.basket_context(
@@ -1682,7 +1697,6 @@ impl BranchCursor {
         self.loaded_basket = Some(LoadedBasket {
             index: basket_index,
             key_len: record.key_len(),
-            last: record.last(),
             payload: record.payload().to_vec(),
             offset_layout,
         });
@@ -1746,7 +1760,9 @@ impl BranchCursor {
             .get(local_entry + 1)
             .copied()
             .filter(|offset| *offset != 0)
-            .unwrap_or(loaded.last);
+            .unwrap_or(
+                u32::from(loaded.key_len) + u32::try_from(layout.data_end).unwrap_or(u32::MAX),
+            );
         let start = start_abs
             .checked_sub(u32::from(loaded.key_len))
             .ok_or_else(|| {
@@ -2203,7 +2219,6 @@ impl BasketMetadata {
 struct LoadedBasket {
     index: usize,
     key_len: u16,
-    last: u32,
     payload: Vec<u8>,
     offset_layout: Option<OffsetLayout>,
 }
@@ -2229,30 +2244,14 @@ fn parse_offset_layout(record: &BasketRecord, entry_count: u64) -> Result<Offset
         ));
     }
 
-    let data_end = last - key_len;
     let payload = record.payload();
-    if data_end > payload.len() || payload.len().saturating_sub(data_end) < 4 {
-        return Err(Error::format(
-            FormatErrorKind::InvalidBasketLayout,
-            ErrorContext::default(),
-        ));
-    }
-
-    let offset_count = read_u32(payload, data_end)?;
     let expected_offset_count = entry_count.checked_add(1).ok_or_else(|| {
         Error::format(
             FormatErrorKind::InvalidBasketLayout,
             ErrorContext::default(),
         )
     })?;
-    if u64::from(offset_count) != expected_offset_count {
-        return Err(Error::format(
-            FormatErrorKind::InvalidBasketLayout,
-            ErrorContext::default(),
-        ));
-    }
-
-    let offset_count = usize::try_from(offset_count).map_err(|_| {
+    let offset_count = usize::try_from(expected_offset_count).map_err(|_| {
         Error::format(
             FormatErrorKind::InvalidBasketLayout,
             ErrorContext::default(),
@@ -2266,21 +2265,44 @@ fn parse_offset_layout(record: &BasketRecord, entry_count: u64) -> Result<Offset
                 ErrorContext::default(),
             )
         })?;
-    if payload.len() != data_end + trailer_len {
-        return Err(Error::format(
-            FormatErrorKind::InvalidBasketLayout,
-            ErrorContext::default(),
-        ));
-    }
+    let parse_trailer = |data_end: usize| -> Result<OffsetLayout> {
+        if payload.len() != data_end + trailer_len {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                ErrorContext::default(),
+            ));
+        }
 
-    let mut offsets = Vec::with_capacity(offset_count);
-    let mut position = data_end + 4;
-    for _ in 0..offset_count {
-        offsets.push(read_u32(payload, position)?);
-        position += 4;
-    }
+        let count = read_u32(payload, data_end)?;
+        if u64::from(count) != expected_offset_count {
+            return Err(Error::format(
+                FormatErrorKind::InvalidBasketLayout,
+                ErrorContext::default(),
+            ));
+        }
 
-    Ok(OffsetLayout { data_end, offsets })
+        let mut offsets = Vec::with_capacity(offset_count);
+        let mut position = data_end + 4;
+        for _ in 0..offset_count {
+            offsets.push(read_u32(payload, position)?);
+            position += 4;
+        }
+
+        Ok(OffsetLayout { data_end, offsets })
+    };
+
+    parse_trailer(last - key_len).or_else(|_| {
+        payload
+            .len()
+            .checked_sub(trailer_len)
+            .ok_or_else(|| {
+                Error::format(
+                    FormatErrorKind::InvalidBasketLayout,
+                    ErrorContext::default(),
+                )
+            })
+            .and_then(parse_trailer)
+    })
 }
 
 fn read_basket_compression_flag<R>(reader: &mut R, offset: u64) -> Result<bool>

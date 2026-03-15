@@ -1528,6 +1528,76 @@ fn reads_split_integer_object_tree_branches() {
 }
 
 #[test]
+fn reads_split_jagged_object_tree_branches() {
+    let path = fixture_path("split_jagged_object.root");
+    let file = File::open(&path).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let names = tree
+        .branches()
+        .iter()
+        .map(|branch| branch.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            "value.n".to_owned(),
+            "value.samples".to_owned(),
+            "value.inner.m".to_owned(),
+            "value.inner.weights".to_owned(),
+        ]
+    );
+
+    let samples = tree.branch("value.samples").unwrap();
+    assert_eq!(samples.path(), "Events/value.samples");
+    assert_eq!(samples.type_name(), "Double_t");
+    assert_eq!(
+        samples.kind(),
+        &BranchKind::Jagged {
+            item: PrimitiveKind::Float64,
+            counter_name: "value.n".to_owned(),
+        }
+    );
+    assert_eq!(samples.counter_name(), Some("value.n"));
+
+    let weights = tree.branch("weights").unwrap();
+    assert_eq!(weights.path(), "Events/value.inner.weights");
+    assert_eq!(weights.type_name(), "Float_t");
+    assert_eq!(
+        weights.kind(),
+        &BranchKind::Jagged {
+            item: PrimitiveKind::Float32,
+            counter_name: "value.inner.m".to_owned(),
+        }
+    );
+    assert_eq!(weights.counter_name(), Some("value.inner.m"));
+
+    let sample_values = tree
+        .branch("samples")
+        .unwrap()
+        .iter_jagged::<f64>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        sample_values,
+        vec![vec![], vec![1.25, 2.5], vec![-1.0, -2.0, -3.0]]
+    );
+
+    let weight_values = tree
+        .branch("value.inner.weights")
+        .unwrap()
+        .iter_jagged::<f32>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        weight_values,
+        vec![vec![10.5], vec![20.5, 21.5, 22.5], vec![30.5, 31.5]]
+    );
+}
+
+#[test]
 fn iterates_count_leaf_jagged_branches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
     let tree = file.tree("Events").unwrap();

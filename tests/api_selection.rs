@@ -570,6 +570,55 @@ fn selects_split_integer_object_tree_branches() {
 }
 
 #[test]
+fn selects_split_jagged_object_tree_branches() {
+    let file = File::open(fixture_path("split_jagged_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select([
+            "value.n",
+            "value.samples",
+            "value.inner.m",
+            "value.inner.weights",
+        ])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+
+    assert_eq!(entries[0].get::<i32>("value.n").unwrap(), 0);
+    assert_eq!(entries[0].get_slice::<f64>("value.samples").unwrap(), &[]);
+    assert_eq!(entries[0].get::<i32>("value.inner.m").unwrap(), 1);
+    assert_eq!(
+        entries[0].get_slice::<f32>("value.inner.weights").unwrap(),
+        &[10.5]
+    );
+
+    assert_eq!(entries[1].get::<i32>("value.n").unwrap(), 2);
+    assert_eq!(
+        entries[1].get_slice::<f64>("value.samples").unwrap(),
+        &[1.25, 2.5]
+    );
+    assert_eq!(entries[1].get::<i32>("value.inner.m").unwrap(), 3);
+    assert_eq!(
+        entries[1].get_slice::<f32>("value.inner.weights").unwrap(),
+        &[20.5, 21.5, 22.5]
+    );
+
+    assert_eq!(entries[2].get::<i32>("value.n").unwrap(), 3);
+    assert_eq!(
+        entries[2].get_slice::<f64>("value.samples").unwrap(),
+        &[-1.0, -2.0, -3.0]
+    );
+    assert_eq!(entries[2].get::<i32>("value.inner.m").unwrap(), 2);
+    assert_eq!(
+        entries[2].get_slice::<f32>("value.inner.weights").unwrap(),
+        &[30.5, 31.5]
+    );
+}
+
+#[test]
 fn selects_composite_object_entries() {
     let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
     let tree = file.tree("Events").unwrap();
