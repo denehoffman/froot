@@ -41,7 +41,8 @@ pub use crate::key::Key;
 pub use crate::object::{NamedObject, Object};
 pub use crate::plan::{PlannedBatch, PlannedBatches, SelectionPlan};
 pub use crate::root_object::{
-    ClonesArrayObject, CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
+    ClonesArrayObject, CollectionObject, ListObject, LorentzVectorObject, MapObject,
+    ObjArrayObject, ObjStringObject, Vector3Object,
 };
 pub use crate::row::{FromEntry, Rows};
 pub use crate::selection::{Entry, Selection, SliceItem};

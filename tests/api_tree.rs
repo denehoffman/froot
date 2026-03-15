@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use froot::{
     BranchKind, DynamicField, DynamicObject, Error, ExpectedType, File, FoundType,
-    FromDynamicObject, PrimitiveKind, Result as FrootResult, RootObjectDecoder,
+    FromDynamicObject, LorentzVectorObject, PrimitiveKind, Result as FrootResult,
+    RootObjectDecoder,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -81,38 +82,6 @@ impl FromDynamicObject for CompositeTreeParticle {
             note: value.get("note")?,
             point: value.get_object("point")?.cast()?,
             flag: value.get("flag")?,
-        })
-    }
-}
-
-#[derive(Debug, PartialEq)]
-struct LorentzPoint {
-    x: f64,
-    y: f64,
-    z: f64,
-}
-
-impl FromDynamicObject for LorentzPoint {
-    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
-        Ok(Self {
-            x: value.get("fX")?,
-            y: value.get("fY")?,
-            z: value.get("fZ")?,
-        })
-    }
-}
-
-#[derive(Debug, PartialEq)]
-struct LorentzParticle {
-    p: LorentzPoint,
-    e: f64,
-}
-
-impl FromDynamicObject for LorentzParticle {
-    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
-        Ok(Self {
-            p: value.get_object("fP")?.cast()?,
-            e: value.get("fE")?,
         })
     }
 }
@@ -442,40 +411,32 @@ fn iterates_objectwise_clones_array_branch_entries() {
     assert_eq!(clones.len(), 2);
     assert_eq!(clones[0].element_class_name(), "TLorentzVector");
     assert_eq!(clones[0].items().len(), 2);
-    assert_eq!(clones[0].items()[0].get::<f64>("fE").unwrap(), 4.0);
-    let point = clones[0].items()[0].get_object("fP").unwrap();
-    assert_eq!(point.get::<f64>("fX").unwrap(), 1.0);
-    assert_eq!(point.get::<f64>("fY").unwrap(), 2.0);
-    assert_eq!(point.get::<f64>("fZ").unwrap(), 3.0);
-    assert_eq!(clones[0].items()[1].get::<f64>("fE").unwrap(), 5.5);
+    let first = clones[0].items()[0].cast::<LorentzVectorObject>().unwrap();
+    assert_eq!(first.x(), 1.0);
+    assert_eq!(first.y(), 2.0);
+    assert_eq!(first.z(), 3.0);
+    assert_eq!(first.e(), 4.0);
+    assert_eq!(
+        clones[0].items()[1]
+            .cast::<LorentzVectorObject>()
+            .unwrap()
+            .e(),
+        5.5
+    );
 
-    let first_typed = clones[0].cast_items::<LorentzParticle>().unwrap();
+    let first_typed = clones[0].cast_items::<LorentzVectorObject>().unwrap();
     assert_eq!(
         first_typed,
         vec![
-            LorentzParticle {
-                p: LorentzPoint {
-                    x: 1.0,
-                    y: 2.0,
-                    z: 3.0,
-                },
-                e: 4.0,
-            },
-            LorentzParticle {
-                p: LorentzPoint {
-                    x: -1.5,
-                    y: 0.5,
-                    z: 2.5,
-                },
-                e: 5.5,
-            },
+            LorentzVectorObject::from_dynamic_object(&clones[0].items()[0]).unwrap(),
+            LorentzVectorObject::from_dynamic_object(&clones[0].items()[1]).unwrap(),
         ]
     );
 
     let typed_by_entry = tree
         .branch("clones")
         .unwrap()
-        .iter_cast_clones::<LorentzParticle>()
+        .iter_cast_clones::<LorentzVectorObject>()
         .unwrap()
         .collect::<FrootResult<Vec<_>>>()
         .unwrap();
@@ -483,31 +444,10 @@ fn iterates_objectwise_clones_array_branch_entries() {
         typed_by_entry,
         vec![
             vec![
-                LorentzParticle {
-                    p: LorentzPoint {
-                        x: 1.0,
-                        y: 2.0,
-                        z: 3.0,
-                    },
-                    e: 4.0,
-                },
-                LorentzParticle {
-                    p: LorentzPoint {
-                        x: -1.5,
-                        y: 0.5,
-                        z: 2.5,
-                    },
-                    e: 5.5,
-                },
+                LorentzVectorObject::from_dynamic_object(&clones[0].items()[0]).unwrap(),
+                LorentzVectorObject::from_dynamic_object(&clones[0].items()[1]).unwrap(),
             ],
-            vec![LorentzParticle {
-                p: LorentzPoint {
-                    x: 0.25,
-                    y: -0.5,
-                    z: 1.25,
-                },
-                e: 2.0,
-            }],
+            vec![LorentzVectorObject::from_dynamic_object(&clones[1].items()[0]).unwrap()],
         ]
     );
 }
@@ -700,41 +640,27 @@ fn iterates_branch_object_lorentz_entries() {
 
     assert_eq!(objects.len(), 2);
     assert_eq!(objects[0].class_name(), "TLorentzVector");
-    assert_eq!(objects[0].get::<f64>("fE").unwrap(), 4.0);
-    let point = objects[0].get_object("fP").unwrap();
-    assert_eq!(point.class_name(), "TVector3");
-    assert_eq!(point.get::<f64>("fX").unwrap(), 1.0);
-    assert_eq!(point.get::<f64>("fY").unwrap(), 2.0);
-    assert_eq!(point.get::<f64>("fZ").unwrap(), 3.0);
+    let first = objects[0].cast::<LorentzVectorObject>().unwrap();
+    assert_eq!(first.x(), 1.0);
+    assert_eq!(first.y(), 2.0);
+    assert_eq!(first.z(), 3.0);
+    assert_eq!(first.e(), 4.0);
 
     let typed = tree
         .branch("FinalState")
         .unwrap()
-        .iter_cast::<LorentzParticle>()
+        .iter_cast::<LorentzVectorObject>()
         .unwrap()
         .collect::<FrootResult<Vec<_>>>()
         .unwrap();
-    assert_eq!(
-        typed,
-        vec![
-            LorentzParticle {
-                p: LorentzPoint {
-                    x: 1.0,
-                    y: 2.0,
-                    z: 3.0,
-                },
-                e: 4.0,
-            },
-            LorentzParticle {
-                p: LorentzPoint {
-                    x: -1.5,
-                    y: 0.5,
-                    z: 2.5,
-                },
-                e: 5.5,
-            },
-        ]
-    );
+    assert_eq!(typed[0].x(), 1.0);
+    assert_eq!(typed[0].y(), 2.0);
+    assert_eq!(typed[0].z(), 3.0);
+    assert_eq!(typed[0].e(), 4.0);
+    assert_eq!(typed[1].x(), -1.5);
+    assert_eq!(typed[1].y(), 0.5);
+    assert_eq!(typed[1].z(), 2.5);
+    assert_eq!(typed[1].e(), 5.5);
 }
 
 #[test]

@@ -2,8 +2,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 use froot::{
-    DynamicField, DynamicObject, Error, File, FoundType, FromDynamicObject, Result as FrootResult,
-    RootObjectDecoder,
+    DynamicField, DynamicObject, Error, File, FoundType, FromDynamicObject, LorentzVectorObject,
+    Result as FrootResult, RootObjectDecoder,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -36,15 +36,8 @@ struct SelectedCloneParticle {
 }
 
 #[derive(Debug, PartialEq)]
-struct SelectedLorentzPoint {
-    x: f64,
-    y: f64,
-    z: f64,
-}
-
-#[derive(Debug, PartialEq)]
 struct SelectedLorentzParticle {
-    p: SelectedLorentzPoint,
+    p: (f64, f64, f64),
     e: f64,
 }
 
@@ -103,14 +96,10 @@ impl FromDynamicObject for SelectedCloneParticle {
 
 impl FromDynamicObject for SelectedLorentzParticle {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
-        let point = value.get_object("fP")?;
+        let value = value.cast::<LorentzVectorObject>()?;
         Ok(Self {
-            p: SelectedLorentzPoint {
-                x: point.get("fX")?,
-                y: point.get("fY")?,
-                z: point.get("fZ")?,
-            },
-            e: value.get("fE")?,
+            p: (value.x(), value.y(), value.z()),
+            e: value.e(),
         })
     }
 }
@@ -336,19 +325,11 @@ fn selects_objectwise_clones_array_entries() {
         typed,
         vec![
             SelectedLorentzParticle {
-                p: SelectedLorentzPoint {
-                    x: 1.0,
-                    y: 2.0,
-                    z: 3.0,
-                },
+                p: (1.0, 2.0, 3.0),
                 e: 4.0,
             },
             SelectedLorentzParticle {
-                p: SelectedLorentzPoint {
-                    x: -1.5,
-                    y: 0.5,
-                    z: 2.5,
-                },
+                p: (-1.5, 0.5, 2.5),
                 e: 5.5,
             },
         ]
@@ -360,11 +341,7 @@ fn selects_objectwise_clones_array_entries() {
     assert_eq!(
         second_typed,
         vec![SelectedLorentzParticle {
-            p: SelectedLorentzPoint {
-                x: 0.25,
-                y: -0.5,
-                z: 1.25,
-            },
+            p: (0.25, -0.5, 1.25),
             e: 2.0,
         }]
     );
@@ -633,16 +610,22 @@ fn selects_branch_object_lorentz_entries() {
 
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].get::<i32>("event").unwrap(), 1);
-    let first = entries[0].get_object("FinalState").unwrap();
-    assert_eq!(first.class_name(), "TLorentzVector");
-    assert_eq!(first.get::<f64>("fE").unwrap(), 4.0);
-    let point = first.get_object("fP").unwrap();
-    assert_eq!(point.get::<f64>("fX").unwrap(), 1.0);
-    assert_eq!(point.get::<f64>("fY").unwrap(), 2.0);
-    assert_eq!(point.get::<f64>("fZ").unwrap(), 3.0);
+    let first = entries[0]
+        .get_object("FinalState")
+        .unwrap()
+        .cast::<LorentzVectorObject>()
+        .unwrap();
+    assert_eq!(first.x(), 1.0);
+    assert_eq!(first.y(), 2.0);
+    assert_eq!(first.z(), 3.0);
+    assert_eq!(first.e(), 4.0);
 
-    let second = entries[1].get_object("FinalState").unwrap();
-    assert_eq!(second.get::<f64>("fE").unwrap(), 5.5);
+    let second = entries[1]
+        .get_object("FinalState")
+        .unwrap()
+        .cast::<LorentzVectorObject>()
+        .unwrap();
+    assert_eq!(second.e(), 5.5);
 }
 
 #[test]

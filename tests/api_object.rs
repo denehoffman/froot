@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use froot::UnsupportedKind;
 use froot::{
-    DynamicField, DynamicObject, DynamicValue, Error, File, FoundType, FromDynamicObject, Object,
-    RootObjectDecoder, StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
+    DynamicField, DynamicObject, DynamicValue, Error, File, FoundType, FromDynamicObject,
+    LorentzVectorObject, Object, RootObjectDecoder, StreamerElement, StreamerElementKind,
+    StreamerInfo, ToDynamicObject, Vector3Object,
 };
 
 const COMPRESSED_TITLE_REPETITIONS: usize = 128;
@@ -288,6 +289,35 @@ fn reads_top_level_clones_array_object() {
             },
         ]
     );
+}
+
+#[test]
+fn casts_dynamic_physics_objects_through_public_wrappers() {
+    let file = File::open(fixture_path("tree_branch_object_lorentz.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+    let object = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+
+    let lorentz = object.cast::<LorentzVectorObject>().unwrap();
+    assert_eq!(lorentz.x(), 1.0);
+    assert_eq!(lorentz.y(), 2.0);
+    assert_eq!(lorentz.z(), 3.0);
+    assert_eq!(lorentz.e(), 4.0);
+
+    let point = object
+        .get_object("fP")
+        .unwrap()
+        .cast::<Vector3Object>()
+        .unwrap();
+    assert_eq!(point.x(), 1.0);
+    assert_eq!(point.y(), 2.0);
+    assert_eq!(point.z(), 3.0);
 }
 
 #[test]
