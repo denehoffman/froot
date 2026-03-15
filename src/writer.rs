@@ -3172,9 +3172,7 @@ fn serialize_dynamic_object(
     user_streamers: &StreamerRegistry,
 ) -> Result<Vec<u8>> {
     let mut body = Vec::new();
-    for field in object.fields() {
-        serialize_dynamic_value(field.value(), &mut body, user_streamers)?;
-    }
+    serialize_dynamic_object_fields(object, &mut body, user_streamers)?;
     let version = user_streamers
         .get_latest(object.class_name())
         .map(|schema| schema.version())
@@ -3329,11 +3327,25 @@ fn serialize_dynamic_branch_object_body(
         Ok(body)
     } else {
         let mut body = Vec::new();
-        for field in object.fields() {
-            serialize_dynamic_value(field.value(), &mut body, user_streamers)?;
-        }
+        serialize_dynamic_object_fields(object, &mut body, user_streamers)?;
         Ok(body)
     }
+}
+
+fn serialize_dynamic_object_fields(
+    object: &DynamicObject,
+    buffer: &mut Vec<u8>,
+    user_streamers: &StreamerRegistry,
+) -> Result<()> {
+    for field in object.fields() {
+        match field.value() {
+            DynamicValue::Vector(_) => {
+                serialize_dynamic_stl_value(field.value(), buffer, user_streamers)?
+            }
+            _ => serialize_dynamic_value(field.value(), buffer, user_streamers)?,
+        }
+    }
+    Ok(())
 }
 
 fn maybe_encode_custom_branch_object(
@@ -3564,9 +3576,33 @@ fn serialize_dynamic_object_schema_body(
                     })?;
                 serialize_dynamic_value(field.value(), buffer, user_streamers)?;
             }
+            crate::rootio::streamer::StreamerElementSchemaKind::Stl { stl_type, .. } => {
+                if *stl_type != 1 {
+                    return Err(Error::Unsupported {
+                        kind: UnsupportedKind::Feature {
+                            name: "writing unsupported STL schema elements",
+                        },
+                        context: Box::new(
+                            ErrorContext::default()
+                                .with_class_name(object.class_name().to_owned())
+                                .with_branch_path(element.name().to_owned()),
+                        ),
+                    });
+                }
+                let field = object
+                    .field(element.name())
+                    .ok_or_else(|| Error::MissingPath {
+                        path: element.name().to_owned(),
+                        context: Box::new(
+                            ErrorContext::default()
+                                .with_class_name(object.class_name().to_owned())
+                                .with_branch_path(element.name().to_owned()),
+                        ),
+                    })?;
+                serialize_dynamic_stl_value(field.value(), buffer, user_streamers)?;
+            }
             crate::rootio::streamer::StreamerElementSchemaKind::BasicPointer { .. }
-            | crate::rootio::streamer::StreamerElementSchemaKind::ObjectPointer
-            | crate::rootio::streamer::StreamerElementSchemaKind::Stl { .. } => {
+            | crate::rootio::streamer::StreamerElementSchemaKind::ObjectPointer => {
                 return Err(Error::Unsupported {
                     kind: UnsupportedKind::Feature {
                         name: "writing unsupported object-branch schema elements",
@@ -3742,7 +3778,10 @@ fn serialize_dynamic_value(
             }
             for value in values {
                 match value {
-                    DynamicValue::Array(_) | DynamicValue::String(_) | DynamicValue::Object(_) => {
+                    DynamicValue::Array(_)
+                    | DynamicValue::Vector(_)
+                    | DynamicValue::String(_)
+                    | DynamicValue::Object(_) => {
                         return Err(Error::Unsupported {
                             kind: UnsupportedKind::Feature {
                                 name: "writing non-primitive dynamic arrays",
@@ -3754,7 +3793,50 @@ fn serialize_dynamic_value(
                 }
             }
         }
+        DynamicValue::Vector(_) => {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "writing STL vectors outside STL schema elements",
+                },
+                context: Box::new(file_context(Path::new(""))),
+            });
+        }
     }
+    Ok(())
+}
+
+fn serialize_dynamic_stl_value(
+    value: &DynamicValue,
+    buffer: &mut Vec<u8>,
+    user_streamers: &StreamerRegistry,
+) -> Result<()> {
+    let DynamicValue::Vector(values) = value else {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing unsupported STL schema elements",
+            },
+            context: Box::new(file_context(Path::new(""))),
+        });
+    };
+    let mut body = Vec::new();
+    write_i32(&mut body, i32::try_from(values.len()).unwrap_or(i32::MAX));
+    for value in values {
+        match value {
+            DynamicValue::String(_)
+            | DynamicValue::Object(_)
+            | DynamicValue::Array(_)
+            | DynamicValue::Vector(_) => {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::Feature {
+                        name: "writing non-primitive STL vectors",
+                    },
+                    context: Box::new(file_context(Path::new(""))),
+                });
+            }
+            _ => serialize_dynamic_value(value, &mut body, user_streamers)?,
+        }
+    }
+    buffer.extend_from_slice(&frame_bytes(9, &body));
     Ok(())
 }
 
@@ -4941,6 +5023,14 @@ fn dynamic_value_matches_shape(value: &DynamicValue, expected: &DynamicValue) ->
                     .iter()
                     .zip(expected)
                     .all(|(value, expected)| dynamic_value_matches_shape(value, expected))
+        }
+        (DynamicValue::Vector(values), DynamicValue::Vector(expected)) => {
+            let Some(expected_item) = expected.first() else {
+                return values.is_empty();
+            };
+            values
+                .iter()
+                .all(|value| dynamic_value_matches_shape(value, expected_item))
         }
         _ => false,
     }

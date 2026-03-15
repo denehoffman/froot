@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use froot::jagged;
 use froot::{CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject, Object};
 use froot::{
-    DynamicField, DynamicObject, Error, File, FromDynamicObject, RootObjectDecoder,
+    DynamicField, DynamicObject, DynamicValue, Error, File, FromDynamicObject, RootObjectDecoder,
     RootObjectEncoder, RootRegistry, StreamerElement, StreamerElementKind, StreamerInfo,
     ToDynamicObject, UnsupportedKind,
 };
@@ -96,6 +96,13 @@ struct WrittenTreeObject {
 }
 
 #[derive(Debug, PartialEq, Clone)]
+struct WrittenVectorObject {
+    count: i32,
+    values: Vec<i32>,
+    label: String,
+}
+
+#[derive(Debug, PartialEq, Clone)]
 struct WrittenTreeClone {
     count: i32,
     weight: f32,
@@ -164,6 +171,41 @@ impl ToDynamicObject for WrittenTreeObject {
                     "coords",
                     "coords",
                     vec![self.coords[0].into(), self.coords[1].into()].into(),
+                ),
+                DynamicField::new("label", "label", self.label.clone().into()),
+            ],
+        ))
+    }
+}
+
+impl FromDynamicObject for WrittenVectorObject {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            count: object.get("count")?,
+            values: object.get_vec("values")?,
+            label: object.get("label")?,
+        })
+    }
+}
+
+impl ToDynamicObject for WrittenVectorObject {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "WrittenVectorObject",
+            "vector_object",
+            "vector object",
+            vec![
+                DynamicField::new("count", "count", self.count.into()),
+                DynamicField::new(
+                    "values",
+                    "values",
+                    DynamicValue::stl_vector(
+                        self.values
+                            .iter()
+                            .copied()
+                            .map(DynamicValue::from)
+                            .collect(),
+                    ),
                 ),
                 DynamicField::new("label", "label", self.label.clone().into()),
             ],
@@ -680,6 +722,46 @@ fn writes_object_branch_tree_that_reopens_through_froot() {
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_TREE_PATH") {
         remove_if_exists(&path);
     }
+}
+
+#[test]
+fn writes_object_branch_tree_with_stl_vector_field() {
+    let path = output_path("tree-object-branch-write-stl-vector");
+    remove_if_exists(&path);
+
+    let first = WrittenVectorObject {
+        count: 2,
+        values: vec![1, 2],
+        label: "first".to_owned(),
+    };
+    let second = WrittenVectorObject {
+        count: 3,
+        values: vec![3, 4, 5],
+        label: "second".to_owned(),
+    };
+
+    let mut file = File::create(&path).unwrap();
+    {
+        let mut tree = file.create_tree("Events").unwrap();
+        tree.branch::<i32>("event").unwrap();
+        tree.branch_object("FinalState", &first).unwrap();
+        tree.write_entry((&1_i32, &first)).unwrap();
+        tree.write_entry((&2_i32, &second)).unwrap();
+    }
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let tree = reopened.tree("Events").unwrap();
+    let objects = tree
+        .branch("FinalState")
+        .unwrap()
+        .iter_cast::<WrittenVectorObject>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(objects, vec![first, second]);
+
+    remove_if_exists(&path);
 }
 
 #[test]
@@ -1236,6 +1318,40 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_PATH") {
         remove_if_exists(&path);
     }
+}
+
+#[test]
+fn writes_top_level_dynamic_object_with_stl_vector_field() {
+    let path = output_path("object-write-stl-vector");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    let value = WrittenVectorObject {
+        count: 7,
+        values: vec![10, 20, 30],
+        label: "seven".to_owned(),
+    };
+    file.write_object(&value).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let object = reopened.object("vector_object").unwrap();
+    let decoded = object.cast::<WrittenVectorObject>().unwrap();
+    assert_eq!(decoded, value);
+
+    let streamers = reopened.streamers().unwrap();
+    let info = streamers
+        .iter()
+        .find(|info| info.class_name() == "WrittenVectorObject")
+        .unwrap();
+    let values = info
+        .elements()
+        .iter()
+        .find(|element| element.name() == "values")
+        .unwrap();
+    assert_eq!(values.class_name(), "TStreamerSTL");
+
+    remove_if_exists(&path);
 }
 
 #[test]

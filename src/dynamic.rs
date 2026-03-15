@@ -174,14 +174,16 @@ impl DynamicObject {
         T: DynamicFieldValue,
     {
         let field = self.get_field(name)?;
-        let values = field
-            .value()
-            .as_array()
-            .ok_or_else(|| Error::SchemaMismatch {
-                expected: expected_vec_type::<T>(),
-                found: found_dynamic_type(field.value()),
-                context: Box::new(self.field_context(name)),
-            })?;
+        let values = match field.value() {
+            DynamicValue::Array(values) | DynamicValue::Vector(values) => values.as_slice(),
+            _ => {
+                return Err(Error::SchemaMismatch {
+                    expected: expected_vec_type::<T>(),
+                    found: found_dynamic_type(field.value()),
+                    context: Box::new(self.field_context(name)),
+                });
+            }
+        };
 
         decode_array_values::<T>(values, name, self)
     }
@@ -274,9 +276,16 @@ pub enum DynamicValue {
     String(String),
     Object(Box<DynamicObject>),
     Array(Vec<DynamicValue>),
+    Vector(Vec<DynamicValue>),
 }
 
 impl DynamicValue {
+    /// Creates a dynamic value representing an STL vector field.
+    #[must_use]
+    pub fn stl_vector(values: Vec<DynamicValue>) -> Self {
+        Self::Vector(values)
+    }
+
     /// Returns the nested dynamic object when this value is an object field.
     #[must_use]
     pub fn as_object(&self) -> Option<&DynamicObject> {
@@ -294,7 +303,8 @@ impl DynamicValue {
             | Self::Float32(_)
             | Self::Float64(_)
             | Self::String(_)
-            | Self::Array(_) => None,
+            | Self::Array(_)
+            | Self::Vector(_) => None,
         }
     }
 
@@ -315,7 +325,30 @@ impl DynamicValue {
             | Self::Float32(_)
             | Self::Float64(_)
             | Self::String(_)
-            | Self::Object(_) => None,
+            | Self::Object(_)
+            | Self::Vector(_) => None,
+        }
+    }
+
+    /// Returns the element slice when this value is an STL vector field.
+    #[must_use]
+    pub fn as_vector(&self) -> Option<&[DynamicValue]> {
+        match self {
+            Self::Vector(values) => Some(values),
+            Self::Bool(_)
+            | Self::Int8(_)
+            | Self::UInt8(_)
+            | Self::Int16(_)
+            | Self::UInt16(_)
+            | Self::Int32(_)
+            | Self::UInt32(_)
+            | Self::Int64(_)
+            | Self::UInt64(_)
+            | Self::Float32(_)
+            | Self::Float64(_)
+            | Self::String(_)
+            | Self::Object(_)
+            | Self::Array(_) => None,
         }
     }
 }
@@ -426,6 +459,7 @@ fn found_dynamic_type(value: &DynamicValue) -> FoundType {
         DynamicValue::String(_) => FoundType::Description("String".to_owned()),
         DynamicValue::Object(object) => FoundType::RootClass(object.class_name().to_owned()),
         DynamicValue::Array(_) => FoundType::Description("dynamic array".to_owned()),
+        DynamicValue::Vector(_) => FoundType::Description("dynamic STL vector".to_owned()),
     }
 }
 
