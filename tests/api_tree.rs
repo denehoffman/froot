@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::fs::File as FsFile;
 use std::path::PathBuf;
 
-use froot::UnsupportedKind;
 use froot::{
     BranchKind, DynamicField, DynamicObject, Error, ExpectedType, File, FoundType,
     FromDynamicObject, PrimitiveKind, Result as FrootResult, RootObjectDecoder,
@@ -1298,7 +1297,7 @@ fn handles_lz4_compressed_tree_reads() {
         let error = file.tree("Events").unwrap_err();
         match error {
             Error::Unsupported {
-                kind: UnsupportedKind::CompressionCodec { codec },
+                kind: froot::UnsupportedKind::CompressionCodec { codec },
                 ..
             } => assert_eq!(codec, "lz4"),
             other => panic!("unexpected error: {other:?}"),
@@ -1307,49 +1306,50 @@ fn handles_lz4_compressed_tree_reads() {
 }
 
 #[test]
-fn rejects_split_object_tree_with_specific_error() {
+fn reads_simple_split_object_tree_branches() {
     let path = fixture_path("unsupported_split_object.root");
     let file = File::open(&path).unwrap();
     let key = file.key("Events").unwrap();
 
     assert_eq!(key.class_name(), "TTree");
 
-    let error = file.tree("Events").unwrap_err();
-    match error {
-        Error::Unsupported {
-            kind: UnsupportedKind::SplitObjectLayout,
-            context,
-        } => {
-            assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
-            assert_eq!(context.object_path.as_deref(), Some("Events"));
-            assert_eq!(context.branch_path.as_deref(), Some("Events/value"));
-            assert_eq!(context.class_name.as_deref(), Some("TBranch"));
-            assert_eq!(context.class_version, Some(13));
-            assert!(context.offset.is_some());
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
-}
+    let tree = file.tree("Events").unwrap();
+    let names = tree
+        .branches()
+        .iter()
+        .map(|branch| branch.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["value.a".to_owned(), "value.b".to_owned()]);
 
-#[test]
-fn key_read_tree_returns_unsupported_error_without_panicking() {
-    let path = fixture_path("unsupported_split_object.root");
-    let file = File::open(&path).unwrap();
-    let key = file.key("Events").unwrap();
+    let branch_a = tree.branch("value.a").unwrap();
+    assert_eq!(branch_a.path(), "Events/value.a");
+    assert_eq!(branch_a.class_name(), "TBranchElement");
+    assert_eq!(branch_a.type_name(), "Int_t");
 
-    let error = key.read_tree().unwrap_err();
-    match error {
-        Error::Unsupported {
-            kind: UnsupportedKind::SplitObjectLayout,
-            context,
-        } => {
-            assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
-            assert_eq!(context.object_path.as_deref(), Some("Events"));
-            assert_eq!(context.branch_path.as_deref(), Some("Events/value"));
-            assert_eq!(context.class_name.as_deref(), Some("TBranch"));
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
+    let branch_b = tree.branch("b").unwrap();
+    assert_eq!(branch_b.path(), "Events/value.b");
+    assert_eq!(branch_b.class_name(), "TBranchElement");
+    assert_eq!(branch_b.type_name(), "Float_t");
+
+    let values_a = tree
+        .branch("a")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let values_b = tree
+        .branch("value.b")
+        .unwrap()
+        .iter::<f32>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(values_a, vec![1, 2, 3]);
+    assert_eq!(values_b, vec![0.5, 1.5, 2.5]);
+
+    let key_tree = key.read_tree().unwrap();
+    assert_eq!(key_tree.branch("value.a").unwrap().type_name(), "Int_t");
 }
 
 #[test]

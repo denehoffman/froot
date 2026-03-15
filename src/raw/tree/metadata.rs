@@ -11,7 +11,8 @@ pub(super) struct BranchRecord {
     pub(super) class_name: String,
     pub(super) object_class_name: Option<String>,
     pub(super) object_class_version: Option<i32>,
-    pub(super) leaf: LeafRecord,
+    pub(super) leaf: Option<LeafRecord>,
+    pub(super) split_children: Vec<BranchRecord>,
     pub(super) entry_count: u64,
     pub(super) baskets: Vec<BasketMetadata>,
 }
@@ -63,17 +64,6 @@ impl TreeCursor<'_> {
         let max_baskets = self.read_len_i32("TBranch::fMaxBaskets", section)?;
         let split_level = self.read_i32(section)?;
 
-        if split_level != 0 {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::SplitObjectLayout,
-                context: Box::new(
-                    self.branch_context_at(frame.start_offset, &named.name)
-                        .with_class_name("TBranch")
-                        .with_class_version(frame.version),
-                ),
-            });
-        }
-
         let entries = self.read_u64_from_i64("TBranch::fEntries", section)?;
         let _first_entry = self.read_i64(section)?;
         let _tot_bytes = self.read_i64(section)?;
@@ -92,7 +82,48 @@ impl TreeCursor<'_> {
 
         self.finish_frame(frame, "TBranch payload")?;
 
-        if subbranches.iter().any(Option::is_some) {
+        let split_children = subbranches
+            .into_iter()
+            .filter_map(|object| match object {
+                Some(ParsedObject::Branch(branch)) => Some(Ok(branch)),
+                Some(ParsedObject::Leaf(_)) => Some(Err(self.unsupported_feature(
+                    "direct leaf object in TBranch::fBranches",
+                    frame.start_offset,
+                ))),
+                Some(ParsedObject::UserInfo(_)) => Some(Err(self.unsupported_feature(
+                    "non-branch object in TBranch::fBranches",
+                    frame.start_offset,
+                ))),
+                None => None,
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        if split_level != 0 {
+            if split_children.is_empty() {
+                return Err(Error::Unsupported {
+                    kind: UnsupportedKind::SplitObjectLayout,
+                    context: Box::new(
+                        self.branch_context_at(frame.start_offset, &named.name)
+                            .with_class_name("TBranch")
+                            .with_class_version(frame.version),
+                    ),
+                });
+            }
+
+            return Ok(BranchRecord {
+                name: named.name,
+                title: named.title,
+                class_name: "TBranch".to_owned(),
+                object_class_name: None,
+                object_class_version: None,
+                leaf: None,
+                split_children,
+                entry_count: entries,
+                baskets: Vec::new(),
+            });
+        }
+
+        if !split_children.is_empty() {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::SplitObjectLayout,
                 context: Box::new(
@@ -184,7 +215,8 @@ impl TreeCursor<'_> {
             class_name: "TBranch".to_owned(),
             object_class_name: None,
             object_class_version: None,
-            leaf,
+            leaf: Some(leaf),
+            split_children: Vec::new(),
             entry_count: entries,
             baskets,
         })
@@ -226,7 +258,11 @@ impl TreeCursor<'_> {
             });
         }
 
-        if branch.leaf.counter_name.is_some() {
+        if branch
+            .leaf
+            .as_ref()
+            .is_some_and(|leaf| leaf.counter_name.is_some())
+        {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::BranchShape {
                     description: format!(
@@ -242,14 +278,27 @@ impl TreeCursor<'_> {
             });
         }
 
-        if element_class_name == "TString" {
-            branch.leaf.kind = LeafKind::String(StringKind::TString);
+        if branch.split_children.is_empty()
+            && element_class_name == "TString"
+            && let Some(leaf) = branch.leaf.as_mut()
+        {
+            leaf.kind = LeafKind::String(StringKind::TString);
         }
 
+        if !branch.split_children.is_empty() {
+            branch.class_name = "TBranchElement".to_owned();
+            return Ok(branch);
+        }
+
+        let leaf = branch
+            .leaf
+            .as_ref()
+            .expect("non-split TBranchElement branches always carry a leaf");
+
         let supported = matches!(
-            (&branch.leaf.kind, element_class_name.as_str()),
+            (&leaf.kind, element_class_name.as_str()),
             (LeafKind::String(StringKind::TString), "TString")
-        ) || matches!(branch.leaf.kind, LeafKind::Object);
+        ) || matches!(leaf.kind, LeafKind::Object | LeafKind::Primitive(_));
 
         if !supported {
             return Err(unsupported_root_class_with_streamers(
@@ -265,11 +314,11 @@ impl TreeCursor<'_> {
             name: branch.name,
             title: branch.title,
             class_name: "TBranchElement".to_owned(),
-            object_class_name: matches!(branch.leaf.kind, LeafKind::Object)
-                .then_some(element_class_name),
-            object_class_version: matches!(branch.leaf.kind, LeafKind::Object)
+            object_class_name: matches!(leaf.kind, LeafKind::Object).then_some(element_class_name),
+            object_class_version: matches!(leaf.kind, LeafKind::Object)
                 .then_some(i32::from(class_version)),
             leaf: branch.leaf,
+            split_children: Vec::new(),
             entry_count: branch.entry_count,
             baskets: branch.baskets,
         })
@@ -284,7 +333,12 @@ impl TreeCursor<'_> {
 
         self.finish_frame(frame, "TBranchObject payload")?;
 
-        if branch.leaf.counter_name.is_some() {
+        let leaf = branch
+            .leaf
+            .as_ref()
+            .expect("non-split TBranchObject branches always carry a leaf");
+
+        if leaf.counter_name.is_some() {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::BranchShape {
                     description: format!(
@@ -300,7 +354,7 @@ impl TreeCursor<'_> {
             });
         }
 
-        if branch.leaf.len != 1 || !matches!(branch.leaf.kind, LeafKind::Object) {
+        if leaf.len != 1 || !matches!(leaf.kind, LeafKind::Object) {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::BranchShape {
                     description: format!(
@@ -323,6 +377,7 @@ impl TreeCursor<'_> {
             object_class_name: Some(object_class_name),
             object_class_version: None,
             leaf: branch.leaf,
+            split_children: Vec::new(),
             entry_count: branch.entry_count,
             baskets: branch.baskets,
         })
@@ -429,6 +484,16 @@ impl TreeCursor<'_> {
         self.finish_frame(frame, "leaf payload")?;
 
         let kind = match leaf_type {
+            1 => LeafKind::Primitive(PrimitiveKind::Int8),
+            2 => LeafKind::Primitive(PrimitiveKind::Int16),
+            3 => LeafKind::Primitive(PrimitiveKind::Int32),
+            5 => LeafKind::Primitive(PrimitiveKind::Float32),
+            8 => LeafKind::Primitive(PrimitiveKind::Float64),
+            11 => LeafKind::Primitive(PrimitiveKind::UInt8),
+            12 => LeafKind::Primitive(PrimitiveKind::UInt16),
+            13 => LeafKind::Primitive(PrimitiveKind::UInt32),
+            16 => LeafKind::Primitive(PrimitiveKind::Int64),
+            17 => LeafKind::Primitive(PrimitiveKind::UInt64),
             ROOT_STREAMER_OBJECT => LeafKind::Object,
             ROOT_STREAMER_TSTRING => LeafKind::String(StringKind::TString),
             other => {
@@ -563,15 +628,41 @@ fn infer_leaf_count_from_title(name: &str, title: &str) -> Option<String> {
 }
 
 impl BranchRecord {
-    pub(super) fn into_public(self, state: Rc<FileState>, tree_path: &str) -> Branch {
+    pub(super) fn into_public(self, state: Rc<FileState>, tree_path: &str) -> Vec<Branch> {
+        self.into_public_with_prefix(state, tree_path, None)
+    }
+
+    fn into_public_with_prefix(
+        self,
+        state: Rc<FileState>,
+        tree_path: &str,
+        prefix: Option<&str>,
+    ) -> Vec<Branch> {
+        let full_name = prefix
+            .map(|prefix| format!("{prefix}.{}", self.name))
+            .unwrap_or_else(|| self.name.clone());
+
+        if !self.split_children.is_empty() {
+            return self
+                .split_children
+                .into_iter()
+                .flat_map(|child| {
+                    child.into_public_with_prefix(Rc::clone(&state), tree_path, Some(&full_name))
+                })
+                .collect();
+        }
+
+        let leaf = self
+            .leaf
+            .expect("non-split public branch records always carry a leaf");
         let header = BranchHeader::new(
-            format!("{tree_path}/{}", self.name),
-            self.name,
+            format!("{tree_path}/{full_name}"),
+            full_name,
             self.title,
             self.class_name,
         );
 
-        match (self.leaf.kind, self.leaf.counter_name) {
+        let branch = match (leaf.kind, leaf.counter_name) {
             (LeafKind::Primitive(primitive), Some(counter_name)) => Branch::from_jagged(
                 state,
                 header,
@@ -584,7 +675,7 @@ impl BranchRecord {
                 state,
                 header,
                 primitive,
-                self.leaf.len,
+                leaf.len,
                 self.entry_count,
                 self.baskets,
             ),
@@ -613,6 +704,8 @@ impl BranchRecord {
             (LeafKind::Object, Some(_)) => {
                 unreachable!("object count leaves are rejected earlier")
             }
-        }
+        };
+
+        vec![branch]
     }
 }

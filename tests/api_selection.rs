@@ -422,6 +422,26 @@ fn selects_object_entries() {
 }
 
 #[test]
+fn selects_simple_split_object_tree_branches() {
+    let file = File::open(fixture_path("unsupported_split_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["a", "value.b"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].get::<i32>("value.a").unwrap(), 1);
+    assert_eq!(entries[0].get::<f32>("value.b").unwrap(), 0.5);
+    assert_eq!(entries[1].get::<i32>("value.a").unwrap(), 2);
+    assert_eq!(entries[1].get::<f32>("value.b").unwrap(), 1.5);
+    assert_eq!(entries[2].get::<i32>("value.a").unwrap(), 3);
+    assert_eq!(entries[2].get::<f32>("value.b").unwrap(), 2.5);
+}
+
+#[test]
 fn selects_composite_object_entries() {
     let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
     let tree = file.tree("Events").unwrap();

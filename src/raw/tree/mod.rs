@@ -133,7 +133,7 @@ impl<'a> TreeCursor<'a> {
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
-            .map(|branch| branch.into_public(Rc::clone(&self.state), &self.object_path))
+            .flat_map(|branch| branch.into_public(Rc::clone(&self.state), &self.object_path))
             .collect();
 
         let user_info = match user_info {
