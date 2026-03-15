@@ -1,10 +1,12 @@
 use std::cell::{RefCell, RefMut};
+use std::fmt;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::codec::RootObjectEncoder;
 use crate::dynamic::{DynamicObject, DynamicValue, ToDynamicObject};
 use crate::raw::file::{DEFAULT_FILE_BEGIN, FileHeader};
 use crate::rootio::classes::tree::{
@@ -44,11 +46,23 @@ const EMPTY_STREAMER_INFO_PAYLOAD: [u8; 21] = [
 ];
 const UUID_PREFIX: [u8; 2] = [0x00, 0x01];
 
-#[derive(Debug)]
 pub(crate) struct PendingWriter {
     path: PathBuf,
     content: PendingContent,
     user_streamers: Rc<RefCell<StreamerRegistry>>,
+    user_encoders: Rc<RefCell<Vec<Rc<dyn RootObjectEncoder>>>>,
+}
+
+impl fmt::Debug for PendingWriter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PendingWriter")
+            .field("path", &self.path)
+            .field("content", &self.content)
+            .field("user_streamer_count", &self.user_streamers.borrow().len())
+            .field("user_encoder_count", &self.user_encoders.borrow().len())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -170,7 +184,11 @@ struct BuiltDirectoryRecords {
 }
 
 impl PendingWriter {
-    pub(crate) fn new(path: PathBuf, user_streamers: Rc<RefCell<StreamerRegistry>>) -> Self {
+    pub(crate) fn new(
+        path: PathBuf,
+        user_streamers: Rc<RefCell<StreamerRegistry>>,
+        user_encoders: Rc<RefCell<Vec<Rc<dyn RootObjectEncoder>>>>,
+    ) -> Self {
         Self {
             path,
             content: PendingContent {
@@ -179,30 +197,37 @@ impl PendingWriter {
                 directories: Vec::new(),
             },
             user_streamers,
+            user_encoders,
         }
     }
 
     pub(crate) fn finalize(&self) -> Result<()> {
         let user_streamers = self.user_streamers.borrow();
+        let user_encoders = self.user_encoders.borrow();
         if !self.content.directories.is_empty() {
             return write_root_file_with_directories(
                 self.path.as_path(),
                 &self.content,
                 &user_streamers,
+                &user_encoders,
             );
         }
 
         match (self.content.tree.as_ref(), self.content.objects.is_empty()) {
             (None, true) => write_empty_root_file(self.path.as_path()),
             (Some(tree), true) => write_tree_root_file(self.path.as_path(), tree),
-            (None, false) => {
-                write_objects_root_file(self.path.as_path(), &self.content.objects, &user_streamers)
-            }
+            (None, false) => write_objects_root_file(
+                self.path.as_path(),
+                &self.content.objects,
+                &user_streamers,
+                &user_encoders,
+            ),
             (Some(tree), false) => write_tree_and_objects_root_file(
                 self.path.as_path(),
                 tree,
                 &self.content.objects,
                 &user_streamers,
+                &user_encoders,
             ),
         }
     }
@@ -1031,12 +1056,13 @@ fn build_object_records(
     seek_pdir: u64,
     datime: u32,
     user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
 ) -> Result<Vec<SerializedObjectRecord>> {
     let mut next_offset = start_offset;
     let mut objects: Vec<SerializedObjectRecord> = Vec::with_capacity(pending.len());
     for pending_object in pending {
         let object = &pending_object.object;
-        let payload = serialize_dynamic_object(object, user_streamers)?;
+        let payload = serialize_top_level_object(object, user_streamers, user_encoders)?;
         let record = OwnedKeyRecord {
             nbytes: key_record_nbytes(
                 SMALL_KEY_VERSION,
@@ -1162,6 +1188,7 @@ fn build_directory_records(
     seek_parent: u64,
     datime: u32,
     user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
 ) -> Result<BuiltDirectoryRecords> {
     let directory_key_len = key_header_len(
         SMALL_KEY_VERSION,
@@ -1230,6 +1257,7 @@ fn build_directory_records(
         directory_record.seek_key,
         datime,
         user_streamers,
+        user_encoders,
     )?;
 
     let mut next_offset = objects
@@ -1252,6 +1280,7 @@ fn build_directory_records(
             directory_record.seek_key,
             datime,
             user_streamers,
+            user_encoders,
         )?;
         next_offset = records
             .keys_record
@@ -1334,6 +1363,7 @@ fn write_objects_root_file(
     path: &Path,
     pending: &[PendingObject],
     user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
 ) -> Result<()> {
     if pending.is_empty() {
         return write_empty_root_file(path);
@@ -1370,6 +1400,7 @@ fn write_objects_root_file(
         u64::from(DEFAULT_FILE_BEGIN),
         datime,
         user_streamers,
+        user_encoders,
     )?;
 
     let dynamic_objects: Vec<_> = pending.iter().map(|item| item.object.clone()).collect();
@@ -1564,6 +1595,7 @@ fn write_tree_and_objects_root_file(
     tree: &PendingTree,
     objects_pending: &[PendingObject],
     user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
 ) -> Result<()> {
     if tree.branches.is_empty() {
         return Err(Error::Unsupported {
@@ -1644,6 +1676,7 @@ fn write_tree_and_objects_root_file(
         u64::from(DEFAULT_FILE_BEGIN),
         datime,
         user_streamers,
+        user_encoders,
     )?;
     let seek_info = objects
         .last()
@@ -1869,6 +1902,7 @@ fn write_root_file_with_directories(
     path: &Path,
     content: &PendingContent,
     user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
 ) -> Result<()> {
     if let Some(tree) = content.tree.as_ref()
         && tree.branches.is_empty()
@@ -1934,6 +1968,7 @@ fn write_root_file_with_directories(
         u64::from(DEFAULT_FILE_BEGIN),
         datime,
         user_streamers,
+        user_encoders,
     )?;
 
     let mut next_offset = root_objects
@@ -1956,6 +1991,7 @@ fn write_root_file_with_directories(
             u64::from(DEFAULT_FILE_BEGIN),
             datime,
             user_streamers,
+            user_encoders,
         )?;
         next_offset = records
             .keys_record
@@ -2383,6 +2419,50 @@ fn write_directory_records_recursive(
         },
         path,
     )
+}
+
+fn serialize_top_level_object(
+    object: &DynamicObject,
+    user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
+) -> Result<Vec<u8>> {
+    let encoders: Vec<_> = user_encoders
+        .iter()
+        .filter(|encoder| encoder.class_name() == object.class_name())
+        .collect();
+    if encoders.is_empty() {
+        return serialize_dynamic_object(object, user_streamers);
+    }
+
+    let version = user_streamers
+        .get_latest(object.class_name())
+        .map(|schema| schema.version())
+        .ok_or_else(|| Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "custom object encoders require a registered streamer schema",
+            },
+            context: Box::new(
+                ErrorContext::default()
+                    .with_class_name(object.class_name().to_owned())
+                    .with_object_path(object.name().to_owned()),
+            ),
+        })?;
+    let version = i16::try_from(version).unwrap_or(i16::MAX);
+    let encoder = encoders
+        .into_iter()
+        .find(|encoder| encoder.class_version() == version)
+        .ok_or_else(|| Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "custom object encoder version mismatch",
+            },
+            context: Box::new(
+                ErrorContext::default()
+                    .with_class_name(object.class_name().to_owned())
+                    .with_class_version(version)
+                    .with_object_path(object.name().to_owned()),
+            ),
+        })?;
+    encoder.encode_object(object)
 }
 
 fn serialize_dynamic_object(

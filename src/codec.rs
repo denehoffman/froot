@@ -22,3 +22,20 @@ pub trait RootObjectDecoder {
         offset: u64,
     ) -> Result<DynamicObject>;
 }
+
+/// Write-side hook for user-supplied custom ROOT object encoders.
+///
+/// This trait is intended for classes where generic schema-driven
+/// serialization from [`crate::ToDynamicObject`] is not sufficient. The
+/// current first slice applies only to top-level object writing.
+pub trait RootObjectEncoder {
+    /// The ROOT class name this encoder handles.
+    fn class_name(&self) -> &str;
+
+    /// The declared ROOT class version this encoder handles.
+    fn class_version(&self) -> i16;
+
+    /// Encodes one dynamic object into the full ROOT object payload bytes
+    /// stored under a `TKey`.
+    fn encode_object(&self, object: &DynamicObject) -> Result<Vec<u8>>;
+}

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use froot::{
-    DynamicField, DynamicObject, Error, File, FromDynamicObject, StreamerElement,
-    StreamerElementKind, StreamerInfo, ToDynamicObject,
+    DynamicField, DynamicObject, Error, File, FromDynamicObject, RootObjectDecoder,
+    RootObjectEncoder, StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
 };
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
@@ -84,6 +84,12 @@ struct AnotherWrittenObject {
     enabled: bool,
 }
 
+#[derive(Debug, PartialEq)]
+struct CustomEncodedObject {
+    count: i32,
+    label: String,
+}
+
 impl FromDynamicObject for AnotherWrittenObject {
     fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -102,6 +108,29 @@ impl ToDynamicObject for AnotherWrittenObject {
             vec![
                 DynamicField::new("value", "value", self.value.into()),
                 DynamicField::new("enabled", "enabled", self.enabled.into()),
+            ],
+        ))
+    }
+}
+
+impl FromDynamicObject for CustomEncodedObject {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            count: object.get("count")?,
+            label: object.get("label")?,
+        })
+    }
+}
+
+impl ToDynamicObject for CustomEncodedObject {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "CustomEncodedObject",
+            "custom",
+            "custom encoded object",
+            vec![
+                DynamicField::new("count", "count", self.count.into()),
+                DynamicField::new("label", "label", self.label.clone().into()),
             ],
         ))
     }
@@ -234,6 +263,131 @@ fn written_object_streamer(version: i32, checksum: u32) -> StreamerInfo {
             ),
         ],
     )
+}
+
+fn custom_encoded_object_streamer(version: i32, checksum: u32) -> StreamerInfo {
+    StreamerInfo::new(
+        "CustomEncodedObject",
+        version,
+        checksum,
+        vec![
+            StreamerElement::new(
+                "TStreamerBasicType",
+                "count",
+                "count",
+                3,
+                "Int_t",
+                4,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::BasicType,
+            ),
+            StreamerElement::new(
+                "TStreamerString",
+                "label",
+                "label",
+                65,
+                "TString",
+                24,
+                0,
+                0,
+                [0; 5],
+                StreamerElementKind::String,
+            ),
+        ],
+    )
+}
+
+struct CustomEncodedObjectEncoder;
+
+impl RootObjectEncoder for CustomEncodedObjectEncoder {
+    fn class_name(&self) -> &str {
+        "CustomEncodedObject"
+    }
+
+    fn class_version(&self) -> i16 {
+        5
+    }
+
+    fn encode_object(&self, object: &DynamicObject) -> Result<Vec<u8>, Error> {
+        let label = object.get::<String>("label")?;
+        let count = object.get::<i32>("count")?;
+        let mut payload = Vec::new();
+        append_test_tstring(&mut payload, label.as_bytes());
+        payload.extend_from_slice(&count.to_be_bytes());
+        Ok(payload)
+    }
+}
+
+struct CustomEncodedObjectDecoder;
+
+impl RootObjectDecoder for CustomEncodedObjectDecoder {
+    fn class_name(&self) -> &str {
+        "CustomEncodedObject"
+    }
+
+    fn class_version(&self) -> i16 {
+        5
+    }
+
+    fn decode_object(
+        &self,
+        payload: &[u8],
+        name: &str,
+        title: &str,
+        _offset: u64,
+    ) -> Result<DynamicObject, Error> {
+        let (label, consumed) = read_test_tstring(payload)?;
+        let count_bytes =
+            payload
+                .get(consumed..consumed + 4)
+                .ok_or_else(|| Error::Unsupported {
+                    kind: froot::UnsupportedKind::Feature {
+                        name: "custom test decoder truncated payload",
+                    },
+                    context: Box::default(),
+                })?;
+        let count = i32::from_be_bytes(count_bytes.try_into().expect("exact length"));
+        Ok(DynamicObject::new(
+            "CustomEncodedObject",
+            name,
+            title,
+            vec![
+                DynamicField::new("count", "count", count.into()),
+                DynamicField::new("label", "label", label.into()),
+            ],
+        ))
+    }
+}
+
+fn append_test_tstring(buffer: &mut Vec<u8>, bytes: &[u8]) {
+    let len = u8::try_from(bytes.len()).unwrap_or(u8::MAX);
+    buffer.push(len);
+    buffer.extend_from_slice(bytes);
+}
+
+fn read_test_tstring(payload: &[u8]) -> Result<(String, usize), Error> {
+    let len = *payload.first().ok_or_else(|| Error::Unsupported {
+        kind: froot::UnsupportedKind::Feature {
+            name: "custom test decoder missing string length",
+        },
+        context: Box::default(),
+    })? as usize;
+    let end = 1 + len;
+    let bytes = payload.get(1..end).ok_or_else(|| Error::Unsupported {
+        kind: froot::UnsupportedKind::Feature {
+            name: "custom test decoder truncated string",
+        },
+        context: Box::default(),
+    })?;
+    let string = String::from_utf8(bytes.to_vec()).map_err(|_| Error::Unsupported {
+        kind: froot::UnsupportedKind::Feature {
+            name: "custom test decoder invalid UTF-8",
+        },
+        context: Box::default(),
+    })?;
+    Ok((string, end))
 }
 
 #[test]
@@ -447,6 +601,41 @@ fn writes_top_level_dynamic_object_with_registered_streamers() {
             .any(|info| info.class_name() == "WrittenNestedObject"
                 && info.version() == 7
                 && info.checksum() == 7_001)
+    );
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn writes_top_level_dynamic_object_with_registered_encoder() {
+    let path = output_path("object-write-custom-encoder");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    file.register_streamer(custom_encoded_object_streamer(5, 5_005));
+    file.register_encoder(CustomEncodedObjectEncoder);
+
+    let value = CustomEncodedObject {
+        count: 17,
+        label: "custom".to_owned(),
+    };
+
+    file.write_object(&value).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    reopened.register_decoder(CustomEncodedObjectDecoder);
+    let object = reopened.object("custom").unwrap();
+    let decoded = object.cast::<CustomEncodedObject>().unwrap();
+    assert_eq!(decoded, value);
+
+    let streamers = reopened.streamers().unwrap();
+    assert!(
+        streamers
+            .iter()
+            .any(|info| info.class_name() == "CustomEncodedObject"
+                && info.version() == 5
+                && info.checksum() == 5_005)
     );
 
     remove_if_exists(&path);

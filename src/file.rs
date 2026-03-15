@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::codec::RootObjectDecoder;
+use crate::codec::{RootObjectDecoder, RootObjectEncoder};
 use crate::directory::Directory;
 use crate::dynamic::ToDynamicObject;
 use crate::key::Key;
@@ -44,6 +44,7 @@ pub struct File {
     pending_writer: RefCell<Option<PendingWriter>>,
     user_streamers: Rc<RefCell<StreamerRegistry>>,
     user_decoders: Rc<RefCell<Vec<Rc<dyn RootObjectDecoder>>>>,
+    user_encoders: Rc<RefCell<Vec<Rc<dyn RootObjectEncoder>>>>,
     is_closed: Cell<bool>,
 }
 
@@ -184,6 +185,7 @@ impl File {
         let path = path.as_ref().to_path_buf();
         let user_streamers = Rc::new(RefCell::new(StreamerRegistry::default()));
         let user_decoders = Rc::new(RefCell::new(Vec::new()));
+        let user_encoders = Rc::new(RefCell::new(Vec::new()));
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -200,9 +202,11 @@ impl File {
             pending_writer: RefCell::new(Some(PendingWriter::new(
                 path,
                 Rc::clone(&user_streamers),
+                Rc::clone(&user_encoders),
             ))),
             user_streamers,
             user_decoders,
+            user_encoders,
             is_closed: Cell::new(false),
         })
     }
@@ -530,6 +534,14 @@ impl File {
         self.user_decoders.borrow_mut().push(Rc::new(decoder));
     }
 
+    /// Registers one user-supplied custom object encoder.
+    pub fn register_encoder<E>(&self, encoder: E)
+    where
+        E: RootObjectEncoder + 'static,
+    {
+        self.user_encoders.borrow_mut().push(Rc::new(encoder));
+    }
+
     /// Closes the file handle.
     ///
     /// For files opened through [`File::create`], `close()` finalizes the
@@ -550,6 +562,7 @@ impl File {
         let path = source.path().map(Path::to_path_buf);
         let user_streamers = Rc::new(RefCell::new(StreamerRegistry::default()));
         let user_decoders = Rc::new(RefCell::new(Vec::new()));
+        let user_encoders = Rc::new(RefCell::new(Vec::new()));
         let (state, header) = Self::open_reader_state(
             source,
             Rc::clone(&user_streamers),
@@ -563,6 +576,7 @@ impl File {
             pending_writer: RefCell::new(None),
             user_streamers,
             user_decoders,
+            user_encoders,
             is_closed: Cell::new(false),
         })
     }
