@@ -83,6 +83,25 @@ impl FromDynamicObject for CompositePointlessSplitValue {
 }
 
 #[derive(Debug, PartialEq)]
+struct SplitBaseValue {
+    id: i32,
+    label: String,
+    point: CompositePoint,
+    flag: bool,
+}
+
+impl FromDynamicObject for SplitBaseValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            label: value.get("label")?,
+            point: value.get_object("point")?.cast()?,
+            flag: value.get("flag")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct CompositeTreeParticle {
     id: i32,
     note: String,
@@ -1559,6 +1578,112 @@ fn reads_nested_split_object_tree_branches() {
             CompositePointlessSplitValue {
                 id: 12,
                 point: CompositePoint { x: 3.25, y: 6.5 },
+            },
+        ]
+    );
+}
+
+#[test]
+fn reads_split_base_object_tree_branches() {
+    let path = fixture_path("split_base_object.root");
+    let file = File::open(&path).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let names = tree
+        .branches()
+        .iter()
+        .map(|branch| branch.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            "value.id".to_owned(),
+            "value.label".to_owned(),
+            "value.point.x".to_owned(),
+            "value.point.y".to_owned(),
+            "value.flag".to_owned(),
+        ]
+    );
+
+    assert_eq!(tree.branch("id").unwrap().type_name(), "Int_t");
+    assert_eq!(tree.branch("label").unwrap().type_name(), "TString");
+    assert_eq!(tree.branch("flag").unwrap().type_name(), "Bool_t");
+    assert_eq!(
+        tree.branch("point.x").unwrap().path(),
+        "Events/value.point.x"
+    );
+
+    let ids = tree
+        .branch("value.id")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let labels = tree
+        .branch("label")
+        .unwrap()
+        .iter::<String>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let flags = tree
+        .branch("flag")
+        .unwrap()
+        .iter::<bool>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(ids, vec![10, 11, 12]);
+    assert_eq!(
+        labels,
+        vec!["alpha".to_owned(), "".to_owned(), "omega value".to_owned()]
+    );
+    assert_eq!(flags, vec![true, false, true]);
+
+    let values = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(values[0].class_name(), "DemoSplitDerived");
+    assert_eq!(values[0].get::<i32>("id").unwrap(), 10);
+    assert_eq!(values[0].get::<String>("label").unwrap(), "alpha");
+    assert!(values[0].get::<bool>("flag").unwrap());
+    let point = values[1].get_object("point").unwrap();
+    assert_eq!(point.get::<f64>("x").unwrap(), 2.25);
+    assert_eq!(point.get::<f64>("y").unwrap(), 4.5);
+
+    let typed = tree
+        .branch("value")
+        .unwrap()
+        .iter_cast::<SplitBaseValue>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            SplitBaseValue {
+                id: 10,
+                label: "alpha".to_owned(),
+                point: CompositePoint { x: 1.25, y: 2.5 },
+                flag: true,
+            },
+            SplitBaseValue {
+                id: 11,
+                label: "".to_owned(),
+                point: CompositePoint { x: 2.25, y: 4.5 },
+                flag: false,
+            },
+            SplitBaseValue {
+                id: 12,
+                label: "omega value".to_owned(),
+                point: CompositePoint { x: 3.25, y: 6.5 },
+                flag: true,
             },
         ]
     );

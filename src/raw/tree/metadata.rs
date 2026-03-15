@@ -647,16 +647,17 @@ fn strip_fixed_array_suffix(name: &str) -> &str {
 fn flatten_split_name(prefix: Option<&str>, name: &str) -> String {
     let stripped = strip_fixed_array_suffix(name);
     let Some(prefix) = prefix else {
-        return stripped.to_owned();
+        return strip_split_class_qualifiers(stripped).to_owned();
     };
 
-    if stripped == prefix
-        || stripped
-            .strip_prefix(prefix)
-            .and_then(|remainder| remainder.strip_prefix('.'))
-            .is_some()
-    {
+    if stripped == prefix {
         return stripped.to_owned();
+    }
+    if let Some(remainder) = stripped
+        .strip_prefix(prefix)
+        .and_then(|remainder| remainder.strip_prefix('.'))
+    {
+        return format!("{prefix}.{}", strip_split_class_qualifiers(remainder));
     }
 
     let tail = prefix.rsplit('.').next().unwrap_or(prefix);
@@ -664,7 +665,7 @@ fn flatten_split_name(prefix: Option<&str>, name: &str) -> String {
         .strip_prefix(tail)
         .and_then(|remainder| remainder.strip_prefix('.'))
         .unwrap_or(stripped);
-    format!("{prefix}.{child_name}")
+    format!("{prefix}.{}", strip_split_class_qualifiers(child_name))
 }
 
 fn infer_leaf_count_from_title(name: &str, title: &str) -> Option<String> {
@@ -690,7 +691,12 @@ impl BranchRecord {
     }
 
     fn collect_split_objects_with_prefix(self, prefix: Option<&str>) -> Vec<SplitObjectSpec> {
-        let full_name = flatten_split_name(prefix, &self.name);
+        let full_name =
+            if let Some(prefix) = prefix.filter(|_| looks_like_split_base_wrapper(&self.name)) {
+                prefix.to_owned()
+            } else {
+                flatten_split_name(prefix, &self.name)
+            };
         if self.split_children.is_empty() {
             return Vec::new();
         }
@@ -702,6 +708,11 @@ impl BranchRecord {
             if child.split_children.is_empty() {
                 let branch_name = flatten_split_name(Some(&full_name), &child.name);
                 fields.push(SplitFieldSpec::leaf(child_field_name, branch_name));
+            } else if looks_like_split_base_wrapper(&child.name) {
+                let mut objects = child.collect_split_objects_with_prefix(Some(&full_name));
+                let base = objects.remove(0);
+                fields.extend(base.fields().iter().cloned());
+                nested.extend(objects);
             } else {
                 nested.extend(
                     child
@@ -725,13 +736,21 @@ impl BranchRecord {
     }
 
     fn into_split_object_with_prefix(self, prefix: Option<&str>) -> SplitObjectSpec {
-        let full_name = flatten_split_name(prefix, &self.name);
+        let full_name =
+            if let Some(prefix) = prefix.filter(|_| looks_like_split_base_wrapper(&self.name)) {
+                prefix.to_owned()
+            } else {
+                flatten_split_name(prefix, &self.name)
+            };
         let mut fields = Vec::new();
         for child in self.split_children {
             let child_field_name = split_child_name(&full_name, &child.name);
             if child.split_children.is_empty() {
                 let branch_name = flatten_split_name(Some(&full_name), &child.name);
                 fields.push(SplitFieldSpec::leaf(child_field_name, branch_name));
+            } else if looks_like_split_base_wrapper(&child.name) {
+                let base = child.into_split_object_with_prefix(Some(&full_name));
+                fields.extend(base.fields().iter().cloned());
             } else {
                 fields.push(SplitFieldSpec::object(
                     child_field_name,
@@ -755,7 +774,12 @@ impl BranchRecord {
         tree_path: &str,
         prefix: Option<&str>,
     ) -> Vec<Branch> {
-        let full_name = flatten_split_name(prefix, &self.name);
+        let full_name =
+            if let Some(prefix) = prefix.filter(|_| looks_like_split_base_wrapper(&self.name)) {
+                prefix.to_owned()
+            } else {
+                flatten_split_name(prefix, &self.name)
+            };
 
         if !self.split_children.is_empty() {
             return self
@@ -835,7 +859,7 @@ impl BranchRecord {
 fn split_child_name(prefix: &str, name: &str) -> String {
     let stripped = strip_fixed_array_suffix(name);
     let tail = prefix.rsplit('.').next().unwrap_or(prefix);
-    stripped
+    let child_name = stripped
         .strip_prefix(prefix)
         .and_then(|remainder| remainder.strip_prefix('.'))
         .or_else(|| {
@@ -843,6 +867,31 @@ fn split_child_name(prefix: &str, name: &str) -> String {
                 .strip_prefix(tail)
                 .and_then(|remainder| remainder.strip_prefix('.'))
         })
-        .unwrap_or(stripped)
-        .to_owned()
+        .unwrap_or(stripped);
+    strip_split_class_qualifiers(child_name).to_owned()
+}
+
+fn strip_split_class_qualifiers(mut name: &str) -> &str {
+    while let Some((head, tail)) = name.split_once('.') {
+        let looks_like_class = head.contains("::")
+            || head
+                .chars()
+                .next()
+                .map(|ch| ch.is_ascii_uppercase())
+                .unwrap_or(false);
+        if !looks_like_class {
+            break;
+        }
+        name = tail;
+    }
+    name
+}
+
+fn looks_like_split_base_wrapper(name: &str) -> bool {
+    strip_fixed_array_suffix(name)
+        .chars()
+        .next()
+        .map(|ch| ch.is_ascii_uppercase())
+        .unwrap_or(false)
+        || name.contains("::")
 }

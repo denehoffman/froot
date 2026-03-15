@@ -490,6 +490,62 @@ fn selects_nested_split_object_tree_branches() {
 }
 
 #[test]
+fn selects_split_base_object_tree_branches() {
+    let file = File::open(fixture_path("split_base_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let rows = tree
+        .select(["value"]) // reconstructed split parent
+        .unwrap()
+        .map(|entry| {
+            let entry = entry?;
+            let value = entry.get_object("value")?;
+            let point = value.get_object("point")?;
+            Ok::<_, Error>((
+                value.get::<i32>("id")?,
+                value.get::<String>("label")?,
+                point.get::<f64>("x")?,
+                point.get::<f64>("y")?,
+                value.get::<bool>("flag")?,
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+    assert_eq!(
+        rows,
+        vec![
+            (10, "alpha".to_owned(), 1.25, 2.5, true),
+            (11, "".to_owned(), 2.25, 4.5, false),
+            (12, "omega value".to_owned(), 3.25, 6.5, true),
+        ]
+    );
+
+    let suffix_rows = tree
+        .select(["value.label", "value.point.x", "value.flag"])
+        .unwrap()
+        .map(|entry| {
+            let entry = entry?;
+            Ok::<_, Error>((
+                entry.get::<String>("value.label")?,
+                entry.get::<f64>("value.point.x")?,
+                entry.get::<bool>("value.flag")?,
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+    assert_eq!(
+        suffix_rows,
+        vec![
+            ("alpha".to_owned(), 1.25, true),
+            ("".to_owned(), 2.25, false),
+            ("omega value".to_owned(), 3.25, true),
+        ]
+    );
+}
+
+#[test]
 fn selects_reconstructed_nested_split_objects() {
     let file = File::open(fixture_path("nested_split_object.root")).unwrap();
     let tree = file.tree("Events").unwrap();
