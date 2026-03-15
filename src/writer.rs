@@ -1,4 +1,4 @@
-use std::cell::RefMut;
+use std::cell::{RefCell, RefMut};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -113,8 +113,8 @@ pub struct TreeWriter<'a> {
 
 /// Writer for one pending top-level subdirectory.
 pub struct DirectoryWriter<'a> {
-    pending_writer: RefMut<'a, Option<PendingWriter>>,
-    directory_index: usize,
+    pending_writer: &'a RefCell<Option<PendingWriter>>,
+    directory_path: Vec<usize>,
 }
 
 struct KeyRecord<'a> {
@@ -162,6 +162,7 @@ struct BuiltDirectoryRecords {
     directory_header: Vec<u8>,
     tree: Option<BuiltTreeRecords>,
     objects: Vec<SerializedObjectRecord>,
+    directories: Vec<BuiltDirectoryRecords>,
     keys_record: OwnedKeyRecord,
     keys_payload: Vec<u8>,
 }
@@ -250,8 +251,15 @@ impl PendingWriter {
         Ok(self.content.directories.len() - 1)
     }
 
-    fn directory_mut(&mut self, index: usize) -> &mut PendingDirectory {
-        &mut self.content.directories[index]
+    fn directory_mut_path(&mut self, path: &[usize]) -> &mut PendingDirectory {
+        let (first, rest) = path
+            .split_first()
+            .expect("directory path should always contain at least one segment");
+        let mut directory = &mut self.content.directories[*first];
+        for index in rest {
+            directory = &mut directory.content.directories[*index];
+        }
+        directory
     }
 
     pub(crate) fn write_object<T>(&mut self, value: &T) -> Result<()>
@@ -353,6 +361,42 @@ impl PendingTree {
 }
 
 impl PendingDirectory {
+    fn create_directory(&mut self, name: &str, title: &str, path: &Path) -> Result<usize> {
+        if name.is_empty() || name.contains('/') {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "directory names must be non-empty single path segments",
+                },
+                context: Box::new(file_context(path)),
+            });
+        }
+
+        if self
+            .content
+            .directories
+            .iter()
+            .any(|directory| directory.name == name)
+        {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "duplicate writable directories in one directory",
+                },
+                context: Box::new(file_context(path)),
+            });
+        }
+
+        self.content.directories.push(PendingDirectory {
+            name: name.to_owned(),
+            title: title.to_owned(),
+            content: PendingContent {
+                tree: None,
+                objects: Vec::new(),
+                directories: Vec::new(),
+            },
+        });
+        Ok(self.content.directories.len() - 1)
+    }
+
     fn create_tree(&mut self, name: &str, path: &Path) -> Result<()> {
         if self.content.tree.is_some() {
             return Err(Error::Unsupported {
@@ -448,39 +492,65 @@ impl<'a> TreeWriter<'a> {
 
 impl<'a> DirectoryWriter<'a> {
     pub(crate) fn new(
-        mut pending_writer: RefMut<'a, Option<PendingWriter>>,
+        pending_writer: &'a RefCell<Option<PendingWriter>>,
         name: &str,
         title: &str,
     ) -> Result<Self> {
         let directory_index = pending_writer
+            .borrow_mut()
             .as_mut()
             .expect("directory writer requires a pending file writer")
             .create_directory(name, title)?;
         Ok(Self {
             pending_writer,
-            directory_index,
+            directory_path: vec![directory_index],
         })
     }
 
     /// Starts writing one `TTree` inside this directory.
     pub fn create_tree<'b>(&'b mut self, name: &str) -> Result<DirectoryTreeWriter<'b, 'a>> {
-        let path = self.path().to_path_buf();
-        self.directory_mut().create_tree(name, path.as_path())?;
+        let path = self.path();
+        self.with_directory_mut(|directory| directory.create_tree(name, path.as_path()))?;
         Ok(DirectoryTreeWriter { directory: self })
     }
 
-    fn directory_mut(&mut self) -> &mut PendingDirectory {
-        self.pending_writer
-            .as_mut()
-            .expect("directory writer requires a pending file writer")
-            .directory_mut(self.directory_index)
+    /// Starts writing one nested subdirectory inside this directory.
+    pub fn create_directory<'b>(
+        &'b mut self,
+        name: &str,
+        title: &str,
+    ) -> Result<DirectoryWriter<'b>> {
+        let path = self.path();
+        let index = self.with_directory_mut(|directory| {
+            directory.create_directory(name, title, path.as_path())
+        })?;
+        let mut directory_path = self.directory_path.clone();
+        directory_path.push(index);
+        Ok(DirectoryWriter {
+            pending_writer: self.pending_writer,
+            directory_path,
+        })
     }
 
-    fn path(&self) -> &Path {
+    fn with_directory_mut<R>(
+        &self,
+        f: impl FnOnce(&mut PendingDirectory) -> Result<R>,
+    ) -> Result<R> {
+        let mut pending_writer = self.pending_writer.borrow_mut();
+        let directory = pending_writer
+            .as_mut()
+            .expect("directory writer requires a pending file writer")
+            .directory_mut_path(self.directory_path.as_slice());
+        f(directory)
+    }
+
+    fn path(&self) -> PathBuf {
         self.pending_writer
+            .borrow()
             .as_ref()
             .expect("directory writer requires a pending file writer")
             .path()
+            .to_path_buf()
     }
 
     /// Writes one schema-described object inside this directory.
@@ -488,7 +558,7 @@ impl<'a> DirectoryWriter<'a> {
     where
         T: ToDynamicObject,
     {
-        self.directory_mut().write_object(value)
+        self.with_directory_mut(|directory| directory.write_object(value))
     }
 }
 
@@ -502,11 +572,9 @@ impl<'b, 'a> DirectoryTreeWriter<'b, 'a> {
     where
         T: TreeBranchType,
     {
-        let path = self.directory.path().to_path_buf();
+        let path = self.directory.path();
         self.directory
-            .directory_mut()
-            .tree_mut()
-            .branch::<T>(name, path.as_path())
+            .with_directory_mut(|directory| directory.tree_mut().branch::<T>(name, path.as_path()))
     }
 
     /// Writes one entry in declared branch order for the directory tree.
@@ -517,11 +585,16 @@ impl<'b, 'a> DirectoryTreeWriter<'b, 'a> {
         entry.write_into_directory_tree(self)
     }
 
-    fn tree_mut(&mut self) -> &mut PendingTree {
-        self.directory.directory_mut().tree_mut()
+    fn with_tree_mut<R>(
+        &mut self,
+        f: impl FnOnce(&mut PendingTree, &Path) -> Result<R>,
+    ) -> Result<R> {
+        let path = self.path();
+        self.directory
+            .with_directory_mut(|directory| f(directory.tree_mut(), path.as_path()))
     }
 
-    fn path(&self) -> &Path {
+    fn path(&self) -> PathBuf {
         self.directory.path()
     }
 }
@@ -1143,19 +1216,7 @@ fn build_directory_records(
         datime,
     )?;
 
-    let keys_key_len = directory_key_len;
-    let tree_header_len = tree
-        .as_ref()
-        .map(|tree| u32::try_from(tree.header.len()).unwrap_or(u32::MAX))
-        .unwrap_or(0);
-    let object_headers_len = objects.iter().fold(0_u32, |total, (_, _, header)| {
-        total.saturating_add(u32::try_from(header.len()).unwrap_or(u32::MAX))
-    });
-    let keys_payload_len = EMPTY_KEYS_PAYLOAD_LEN
-        .saturating_add(tree_header_len)
-        .saturating_add(object_headers_len);
-    let keys_nbytes = u32::from(keys_key_len).saturating_add(keys_payload_len);
-    let seek_keys = objects
+    let mut next_offset = objects
         .last()
         .map(|(record, _, _)| record.seek_key.saturating_add(u64::from(record.nbytes)))
         .or_else(|| {
@@ -1166,6 +1227,35 @@ fn build_directory_records(
             })
         })
         .unwrap_or_else(|| start_offset.saturating_add(u64::from(directory_record.nbytes)));
+
+    let mut directories = Vec::with_capacity(directory.content.directories.len());
+    for child in &directory.content.directories {
+        let records =
+            build_directory_records(child, next_offset, directory_record.seek_key, datime)?;
+        next_offset = records
+            .keys_record
+            .seek_key
+            .saturating_add(u64::from(records.keys_record.nbytes));
+        directories.push(records);
+    }
+
+    let keys_key_len = directory_key_len;
+    let tree_header_len = tree
+        .as_ref()
+        .map(|tree| u32::try_from(tree.header.len()).unwrap_or(u32::MAX))
+        .unwrap_or(0);
+    let object_headers_len = objects.iter().fold(0_u32, |total, (_, _, header)| {
+        total.saturating_add(u32::try_from(header.len()).unwrap_or(u32::MAX))
+    });
+    let directory_headers_len = directories.iter().fold(0_u32, |total, directory| {
+        total.saturating_add(u32::try_from(directory.directory_header.len()).unwrap_or(u32::MAX))
+    });
+    let keys_payload_len = EMPTY_KEYS_PAYLOAD_LEN
+        .saturating_add(tree_header_len)
+        .saturating_add(object_headers_len);
+    let keys_payload_len = keys_payload_len.saturating_add(directory_headers_len);
+    let keys_nbytes = u32::from(keys_key_len).saturating_add(keys_payload_len);
+    let seek_keys = next_offset;
 
     let directory_payload = directory_payload(
         keys_nbytes,
@@ -1179,7 +1269,7 @@ fn build_directory_records(
 
     let mut keys_payload = Vec::with_capacity(usize::try_from(keys_payload_len).unwrap_or(0));
     keys_payload.extend_from_slice(
-        &u32::try_from(usize::from(tree.is_some()) + objects.len())
+        &u32::try_from(usize::from(tree.is_some()) + objects.len() + directories.len())
             .unwrap_or(u32::MAX)
             .to_be_bytes(),
     );
@@ -1188,6 +1278,9 @@ fn build_directory_records(
     }
     for (_, _, header) in &objects {
         keys_payload.extend_from_slice(header);
+    }
+    for directory in &directories {
+        keys_payload.extend_from_slice(&directory.directory_header);
     }
 
     let keys_record = OwnedKeyRecord {
@@ -1210,6 +1303,7 @@ fn build_directory_records(
         directory_header,
         tree,
         objects,
+        directories,
         keys_record,
         keys_payload,
     })
@@ -1767,38 +1861,7 @@ fn write_root_file_with_directories(path: &Path, content: &PendingContent) -> Re
     }
 
     for directory in &content.directories {
-        if directory.content.directories.is_empty() {
-            // narrow first slice: no nested writable directories
-        } else {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "nested writable directories",
-                },
-                context: Box::new(file_context(path)),
-            });
-        }
-
-        if let Some(tree) = directory.content.tree.as_ref()
-            && tree.branches.is_empty()
-        {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "writing trees without declared branches",
-                },
-                context: Box::new(tree_context(path, &tree.name)),
-            });
-        }
-
-        for object in directory.content.objects.iter().map(|item| &item.object) {
-            if object.name().is_empty() {
-                return Err(Error::Unsupported {
-                    kind: UnsupportedKind::Feature {
-                        name: "writing directory objects without a name",
-                    },
-                    context: Box::new(file_context(path)),
-                });
-            }
-        }
+        validate_directory_content(path, directory)?;
     }
 
     let name = path.to_string_lossy();
@@ -1873,19 +1936,9 @@ fn write_root_file_with_directories(path: &Path, content: &PendingContent) -> Re
         .map(|item| item.object.clone())
         .collect();
     for directory in &content.directories {
-        dynamic_objects.extend(
-            directory
-                .content
-                .objects
-                .iter()
-                .map(|item| item.object.clone()),
-        );
+        collect_directory_dynamic_objects(&mut dynamic_objects, directory);
     }
-    let has_tree = content.tree.is_some()
-        || content
-            .directories
-            .iter()
-            .any(|directory| directory.content.tree.is_some());
+    let has_tree = content.tree.is_some() || content.directories.iter().any(directory_has_tree);
     let streamer_payload = if has_tree {
         tree_and_dynamic_writer_streamer_info_payload(dynamic_objects.as_slice())?
     } else {
@@ -2051,109 +2104,7 @@ fn write_root_file_with_directories(path: &Path, content: &PendingContent) -> Re
     }
 
     for directory in &directories {
-        write_key_record(
-            &mut file,
-            KeyRecord {
-                nbytes: directory.directory_record.nbytes,
-                version: directory.directory_record.version,
-                objlen: directory.directory_record.objlen,
-                key_len: directory.directory_record.key_len,
-                seek_key: directory.directory_record.seek_key,
-                seek_pdir: directory.directory_record.seek_pdir,
-                class_name: directory.directory_record.class_name.as_str(),
-                name: directory.directory_record.name.as_slice(),
-                title: directory.directory_record.title.as_slice(),
-                extra_header: directory.directory_record.extra_header.as_slice(),
-                payload: &directory.directory_payload,
-                datime: directory.directory_record.datime,
-            },
-            path,
-        )?;
-
-        if let Some(tree) = &directory.tree {
-            for basket in &tree.baskets {
-                if basket.nbytes == 0 {
-                    continue;
-                }
-                write_key_record(
-                    &mut file,
-                    KeyRecord {
-                        nbytes: basket.nbytes,
-                        version: LARGE_KEY_VERSION,
-                        objlen: u32::try_from(basket.payload.len()).unwrap_or(u32::MAX),
-                        key_len: basket.key_len,
-                        seek_key: basket.seek_key,
-                        seek_pdir: basket.seek_pdir,
-                        class_name: "TBasket",
-                        name: basket.name.as_bytes(),
-                        title: tree.record.name.as_slice(),
-                        extra_header: &basket.header,
-                        payload: &basket.payload,
-                        datime,
-                    },
-                    path,
-                )?;
-            }
-
-            write_key_record(
-                &mut file,
-                KeyRecord {
-                    nbytes: tree.record.nbytes,
-                    version: tree.record.version,
-                    objlen: tree.record.objlen,
-                    key_len: tree.record.key_len,
-                    seek_key: tree.record.seek_key,
-                    seek_pdir: tree.record.seek_pdir,
-                    class_name: tree.record.class_name.as_str(),
-                    name: tree.record.name.as_slice(),
-                    title: tree.record.title.as_slice(),
-                    extra_header: tree.record.extra_header.as_slice(),
-                    payload: &tree.payload,
-                    datime: tree.record.datime,
-                },
-                path,
-            )?;
-        }
-
-        for (record, payload, _) in &directory.objects {
-            write_key_record(
-                &mut file,
-                KeyRecord {
-                    nbytes: record.nbytes,
-                    version: record.version,
-                    objlen: record.objlen,
-                    key_len: record.key_len,
-                    seek_key: record.seek_key,
-                    seek_pdir: record.seek_pdir,
-                    class_name: record.class_name.as_str(),
-                    name: record.name.as_slice(),
-                    title: record.title.as_slice(),
-                    extra_header: record.extra_header.as_slice(),
-                    payload,
-                    datime: record.datime,
-                },
-                path,
-            )?;
-        }
-
-        write_key_record(
-            &mut file,
-            KeyRecord {
-                nbytes: directory.keys_record.nbytes,
-                version: directory.keys_record.version,
-                objlen: directory.keys_record.objlen,
-                key_len: directory.keys_record.key_len,
-                seek_key: directory.keys_record.seek_key,
-                seek_pdir: directory.keys_record.seek_pdir,
-                class_name: directory.keys_record.class_name.as_str(),
-                name: directory.keys_record.name.as_slice(),
-                title: directory.keys_record.title.as_slice(),
-                extra_header: directory.keys_record.extra_header.as_slice(),
-                payload: &directory.keys_payload,
-                datime: directory.keys_record.datime,
-            },
-            path,
-        )?;
+        write_directory_records_recursive(&mut file, directory, path, datime)?;
     }
 
     write_key_record(
@@ -2233,6 +2184,171 @@ fn write_root_file_with_directories(path: &Path, content: &PendingContent) -> Re
         .map_err(|source| Error::io(source, file_context(path)))?;
 
     Ok(())
+}
+
+fn validate_directory_content(path: &Path, directory: &PendingDirectory) -> Result<()> {
+    if let Some(tree) = directory.content.tree.as_ref()
+        && tree.branches.is_empty()
+    {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing trees without declared branches",
+            },
+            context: Box::new(tree_context(path, &tree.name)),
+        });
+    }
+
+    for object in directory.content.objects.iter().map(|item| &item.object) {
+        if object.name().is_empty() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "writing directory objects without a name",
+                },
+                context: Box::new(file_context(path)),
+            });
+        }
+    }
+
+    for child in &directory.content.directories {
+        validate_directory_content(path, child)?;
+    }
+
+    Ok(())
+}
+
+fn collect_directory_dynamic_objects(
+    buffer: &mut Vec<DynamicObject>,
+    directory: &PendingDirectory,
+) {
+    buffer.extend(
+        directory
+            .content
+            .objects
+            .iter()
+            .map(|item| item.object.clone()),
+    );
+    for child in &directory.content.directories {
+        collect_directory_dynamic_objects(buffer, child);
+    }
+}
+
+fn directory_has_tree(directory: &PendingDirectory) -> bool {
+    directory.content.tree.is_some() || directory.content.directories.iter().any(directory_has_tree)
+}
+
+fn write_directory_records_recursive(
+    file: &mut impl Write,
+    directory: &BuiltDirectoryRecords,
+    path: &Path,
+    datime: u32,
+) -> Result<()> {
+    write_key_record(
+        file,
+        KeyRecord {
+            nbytes: directory.directory_record.nbytes,
+            version: directory.directory_record.version,
+            objlen: directory.directory_record.objlen,
+            key_len: directory.directory_record.key_len,
+            seek_key: directory.directory_record.seek_key,
+            seek_pdir: directory.directory_record.seek_pdir,
+            class_name: directory.directory_record.class_name.as_str(),
+            name: directory.directory_record.name.as_slice(),
+            title: directory.directory_record.title.as_slice(),
+            extra_header: directory.directory_record.extra_header.as_slice(),
+            payload: &directory.directory_payload,
+            datime: directory.directory_record.datime,
+        },
+        path,
+    )?;
+
+    if let Some(tree) = &directory.tree {
+        for basket in &tree.baskets {
+            if basket.nbytes == 0 {
+                continue;
+            }
+            write_key_record(
+                file,
+                KeyRecord {
+                    nbytes: basket.nbytes,
+                    version: LARGE_KEY_VERSION,
+                    objlen: u32::try_from(basket.payload.len()).unwrap_or(u32::MAX),
+                    key_len: basket.key_len,
+                    seek_key: basket.seek_key,
+                    seek_pdir: basket.seek_pdir,
+                    class_name: "TBasket",
+                    name: basket.name.as_bytes(),
+                    title: tree.record.name.as_slice(),
+                    extra_header: &basket.header,
+                    payload: &basket.payload,
+                    datime,
+                },
+                path,
+            )?;
+        }
+
+        write_key_record(
+            file,
+            KeyRecord {
+                nbytes: tree.record.nbytes,
+                version: tree.record.version,
+                objlen: tree.record.objlen,
+                key_len: tree.record.key_len,
+                seek_key: tree.record.seek_key,
+                seek_pdir: tree.record.seek_pdir,
+                class_name: tree.record.class_name.as_str(),
+                name: tree.record.name.as_slice(),
+                title: tree.record.title.as_slice(),
+                extra_header: tree.record.extra_header.as_slice(),
+                payload: &tree.payload,
+                datime: tree.record.datime,
+            },
+            path,
+        )?;
+    }
+
+    for (record, payload, _) in &directory.objects {
+        write_key_record(
+            file,
+            KeyRecord {
+                nbytes: record.nbytes,
+                version: record.version,
+                objlen: record.objlen,
+                key_len: record.key_len,
+                seek_key: record.seek_key,
+                seek_pdir: record.seek_pdir,
+                class_name: record.class_name.as_str(),
+                name: record.name.as_slice(),
+                title: record.title.as_slice(),
+                extra_header: record.extra_header.as_slice(),
+                payload,
+                datime: record.datime,
+            },
+            path,
+        )?;
+    }
+
+    for child in &directory.directories {
+        write_directory_records_recursive(file, child, path, datime)?;
+    }
+
+    write_key_record(
+        file,
+        KeyRecord {
+            nbytes: directory.keys_record.nbytes,
+            version: directory.keys_record.version,
+            objlen: directory.keys_record.objlen,
+            key_len: directory.keys_record.key_len,
+            seek_key: directory.keys_record.seek_key,
+            seek_pdir: directory.keys_record.seek_pdir,
+            class_name: directory.keys_record.class_name.as_str(),
+            name: directory.keys_record.name.as_slice(),
+            title: directory.keys_record.title.as_slice(),
+            extra_header: directory.keys_record.extra_header.as_slice(),
+            payload: &directory.keys_payload,
+            datime: directory.keys_record.datime,
+        },
+        path,
+    )
 }
 
 fn serialize_dynamic_object(object: &DynamicObject) -> Result<Vec<u8>> {
@@ -2844,8 +2960,7 @@ macro_rules! impl_tree_entry_tuple {
                 self,
                 writer: &mut DirectoryTreeWriter<'_, '_>,
             ) -> Result<()> {
-                let path = writer.path().to_path_buf();
-                write_tree_entry_tuple($arity, self, writer.tree_mut(), path.as_path())
+                writer.with_tree_mut(|tree, path| write_tree_entry_tuple($arity, self, tree, path))
             }
         }
     };

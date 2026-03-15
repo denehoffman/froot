@@ -398,7 +398,7 @@ impl File {
             });
         }
 
-        DirectoryWriter::new(self.pending_writer.borrow_mut(), name, title)
+        DirectoryWriter::new(&self.pending_writer, name, title)
     }
 
     /// Writes one top-level schema-described object in a file created with

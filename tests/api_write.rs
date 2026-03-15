@@ -410,7 +410,7 @@ fn writes_tree_and_top_level_object_that_reopen_through_froot() {
 
 #[test]
 fn writes_directory_tree_and_object_that_reopen_through_froot() {
-    let path = output_path("directory-write");
+    let path = output_path("nested-directory-write");
     remove_if_exists(&path);
 
     let object = AnotherWrittenObject {
@@ -429,6 +429,21 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
             tree.write_entry((&2_i32, &2.5_f64)).unwrap();
         }
         directory.write_object(&object).unwrap();
+
+        {
+            let mut nested = directory.create_directory("sub", "nested dir").unwrap();
+            let mut tree = nested.create_tree("MoreEvents").unwrap();
+            tree.branch::<i32>("run").unwrap();
+            tree.write_entry((&9_i32,)).unwrap();
+            tree.write_entry((&10_i32,)).unwrap();
+        }
+
+        let nested_object = AnotherWrittenObject {
+            value: 99,
+            enabled: false,
+        };
+        let mut nested = directory.create_directory("meta", "meta dir").unwrap();
+        nested.write_object(&nested_object).unwrap();
     }
     file.close().unwrap();
 
@@ -451,6 +466,35 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
         .cast::<AnotherWrittenObject>()
         .unwrap();
     assert_eq!(summary, object);
+
+    let nested_tree = reopened
+        .directory("analysis/sub")
+        .unwrap()
+        .tree("MoreEvents")
+        .unwrap();
+    let nested_runs = nested_tree
+        .branch("run")
+        .unwrap()
+        .iter::<i32>()
+        .unwrap()
+        .collect::<froot::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(nested_runs, vec![9, 10]);
+
+    let nested_summary = reopened
+        .directory("analysis/meta")
+        .unwrap()
+        .object("summary")
+        .unwrap()
+        .cast::<AnotherWrittenObject>()
+        .unwrap();
+    assert_eq!(
+        nested_summary,
+        AnotherWrittenObject {
+            value: 99,
+            enabled: false,
+        }
+    );
 
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_DIRECTORY_PATH") {
         remove_if_exists(&path);
