@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use froot::{
     DynamicField, DynamicObject, Error, File, FromDynamicObject, RootObjectDecoder,
     RootObjectEncoder, StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
+    UnsupportedKind,
 };
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
@@ -317,6 +318,38 @@ impl RootObjectEncoder for CustomEncodedObjectEncoder {
         append_test_tstring(&mut payload, label.as_bytes());
         payload.extend_from_slice(&count.to_be_bytes());
         Ok(payload)
+    }
+}
+
+struct DuplicateCustomEncodedObjectEncoder;
+
+impl RootObjectEncoder for DuplicateCustomEncodedObjectEncoder {
+    fn class_name(&self) -> &str {
+        "CustomEncodedObject"
+    }
+
+    fn class_version(&self) -> i16 {
+        5
+    }
+
+    fn encode_object(&self, object: &DynamicObject) -> Result<Vec<u8>, Error> {
+        CustomEncodedObjectEncoder.encode_object(object)
+    }
+}
+
+struct OtherVersionCustomEncodedObjectEncoder;
+
+impl RootObjectEncoder for OtherVersionCustomEncodedObjectEncoder {
+    fn class_name(&self) -> &str {
+        "CustomEncodedObject"
+    }
+
+    fn class_version(&self) -> i16 {
+        7
+    }
+
+    fn encode_object(&self, object: &DynamicObject) -> Result<Vec<u8>, Error> {
+        CustomEncodedObjectEncoder.encode_object(object)
     }
 }
 
@@ -637,6 +670,110 @@ fn writes_top_level_dynamic_object_with_registered_encoder() {
                 && info.version() == 5
                 && info.checksum() == 5_005)
     );
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn custom_encoder_requires_matching_streamer_schema() {
+    let path = output_path("object-write-custom-encoder-missing-streamer");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    file.register_encoder(CustomEncodedObjectEncoder);
+
+    let value = CustomEncodedObject {
+        count: 17,
+        label: "custom".to_owned(),
+    };
+
+    file.write_object(&value).unwrap();
+    let error = file.close().unwrap_err();
+    match error {
+        Error::Unsupported { kind, context } => {
+            assert_eq!(
+                kind,
+                UnsupportedKind::CustomEncoderMissingStreamer {
+                    class_name: "CustomEncodedObject".to_owned(),
+                }
+            );
+            assert_eq!(context.class_name.as_deref(), Some("CustomEncodedObject"));
+            assert_eq!(context.object_path.as_deref(), Some("custom"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn custom_encoder_reports_version_mismatch() {
+    let path = output_path("object-write-custom-encoder-version-mismatch");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    file.register_streamer(custom_encoded_object_streamer(5, 5_005));
+    file.register_encoder(OtherVersionCustomEncodedObjectEncoder);
+
+    let value = CustomEncodedObject {
+        count: 17,
+        label: "custom".to_owned(),
+    };
+
+    file.write_object(&value).unwrap();
+    let error = file.close().unwrap_err();
+    match error {
+        Error::Unsupported { kind, context } => {
+            assert_eq!(
+                kind,
+                UnsupportedKind::CustomEncoderVersionMissing {
+                    class_name: "CustomEncodedObject".to_owned(),
+                    version: 5,
+                    available_versions: vec![7],
+                }
+            );
+            assert_eq!(context.class_name.as_deref(), Some("CustomEncodedObject"));
+            assert_eq!(context.class_version, Some(5));
+            assert_eq!(context.object_path.as_deref(), Some("custom"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn custom_encoder_reports_duplicate_registrations() {
+    let path = output_path("object-write-custom-encoder-duplicate");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    file.register_streamer(custom_encoded_object_streamer(5, 5_005));
+    file.register_encoder(CustomEncodedObjectEncoder);
+    file.register_encoder(DuplicateCustomEncodedObjectEncoder);
+
+    let value = CustomEncodedObject {
+        count: 17,
+        label: "custom".to_owned(),
+    };
+
+    file.write_object(&value).unwrap();
+    let error = file.close().unwrap_err();
+    match error {
+        Error::Unsupported { kind, context } => {
+            assert_eq!(
+                kind,
+                UnsupportedKind::DuplicateCustomEncoder {
+                    class_name: "CustomEncodedObject".to_owned(),
+                    version: 5,
+                }
+            );
+            assert_eq!(context.class_name.as_deref(), Some("CustomEncodedObject"));
+            assert_eq!(context.class_version, Some(5));
+            assert_eq!(context.object_path.as_deref(), Some("custom"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 
     remove_if_exists(&path);
 }

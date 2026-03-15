@@ -2438,8 +2438,8 @@ fn serialize_top_level_object(
         .get_latest(object.class_name())
         .map(|schema| schema.version())
         .ok_or_else(|| Error::Unsupported {
-            kind: UnsupportedKind::Feature {
-                name: "custom object encoders require a registered streamer schema",
+            kind: UnsupportedKind::CustomEncoderMissingStreamer {
+                class_name: object.class_name().to_owned(),
             },
             context: Box::new(
                 ErrorContext::default()
@@ -2448,12 +2448,15 @@ fn serialize_top_level_object(
             ),
         })?;
     let version = i16::try_from(version).unwrap_or(i16::MAX);
-    let encoder = encoders
+    let matching: Vec<_> = encoders
         .into_iter()
-        .find(|encoder| encoder.class_version() == version)
-        .ok_or_else(|| Error::Unsupported {
-            kind: UnsupportedKind::Feature {
-                name: "custom object encoder version mismatch",
+        .filter(|encoder| encoder.class_version() == version)
+        .collect();
+    let encoder = if matching.len() > 1 {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::DuplicateCustomEncoder {
+                class_name: object.class_name().to_owned(),
+                version,
             },
             context: Box::new(
                 ErrorContext::default()
@@ -2461,7 +2464,31 @@ fn serialize_top_level_object(
                     .with_class_version(version)
                     .with_object_path(object.name().to_owned()),
             ),
-        })?;
+        });
+    } else if let Some(encoder) = matching.into_iter().next() {
+        encoder
+    } else {
+        let mut available_versions: Vec<_> = user_encoders
+            .iter()
+            .filter(|encoder| encoder.class_name() == object.class_name())
+            .map(|encoder| encoder.class_version())
+            .collect();
+        available_versions.sort_unstable();
+        available_versions.dedup();
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::CustomEncoderVersionMissing {
+                class_name: object.class_name().to_owned(),
+                version,
+                available_versions,
+            },
+            context: Box::new(
+                ErrorContext::default()
+                    .with_class_name(object.class_name().to_owned())
+                    .with_class_version(version)
+                    .with_object_path(object.name().to_owned()),
+            ),
+        });
+    };
     encoder.encode_object(object)
 }
 

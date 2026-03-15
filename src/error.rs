@@ -385,6 +385,24 @@ pub enum UnsupportedKind {
     /// Unsupported collection type.
     #[error("collection type `{type_name}`")]
     CollectionType { type_name: String },
+    /// A custom object encoder was registered without a matching streamer
+    /// schema for the encoded class.
+    #[error("custom object encoder for `{class_name}` requires a registered streamer schema")]
+    CustomEncoderMissingStreamer { class_name: String },
+    /// Custom object encoders were registered for a class, but none match the
+    /// currently selected streamer version.
+    #[error(
+        "custom object encoder for `{class_name}` version {version} is missing (registered encoder versions {available_versions:?})"
+    )]
+    CustomEncoderVersionMissing {
+        class_name: String,
+        version: i16,
+        available_versions: Vec<i16>,
+    },
+    /// More than one custom object encoder was registered for the same class
+    /// and version.
+    #[error("duplicate custom object encoders for `{class_name}` version {version}")]
+    DuplicateCustomEncoder { class_name: String, version: i16 },
     /// Deferred or intentionally unsupported feature.
     #[error("feature `{name}`")]
     Feature { name: &'static str },
