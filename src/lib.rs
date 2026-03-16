@@ -40,7 +40,7 @@ pub use crate::error::{
 };
 pub use crate::file::File;
 pub use crate::key::Key;
-pub use crate::object::{FromRootObject, NamedObject, Object};
+pub use crate::object::{FromRootObject, NamedObject, Object, ToBranchValue, ToRootObject};
 pub use crate::plan::{PlannedBatch, PlannedBatches, SelectionPlan};
 pub use crate::root_object::{
     ClonesArrayObject, CollectionObject, ListObject, LorentzVectorObject, MapObject,
@@ -55,6 +55,6 @@ pub use crate::tree::{
     ObjectBranchIter, PrimitiveKind, StringKind, Tree,
 };
 pub use crate::writer::{
-    DirectoryTreeWriter, DirectoryWriter, Jagged, JaggedBranchType, TreeBranchType, TreeEntry,
-    TreeWriter, jagged,
+    DirectoryTreeWriter, DirectoryWriter, Jagged, JaggedBranchType, RootBuildable, TreeBranchType,
+    TreeEntry, TreeWriter, jagged,
 };

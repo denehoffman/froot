@@ -1518,7 +1518,7 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
             name: "quarter".to_owned(),
         },
     };
-    file.write_object(&value).unwrap();
+    file.write("event", &value).unwrap();
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
@@ -1551,7 +1551,7 @@ fn writes_top_level_dynamic_object_with_stl_vector_field() {
         values: vec![10, 20, 30],
         label: "seven".to_owned(),
     };
-    file.write_object(&value).unwrap();
+    file.write("vector_object", &value).unwrap();
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
@@ -1587,7 +1587,7 @@ fn writes_top_level_dynamic_object_with_tstring_vector_field() {
         labels: vec!["one".to_owned(), "two".to_owned(), "three".to_owned()],
         title: "demo".to_owned(),
     };
-    file.write_object(&value).unwrap();
+    file.write("string_vector_object", &value).unwrap();
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
@@ -1629,7 +1629,7 @@ fn writes_top_level_dynamic_object_with_object_vector_field() {
         ],
         label: "demo".to_owned(),
     };
-    file.write_object(&value).unwrap();
+    file.write("object_vector_object", &value).unwrap();
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
@@ -1679,7 +1679,7 @@ fn writes_top_level_dynamic_object_with_registered_streamers() {
         },
     };
 
-    file.write_object(&value).unwrap();
+    file.write("event", &value).unwrap();
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
@@ -1728,7 +1728,7 @@ fn creates_with_shared_registry_for_registered_extensions() {
         },
     };
 
-    file.write_object(&value).unwrap();
+    file.write("event", &value).unwrap();
     file.close().unwrap();
 
     let reopened = File::open_with_registry(&path, registry).unwrap();
@@ -1756,7 +1756,7 @@ fn writes_top_level_dynamic_object_with_registered_encoder() {
         label: "custom".to_owned(),
     };
 
-    file.write_object(&value).unwrap();
+    file.write("custom", &value).unwrap();
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
@@ -1790,7 +1790,7 @@ fn custom_encoder_requires_matching_streamer_schema() {
         label: "custom".to_owned(),
     };
 
-    file.write_object(&value).unwrap();
+    file.write("custom", &value).unwrap();
     let error = file.close().unwrap_err();
     match error {
         Error::Unsupported { kind, context } => {
@@ -1823,7 +1823,7 @@ fn custom_encoder_reports_version_mismatch() {
         label: "custom".to_owned(),
     };
 
-    file.write_object(&value).unwrap();
+    file.write("custom", &value).unwrap();
     let error = file.close().unwrap_err();
     match error {
         Error::Unsupported { kind, context } => {
@@ -1860,7 +1860,7 @@ fn custom_encoder_reports_duplicate_registrations() {
         label: "custom".to_owned(),
     };
 
-    file.write_object(&value).unwrap();
+    file.write("custom", &value).unwrap();
     let error = file.close().unwrap_err();
     match error {
         Error::Unsupported { kind, context } => {
@@ -1901,8 +1901,8 @@ fn writes_multiple_top_level_dynamic_objects_that_reopen_through_froot() {
     };
 
     let mut file = File::create(&path).unwrap();
-    file.write_object(&first).unwrap();
-    file.write_object(&second).unwrap();
+    file.write("event", &first).unwrap();
+    file.write("summary", &second).unwrap();
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
@@ -1953,7 +1953,7 @@ fn writes_tree_and_top_level_object_that_reopen_through_froot() {
         tree.write_entry((&1_i32, &1.5_f64)).unwrap();
         tree.write_entry((&2_i32, &2.5_f64)).unwrap();
     }
-    file.write_object(&object).unwrap();
+    file.write("summary", &object).unwrap();
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
@@ -2000,7 +2000,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
             tree.write_entry((&1_i32, &1.5_f64)).unwrap();
             tree.write_entry((&2_i32, &2.5_f64)).unwrap();
         }
-        directory.write_object(&object).unwrap();
+        directory.write("summary", &object).unwrap();
 
         {
             let mut nested = directory.create_directory("sub", "nested dir").unwrap();
@@ -2015,7 +2015,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
             enabled: false,
         };
         let mut nested = directory.create_directory("meta", "meta dir").unwrap();
-        nested.write_object(&nested_object).unwrap();
+        nested.write("summary", &nested_object).unwrap();
     }
     file.close().unwrap();
 
@@ -2118,10 +2118,10 @@ fn writes_top_level_collection_objects_that_reopen_through_froot() {
     ));
 
     let mut file = File::create(&path).unwrap();
-    file.write_root_object(&greeting).unwrap();
-    file.write_root_object(&labels).unwrap();
-    file.write_root_object(&mapping).unwrap();
-    file.write_root_object(&array).unwrap();
+    file.write("hello world", &greeting).unwrap();
+    file.write("labels", &labels).unwrap();
+    file.write("mapping", &mapping).unwrap();
+    file.write("items", &array).unwrap();
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
@@ -2198,7 +2198,7 @@ fn writes_directory_collection_object_that_reopens_through_froot() {
     let mut file = File::create(&path).unwrap();
     {
         let mut directory = file.create_directory("meta", "metadata").unwrap();
-        directory.write_root_object(&summary).unwrap();
+        directory.write("summary", &summary).unwrap();
     }
     file.close().unwrap();
 

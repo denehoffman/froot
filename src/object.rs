@@ -1,5 +1,5 @@
 use crate::directory::Directory;
-use crate::dynamic::{DynamicObject, FromDynamicObject};
+use crate::dynamic::{DynamicObject, FromDynamicObject, ToDynamicObject};
 use crate::root_object::{
     ClonesArrayObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
 };
@@ -37,6 +37,32 @@ use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 pub trait FromRootObject: Sized {
     /// Converts one decoded keyed ROOT object into `Self`.
     fn from_root_object(object: Object) -> Result<Self>;
+}
+
+/// Conversion from a typed Rust value into a payload-backed ROOT object.
+///
+/// This is the write-side counterpart to [`FromRootObject`]. It is used by
+/// generic top-level file and directory writes.
+///
+/// Any type that implements [`crate::ToDynamicObject`] also implements
+/// `ToRootObject`, which means ordinary schema-described objects can be written
+/// through the generic file boundary without wrapping them manually.
+pub trait ToRootObject {
+    /// Converts `self` into one payload-backed ROOT object.
+    fn to_root_object(&self) -> Result<Object>;
+}
+
+/// Conversion from a typed Rust value into a branch-capable ROOT object value.
+///
+/// Branch-capable values are a subset of payload-backed keyed objects. In the
+/// current writer surface they are used by unsplit object branches and
+/// `TClonesArray` branches.
+///
+/// Any type that implements [`crate::ToDynamicObject`] also implements
+/// `ToBranchValue`.
+pub trait ToBranchValue {
+    /// Converts `self` into one branch-capable dynamic object value.
+    fn to_branch_value(&self) -> Result<DynamicObject>;
 }
 
 /// Decoded ROOT object.
@@ -389,6 +415,66 @@ where
     fn from_root_object(object: Object) -> Result<Self> {
         let dynamic = DynamicObject::from_root_object(object)?;
         T::from_dynamic_object(&dynamic)
+    }
+}
+
+impl<T> ToRootObject for T
+where
+    T: ToBranchValue,
+{
+    fn to_root_object(&self) -> Result<Object> {
+        Ok(Object::Dynamic(self.to_branch_value()?))
+    }
+}
+
+impl<T> ToBranchValue for T
+where
+    T: ToDynamicObject,
+{
+    fn to_branch_value(&self) -> Result<DynamicObject> {
+        self.to_dynamic_object()
+    }
+}
+
+impl ToRootObject for Object {
+    fn to_root_object(&self) -> Result<Object> {
+        Ok(self.clone())
+    }
+}
+
+impl ToBranchValue for DynamicObject {
+    fn to_branch_value(&self) -> Result<DynamicObject> {
+        Ok(self.clone())
+    }
+}
+
+impl ToRootObject for ObjStringObject {
+    fn to_root_object(&self) -> Result<Object> {
+        Ok(Object::ObjString(self.clone()))
+    }
+}
+
+impl ToRootObject for ObjArrayObject {
+    fn to_root_object(&self) -> Result<Object> {
+        Ok(Object::ObjArray(self.clone()))
+    }
+}
+
+impl ToRootObject for ClonesArrayObject {
+    fn to_root_object(&self) -> Result<Object> {
+        Ok(Object::ClonesArray(self.clone()))
+    }
+}
+
+impl ToRootObject for ListObject {
+    fn to_root_object(&self) -> Result<Object> {
+        Ok(Object::List(self.clone()))
+    }
+}
+
+impl ToRootObject for MapObject {
+    fn to_root_object(&self) -> Result<Object> {
+        Ok(Object::Map(self.clone()))
     }
 }
 

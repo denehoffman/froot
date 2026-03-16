@@ -6,10 +6,9 @@ use std::rc::Rc;
 
 use crate::codec::{RootObjectDecoder, RootObjectEncoder, RootRegistry};
 use crate::directory::Directory;
-use crate::dynamic::ToDynamicObject;
 use crate::key::Key;
 use crate::object::FromRootObject;
-use crate::object::Object;
+use crate::object::ToRootObject;
 use crate::raw::file::{
     DEFAULT_FILE_VERSION, DirectoryHeader, FileHeader, read_directory_header,
     read_root_directory_header,
@@ -19,7 +18,7 @@ use crate::rootio::streamer::StreamerRegistry;
 use crate::source::Source;
 use crate::streamer::StreamerInfo;
 use crate::support::ClassSupport;
-use crate::writer::{DirectoryWriter, PendingWriter, TreeWriter};
+use crate::writer::{DirectoryWriter, PendingWriter, RootBuildable, TreeWriter};
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
 /// Opened ROOT file handle.
@@ -449,6 +448,14 @@ impl File {
         self.key(path)?.get()
     }
 
+    /// Reads one keyed object by canonical path and converts it into `T`.
+    pub fn read<T>(&self, path: &str) -> Result<T>
+    where
+        T: FromRootObject,
+    {
+        self.get(path)
+    }
+
     /// Starts writing one top-level `TTree` in a file created with
     /// [`File::create`].
     ///
@@ -466,6 +473,14 @@ impl File {
         }
 
         TreeWriter::new(self.pending_writer.borrow_mut(), name)
+    }
+
+    /// Starts a streaming writer for a keyed ROOT type at the file root.
+    pub fn writer<T>(&mut self, path: &str) -> Result<T::FileWriter<'_>>
+    where
+        T: RootBuildable,
+    {
+        T::create_file_writer(self, path)
     }
 
     /// Starts writing one top-level subdirectory in a file created with
@@ -492,16 +507,16 @@ impl File {
         DirectoryWriter::new(&self.pending_writer, name, title)
     }
 
-    /// Writes one top-level schema-described object in a file created with
+    /// Writes one top-level payload-backed ROOT object in a file created with
     /// [`File::create`].
     ///
-    /// This initial object writer surface supports one top-level object at the
-    /// file root. The object value is first converted into an in-memory
-    /// [`crate::DynamicObject`] through [`crate::ToDynamicObject`], and the
-    /// pending file image is finalized on [`File::close`] or drop.
-    pub fn write_object<T>(&mut self, value: &T) -> Result<()>
+    /// The value is converted through [`crate::ToRootObject`]. Any type that
+    /// implements [`crate::ToDynamicObject`] can be written directly, and the
+    /// shared collection wrappers like [`crate::ObjStringObject`] and
+    /// [`crate::MapObject`] also implement it directly.
+    pub fn write<T>(&mut self, path: &str, value: &T) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToRootObject,
     {
         if self.pending_writer.borrow().is_none() {
             return Err(Error::Unsupported {
@@ -516,30 +531,7 @@ impl File {
             .borrow_mut()
             .as_mut()
             .expect("object writing requires a pending file writer")
-            .write_object(value)
-    }
-
-    /// Writes one top-level supported ROOT object in a file created with
-    /// [`File::create`].
-    ///
-    /// This currently supports schema-described dynamic objects plus the
-    /// shared collection wrappers `TObjString`, `TObjArray`, `TList`, and
-    /// `TMap`.
-    pub fn write_root_object(&mut self, value: &Object) -> Result<()> {
-        if self.pending_writer.borrow().is_none() {
-            return Err(Error::Unsupported {
-                kind: crate::UnsupportedKind::Feature {
-                    name: "object writing requires File::create(path) before finalization",
-                },
-                context: Box::new(self.path_context()),
-            });
-        }
-
-        self.pending_writer
-            .borrow_mut()
-            .as_mut()
-            .expect("object writing requires a pending file writer")
-            .write_root_object(value)
+            .write(path, value)
     }
 
     /// Registers one user-supplied class schema for later reads and writes.

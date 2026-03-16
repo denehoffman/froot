@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::fmt;
+use std::path::Path;
 use std::rc::Rc;
 
 use crate::Result;
@@ -44,6 +45,44 @@ pub trait RootObjectEncoder {
     /// Encodes one dynamic object into the full ROOT object payload bytes
     /// stored under a `TKey`.
     fn encode_object(&self, object: &DynamicObject) -> Result<Vec<u8>>;
+}
+
+pub(crate) struct ValueWriteContext<'a> {
+    pub(crate) streamers: &'a StreamerRegistry,
+    pub(crate) encoders: &'a [Rc<dyn RootObjectEncoder>],
+}
+
+pub(crate) struct BranchValueWriteContext<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) tree_name: &'a str,
+    pub(crate) branch_name: &'a str,
+    pub(crate) streamers: &'a StreamerRegistry,
+    pub(crate) encoders: &'a [Rc<dyn RootObjectEncoder>],
+}
+
+pub(crate) trait RootValueCodec {
+    fn encode_value_payload(&self, context: &ValueWriteContext<'_>) -> Result<Vec<u8>>;
+}
+
+pub(crate) trait BranchValueCodec: RootValueCodec {
+    fn encode_branch_payload(&self, context: &BranchValueWriteContext<'_>) -> Result<Vec<u8>>;
+
+    fn matches_branch_shape(&self, prototype: &Self) -> bool
+    where
+        Self: Sized;
+}
+
+pub(crate) trait KeyedRootCodec {
+    fn encode_keyed_payload(&self, context: &ValueWriteContext<'_>) -> Result<Vec<u8>>;
+}
+
+impl<T> KeyedRootCodec for T
+where
+    T: RootValueCodec,
+{
+    fn encode_keyed_payload(&self, context: &ValueWriteContext<'_>) -> Result<Vec<u8>> {
+        self.encode_value_payload(context)
+    }
 }
 
 /// Shared user extension registry for custom ROOT schemas and codecs.

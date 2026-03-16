@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::codec::{RootObjectEncoder, RootRegistry};
-use crate::dynamic::{DynamicObject, DynamicValue, ToDynamicObject};
-use crate::object::Object;
+use crate::codec::{
+    BranchValueCodec, BranchValueWriteContext, KeyedRootCodec, RootObjectEncoder, RootRegistry,
+    RootValueCodec, ValueWriteContext,
+};
+use crate::dynamic::{DynamicObject, DynamicValue};
+use crate::object::{Object, ToBranchValue, ToRootObject};
 use crate::raw::file::{DEFAULT_FILE_BEGIN, FileHeader};
 use crate::root_object::CollectionObject;
 use crate::rootio::classes::tree::{
@@ -152,6 +155,8 @@ struct ClonesBranchData {
 
 #[derive(Debug)]
 struct PendingObject {
+    key_name: String,
+    key_title: String,
     object: PendingWritableObject,
 }
 
@@ -169,17 +174,23 @@ impl PendingWritableObject {
         }
     }
 
-    fn name(&self) -> &str {
-        match self {
-            Self::Dynamic(object) => object.name(),
-            Self::Collection(object) => object.name(),
-        }
+    fn title(&self) -> &str {
+        self.value_title()
     }
 
-    fn title(&self) -> &str {
+    fn value_title(&self) -> &str {
         match self {
             Self::Dynamic(object) => object.title(),
             Self::Collection(object) => object.title(),
+        }
+    }
+}
+
+impl KeyedRootCodec for PendingWritableObject {
+    fn encode_keyed_payload(&self, context: &ValueWriteContext<'_>) -> Result<Vec<u8>> {
+        match self {
+            Self::Dynamic(object) => object.encode_keyed_payload(context),
+            Self::Collection(object) => object.encode_keyed_payload(context),
         }
     }
 }
@@ -235,6 +246,34 @@ pub struct TreeWriter<'a> {
 pub struct DirectoryWriter<'a> {
     pending_writer: &'a RefCell<Option<PendingWriter>>,
     directory_path: Vec<usize>,
+}
+
+/// Streaming builder hook for keyed ROOT types that cannot be written as one
+/// fully materialized payload.
+pub trait RootBuildable: Sized {
+    /// Writer returned when building this type at the file root.
+    type FileWriter<'a>
+    where
+        Self: 'a;
+
+    /// Writer returned when building this type inside a directory.
+    type DirectoryWriter<'a, 'b>
+    where
+        Self: 'a,
+        Self: 'b,
+        'b: 'a;
+
+    #[doc(hidden)]
+    fn create_file_writer<'a>(
+        file: &'a mut crate::File,
+        path: &str,
+    ) -> Result<Self::FileWriter<'a>>;
+
+    #[doc(hidden)]
+    fn create_directory_writer<'a, 'b>(
+        directory: &'a mut DirectoryWriter<'b>,
+        path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>>;
 }
 
 struct KeyRecord<'a> {
@@ -405,19 +444,22 @@ impl PendingWriter {
         directory
     }
 
-    pub(crate) fn write_object<T>(&mut self, value: &T) -> Result<()>
+    pub(crate) fn write<T>(&mut self, path: &str, value: &T) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToRootObject,
     {
-        self.content.objects.push(PendingObject {
-            object: PendingWritableObject::Dynamic(value.to_dynamic_object()?),
-        });
-        Ok(())
-    }
-
-    pub(crate) fn write_root_object(&mut self, value: &Object) -> Result<()> {
-        self.content.objects.push(PendingObject {
-            object: pending_writable_object_from_public(value)?,
+        let object = pending_writable_object_from_public(&value.to_root_object()?)?;
+        let (directories, leaf) = parse_write_path(path, self.path.as_path())?;
+        let content = ensure_pending_content_path(
+            &mut self.content,
+            directories.as_slice(),
+            &self.registry.user_streamers,
+            self.path.as_path(),
+        )?;
+        content.objects.push(PendingObject {
+            key_name: leaf.to_owned(),
+            key_title: object.title().to_owned(),
+            object,
         });
         Ok(())
     }
@@ -542,7 +584,7 @@ impl PendingTree {
 
     fn branch_object<T>(&mut self, name: &str, prototype: &T, path: &Path) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToBranchValue,
     {
         if self.entry_count != 0 {
             return Err(Error::Unsupported {
@@ -562,7 +604,7 @@ impl PendingTree {
             });
         }
 
-        let prototype = prototype.to_dynamic_object()?;
+        let prototype = prototype.to_branch_value()?;
         self.branches.push(PendingBranch {
             name: name.to_owned(),
             title: name.to_owned(),
@@ -608,7 +650,7 @@ impl PendingTree {
 
     fn branch_clones<T>(&mut self, name: &str, prototype: &T, path: &Path) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToBranchValue,
     {
         if self.entry_count != 0 {
             return Err(Error::Unsupported {
@@ -628,7 +670,7 @@ impl PendingTree {
             });
         }
 
-        let prototype = prototype.to_dynamic_object()?;
+        let prototype = prototype.to_branch_value()?;
         {
             let mut user_streamers = self.user_streamers.borrow_mut();
             if user_streamers.get_latest(prototype.class_name()).is_none() {
@@ -772,22 +814,98 @@ impl PendingDirectory {
             .expect("directory tree writer should only exist for pending trees")
     }
 
-    fn write_object<T>(&mut self, value: &T) -> Result<()>
+    fn write<T>(&mut self, path: &str, value: &T, file_path: &Path) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToRootObject,
     {
-        self.content.objects.push(PendingObject {
-            object: PendingWritableObject::Dynamic(value.to_dynamic_object()?),
+        let object = pending_writable_object_from_public(&value.to_root_object()?)?;
+        let (directories, leaf) = parse_write_path(path, file_path)?;
+        let content = ensure_pending_content_path(
+            &mut self.content,
+            directories.as_slice(),
+            &self.user_streamers,
+            file_path,
+        )?;
+        content.objects.push(PendingObject {
+            key_name: leaf.to_owned(),
+            key_title: object.title().to_owned(),
+            object,
         });
         Ok(())
+    }
+}
+
+fn parse_write_path<'a>(path: &'a str, file_path: &Path) -> Result<(Vec<&'a str>, &'a str)> {
+    let trimmed = path.trim_matches('/');
+    if trimmed.is_empty() {
+        return Err(Error::MissingPath {
+            path: path.to_owned(),
+            context: Box::new(file_context(file_path)),
+        });
     }
 
-    fn write_root_object(&mut self, value: &Object) -> Result<()> {
-        self.content.objects.push(PendingObject {
-            object: pending_writable_object_from_public(value)?,
+    let segments: Vec<_> = trimmed.split('/').collect();
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "write paths must not contain empty segments",
+            },
+            context: Box::new(file_context(file_path).with_object_path(path.to_owned())),
         });
-        Ok(())
     }
+
+    let (leaf, directories) = segments
+        .split_last()
+        .expect("non-empty write path should always have a leaf segment");
+    Ok((directories.to_vec(), *leaf))
+}
+
+fn ensure_pending_content_path<'a>(
+    content: &'a mut PendingContent,
+    directories: &[&str],
+    user_streamers: &Rc<RefCell<StreamerRegistry>>,
+    file_path: &Path,
+) -> Result<&'a mut PendingContent> {
+    if directories.is_empty() {
+        return Ok(content);
+    }
+
+    let name = directories[0];
+    if name.is_empty() || name.contains('/') {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "directory names must be non-empty single path segments",
+            },
+            context: Box::new(file_context(file_path)),
+        });
+    }
+
+    let index = if let Some(index) = content
+        .directories
+        .iter()
+        .position(|directory| directory.name == name)
+    {
+        index
+    } else {
+        content.directories.push(PendingDirectory {
+            name: name.to_owned(),
+            title: name.to_owned(),
+            content: PendingContent {
+                tree: None,
+                objects: Vec::new(),
+                directories: Vec::new(),
+            },
+            user_streamers: Rc::clone(user_streamers),
+        });
+        content.directories.len() - 1
+    };
+
+    ensure_pending_content_path(
+        &mut content.directories[index].content,
+        &directories[1..],
+        user_streamers,
+        file_path,
+    )
 }
 
 impl PendingBranch {
@@ -884,10 +1002,10 @@ impl<'a> TreeWriter<'a> {
     ///
     /// The prototype value is only used to declare the branch class and schema
     /// shape. Written entries must produce compatible [`crate::DynamicObject`]
-    /// values through [`crate::ToDynamicObject`].
+    /// values through [`crate::ToBranchValue`].
     pub fn branch_object<T>(&mut self, name: &str, prototype: &T) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToBranchValue,
     {
         let path = self.path().to_path_buf();
         self.tree_mut()
@@ -930,7 +1048,7 @@ impl<'a> TreeWriter<'a> {
     /// Declares one `TClonesArray` object branch.
     pub fn branch_clones<T>(&mut self, name: &str, prototype: &T) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToBranchValue,
     {
         let path = self.path().to_path_buf();
         self.tree_mut()
@@ -963,6 +1081,56 @@ impl<'a> TreeWriter<'a> {
     }
 }
 
+impl RootBuildable for crate::Tree {
+    type FileWriter<'a>
+        = TreeWriter<'a>
+    where
+        Self: 'a;
+    type DirectoryWriter<'a, 'b>
+        = DirectoryTreeWriter<'a, 'b>
+    where
+        Self: 'a,
+        Self: 'b,
+        'b: 'a;
+
+    fn create_file_writer<'a>(
+        file: &'a mut crate::File,
+        path: &str,
+    ) -> Result<Self::FileWriter<'a>> {
+        if path.contains('/') {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "streaming tree writers currently require a single path segment",
+                },
+                context: Box::new(
+                    file.path()
+                        .map(file_context)
+                        .unwrap_or_default()
+                        .with_object_path(path.to_owned()),
+                ),
+            });
+        }
+        file.create_tree(path)
+    }
+
+    fn create_directory_writer<'a, 'b>(
+        directory: &'a mut DirectoryWriter<'b>,
+        path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
+        if path.contains('/') {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "streaming tree writers currently require a single path segment",
+                },
+                context: Box::new(
+                    file_context(directory.path().as_path()).with_object_path(path.to_owned()),
+                ),
+            });
+        }
+        directory.create_tree(path)
+    }
+}
+
 impl<'a> DirectoryWriter<'a> {
     pub(crate) fn new(
         pending_writer: &'a RefCell<Option<PendingWriter>>,
@@ -978,6 +1146,14 @@ impl<'a> DirectoryWriter<'a> {
             pending_writer,
             directory_path: vec![directory_index],
         })
+    }
+
+    /// Starts a streaming writer for a keyed ROOT type inside this directory.
+    pub fn writer<T>(&mut self, path: &str) -> Result<T::DirectoryWriter<'_, 'a>>
+    where
+        T: RootBuildable,
+    {
+        T::create_directory_writer(self, path)
     }
 
     /// Starts writing one `TTree` inside this directory.
@@ -1027,16 +1203,12 @@ impl<'a> DirectoryWriter<'a> {
     }
 
     /// Writes one schema-described object inside this directory.
-    pub fn write_object<T>(&mut self, value: &T) -> Result<()>
+    pub fn write<T>(&mut self, path: &str, value: &T) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToRootObject,
     {
-        self.with_directory_mut(|directory| directory.write_object(value))
-    }
-
-    /// Writes one supported ROOT object inside this directory.
-    pub fn write_root_object(&mut self, value: &Object) -> Result<()> {
-        self.with_directory_mut(|directory| directory.write_root_object(value))
+        let file_path = self.path();
+        self.with_directory_mut(|directory| directory.write(path, value, file_path.as_path()))
     }
 }
 
@@ -1058,7 +1230,7 @@ impl<'b, 'a> DirectoryTreeWriter<'b, 'a> {
     /// Declares one unsplit schema-described object branch inside the directory tree.
     pub fn branch_object<T>(&mut self, name: &str, prototype: &T) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToBranchValue,
     {
         let path = self.directory.path();
         self.directory.with_directory_mut(|directory| {
@@ -1107,7 +1279,7 @@ impl<'b, 'a> DirectoryTreeWriter<'b, 'a> {
     /// Declares one `TClonesArray` object branch inside the directory tree.
     pub fn branch_clones<T>(&mut self, name: &str, prototype: &T) -> Result<()>
     where
-        T: ToDynamicObject,
+        T: ToBranchValue,
     {
         let path = self.directory.path();
         self.directory.with_directory_mut(|directory| {
@@ -1581,13 +1753,15 @@ fn build_object_records(
     let mut objects: Vec<SerializedObjectRecord> = Vec::with_capacity(pending.len());
     for pending_object in pending {
         let object = &pending_object.object;
+        let key_name = pending_object.key_name.as_bytes();
+        let key_title = pending_object.key_title.as_bytes();
         let payload = serialize_top_level_object(object, user_streamers, user_encoders)?;
         let record = OwnedKeyRecord {
             nbytes: key_record_nbytes(
                 SMALL_KEY_VERSION,
                 object.class_name(),
-                object.name().as_bytes(),
-                object.title().as_bytes(),
+                key_name,
+                key_title,
                 b"",
                 &payload,
             ),
@@ -1596,15 +1770,15 @@ fn build_object_records(
             key_len: key_header_len(
                 SMALL_KEY_VERSION,
                 object.class_name(),
-                object.name().as_bytes(),
-                object.title().as_bytes(),
+                key_name,
+                key_title,
                 b"",
             ),
             seek_key: next_offset,
             seek_pdir,
             class_name: object.class_name().to_owned(),
-            name: object.name().as_bytes().to_vec(),
-            title: object.title().as_bytes().to_vec(),
+            name: key_name.to_vec(),
+            title: key_title.to_vec(),
             extra_header: Vec::new(),
             datime,
         };
@@ -1908,11 +2082,11 @@ fn write_objects_root_file(
         return write_empty_root_file(path);
     }
 
-    for object in pending.iter().map(|item| &item.object) {
-        if object.name().is_empty() {
+    for object in pending {
+        if object.key_name.is_empty() {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::Feature {
-                    name: "writing top-level dynamic objects without a name",
+                    name: "writing top-level objects without a key name",
                 },
                 context: Box::new(file_context(path)),
             });
@@ -2470,11 +2644,11 @@ fn write_root_file_with_directories(
         });
     }
 
-    for object in content.objects.iter().map(|item| &item.object) {
-        if object.name().is_empty() {
+    for object in &content.objects {
+        if object.key_name.is_empty() {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::Feature {
-                    name: "writing top-level dynamic objects without a name",
+                    name: "writing top-level objects without a key name",
                 },
                 context: Box::new(file_context(path)),
             });
@@ -2833,11 +3007,11 @@ fn validate_directory_content(path: &Path, directory: &PendingDirectory) -> Resu
         });
     }
 
-    for object in directory.content.objects.iter().map(|item| &item.object) {
-        if object.name().is_empty() {
+    for object in &directory.content.objects {
+        if object.key_name.is_empty() {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::Feature {
-                    name: "writing directory objects without a name",
+                    name: "writing directory objects without a key name",
                 },
                 context: Box::new(file_context(path)),
             });
@@ -3015,83 +3189,11 @@ fn serialize_top_level_object(
     user_streamers: &StreamerRegistry,
     user_encoders: &[Rc<dyn RootObjectEncoder>],
 ) -> Result<Vec<u8>> {
-    match object {
-        PendingWritableObject::Dynamic(object) => {
-            serialize_top_level_dynamic_object(object, user_streamers, user_encoders)
-        }
-        PendingWritableObject::Collection(object) => serialize_collection_object_top_level(object),
-    }
-}
-
-fn serialize_top_level_dynamic_object(
-    object: &DynamicObject,
-    user_streamers: &StreamerRegistry,
-    user_encoders: &[Rc<dyn RootObjectEncoder>],
-) -> Result<Vec<u8>> {
-    let encoders: Vec<_> = user_encoders
-        .iter()
-        .filter(|encoder| encoder.class_name() == object.class_name())
-        .collect();
-    if encoders.is_empty() {
-        return serialize_dynamic_object(object, user_streamers);
-    }
-
-    let version = user_streamers
-        .get_latest(object.class_name())
-        .map(|schema| schema.version())
-        .ok_or_else(|| Error::Unsupported {
-            kind: UnsupportedKind::CustomEncoderMissingStreamer {
-                class_name: object.class_name().to_owned(),
-            },
-            context: Box::new(
-                ErrorContext::default()
-                    .with_class_name(object.class_name().to_owned())
-                    .with_object_path(object.name().to_owned()),
-            ),
-        })?;
-    let version = i16::try_from(version).unwrap_or(i16::MAX);
-    let matching: Vec<_> = encoders
-        .into_iter()
-        .filter(|encoder| encoder.class_version() == version)
-        .collect();
-    let encoder = if matching.len() > 1 {
-        return Err(Error::Unsupported {
-            kind: UnsupportedKind::DuplicateCustomEncoder {
-                class_name: object.class_name().to_owned(),
-                version,
-            },
-            context: Box::new(
-                ErrorContext::default()
-                    .with_class_name(object.class_name().to_owned())
-                    .with_class_version(version)
-                    .with_object_path(object.name().to_owned()),
-            ),
-        });
-    } else if let Some(encoder) = matching.into_iter().next() {
-        encoder
-    } else {
-        let mut available_versions: Vec<_> = user_encoders
-            .iter()
-            .filter(|encoder| encoder.class_name() == object.class_name())
-            .map(|encoder| encoder.class_version())
-            .collect();
-        available_versions.sort_unstable();
-        available_versions.dedup();
-        return Err(Error::Unsupported {
-            kind: UnsupportedKind::CustomEncoderVersionMissing {
-                class_name: object.class_name().to_owned(),
-                version,
-                available_versions,
-            },
-            context: Box::new(
-                ErrorContext::default()
-                    .with_class_name(object.class_name().to_owned())
-                    .with_class_version(version)
-                    .with_object_path(object.name().to_owned()),
-            ),
-        });
+    let context = ValueWriteContext {
+        streamers: user_streamers,
+        encoders: user_encoders,
     };
-    encoder.encode_object(object)
+    object.encode_keyed_payload(&context)
 }
 
 fn serialize_collection_object_top_level(object: &CollectionObject) -> Result<Vec<u8>> {
@@ -3170,6 +3272,28 @@ fn serialize_map_object(object: &crate::root_object::MapObject) -> Result<Vec<u8
     Ok(frame_bytes(3, &body))
 }
 
+impl RootValueCodec for DynamicObject {
+    fn encode_value_payload(&self, context: &ValueWriteContext<'_>) -> Result<Vec<u8>> {
+        serialize_dynamic_value_payload(self, context.streamers, context.encoders)
+    }
+}
+
+impl BranchValueCodec for DynamicObject {
+    fn encode_branch_payload(&self, context: &BranchValueWriteContext<'_>) -> Result<Vec<u8>> {
+        serialize_dynamic_branch_value_payload(self, context)
+    }
+
+    fn matches_branch_shape(&self, prototype: &Self) -> bool {
+        dynamic_object_matches_shape(self, prototype)
+    }
+}
+
+impl RootValueCodec for CollectionObject {
+    fn encode_value_payload(&self, _context: &ValueWriteContext<'_>) -> Result<Vec<u8>> {
+        serialize_collection_object_top_level(self)
+    }
+}
+
 fn serialize_dynamic_object(
     object: &DynamicObject,
     user_streamers: &StreamerRegistry,
@@ -3184,6 +3308,77 @@ fn serialize_dynamic_object(
         i16::try_from(version).unwrap_or(i16::MAX),
         &body,
     ))
+}
+
+fn serialize_dynamic_value_payload(
+    object: &DynamicObject,
+    user_streamers: &StreamerRegistry,
+    user_encoders: &[Rc<dyn RootObjectEncoder>],
+) -> Result<Vec<u8>> {
+    let encoders: Vec<_> = user_encoders
+        .iter()
+        .filter(|encoder| encoder.class_name() == object.class_name())
+        .collect();
+    if encoders.is_empty() {
+        return serialize_dynamic_object(object, user_streamers);
+    }
+
+    let version = user_streamers
+        .get_latest(object.class_name())
+        .map(|schema| schema.version())
+        .ok_or_else(|| Error::Unsupported {
+            kind: UnsupportedKind::CustomEncoderMissingStreamer {
+                class_name: object.class_name().to_owned(),
+            },
+            context: Box::new(
+                ErrorContext::default()
+                    .with_class_name(object.class_name().to_owned())
+                    .with_object_path(object.name().to_owned()),
+            ),
+        })?;
+    let version = i16::try_from(version).unwrap_or(i16::MAX);
+    let matching: Vec<_> = encoders
+        .into_iter()
+        .filter(|encoder| encoder.class_version() == version)
+        .collect();
+    let encoder = if matching.len() > 1 {
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::DuplicateCustomEncoder {
+                class_name: object.class_name().to_owned(),
+                version,
+            },
+            context: Box::new(
+                ErrorContext::default()
+                    .with_class_name(object.class_name().to_owned())
+                    .with_class_version(version)
+                    .with_object_path(object.name().to_owned()),
+            ),
+        });
+    } else if let Some(encoder) = matching.into_iter().next() {
+        encoder
+    } else {
+        let mut available_versions: Vec<_> = user_encoders
+            .iter()
+            .filter(|encoder| encoder.class_name() == object.class_name())
+            .map(|encoder| encoder.class_version())
+            .collect();
+        available_versions.sort_unstable();
+        available_versions.dedup();
+        return Err(Error::Unsupported {
+            kind: UnsupportedKind::CustomEncoderVersionMissing {
+                class_name: object.class_name().to_owned(),
+                version,
+                available_versions,
+            },
+            context: Box::new(
+                ErrorContext::default()
+                    .with_class_name(object.class_name().to_owned())
+                    .with_class_version(version)
+                    .with_object_path(object.name().to_owned()),
+            ),
+        });
+    };
+    encoder.encode_object(object)
 }
 
 fn serialize_dynamic_object_branch_entries(
@@ -3313,24 +3508,38 @@ fn serialize_dynamic_branch_object_body(
     tree_name: &str,
     branch_name: &str,
 ) -> Result<Vec<u8>> {
-    if let Some(payload) = maybe_encode_custom_branch_object(
-        object,
-        user_streamers,
-        user_encoders,
+    let context = BranchValueWriteContext {
         path,
         tree_name,
         branch_name,
+        streamers: user_streamers,
+        encoders: user_encoders,
+    };
+    object.encode_branch_payload(&context)
+}
+
+fn serialize_dynamic_branch_value_payload(
+    object: &DynamicObject,
+    context: &BranchValueWriteContext<'_>,
+) -> Result<Vec<u8>> {
+    if let Some(payload) = maybe_encode_custom_branch_object(
+        object,
+        context.streamers,
+        context.encoders,
+        context.path,
+        context.tree_name,
+        context.branch_name,
     )? {
         return Ok(payload);
     }
 
-    if let Some(schema) = user_streamers.get_latest(object.class_name()) {
+    if let Some(schema) = context.streamers.get_latest(object.class_name()) {
         let mut body = Vec::new();
-        serialize_dynamic_object_schema_body(object, schema, &mut body, user_streamers)?;
+        serialize_dynamic_object_schema_body(object, schema, &mut body, context.streamers)?;
         Ok(body)
     } else {
         let mut body = Vec::new();
-        serialize_dynamic_object_fields(object, &mut body, user_streamers)?;
+        serialize_dynamic_object_fields(object, &mut body, context.streamers)?;
         Ok(body)
     }
 }
@@ -3455,16 +3664,15 @@ fn serialize_dynamic_clones_array(
         .iter()
         .any(|encoder| encoder.class_name() == prototype.class_name());
     if uses_custom_encoder {
+        let branch_context = BranchValueWriteContext {
+            path: context.basket.path,
+            tree_name: context.basket.tree_name,
+            branch_name: context.branch_name,
+            streamers: context.basket.user_streamers,
+            encoders: context.basket.user_encoders,
+        };
         for item in items {
-            let payload = maybe_encode_custom_branch_object(
-                item,
-                context.basket.user_streamers,
-                context.basket.user_encoders,
-                context.basket.path,
-                context.basket.tree_name,
-                context.branch_name,
-            )?
-            .expect("custom encoder must exist when selected");
+            let payload = item.encode_branch_payload(&branch_context)?;
             body.extend_from_slice(&frame_bytes(
                 i16::try_from(element_version).unwrap_or(i16::MAX),
                 &payload,
@@ -4712,7 +4920,7 @@ where
 
 impl<T> EntryValue for &T
 where
-    T: ToDynamicObject,
+    T: ToBranchValue,
 {
     fn validate(
         &self,
@@ -4722,7 +4930,7 @@ where
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
-        let object = self.to_dynamic_object()?;
+        let object = self.to_branch_value()?;
         let found = FoundType::Description(object.class_name().to_owned());
         let branch = &tree.branches[index];
         match &branch.storage {
@@ -4761,7 +4969,7 @@ where
         path: &Path,
         tree_name: &str,
     ) -> Result<()> {
-        let object = self.to_dynamic_object()?;
+        let object = self.to_branch_value()?;
         let branch = &mut tree.branches[index];
         match &mut branch.storage {
             PendingBranchStorage::Object(object_branch) => {
@@ -4876,7 +5084,7 @@ where
 
 impl<T> EntryValue for &[T]
 where
-    T: ToDynamicObject,
+    T: ToBranchValue,
 {
     fn validate(
         &self,
@@ -4895,7 +5103,7 @@ where
             });
         };
         for item in *self {
-            let object = item.to_dynamic_object()?;
+            let object = item.to_branch_value()?;
             if object.class_name() != clones_branch.prototype.class_name() {
                 return Err(Error::SchemaMismatch {
                     expected: branch.expected_type(),
@@ -4932,7 +5140,7 @@ where
         };
         let mut entry = Vec::with_capacity(self.len());
         for item in self {
-            entry.push(item.to_dynamic_object()?);
+            entry.push(item.to_branch_value()?);
         }
         clones_branch.entries.push(entry);
         Ok(())
@@ -5017,27 +5225,26 @@ fn validate_object_branch_shape(
     tree_name: &str,
     branch_name: &str,
 ) -> Result<()> {
-    if object.fields().len() != prototype.fields().len() {
+    if !object.matches_branch_shape(prototype) {
         return Err(Error::SchemaMismatch {
             expected: ExpectedType::Description(prototype.class_name().to_owned()),
             found: FoundType::Description(object.class_name().to_owned()),
             context: Box::new(branch_context(path, tree_name, branch_name)),
         });
     }
-
-    for (field, expected) in object.fields().iter().zip(prototype.fields()) {
-        if field.name() != expected.name()
-            || !dynamic_value_matches_shape(field.value(), expected.value())
-        {
-            return Err(Error::SchemaMismatch {
-                expected: ExpectedType::Description(prototype.class_name().to_owned()),
-                found: FoundType::Description(object.class_name().to_owned()),
-                context: Box::new(branch_context(path, tree_name, branch_name)),
-            });
-        }
-    }
-
     Ok(())
+}
+
+fn dynamic_object_matches_shape(object: &DynamicObject, prototype: &DynamicObject) -> bool {
+    object.fields().len() == prototype.fields().len()
+        && object
+            .fields()
+            .iter()
+            .zip(prototype.fields())
+            .all(|(field, expected)| {
+                field.name() == expected.name()
+                    && dynamic_value_matches_shape(field.value(), expected.value())
+            })
 }
 
 fn dynamic_value_matches_shape(value: &DynamicValue, expected: &DynamicValue) -> bool {
