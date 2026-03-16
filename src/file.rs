@@ -18,7 +18,7 @@ use crate::rootio::streamer::StreamerRegistry;
 use crate::source::Source;
 use crate::streamer::StreamerInfo;
 use crate::support::ClassSupport;
-use crate::writer::{DirectoryWriter, PendingWriter, RootBuildable, TreeWriter};
+use crate::writer::{PendingWriter, RootBuildable};
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
 /// Opened ROOT file handle.
@@ -456,50 +456,6 @@ impl File {
         T::create_file_writer(self, path)
     }
 
-    pub(crate) fn tree_writer<'a>(&'a self, name: &str) -> Result<TreeWriter<'a>> {
-        if self.pending_writer.borrow().is_none() {
-            return Err(Error::Unsupported {
-                kind: crate::UnsupportedKind::Feature {
-                    name: "tree writing requires File::create(path) before finalization",
-                },
-                context: Box::new(self.path_context()),
-            });
-        }
-
-        let directory_path = self
-            .pending_writer
-            .borrow_mut()
-            .as_mut()
-            .expect("tree writer requires a pending file writer")
-            .ensure_tree_path(name)?;
-        Ok(TreeWriter::from_tree_path(
-            &self.pending_writer,
-            directory_path,
-        ))
-    }
-
-    pub(crate) fn directory_writer<'a>(&'a self, path: &str) -> Result<DirectoryWriter<'a>> {
-        if self.pending_writer.borrow().is_none() {
-            return Err(Error::Unsupported {
-                kind: crate::UnsupportedKind::Feature {
-                    name: "directory writing requires File::create(path) before finalization",
-                },
-                context: Box::new(self.path_context()),
-            });
-        }
-
-        let directory_path = self
-            .pending_writer
-            .borrow_mut()
-            .as_mut()
-            .expect("directory writer requires a pending file writer")
-            .ensure_directory_path(path)?;
-        Ok(DirectoryWriter::from_directory_path(
-            &self.pending_writer,
-            directory_path,
-        ))
-    }
-
     /// Writes one top-level payload-backed ROOT object in a file created with
     /// [`File::create`].
     ///
@@ -678,6 +634,14 @@ impl File {
             .clone()
             .map(|path| ErrorContext::default().with_file_path(path))
             .unwrap_or_default()
+    }
+
+    pub(crate) fn pending_writer_cell(&self) -> &RefCell<Option<PendingWriter>> {
+        &self.pending_writer
+    }
+
+    pub(crate) fn writer_context(&self) -> ErrorContext {
+        self.path_context()
     }
 }
 

@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::codec::{
-    BranchValueCodec, BranchValueWriteContext, KeyedRootCodec, RootObjectEncoder, RootRegistry,
-    RootValueCodec, ValueWriteContext,
+    BranchValueCodec, BranchValueWriteContext, KeyedBuilderCodec, KeyedRootCodec,
+    RootObjectEncoder, RootRegistry, RootValueCodec, ValueWriteContext,
 };
 use crate::dynamic::{DynamicObject, DynamicValue};
 use crate::object::{Object, ToBranchValue, ToRootObject};
@@ -1071,6 +1071,60 @@ impl<'a> TreeWriter<'a> {
     }
 }
 
+impl KeyedBuilderCodec for crate::Tree {
+    type FileWriter<'a>
+        = TreeWriter<'a>
+    where
+        Self: 'a;
+    type DirectoryWriter<'a, 'b>
+        = TreeWriter<'a>
+    where
+        Self: 'a,
+        Self: 'b,
+        'b: 'a;
+
+    fn create_keyed_file_writer<'a>(
+        file: &'a mut crate::File,
+        path: &str,
+    ) -> Result<Self::FileWriter<'a>> {
+        if file.pending_writer_cell().borrow().is_none() {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "tree writing requires File::create(path) before finalization",
+                },
+                context: Box::new(file.writer_context()),
+            });
+        }
+
+        let directory_path = file
+            .pending_writer_cell()
+            .borrow_mut()
+            .as_mut()
+            .expect("tree writer requires a pending file writer")
+            .ensure_tree_path(path)?;
+        Ok(TreeWriter::from_tree_path(
+            file.pending_writer_cell(),
+            directory_path,
+        ))
+    }
+
+    fn create_keyed_directory_writer<'a, 'b>(
+        directory: &'a mut DirectoryWriter<'b>,
+        path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
+        let file_path = directory.path();
+        let relative_path = directory.with_directory_mut(|pending_directory| {
+            pending_directory.ensure_tree_path(path, file_path.as_path())
+        })?;
+        let mut full_path = directory.directory_path.clone();
+        full_path.extend(relative_path);
+        Ok(TreeWriter::from_tree_path(
+            directory.pending_writer,
+            full_path,
+        ))
+    }
+}
+
 impl RootBuildable for crate::Tree {
     type FileWriter<'a>
         = TreeWriter<'a>
@@ -1087,20 +1141,65 @@ impl RootBuildable for crate::Tree {
         file: &'a mut crate::File,
         path: &str,
     ) -> Result<Self::FileWriter<'a>> {
-        file.tree_writer(path)
+        <Self as KeyedBuilderCodec>::create_keyed_file_writer(file, path)
     }
 
     fn create_directory_writer<'a, 'b>(
         directory: &'a mut DirectoryWriter<'b>,
         path: &str,
     ) -> Result<Self::DirectoryWriter<'a, 'b>> {
+        <Self as KeyedBuilderCodec>::create_keyed_directory_writer(directory, path)
+    }
+}
+
+impl KeyedBuilderCodec for crate::Directory {
+    type FileWriter<'a>
+        = DirectoryWriter<'a>
+    where
+        Self: 'a;
+    type DirectoryWriter<'a, 'b>
+        = DirectoryWriter<'a>
+    where
+        Self: 'a,
+        Self: 'b,
+        'b: 'a;
+
+    fn create_keyed_file_writer<'a>(
+        file: &'a mut crate::File,
+        path: &str,
+    ) -> Result<Self::FileWriter<'a>> {
+        if file.pending_writer_cell().borrow().is_none() {
+            return Err(Error::Unsupported {
+                kind: crate::UnsupportedKind::Feature {
+                    name: "directory writing requires File::create(path) before finalization",
+                },
+                context: Box::new(file.writer_context()),
+            });
+        }
+
+        let directory_path = file
+            .pending_writer_cell()
+            .borrow_mut()
+            .as_mut()
+            .expect("directory writer requires a pending file writer")
+            .ensure_directory_path(path)?;
+        Ok(DirectoryWriter::from_directory_path(
+            file.pending_writer_cell(),
+            directory_path,
+        ))
+    }
+
+    fn create_keyed_directory_writer<'a, 'b>(
+        directory: &'a mut DirectoryWriter<'b>,
+        path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
         let file_path = directory.path();
-        let relative_path = directory.with_directory_mut(|pending_directory| {
-            pending_directory.ensure_tree_path(path, file_path.as_path())
+        let mut relative_path = directory.with_directory_mut(|pending_directory| {
+            pending_directory.ensure_directory_path(path, file_path.as_path())
         })?;
         let mut full_path = directory.directory_path.clone();
-        full_path.extend(relative_path);
-        Ok(TreeWriter::from_tree_path(
+        full_path.append(&mut relative_path);
+        Ok(DirectoryWriter::from_directory_path(
             directory.pending_writer,
             full_path,
         ))
@@ -1123,23 +1222,14 @@ impl RootBuildable for crate::Directory {
         file: &'a mut crate::File,
         path: &str,
     ) -> Result<Self::FileWriter<'a>> {
-        file.directory_writer(path)
+        <Self as KeyedBuilderCodec>::create_keyed_file_writer(file, path)
     }
 
     fn create_directory_writer<'a, 'b>(
         directory: &'a mut DirectoryWriter<'b>,
         path: &str,
     ) -> Result<Self::DirectoryWriter<'a, 'b>> {
-        let file_path = directory.path();
-        let mut relative_path = directory.with_directory_mut(|pending_directory| {
-            pending_directory.ensure_directory_path(path, file_path.as_path())
-        })?;
-        let mut full_path = directory.directory_path.clone();
-        full_path.append(&mut relative_path);
-        Ok(DirectoryWriter::from_directory_path(
-            directory.pending_writer,
-            full_path,
-        ))
+        <Self as KeyedBuilderCodec>::create_keyed_directory_writer(directory, path)
     }
 }
 
