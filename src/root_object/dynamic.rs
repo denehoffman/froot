@@ -48,7 +48,7 @@ pub(crate) struct DynamicClonesArrayData {
     pub(crate) name: String,
     pub(crate) element_class_name: String,
     pub(crate) element_class_version: Option<i32>,
-    pub(crate) items: Vec<DynamicObject>,
+    pub(crate) items: Vec<LayoutObject>,
 }
 
 pub(crate) fn decode_dynamic_clones_array(
@@ -197,10 +197,7 @@ impl<'a> DynamicCursor<'a> {
             name,
             element_class_name,
             element_class_version,
-            items: builders
-                .into_iter()
-                .map(LayoutObject::into_dynamic_object)
-                .collect(),
+            items: builders.into_iter().collect(),
         })
     }
 
@@ -299,7 +296,7 @@ impl<'a> DynamicCursor<'a> {
         nobjects: usize,
         registry: &StreamerRegistry,
         state: Option<&FileState>,
-    ) -> Result<Vec<DynamicObject>> {
+    ) -> Result<Vec<LayoutObject>> {
         let mut items = Vec::with_capacity(nobjects);
         for _ in 0..nobjects {
             if self.cursor.remaining_bytes().first().copied() == Some(1) {
@@ -312,7 +309,7 @@ impl<'a> DynamicCursor<'a> {
 
             let item_start = self.cursor.position();
             match self.read_dynamic_object(element_class_name, "", "", registry) {
-                Ok(item) => items.push(item),
+                Ok(item) => items.push(LayoutObject::from_dynamic_object(item)),
                 Err(error) => {
                     let Some(state) = state else {
                         return Err(error);
@@ -339,7 +336,7 @@ impl<'a> DynamicCursor<'a> {
                         payload_offset,
                     )?;
                     let item = decoder.decode_object(payload, "", "", payload_offset)?;
-                    items.push(item);
+                    items.push(LayoutObject::from_dynamic_object(item));
                 }
             }
         }

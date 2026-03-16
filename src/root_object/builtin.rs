@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use crate::directory::Directory;
 use crate::file::FileState;
+use crate::layout::layout_objects_into_dynamic;
 use crate::object::{NamedObject, Object};
 use crate::raw::file::DirectoryHeader;
 use crate::raw::key::RawKey;
@@ -151,7 +152,7 @@ pub(crate) fn decode_tclones_array(
         name,
         element_class_name,
         element_class_version,
-        items,
+        layout_objects_into_dynamic(items),
     )))
 }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::error::unsupported_root_class_version;
 use crate::file::FileState;
-use crate::layout::build_split_layout_object;
+use crate::layout::{build_split_layout_object, layout_objects_into_dynamic};
 use crate::raw::key::{BasketRecord, read_basket_record};
 use crate::root_object::dynamic::{
     decode_dynamic_branch_object_body, decode_dynamic_clones_array, decode_dynamic_object,
@@ -1821,7 +1821,7 @@ impl BranchCursor {
             decoded.name,
             decoded.element_class_name,
             decoded.element_class_version,
-            decoded.items,
+            layout_objects_into_dynamic(decoded.items),
         ))
     }
 

@@ -2,7 +2,7 @@ use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
 use crate::tree::SplitFieldSpec;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayoutField {
     name: String,
     title: String,
@@ -27,7 +27,7 @@ impl LayoutField {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayoutObject {
     class_name: String,
     name: String,
@@ -94,7 +94,14 @@ impl LayoutObject {
     }
 }
 
-#[derive(Clone, Debug)]
+pub(crate) fn layout_objects_into_dynamic(objects: Vec<LayoutObject>) -> Vec<DynamicObject> {
+    objects
+        .into_iter()
+        .map(LayoutObject::into_dynamic_object)
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LayoutValue {
     Scalar(DynamicValue),
     Object(LayoutObject),
