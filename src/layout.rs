@@ -61,6 +61,37 @@ impl LayoutObject {
                 .collect(),
         )
     }
+
+    pub(crate) fn named(
+        class_name: impl Into<String>,
+        name: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
+        Self::new(class_name, name, title, Vec::new())
+    }
+
+    pub(crate) fn push_field(&mut self, field: LayoutField) {
+        self.fields.push(field);
+    }
+
+    pub(crate) fn from_dynamic_object(object: DynamicObject) -> Self {
+        Self {
+            class_name: object.class_name().to_owned(),
+            name: object.name().to_owned(),
+            title: object.title().to_owned(),
+            fields: object
+                .fields()
+                .iter()
+                .map(|field| {
+                    LayoutField::new(
+                        field.name().to_owned(),
+                        field.title().to_owned(),
+                        LayoutValue::from(field.value().clone()),
+                    )
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +124,20 @@ impl LayoutValue {
                     .map(LayoutValue::into_dynamic_value)
                     .collect::<Vec<_>>(),
             ),
+        }
+    }
+}
+
+impl From<DynamicValue> for LayoutValue {
+    fn from(value: DynamicValue) -> Self {
+        match value {
+            DynamicValue::Object(object) => {
+                Self::Object(LayoutObject::from_dynamic_object(*object))
+            }
+            DynamicValue::Array(values) => {
+                Self::Array(values.into_iter().map(LayoutValue::from).collect())
+            }
+            other => Self::Scalar(other),
         }
     }
 }

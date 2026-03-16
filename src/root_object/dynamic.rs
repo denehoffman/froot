@@ -1,4 +1,4 @@
-use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
+use crate::dynamic::{DynamicObject, DynamicValue};
 use crate::error::unsupported_root_class_version;
 use crate::file::FileState;
 use crate::layout::{LayoutField, LayoutObject, LayoutValue};
@@ -164,7 +164,7 @@ impl<'a> DynamicCursor<'a> {
         let _lower_bound = self.read_i32("dynamic ROOT object")?;
 
         let mut builders = (0..nobjects)
-            .map(|_| DynamicObjectBuilder::new(&element_class_name))
+            .map(|_| LayoutObject::named(&element_class_name, "", ""))
             .collect::<Vec<_>>();
         if clones_array_uses_objectwise_layout(self.cursor.remaining_bytes()) {
             let items = self.read_objectwise_clones_array_items(
@@ -199,7 +199,7 @@ impl<'a> DynamicCursor<'a> {
             element_class_version,
             items: builders
                 .into_iter()
-                .map(DynamicObjectBuilder::finish)
+                .map(LayoutObject::into_dynamic_object)
                 .collect(),
         })
     }
@@ -258,13 +258,13 @@ impl<'a> DynamicCursor<'a> {
             })?;
 
             let mut builders = (0..len)
-                .map(|_| DynamicObjectBuilder::new(item_type))
+                .map(|_| LayoutObject::named(item_type, "", ""))
                 .collect::<Vec<_>>();
             self.read_memberwise_schema_fields(item_type, schema, registry, &mut builders)
                 .map_err(|error| error.with_context(self.context_now(type_name)))?;
             builders
                 .into_iter()
-                .map(DynamicObjectBuilder::finish)
+                .map(LayoutObject::into_dynamic_object)
                 .map(|object| DynamicValue::Object(Box::new(object)))
                 .collect::<Vec<_>>()
         } else {
@@ -482,7 +482,7 @@ impl<'a> DynamicCursor<'a> {
         class_name: &str,
         schema: &StreamerSchema,
         registry: &StreamerRegistry,
-        builders: &mut [DynamicObjectBuilder],
+        builders: &mut [LayoutObject],
     ) -> Result<()> {
         for element in schema.elements() {
             match element.kind() {
@@ -551,10 +551,7 @@ impl<'a> DynamicCursor<'a> {
         Ok(())
     }
 
-    fn read_memberwise_tobject_base(
-        &mut self,
-        builders: &mut [DynamicObjectBuilder],
-    ) -> Result<()> {
+    fn read_memberwise_tobject_base(&mut self, builders: &mut [LayoutObject]) -> Result<()> {
         const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
 
         for builder in builders {
@@ -565,16 +562,16 @@ impl<'a> DynamicCursor<'a> {
                 let _pid = self.read_u16("dynamic ROOT object")?;
             }
 
-            builder.fields.push(DynamicField {
-                name: "fUniqueID".to_owned(),
-                title: "object unique identifier".to_owned(),
-                value: DynamicValue::UInt32(unique_id),
-            });
-            builder.fields.push(DynamicField {
-                name: "fBits".to_owned(),
-                title: "status word".to_owned(),
-                value: DynamicValue::UInt32(bits),
-            });
+            builder.push_field(LayoutField::new(
+                "fUniqueID",
+                "object unique identifier",
+                LayoutValue::scalar(DynamicValue::UInt32(unique_id)),
+            ));
+            builder.push_field(LayoutField::new(
+                "fBits",
+                "status word",
+                LayoutValue::scalar(DynamicValue::UInt32(bits)),
+            ));
         }
         Ok(())
     }
@@ -607,7 +604,7 @@ impl<'a> DynamicCursor<'a> {
         &mut self,
         class_name: &str,
         element: &StreamerElementSchema,
-        builders: &mut [DynamicObjectBuilder],
+        builders: &mut [LayoutObject],
     ) -> Result<()> {
         for builder in builders {
             let value = if fixed_array_len(element) > 1 {
@@ -621,11 +618,11 @@ impl<'a> DynamicCursor<'a> {
                 self.read_scalar_value(class_name, element)?
             };
 
-            builder.fields.push(DynamicField {
-                name: element.name().to_owned(),
-                title: element.title().to_owned(),
-                value,
-            });
+            builder.push_field(LayoutField::new(
+                element.name().to_owned(),
+                element.title().to_owned(),
+                LayoutValue::from(value),
+            ));
         }
         Ok(())
     }
@@ -634,7 +631,7 @@ impl<'a> DynamicCursor<'a> {
         &mut self,
         class_name: &str,
         element: &StreamerElementSchema,
-        builders: &mut [DynamicObjectBuilder],
+        builders: &mut [LayoutObject],
     ) -> Result<()> {
         if element.type_name() != "TString" {
             return Err(self.unsupported_feature(
@@ -645,11 +642,13 @@ impl<'a> DynamicCursor<'a> {
         }
 
         for builder in builders {
-            builder.fields.push(DynamicField {
-                name: element.name().to_owned(),
-                title: element.title().to_owned(),
-                value: DynamicValue::String(self.read_tstring("dynamic ROOT object")?),
-            });
+            builder.push_field(LayoutField::new(
+                element.name().to_owned(),
+                element.title().to_owned(),
+                LayoutValue::scalar(DynamicValue::String(
+                    self.read_tstring("dynamic ROOT object")?,
+                )),
+            ));
         }
         Ok(())
     }
@@ -659,7 +658,7 @@ impl<'a> DynamicCursor<'a> {
         class_name: &str,
         element: &StreamerElementSchema,
         registry: &StreamerRegistry,
-        builders: &mut [DynamicObjectBuilder],
+        builders: &mut [LayoutObject],
     ) -> Result<()> {
         let nested_class_name = nested_class_name(element).ok_or_else(|| {
             self.unsupported_feature(
@@ -681,9 +680,7 @@ impl<'a> DynamicCursor<'a> {
             })?;
 
         let mut nested_builders = (0..builders.len())
-            .map(|_| {
-                DynamicObjectBuilder::named(nested_class_name, element.name(), element.title())
-            })
+            .map(|_| LayoutObject::named(nested_class_name, element.name(), element.title()))
             .collect::<Vec<_>>();
         self.read_memberwise_schema_fields(
             nested_class_name,
@@ -699,11 +696,11 @@ impl<'a> DynamicCursor<'a> {
         })?;
 
         for (builder, nested) in builders.iter_mut().zip(nested_builders) {
-            builder.fields.push(DynamicField {
-                name: element.name().to_owned(),
-                title: element.title().to_owned(),
-                value: DynamicValue::Object(Box::new(nested.finish())),
-            });
+            builder.push_field(LayoutField::new(
+                element.name().to_owned(),
+                element.title().to_owned(),
+                LayoutValue::object(nested),
+            ));
         }
         Ok(())
     }
@@ -758,22 +755,7 @@ impl<'a> DynamicCursor<'a> {
         Ok(LayoutField::new(
             element.name().to_owned(),
             element.title().to_owned(),
-            LayoutValue::object(LayoutObject::new(
-                object.class_name().to_owned(),
-                object.name().to_owned(),
-                object.title().to_owned(),
-                object
-                    .fields()
-                    .iter()
-                    .map(|field| {
-                        LayoutField::new(
-                            field.name().to_owned(),
-                            field.title().to_owned(),
-                            LayoutValue::scalar(field.value().clone()),
-                        )
-                    })
-                    .collect(),
-            )),
+            LayoutValue::object(LayoutObject::from_dynamic_object(object)),
         ))
     }
 
@@ -944,7 +926,7 @@ impl<'a> DynamicCursor<'a> {
         })?;
 
         let mut builders = (0..len)
-            .map(|_| DynamicObjectBuilder::new(item_type))
+            .map(|_| LayoutObject::named(item_type, "", ""))
             .collect::<Vec<_>>();
         self.read_memberwise_schema_fields(item_type, schema, registry, &mut builders)
             .map_err(|error| {
@@ -964,7 +946,7 @@ impl<'a> DynamicCursor<'a> {
 
         Ok(builders
             .into_iter()
-            .map(DynamicObjectBuilder::finish)
+            .map(LayoutObject::into_dynamic_object)
             .map(|object| DynamicValue::Object(Box::new(object)))
             .collect())
     }
@@ -1144,37 +1126,6 @@ impl<'a> DynamicCursor<'a> {
     fn read_tobject(&mut self, section: &'static str) -> Result<()> {
         self.cursor
             .read_tobject_header(section, self.context_now(&self.object_class_name))
-    }
-}
-
-struct DynamicObjectBuilder {
-    class_name: String,
-    name: String,
-    title: String,
-    fields: Vec<DynamicField>,
-}
-
-impl DynamicObjectBuilder {
-    fn new(class_name: &str) -> Self {
-        Self::named(class_name, "", "")
-    }
-
-    fn named(class_name: &str, name: &str, title: &str) -> Self {
-        Self {
-            class_name: class_name.to_owned(),
-            name: name.to_owned(),
-            title: title.to_owned(),
-            fields: Vec::new(),
-        }
-    }
-
-    fn finish(self) -> DynamicObject {
-        DynamicObject {
-            class_name: self.class_name,
-            name: self.name,
-            title: self.title,
-            fields: self.fields,
-        }
     }
 }
 
