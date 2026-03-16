@@ -467,15 +467,38 @@ pub(crate) fn dynamic_writer_streamer_info_payload(
     }))
 }
 
+pub(crate) fn dynamic_writer_streamer_registry(
+    objects: &[DynamicObject],
+    user_registry: &StreamerRegistry,
+) -> Result<StreamerRegistry> {
+    let infos = collect_dynamic_streamer_info(objects, user_registry)?;
+    let mut registry = user_registry.clone();
+    for info in infos {
+        registry.register_schema(StreamerSchema::new(
+            info.class_name,
+            info.class_version,
+            info.checksum,
+            info.elements
+                .into_iter()
+                .map(streamer_element_schema_from_owned)
+                .collect(),
+        ));
+    }
+    Ok(registry)
+}
+
 pub(crate) fn ensure_generated_dynamic_schema(
     registry: &mut StreamerRegistry,
     object: &DynamicObject,
     include_tobject_base: bool,
 ) -> Result<()> {
     let mut pending = vec![(object.clone(), include_tobject_base)];
+    let mut infos = BTreeMap::<String, OwnedStreamerInfoDef>::new();
 
     while let Some((object, include_tobject_base)) = pending.pop() {
-        if registry.get_latest(object.class_name()).is_some() {
+        if registry.get_latest(object.class_name()).is_some()
+            || infos.contains_key(object.class_name())
+        {
             continue;
         }
 
@@ -483,19 +506,37 @@ pub(crate) fn ensure_generated_dynamic_schema(
 
         let mut elements = Vec::new();
         if include_tobject_base {
-            elements.push(tobject_base_streamer_element_schema());
+            elements.push(dynamic_streamer_base_element("TObject", 1));
         }
         for field in object.fields() {
-            elements.push(streamer_element_schema_from_owned(
-                dynamic_field_to_streamer_element(field)?,
-            ));
+            elements.push(dynamic_field_to_streamer_element(field)?);
         }
 
-        registry.register_schema(StreamerSchema::new(
+        infos.insert(
             object.class_name().to_owned(),
-            1,
-            0,
-            elements,
+            OwnedStreamerInfoDef {
+                class_name: object.class_name().to_owned(),
+                class_version: 1,
+                checksum: generated_streamer_checksum(
+                    object.class_name(),
+                    &elements,
+                    &infos,
+                    registry,
+                ),
+                elements,
+            },
+        );
+    }
+
+    for info in infos.into_values() {
+        registry.register_schema(StreamerSchema::new(
+            info.class_name,
+            info.class_version,
+            info.checksum,
+            info.elements
+                .into_iter()
+                .map(streamer_element_schema_from_owned)
+                .collect(),
         ));
     }
 
@@ -1224,7 +1265,12 @@ fn collect_dynamic_streamer_info(
             OwnedStreamerInfoDef {
                 class_name: object.class_name().to_owned(),
                 class_version: 1,
-                checksum: 0,
+                checksum: generated_streamer_checksum(
+                    object.class_name(),
+                    &elements,
+                    &infos,
+                    user_registry,
+                ),
                 elements,
             }
         };
@@ -1234,6 +1280,69 @@ fn collect_dynamic_streamer_info(
     }
 
     Ok(infos.into_values().collect())
+}
+
+fn generated_streamer_checksum(
+    class_name: &str,
+    elements: &[OwnedStreamerElementDef],
+    generated_infos: &BTreeMap<String, OwnedStreamerInfoDef>,
+    user_registry: &StreamerRegistry,
+) -> u32 {
+    let mut id = 0_u32;
+
+    for byte in class_name.as_bytes() {
+        id = id.wrapping_mul(3).wrapping_add(u32::from(*byte));
+    }
+
+    for element in elements {
+        match element.kind {
+            StreamerElementKind::Base { .. } => {
+                for byte in element.name.as_bytes() {
+                    id = id.wrapping_mul(3).wrapping_add(u32::from(*byte));
+                }
+                let base_checksum = generated_infos
+                    .get(&element.name)
+                    .map(|info| info.checksum)
+                    .or_else(|| {
+                        user_registry
+                            .get_latest(&element.name)
+                            .map(StreamerSchema::checksum)
+                    })
+                    .unwrap_or(0);
+                id = id.wrapping_mul(3).wrapping_add(base_checksum);
+            }
+            StreamerElementKind::BasicPointer { .. } | StreamerElementKind::ObjectPointer => {}
+            StreamerElementKind::BasicType
+            | StreamerElementKind::Object
+            | StreamerElementKind::ObjectAny
+            | StreamerElementKind::String
+            | StreamerElementKind::Stl { .. } => {
+                for byte in element.name.as_bytes() {
+                    id = id.wrapping_mul(3).wrapping_add(u32::from(*byte));
+                }
+                for byte in element.type_name.as_bytes() {
+                    id = id.wrapping_mul(3).wrapping_add(u32::from(*byte));
+                }
+                if element.array_dim > 0 {
+                    for dim in 0..usize::try_from(element.array_dim).unwrap_or(0).min(5) {
+                        id = id
+                            .wrapping_mul(3)
+                            .wrapping_add(u32::try_from(element.max_index[dim]).unwrap_or(0));
+                    }
+                }
+                if let Some((left, right)) = element.title.rsplit_once('[')
+                    && let Some(inner) = right.strip_suffix(']')
+                {
+                    let _ = left;
+                    for byte in inner.as_bytes() {
+                        id = id.wrapping_mul(3).wrapping_add(u32::from(*byte));
+                    }
+                }
+            }
+        }
+    }
+
+    id
 }
 
 fn collect_nested_dynamic_objects(
@@ -1323,21 +1432,6 @@ fn streamer_element_schema_kind(kind: StreamerElementKind) -> StreamerElementSch
             StreamerElementSchemaKind::Stl { stl_type, c_type }
         }
     }
-}
-
-fn tobject_base_streamer_element_schema() -> StreamerElementSchema {
-    StreamerElementSchema::new(
-        "TStreamerBase".to_owned(),
-        "TObject".to_owned(),
-        "Basic ROOT object".to_owned(),
-        0,
-        "BASE".to_owned(),
-        12,
-        0,
-        0,
-        [0; 5],
-        StreamerElementSchemaKind::Base { base_version: 1 },
-    )
 }
 
 fn owned_streamer_info_from_schema(schema: &StreamerSchema) -> OwnedStreamerInfoDef {
@@ -1695,17 +1789,17 @@ fn validate_stl_field_against_schema(
 fn dynamic_value_matches_primitive_type(value: &DynamicValue, type_name: &str) -> bool {
     matches!(
         (value, type_name),
-        (DynamicValue::Bool(_), "Bool_t")
-            | (DynamicValue::Int8(_), "Char_t")
-            | (DynamicValue::UInt8(_), "UChar_t")
-            | (DynamicValue::Int16(_), "Short_t")
-            | (DynamicValue::UInt16(_), "UShort_t")
-            | (DynamicValue::Int32(_), "Int_t")
-            | (DynamicValue::UInt32(_), "UInt_t")
-            | (DynamicValue::Int64(_), "Long64_t")
-            | (DynamicValue::UInt64(_), "ULong64_t")
-            | (DynamicValue::Float32(_), "Float_t")
-            | (DynamicValue::Float64(_), "Double_t")
+        (DynamicValue::Bool(_), "Bool_t" | "bool")
+            | (DynamicValue::Int8(_), "Char_t" | "char")
+            | (DynamicValue::UInt8(_), "UChar_t" | "unsigned char")
+            | (DynamicValue::Int16(_), "Short_t" | "short")
+            | (DynamicValue::UInt16(_), "UShort_t" | "unsigned short")
+            | (DynamicValue::Int32(_), "Int_t" | "int")
+            | (DynamicValue::UInt32(_), "UInt_t" | "unsigned int")
+            | (DynamicValue::Int64(_), "Long64_t" | "long long")
+            | (DynamicValue::UInt64(_), "ULong64_t" | "unsigned long long")
+            | (DynamicValue::Float32(_), "Float_t" | "float")
+            | (DynamicValue::Float64(_), "Double_t" | "double")
     )
 }
 
@@ -1742,88 +1836,89 @@ fn dynamic_object_schema_error(object: &DynamicObject, message: String) -> Error
 }
 
 fn dynamic_field_to_streamer_element(field: &DynamicField) -> Result<OwnedStreamerElementDef> {
+    let title = "";
     match field.value() {
         DynamicValue::Bool(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             18,
-            "Bool_t",
+            "bool",
             1,
         )),
         DynamicValue::Int8(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             1,
-            "Char_t",
+            "char",
             1,
         )),
         DynamicValue::UInt8(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             11,
-            "UChar_t",
+            "unsigned char",
             1,
         )),
         DynamicValue::Int16(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             2,
-            "Short_t",
+            "short",
             2,
         )),
         DynamicValue::UInt16(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             12,
-            "UShort_t",
+            "unsigned short",
             2,
         )),
         DynamicValue::Int32(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             3,
-            "Int_t",
+            "int",
             4,
         )),
         DynamicValue::UInt32(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             13,
-            "UInt_t",
+            "unsigned int",
             4,
         )),
         DynamicValue::Int64(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             16,
-            "Long64_t",
+            "long long",
             8,
         )),
         DynamicValue::UInt64(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             17,
-            "ULong64_t",
+            "unsigned long long",
             8,
         )),
         DynamicValue::Float32(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             5,
-            "Float_t",
+            "float",
             4,
         )),
         DynamicValue::Float64(_) => Ok(OwnedStreamerElementDef::basic(
             field.name(),
-            field.title(),
+            title,
             8,
-            "Double_t",
+            "double",
             8,
         )),
-        DynamicValue::String(_) => Ok(OwnedStreamerElementDef::string(field.name(), field.title())),
+        DynamicValue::String(_) => Ok(OwnedStreamerElementDef::string(field.name(), title)),
         DynamicValue::Object(object) => Ok(OwnedStreamerElementDef::object(
             field.name(),
-            field.title(),
+            title,
             61,
             object.class_name(),
             0,
@@ -1837,6 +1932,7 @@ fn dynamic_fixed_array_to_streamer_element(
     field: &DynamicField,
     values: &[DynamicValue],
 ) -> Result<OwnedStreamerElementDef> {
+    let title = "";
     let Some(first) = values.first() else {
         return Err(Error::Unsupported {
             kind: UnsupportedKind::Feature {
@@ -1862,89 +1958,89 @@ fn dynamic_fixed_array_to_streamer_element(
     match first {
         DynamicValue::Bool(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             38,
-            "Bool_t",
+            "bool",
             1,
             values.len(),
         )),
         DynamicValue::Int8(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             21,
-            "Char_t",
+            "char",
             1,
             values.len(),
         )),
         DynamicValue::UInt8(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             31,
-            "UChar_t",
+            "unsigned char",
             1,
             values.len(),
         )),
         DynamicValue::Int16(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             22,
-            "Short_t",
+            "short",
             2,
             values.len(),
         )),
         DynamicValue::UInt16(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             32,
-            "UShort_t",
+            "unsigned short",
             2,
             values.len(),
         )),
         DynamicValue::Int32(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             23,
-            "Int_t",
+            "int",
             4,
             values.len(),
         )),
         DynamicValue::UInt32(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             33,
-            "UInt_t",
+            "unsigned int",
             4,
             values.len(),
         )),
         DynamicValue::Int64(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             36,
-            "Long64_t",
+            "long long",
             8,
             values.len(),
         )),
         DynamicValue::UInt64(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             37,
-            "ULong64_t",
+            "unsigned long long",
             8,
             values.len(),
         )),
         DynamicValue::Float32(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             25,
-            "Float_t",
+            "float",
             4,
             values.len(),
         )),
         DynamicValue::Float64(_) => Ok(OwnedStreamerElementDef::fixed_basic_array(
             field.name(),
-            field.title(),
+            title,
             28,
-            "Double_t",
+            "double",
             8,
             values.len(),
         )),
@@ -1966,6 +2062,7 @@ fn dynamic_vector_to_streamer_element(
     field: &DynamicField,
     values: &[DynamicValue],
 ) -> Result<OwnedStreamerElementDef> {
+    let title = "";
     let Some(first) = values.first() else {
         return Err(Error::Unsupported {
             kind: UnsupportedKind::Feature {
@@ -1991,7 +2088,7 @@ fn dynamic_vector_to_streamer_element(
     match first {
         DynamicValue::Object(object) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             500,
             &format!("vector<{}>", object.class_name()),
             24,
@@ -2000,7 +2097,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::String(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<TString>",
             24,
@@ -2009,7 +2106,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::Bool(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<bool>",
             24,
@@ -2018,7 +2115,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::Int8(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<char>",
             24,
@@ -2027,7 +2124,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::UInt8(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<unsigned char>",
             24,
@@ -2036,7 +2133,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::Int16(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<short>",
             24,
@@ -2045,7 +2142,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::UInt16(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<unsigned short>",
             24,
@@ -2054,7 +2151,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::Int32(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<int>",
             24,
@@ -2063,7 +2160,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::UInt32(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<unsigned int>",
             24,
@@ -2072,7 +2169,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::Int64(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<long long>",
             24,
@@ -2081,7 +2178,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::UInt64(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<unsigned long long>",
             24,
@@ -2090,7 +2187,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::Float32(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<float>",
             24,
@@ -2099,7 +2196,7 @@ fn dynamic_vector_to_streamer_element(
         )),
         DynamicValue::Float64(_) => Ok(OwnedStreamerElementDef::stl(
             field.name(),
-            field.title(),
+            title,
             300,
             "vector<double>",
             24,
@@ -2138,6 +2235,20 @@ struct OwnedStreamerElementDef {
 }
 
 impl OwnedStreamerElementDef {
+    fn base(name: &str, title: &str, size: i32, base_version: i32) -> Self {
+        Self {
+            kind: StreamerElementKind::Base { base_version },
+            name: name.to_owned(),
+            title: title.to_owned(),
+            type_code: 0,
+            type_name: "BASE".to_owned(),
+            size,
+            array_length: 0,
+            array_dim: 0,
+            max_index: [0; 5],
+        }
+    }
+
     fn basic(name: &str, title: &str, type_code: i32, type_name: &str, size: i32) -> Self {
         Self {
             kind: StreamerElementKind::BasicType,
@@ -2226,6 +2337,16 @@ impl OwnedStreamerElementDef {
             max_index: [0; 5],
         }
     }
+}
+
+fn dynamic_streamer_base_element(name: &str, base_version: i32) -> OwnedStreamerElementDef {
+    let title = if name == "TObject" {
+        "Basic ROOT object"
+    } else {
+        ""
+    };
+    let size = if name == "TObject" { 12 } else { 0 };
+    OwnedStreamerElementDef::base(name, title, size, base_version)
 }
 
 #[derive(Clone, Copy, Debug)]

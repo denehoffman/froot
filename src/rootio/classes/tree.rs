@@ -40,6 +40,8 @@ pub(crate) struct ObjectBranchSpec<'a> {
     pub(crate) title: &'a str,
     pub(crate) class_name: &'a str,
     pub(crate) class_version: i16,
+    pub(crate) checksum: u32,
+    pub(crate) branch_bits: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -130,6 +132,7 @@ impl<'a> TBranchV13<'a> {
             } else {
                 0
             },
+            0x0040_0000,
             leaf,
         )
         .map_leaf_count_ref(leaf_class_name, leaf_count_ref_offset)
@@ -171,7 +174,8 @@ impl<'a> TBranchElementV10<'a> {
             self.spec.title,
             self.entry_count,
             self.basket,
-            DEFAULT_TREE_ENTRY_OFFSET_LEN,
+            10,
+            self.spec.branch_bits,
             leaf,
         );
         let base = frame_bytes(TBranchV13::VERSION, &base_body);
@@ -181,11 +185,11 @@ impl<'a> TBranchElementV10<'a> {
         buffer.write_tstring(self.spec.class_name.as_bytes());
         buffer.write_tstring(b"");
         buffer.write_tstring(b"");
-        buffer.write_u32(0);
+        buffer.write_u32(self.spec.checksum);
         buffer.write_i16(self.spec.class_version);
         buffer.write_i32(-1);
         buffer.write_i32(0);
-        buffer.write_i32(0);
+        buffer.write_i32(-1);
         buffer.write_i32(0);
         buffer.write_u32(0);
         buffer.write_u32(0);
@@ -230,7 +234,8 @@ impl<'a> TBranchObjectV1<'a> {
             self.spec.title,
             self.entry_count,
             self.basket,
-            DEFAULT_TREE_ENTRY_OFFSET_LEN,
+            10,
+            self.spec.branch_bits,
             leaf,
         );
         let base = frame_bytes(TBranchV13::VERSION, &base_body);
@@ -466,6 +471,7 @@ fn encode_branch_body_with_leaf(
     entry_count: u64,
     basket: Option<BranchBasketInfo>,
     entry_offset_len: i32,
+    branch_bits: u32,
     leaf: Vec<u8>,
 ) -> (Vec<u8>, usize) {
     const TOBJ_ARRAY_HEADER_LEN: usize = 6 + 10 + 1 + 4 + 4;
@@ -475,7 +481,7 @@ fn encode_branch_body_with_leaf(
 
     let mut buffer = WriteBuffer::new();
     buffer.extend_from_slice(&encode_framed_object(
-        &TNamedV1::new(name, title).with_bits(0x0040_0000),
+        &TNamedV1::new(name, title).with_bits(branch_bits),
     ));
     buffer.extend_from_slice(&encode_framed_object(&TAttFillV2::default()));
     buffer.write_i32(DEFAULT_BRANCH_COMPRESS);

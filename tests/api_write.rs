@@ -888,7 +888,9 @@ fn writes_object_branch_tree_with_stl_vector_field() {
         .unwrap();
     assert_eq!(objects, vec![first, second]);
 
-    remove_if_exists(&path);
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_STL_OBJECT_TREE_PATH") {
+        remove_if_exists(&path);
+    }
 }
 
 #[test]
@@ -928,7 +930,9 @@ fn writes_object_branch_tree_with_tstring_vector_field() {
         .unwrap();
     assert_eq!(objects, vec![first, second]);
 
-    remove_if_exists(&path);
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_TSTRING_VECTOR_OBJECT_TREE_PATH") {
+        remove_if_exists(&path);
+    }
 }
 
 #[test]
@@ -971,7 +975,9 @@ fn writes_object_branch_tree_with_object_vector_field() {
         .unwrap();
     assert_eq!(objects, vec![first, second]);
 
-    remove_if_exists(&path);
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_VECTOR_OBJECT_TREE_PATH") {
+        remove_if_exists(&path);
+    }
 }
 
 #[test]
@@ -1174,7 +1180,7 @@ fn writes_clones_branch_tree_that_reopens_through_froot() {
         .find(|streamer| streamer.class_name() == "WrittenTreeClone")
         .unwrap();
     assert_eq!(clones_streamer.version(), 1);
-    assert_eq!(clones_streamer.checksum(), 0);
+    assert_ne!(clones_streamer.checksum(), 0);
     assert_eq!(clones_streamer.elements()[0].name(), "TObject");
     let tree = reopened.tree("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
@@ -1561,7 +1567,9 @@ fn writes_top_level_dynamic_object_with_stl_vector_field() {
         .unwrap();
     assert_eq!(values.class_name(), "TStreamerSTL");
 
-    remove_if_exists(&path);
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_STL_OBJECT_PATH") {
+        remove_if_exists(&path);
+    }
 }
 
 #[test]
@@ -1596,7 +1604,9 @@ fn writes_top_level_dynamic_object_with_tstring_vector_field() {
     assert_eq!(labels.class_name(), "TStreamerSTL");
     assert_eq!(labels.type_name(), "vector<TString>");
 
-    remove_if_exists(&path);
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_TSTRING_VECTOR_OBJECT_PATH") {
+        remove_if_exists(&path);
+    }
 }
 
 #[test]
@@ -1635,7 +1645,9 @@ fn writes_top_level_dynamic_object_with_object_vector_field() {
     assert_eq!(items.type_name(), "vector<WrittenVectorPoint>");
     assert_eq!(items.type_code(), 500);
 
-    remove_if_exists(&path);
+    if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_VECTOR_OBJECT_PATH") {
+        remove_if_exists(&path);
+    }
 }
 
 #[test]

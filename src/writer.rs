@@ -17,7 +17,8 @@ use crate::rootio::classes::tree::{
 };
 use crate::rootio::encode_framed_object;
 use crate::rootio::streamer::{
-    StreamerRegistry, dynamic_writer_streamer_info_payload, ensure_generated_dynamic_schema,
+    StreamerElementSchemaKind, StreamerRegistry, dynamic_writer_streamer_info_payload,
+    dynamic_writer_streamer_registry, ensure_generated_dynamic_schema,
     tree_and_dynamic_writer_streamer_info_payload, tree_writer_streamer_info_payload,
 };
 use crate::rootio::write::{
@@ -48,6 +49,8 @@ const EMPTY_STREAMER_INFO_PAYLOAD: [u8; 21] = [
     0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 const UUID_PREFIX: [u8; 2] = [0x00, 0x01];
+const BRANCH_BITS_OBJECT: u32 = 0x0010_1000;
+const BRANCH_BITS_ANY: u32 = 0x0012_0000;
 
 pub(crate) struct PendingWriter {
     path: PathBuf,
@@ -3208,7 +3211,7 @@ fn serialize_dynamic_object_branch_entries(
         )?);
     }
     let data_len = payload.len();
-    offsets.push(key_len.saturating_add(u32::try_from(data_len).unwrap_or(u32::MAX)));
+    offsets.push(0);
 
     write_u32(
         &mut payload,
@@ -3962,6 +3965,10 @@ fn serialize_tree_payload(
     tree_key_len: u16,
     user_streamers: &StreamerRegistry,
 ) -> Result<Vec<u8>> {
+    let mut dynamic_objects = Vec::new();
+    collect_tree_dynamic_objects(&mut dynamic_objects, tree);
+    let effective_streamers = dynamic_writer_streamer_registry(&dynamic_objects, user_streamers)?;
+
     let mut count_branch_maxima_i32 = std::collections::BTreeMap::new();
     let mut count_branch_maxima_u32 = std::collections::BTreeMap::new();
     for branch in &tree.branches {
@@ -4051,28 +4058,42 @@ fn serialize_tree_payload(
                     })
                 }
                 PendingBranchStorage::String(string) => {
+                    let checksum = effective_streamers
+                        .get_latest(string.kind.type_name())
+                        .map(|schema| schema.checksum())
+                        .unwrap_or(0);
                     TreeBranchRecord::Object(TBranchElementV10 {
                         spec: ObjectBranchSpec {
                             name: &branch.name,
                             title: &branch.title,
                             class_name: string.kind.type_name(),
                             class_version: 2,
+                            checksum,
+                            branch_bits: BRANCH_BITS_ANY,
                         },
                         entry_count: tree.entry_count,
                         basket,
                     })
                 }
                 PendingBranchStorage::Object(object) => {
-                    let version = user_streamers
+                    let (version, checksum, branch_bits) = effective_streamers
                         .get_latest(object.prototype.class_name())
-                        .map(|schema| schema.version())
-                        .unwrap_or(1);
+                        .map(|schema| {
+                            (
+                                schema.version(),
+                                schema.checksum(),
+                                branch_bits_for_schema(schema),
+                            )
+                        })
+                        .unwrap_or((1, 0, BRANCH_BITS_ANY));
                     TreeBranchRecord::Object(TBranchElementV10 {
                         spec: ObjectBranchSpec {
                             name: &branch.name,
                             title: &branch.title,
                             class_name: object.prototype.class_name(),
                             class_version: i16::try_from(version).unwrap_or(i16::MAX),
+                            checksum,
+                            branch_bits,
                         },
                         entry_count: tree.entry_count,
                         basket,
@@ -4085,6 +4106,8 @@ fn serialize_tree_payload(
                             title: &branch.title,
                             class_name: "TClonesArray",
                             class_version: 0,
+                            checksum: 0,
+                            branch_bits: BRANCH_BITS_OBJECT,
                         },
                         entry_count: tree.entry_count,
                         basket,
@@ -4101,6 +4124,21 @@ fn serialize_tree_payload(
         tree_key_len,
         branches: &branches,
     }))
+}
+
+fn branch_bits_for_schema(schema: &crate::rootio::streamer::StreamerSchema) -> u32 {
+    let is_tobject = schema.elements().iter().any(|element| {
+        element.name() == "TObject"
+            && matches!(
+                element.kind(),
+                StreamerElementSchemaKind::Base { base_version: 1 }
+            )
+    });
+    if is_tobject {
+        BRANCH_BITS_OBJECT
+    } else {
+        BRANCH_BITS_ANY
+    }
 }
 
 fn file_payload(
@@ -4341,12 +4379,13 @@ fn key_header_len(
 
 fn serialize_key_header(record: &KeyRecord<'_>) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(usize::from(record.key_len));
+    let cycle = if record.class_name == "TBasket" { 0 } else { 1 };
     write_u32(&mut bytes, record.nbytes);
     write_u16(&mut bytes, record.version);
     write_u32(&mut bytes, record.objlen);
     write_u32(&mut bytes, record.datime);
     write_u16(&mut bytes, record.key_len);
-    write_u16(&mut bytes, 1);
+    write_u16(&mut bytes, cycle);
     if record.version > 1000 {
         write_u64(&mut bytes, record.seek_key);
         write_u64(&mut bytes, record.seek_pdir);
