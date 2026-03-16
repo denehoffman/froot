@@ -1,6 +1,7 @@
 use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
 use crate::error::unsupported_root_class_version;
 use crate::file::FileState;
+use crate::layout::{LayoutField, LayoutObject, LayoutValue};
 use crate::rootio::payload::{ObjectCursor, ObjectFrame};
 use crate::rootio::streamer::{
     StreamerElementSchema, StreamerElementSchemaKind, StreamerRegistry, StreamerSchema,
@@ -89,12 +90,7 @@ impl<'a> DynamicCursor<'a> {
         let fields = self.read_schema_fields(class_name, schema, registry)?;
         self.finish_frame(frame, "dynamic ROOT object payload", class_name)?;
 
-        Ok(DynamicObject {
-            class_name: class_name.to_owned(),
-            name: name.to_owned(),
-            title: title.to_owned(),
-            fields,
-        })
+        Ok(LayoutObject::new(class_name, name, title, fields).into_dynamic_object())
     }
 
     fn read_dynamic_branch_object_body(
@@ -119,12 +115,7 @@ impl<'a> DynamicCursor<'a> {
             })?;
         let fields = self.read_branch_object_schema_fields(class_name, schema, registry)?;
 
-        Ok(DynamicObject {
-            class_name: class_name.to_owned(),
-            name: name.to_owned(),
-            title: title.to_owned(),
-            fields,
-        })
+        Ok(LayoutObject::new(class_name, name, title, fields).into_dynamic_object())
     }
 
     fn read_dynamic_clones_array(
@@ -399,7 +390,7 @@ impl<'a> DynamicCursor<'a> {
         class_name: &str,
         schema: &StreamerSchema,
         registry: &StreamerRegistry,
-    ) -> Result<Vec<DynamicField>> {
+    ) -> Result<Vec<LayoutField>> {
         let mut fields = Vec::new();
         for element in schema.elements() {
             match element.kind() {
@@ -445,7 +436,7 @@ impl<'a> DynamicCursor<'a> {
         class_name: &str,
         schema: &StreamerSchema,
         registry: &StreamerRegistry,
-    ) -> Result<Vec<DynamicField>> {
+    ) -> Result<Vec<LayoutField>> {
         let mut fields = Vec::new();
         for element in schema.elements() {
             match element.kind() {
@@ -588,7 +579,7 @@ impl<'a> DynamicCursor<'a> {
         Ok(())
     }
 
-    fn read_inline_tobject_base_fields(&mut self, class_name: &str) -> Result<Vec<DynamicField>> {
+    fn read_inline_tobject_base_fields(&mut self, class_name: &str) -> Result<Vec<LayoutField>> {
         const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
 
         let _version = self.read_u16("dynamic ROOT object")?;
@@ -599,16 +590,16 @@ impl<'a> DynamicCursor<'a> {
         }
 
         Ok(vec![
-            DynamicField {
-                name: "fUniqueID".to_owned(),
-                title: "object unique identifier".to_owned(),
-                value: DynamicValue::UInt32(unique_id),
-            },
-            DynamicField {
-                name: "fBits".to_owned(),
-                title: format!("{class_name} status word"),
-                value: DynamicValue::UInt32(bits),
-            },
+            LayoutField::new(
+                "fUniqueID",
+                "object unique identifier",
+                LayoutValue::scalar(DynamicValue::UInt32(unique_id)),
+            ),
+            LayoutField::new(
+                "fBits",
+                format!("{class_name} status word"),
+                LayoutValue::scalar(DynamicValue::UInt32(bits)),
+            ),
         ])
     }
 
@@ -722,7 +713,7 @@ impl<'a> DynamicCursor<'a> {
         class_name: &str,
         base_class_name: &str,
         registry: &StreamerRegistry,
-    ) -> Result<Vec<DynamicField>> {
+    ) -> Result<Vec<LayoutField>> {
         let frame = self.read_frame(
             "dynamic ROOT object",
             "dynamic object byte count",
@@ -746,7 +737,7 @@ impl<'a> DynamicCursor<'a> {
         class_name: &str,
         element: &StreamerElementSchema,
         registry: &StreamerRegistry,
-    ) -> Result<DynamicField> {
+    ) -> Result<LayoutField> {
         let nested_class_name = nested_class_name(element).ok_or_else(|| {
             self.unsupported_feature(
                 "dynamic object nested field type",
@@ -764,18 +755,33 @@ impl<'a> DynamicCursor<'a> {
                 )
             })?;
 
-        Ok(DynamicField {
-            name: element.name().to_owned(),
-            title: element.title().to_owned(),
-            value: DynamicValue::Object(Box::new(object)),
-        })
+        Ok(LayoutField::new(
+            element.name().to_owned(),
+            element.title().to_owned(),
+            LayoutValue::object(LayoutObject::new(
+                object.class_name().to_owned(),
+                object.name().to_owned(),
+                object.title().to_owned(),
+                object
+                    .fields()
+                    .iter()
+                    .map(|field| {
+                        LayoutField::new(
+                            field.name().to_owned(),
+                            field.title().to_owned(),
+                            LayoutValue::scalar(field.value().clone()),
+                        )
+                    })
+                    .collect(),
+            )),
+        ))
     }
 
     fn read_basic_field(
         &mut self,
         class_name: &str,
         element: &StreamerElementSchema,
-    ) -> Result<DynamicField> {
+    ) -> Result<LayoutField> {
         let value = if fixed_array_len(element) > 1 {
             let len = fixed_array_len(element);
             let mut values = Vec::with_capacity(len);
@@ -787,18 +793,18 @@ impl<'a> DynamicCursor<'a> {
             self.read_scalar_value(class_name, element)?
         };
 
-        Ok(DynamicField {
-            name: element.name().to_owned(),
-            title: element.title().to_owned(),
-            value,
-        })
+        Ok(LayoutField::new(
+            element.name().to_owned(),
+            element.title().to_owned(),
+            LayoutValue::scalar(value),
+        ))
     }
 
     fn read_string_field(
         &mut self,
         class_name: &str,
         element: &StreamerElementSchema,
-    ) -> Result<DynamicField> {
+    ) -> Result<LayoutField> {
         if element.type_name() != "TString" {
             return Err(self.unsupported_feature(
                 "dynamic object string type",
@@ -807,11 +813,13 @@ impl<'a> DynamicCursor<'a> {
             ));
         }
 
-        Ok(DynamicField {
-            name: element.name().to_owned(),
-            title: element.title().to_owned(),
-            value: DynamicValue::String(self.read_tstring("dynamic ROOT object")?),
-        })
+        Ok(LayoutField::new(
+            element.name().to_owned(),
+            element.title().to_owned(),
+            LayoutValue::scalar(DynamicValue::String(
+                self.read_tstring("dynamic ROOT object")?,
+            )),
+        ))
     }
 
     fn read_stl_field(
@@ -819,12 +827,12 @@ impl<'a> DynamicCursor<'a> {
         class_name: &str,
         element: &StreamerElementSchema,
         registry: &StreamerRegistry,
-    ) -> Result<DynamicField> {
-        Ok(DynamicField {
-            name: element.name().to_owned(),
-            title: element.title().to_owned(),
-            value: self.read_stl_value(class_name, element, registry)?,
-        })
+    ) -> Result<LayoutField> {
+        Ok(LayoutField::new(
+            element.name().to_owned(),
+            element.title().to_owned(),
+            LayoutValue::scalar(self.read_stl_value(class_name, element, registry)?),
+        ))
     }
 
     fn read_stl_value(

@@ -13,6 +13,7 @@ mod dynamic;
 mod error;
 mod file;
 mod key;
+mod layout;
 mod object;
 mod plan;
 mod raw;
