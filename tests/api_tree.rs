@@ -324,6 +324,43 @@ impl FromDynamicObject for SplitStlValue {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct SplitVectorPoint {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitVectorInner {
+    points: Vec<SplitVectorPoint>,
+}
+
+impl FromDynamicObject for SplitVectorInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            points: object_array_points(value, "points")
+                .into_iter()
+                .map(|(x, y)| SplitVectorPoint { x, y })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitVectorValue {
+    id: i32,
+    inner: SplitVectorInner,
+}
+
+impl FromDynamicObject for SplitVectorValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            inner: value.get_object("inner")?.cast()?,
+        })
+    }
+}
+
 impl FromDynamicObject for SplitJaggedValue {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -2519,6 +2556,94 @@ fn reads_split_stl_object_tree_branches() {
                     id: 12,
                     values: vec![-1, -2, -3],
                     labels: vec![],
+                },
+            },
+        ]
+    );
+}
+
+#[test]
+fn reads_split_object_vector_tree_branches() {
+    let path = fixture_path("split_object_vector_object.root");
+    let file = File::open(&path).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let names = tree
+        .branches()
+        .iter()
+        .map(|branch| branch.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            "value.id".to_owned(),
+            "value.inner.points.x".to_owned(),
+            "value.inner.points.y".to_owned(),
+        ]
+    );
+
+    let xs = tree
+        .branch("inner.points.x")
+        .unwrap()
+        .iter_jagged::<f64>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    let ys = tree
+        .branch("y")
+        .unwrap()
+        .iter_jagged::<f64>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(xs, vec![vec![1.0, 3.0], vec![], vec![-1.5]]);
+    assert_eq!(ys, vec![vec![2.0, 4.0], vec![], vec![-2.5]]);
+
+    let values = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(values[0].get::<i32>("id").unwrap(), 1);
+    assert_eq!(
+        object_array_points(values[0].get_object("inner").unwrap(), "points"),
+        vec![(1.0, 2.0), (3.0, 4.0)]
+    );
+    assert!(object_array_points(values[1].get_object("inner").unwrap(), "points").is_empty());
+    assert_eq!(
+        object_array_points(values[2].get_object("inner").unwrap(), "points"),
+        vec![(-1.5, -2.5)]
+    );
+
+    let typed = tree
+        .branch("value")
+        .unwrap()
+        .iter_cast::<SplitVectorValue>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            SplitVectorValue {
+                id: 1,
+                inner: SplitVectorInner {
+                    points: vec![
+                        SplitVectorPoint { x: 1.0, y: 2.0 },
+                        SplitVectorPoint { x: 3.0, y: 4.0 },
+                    ],
+                },
+            },
+            SplitVectorValue {
+                id: 2,
+                inner: SplitVectorInner { points: vec![] },
+            },
+            SplitVectorValue {
+                id: 3,
+                inner: SplitVectorInner {
+                    points: vec![SplitVectorPoint { x: -1.5, y: -2.5 }],
                 },
             },
         ]

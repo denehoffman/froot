@@ -276,6 +276,10 @@ pub(crate) enum SplitFieldSpec {
         name: String,
         branch_name: String,
     },
+    ObjectArray {
+        name: String,
+        object: SplitObjectSpec,
+    },
     Object {
         name: String,
         object: SplitObjectSpec,
@@ -290,6 +294,10 @@ impl SplitFieldSpec {
     pub(crate) fn object(name: String, object: SplitObjectSpec) -> Self {
         Self::Object { name, object }
     }
+
+    pub(crate) fn object_array(name: String, object: SplitObjectSpec) -> Self {
+        Self::ObjectArray { name, object }
+    }
 }
 
 fn split_object_leaf_branches(spec: &SplitObjectSpec) -> Vec<&str> {
@@ -297,7 +305,7 @@ fn split_object_leaf_branches(spec: &SplitObjectSpec) -> Vec<&str> {
     for field in spec.fields() {
         match field {
             SplitFieldSpec::Leaf { branch_name, .. } => names.push(branch_name.as_str()),
-            SplitFieldSpec::Object { object, .. } => {
+            SplitFieldSpec::ObjectArray { object, .. } | SplitFieldSpec::Object { object, .. } => {
                 names.extend(split_object_leaf_branches(object))
             }
         }
@@ -2782,6 +2790,14 @@ fn build_split_object_from_cursors(
                     split_cursor_value(cursor)?,
                 ));
             }
+            SplitFieldSpec::ObjectArray { name, object } => {
+                let items = build_split_object_array_from_cursors(object, cursors, context)?;
+                dynamic_fields.push(DynamicField::new(
+                    name.clone(),
+                    "",
+                    DynamicValue::from(items),
+                ));
+            }
             SplitFieldSpec::Object { name, object } => {
                 dynamic_fields.push(DynamicField::new(
                     name.clone(),
@@ -2798,6 +2814,137 @@ fn build_split_object_from_cursors(
         spec.title().to_owned(),
         dynamic_fields,
     ))
+}
+
+fn build_split_object_array_from_cursors(
+    spec: &SplitObjectSpec,
+    cursors: &mut [(String, BranchCursor)],
+    context: &ErrorContext,
+) -> Result<Vec<DynamicValue>> {
+    let columns = build_split_object_array_columns(spec, cursors, context)?;
+    let len = columns.first().map_or(0, SplitArrayColumn::len);
+    if columns.iter().any(|column| column.len() != len) {
+        return Err(Error::SchemaMismatch {
+            expected: ExpectedType::Description(
+                "matching split object-array field lengths".to_owned(),
+            ),
+            found: FoundType::Description("mismatched split object-array field lengths".to_owned()),
+            context: Box::new(context.clone()),
+        });
+    }
+
+    let mut items = Vec::with_capacity(len);
+    for index in 0..len {
+        let mut fields = Vec::with_capacity(columns.len());
+        for column in &columns {
+            fields.push(column.field_at(index));
+        }
+        items.push(DynamicValue::from(DynamicObject::new(
+            spec.class_name().to_owned(),
+            String::new(),
+            String::new(),
+            fields,
+        )));
+    }
+    Ok(items)
+}
+
+fn build_split_object_array_columns(
+    spec: &SplitObjectSpec,
+    cursors: &mut [(String, BranchCursor)],
+    context: &ErrorContext,
+) -> Result<Vec<SplitArrayColumn>> {
+    let mut columns = Vec::with_capacity(spec.fields().len());
+    for field in spec.fields() {
+        match field {
+            SplitFieldSpec::Leaf { name, branch_name } => {
+                let (_, cursor) = cursors
+                    .iter_mut()
+                    .find(|(cursor_name, _)| cursor_name == branch_name)
+                    .ok_or_else(|| Error::MissingPath {
+                        path: branch_name.clone(),
+                        context: Box::new(context.clone()),
+                    })?;
+                let value = split_cursor_value(cursor)?;
+                let DynamicValue::Array(values) = value else {
+                    return Err(Error::SchemaMismatch {
+                        expected: ExpectedType::Description("split object-array leaf".to_owned()),
+                        found: cursor.branch.found_type(),
+                        context: Box::new(cursor.branch.context()),
+                    });
+                };
+                columns.push(SplitArrayColumn::Values {
+                    name: name.clone(),
+                    values,
+                });
+            }
+            SplitFieldSpec::ObjectArray { name, object } => {
+                let items = build_split_object_array_from_cursors(object, cursors, context)?;
+                columns.push(SplitArrayColumn::Values {
+                    name: name.clone(),
+                    values: items,
+                });
+            }
+            SplitFieldSpec::Object { name, object } => {
+                let items = build_split_object_array_columns(object, cursors, context)?;
+                columns.push(SplitArrayColumn::Objects {
+                    name: name.clone(),
+                    class_name: object.class_name().to_owned(),
+                    columns: items,
+                });
+            }
+        }
+    }
+    Ok(columns)
+}
+
+enum SplitArrayColumn {
+    Values {
+        name: String,
+        values: Vec<DynamicValue>,
+    },
+    Objects {
+        name: String,
+        class_name: String,
+        columns: Vec<SplitArrayColumn>,
+    },
+}
+
+impl SplitArrayColumn {
+    fn len(&self) -> usize {
+        match self {
+            Self::Values { values, .. } => values.len(),
+            Self::Objects { columns, .. } => columns.first().map_or(0, Self::len),
+        }
+    }
+
+    fn field_at(&self, index: usize) -> DynamicField {
+        match self {
+            Self::Values { name, values } => {
+                DynamicField::new(name.clone(), "", values[index].clone())
+            }
+            Self::Objects {
+                name,
+                class_name,
+                columns,
+            } => {
+                let fields = columns
+                    .iter()
+                    .map(|column| column.field_at(index))
+                    .collect();
+                DynamicField::new(
+                    name.clone(),
+                    "",
+                    DynamicValue::from(DynamicObject::new(
+                        class_name.clone(),
+                        String::new(),
+                        String::new(),
+                        fields,
+                    )),
+                )
+            }
+        }
+    }
 }
 
 fn split_cursor_value(cursor: &mut BranchCursor) -> Result<DynamicValue> {

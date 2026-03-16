@@ -203,6 +203,43 @@ impl FromDynamicObject for SelectedSplitStlValue {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct SelectedSplitVectorPoint {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Debug, PartialEq)]
+struct SelectedSplitVectorInner {
+    points: Vec<SelectedSplitVectorPoint>,
+}
+
+impl FromDynamicObject for SelectedSplitVectorInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            points: object_array_points(value, "points")
+                .into_iter()
+                .map(|(x, y)| SelectedSplitVectorPoint { x, y })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SelectedSplitVectorValue {
+    id: i32,
+    inner: SelectedSplitVectorInner,
+}
+
+impl FromDynamicObject for SelectedSplitVectorValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            inner: value.get_object("inner")?.cast()?,
+        })
+    }
+}
+
 impl FromDynamicObject for SelectedStringVectorObject {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -1160,6 +1197,78 @@ fn selects_reconstructed_split_stl_objects() {
                     id: 12,
                     values: vec![-1, -2, -3],
                     labels: vec![],
+                },
+            },
+        ]
+    );
+}
+
+#[test]
+fn selects_split_object_vector_tree_branches() {
+    let file = File::open(fixture_path("split_object_vector_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["value.inner.points.x", "value.inner.points.y"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        entries[0].get_slice::<f64>("value.inner.points.x").unwrap(),
+        &[1.0, 3.0]
+    );
+    assert_eq!(
+        entries[2].get_slice::<f64>("value.inner.points.y").unwrap(),
+        &[-2.5]
+    );
+}
+
+#[test]
+fn selects_reconstructed_split_object_vector_objects() {
+    let file = File::open(fixture_path("split_object_vector_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["value"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    let first = entries[0].get_object("value").unwrap();
+    assert_eq!(first.get::<i32>("id").unwrap(), 1);
+    assert_eq!(
+        object_array_points(first.get_object("inner").unwrap(), "points"),
+        vec![(1.0, 2.0), (3.0, 4.0)]
+    );
+
+    let typed = tree
+        .select(["value"])
+        .unwrap()
+        .map(|entry| entry.and_then(|entry| entry.cast_object::<SelectedSplitVectorValue>("value")))
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        typed,
+        vec![
+            SelectedSplitVectorValue {
+                id: 1,
+                inner: SelectedSplitVectorInner {
+                    points: vec![
+                        SelectedSplitVectorPoint { x: 1.0, y: 2.0 },
+                        SelectedSplitVectorPoint { x: 3.0, y: 4.0 },
+                    ],
+                },
+            },
+            SelectedSplitVectorValue {
+                id: 2,
+                inner: SelectedSplitVectorInner { points: vec![] },
+            },
+            SelectedSplitVectorValue {
+                id: 3,
+                inner: SelectedSplitVectorInner {
+                    points: vec![SelectedSplitVectorPoint { x: -1.5, y: -2.5 }],
                 },
             },
         ]

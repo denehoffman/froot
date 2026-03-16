@@ -406,7 +406,7 @@ fn split_object_leaf_branches(spec: &SplitObjectSpec) -> Vec<&str> {
     for field in spec.fields() {
         match field {
             SplitFieldSpec::Leaf { branch_name, .. } => names.push(branch_name.as_str()),
-            SplitFieldSpec::Object { object, .. } => {
+            SplitFieldSpec::ObjectArray { object, .. } | SplitFieldSpec::Object { object, .. } => {
                 names.extend(split_object_leaf_branches(object))
             }
         }
@@ -1100,6 +1100,13 @@ fn build_split_object(
                     entry_field_to_dynamic_value(entry_field)?,
                 ));
             }
+            SplitFieldSpec::ObjectArray { name, object } => {
+                dynamic_fields.push(DynamicField::new(
+                    name.clone(),
+                    "",
+                    DynamicValue::from(build_split_object_array(object, fields, context)?),
+                ));
+            }
             SplitFieldSpec::Object { name, object } => {
                 dynamic_fields.push(DynamicField::new(
                     name.clone(),
@@ -1116,6 +1123,135 @@ fn build_split_object(
         spec.title().to_owned(),
         dynamic_fields,
     ))
+}
+
+fn build_split_object_array(
+    spec: &SplitObjectSpec,
+    fields: &[EntryField],
+    context: &ErrorContext,
+) -> Result<Vec<DynamicValue>> {
+    let columns = build_split_object_array_columns(spec, fields, context)?;
+    let len = columns.first().map_or(0, SelectionSplitArrayColumn::len);
+    if columns.iter().any(|column| column.len() != len) {
+        return Err(Error::SchemaMismatch {
+            expected: ExpectedType::Description(
+                "matching split object-array field lengths".to_owned(),
+            ),
+            found: FoundType::Description("mismatched split object-array field lengths".to_owned()),
+            context: Box::new(context.clone()),
+        });
+    }
+
+    let mut items = Vec::with_capacity(len);
+    for index in 0..len {
+        let mut item_fields = Vec::with_capacity(columns.len());
+        for column in &columns {
+            item_fields.push(column.field_at(index));
+        }
+        items.push(DynamicValue::from(DynamicObject::new(
+            spec.class_name().to_owned(),
+            String::new(),
+            String::new(),
+            item_fields,
+        )));
+    }
+    Ok(items)
+}
+
+fn build_split_object_array_columns(
+    spec: &SplitObjectSpec,
+    fields: &[EntryField],
+    context: &ErrorContext,
+) -> Result<Vec<SelectionSplitArrayColumn>> {
+    let mut columns = Vec::with_capacity(spec.fields().len());
+    for field in spec.fields() {
+        match field {
+            SplitFieldSpec::Leaf { name, branch_name } => {
+                let entry_field = fields
+                    .iter()
+                    .find(|field| field.name == *branch_name)
+                    .ok_or_else(|| Error::MissingPath {
+                        path: branch_name.clone(),
+                        context: Box::new(context.clone()),
+                    })?;
+                let DynamicValue::Array(values) = entry_field_to_dynamic_value(entry_field)? else {
+                    return Err(Error::SchemaMismatch {
+                        expected: ExpectedType::Description("split object-array leaf".to_owned()),
+                        found: found_type(&entry_field.type_name, entry_field.layout),
+                        context: Box::new(entry_field.context.clone()),
+                    });
+                };
+                columns.push(SelectionSplitArrayColumn::Values {
+                    name: name.clone(),
+                    values,
+                });
+            }
+            SplitFieldSpec::ObjectArray { name, object } => {
+                let values = build_split_object_array(object, fields, context)?;
+                columns.push(SelectionSplitArrayColumn::Values {
+                    name: name.clone(),
+                    values,
+                });
+            }
+            SplitFieldSpec::Object { name, object } => {
+                columns.push(SelectionSplitArrayColumn::Objects {
+                    name: name.clone(),
+                    class_name: object.class_name().to_owned(),
+                    columns: build_split_object_array_columns(object, fields, context)?,
+                });
+            }
+        }
+    }
+    Ok(columns)
+}
+
+enum SelectionSplitArrayColumn {
+    Values {
+        name: String,
+        values: Vec<DynamicValue>,
+    },
+    Objects {
+        name: String,
+        class_name: String,
+        columns: Vec<SelectionSplitArrayColumn>,
+    },
+}
+
+impl SelectionSplitArrayColumn {
+    fn len(&self) -> usize {
+        match self {
+            Self::Values { values, .. } => values.len(),
+            Self::Objects { columns, .. } => columns.first().map_or(0, Self::len),
+        }
+    }
+
+    fn field_at(&self, index: usize) -> DynamicField {
+        match self {
+            Self::Values { name, values } => {
+                DynamicField::new(name.clone(), "", values[index].clone())
+            }
+            Self::Objects {
+                name,
+                class_name,
+                columns,
+            } => {
+                let fields = columns
+                    .iter()
+                    .map(|column| column.field_at(index))
+                    .collect();
+                DynamicField::new(
+                    name.clone(),
+                    "",
+                    DynamicValue::from(DynamicObject::new(
+                        class_name.clone(),
+                        String::new(),
+                        String::new(),
+                        fields,
+                    )),
+                )
+            }
+        }
+    }
 }
 
 fn entry_field_to_dynamic_value(field: &EntryField) -> Result<DynamicValue> {

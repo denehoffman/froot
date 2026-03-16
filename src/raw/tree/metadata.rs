@@ -104,13 +104,41 @@ impl TreeCursor<'_> {
             .collect::<Result<Vec<_>>>()?;
 
         if split_level != 0 && !split_children.is_empty() {
+            let mut leaf_objects = leaves.into_iter().flatten();
+            let leaf = match leaf_objects.next() {
+                Some(ParsedObject::Leaf(leaf)) => {
+                    if leaf_objects.next().is_some() {
+                        return Err(Error::Unsupported {
+                            kind: UnsupportedKind::BranchShape {
+                                description: format!(
+                                    "branch `{}` with multiple leaves",
+                                    named.name
+                                ),
+                            },
+                            context: Box::new(
+                                self.branch_context_at(frame.start_offset, &named.name)
+                                    .with_class_name("TBranch")
+                                    .with_class_version(frame.version),
+                            ),
+                        });
+                    }
+                    Some(leaf)
+                }
+                Some(ParsedObject::Branch(_)) | Some(ParsedObject::UserInfo(_)) => {
+                    return Err(self.unsupported_feature(
+                        "non-leaf object in split TBranch::fLeaves",
+                        frame.start_offset,
+                    ));
+                }
+                None => None,
+            };
             return Ok(BranchRecord {
                 name: named.name,
                 title: named.title,
                 class_name: "TBranch".to_owned(),
                 object_class_name: None,
                 object_class_version: None,
-                leaf: None,
+                leaf,
                 split_children,
                 uses_offset_layout: false,
                 entry_count: entries,
@@ -326,7 +354,14 @@ impl TreeCursor<'_> {
 
         if !branch.split_children.is_empty() {
             branch.class_name = "TBranchElement".to_owned();
-            branch.object_class_name = Some(element_class_name);
+            branch.object_class_name = Some(
+                self.resolve_split_child_type_name(
+                    &element_class_name,
+                    i32::from(class_version),
+                    branch.name.as_str(),
+                )
+                .unwrap_or(element_class_name),
+            );
             branch.object_class_version = Some(i32::from(class_version));
             return Ok(branch);
         }
@@ -694,6 +729,24 @@ impl TreeCursor<'_> {
             })
             .map(|element| element.type_name().to_owned())
     }
+
+    fn resolve_split_child_type_name(
+        &self,
+        parent_class_name: &str,
+        parent_class_version: i32,
+        branch_name: &str,
+    ) -> Option<String> {
+        let registry = self.state.streamer_registry().ok()?;
+        let schema = registry
+            .get_exact(parent_class_name, parent_class_version)
+            .or_else(|| registry.get_latest(parent_class_name))?;
+        let field_name = branch_name.rsplit('.').next()?;
+        schema
+            .elements()
+            .iter()
+            .find(|element| element.name() == field_name)
+            .map(|element| element.type_name().to_owned())
+    }
 }
 
 fn normalize_leaf_element_type_code(type_code: i32) -> i32 {
@@ -734,6 +787,14 @@ fn flatten_split_name(prefix: Option<&str>, name: &str) -> String {
     if let Some(remainder) = stripped
         .strip_prefix(prefix)
         .and_then(|remainder| remainder.strip_prefix('.'))
+    {
+        return format!("{prefix}.{}", strip_split_class_qualifiers(remainder));
+    }
+
+    if let Some(parent_suffix) = prefix.split_once('.').map(|(_, suffix)| suffix)
+        && let Some(remainder) = stripped
+            .strip_prefix(parent_suffix)
+            .and_then(|remainder| remainder.strip_prefix('.'))
     {
         return format!("{prefix}.{}", strip_split_class_qualifiers(remainder));
     }
@@ -786,6 +847,16 @@ impl BranchRecord {
             if child.split_children.is_empty() {
                 let branch_name = flatten_split_name(Some(&full_name), &child.name);
                 fields.push(SplitFieldSpec::leaf(child_field_name, branch_name));
+            } else if looks_like_split_object_array(&child) {
+                nested.extend(
+                    child
+                        .clone()
+                        .collect_split_objects_with_prefix(Some(&full_name)),
+                );
+                let object = split_object_array_item_spec(
+                    child.into_split_object_with_prefix(Some(&full_name)),
+                );
+                fields.push(SplitFieldSpec::object_array(child_field_name, object));
             } else if looks_like_split_base_wrapper(&child.name) {
                 let mut objects = child.collect_split_objects_with_prefix(Some(&full_name));
                 let base = objects.remove(0);
@@ -826,6 +897,13 @@ impl BranchRecord {
             if child.split_children.is_empty() {
                 let branch_name = flatten_split_name(Some(&full_name), &child.name);
                 fields.push(SplitFieldSpec::leaf(child_field_name, branch_name));
+            } else if looks_like_split_object_array(&child) {
+                fields.push(SplitFieldSpec::object_array(
+                    child_field_name,
+                    split_object_array_item_spec(
+                        child.into_split_object_with_prefix(Some(&full_name)),
+                    ),
+                ));
             } else if looks_like_split_base_wrapper(&child.name) {
                 let base = child.into_split_object_with_prefix(Some(&full_name));
                 fields.extend(base.fields().iter().cloned());
@@ -941,6 +1019,13 @@ fn split_child_name(prefix: &str, name: &str) -> String {
         .strip_prefix(prefix)
         .and_then(|remainder| remainder.strip_prefix('.'))
         .or_else(|| {
+            prefix
+                .split_once('.')
+                .map(|(_, suffix)| suffix)
+                .and_then(|suffix| stripped.strip_prefix(suffix))
+                .and_then(|remainder| remainder.strip_prefix('.'))
+        })
+        .or_else(|| {
             stripped
                 .strip_prefix(tail)
                 .and_then(|remainder| remainder.strip_prefix('.'))
@@ -972,4 +1057,61 @@ fn looks_like_split_base_wrapper(name: &str) -> bool {
         .map(|ch| ch.is_ascii_uppercase())
         .unwrap_or(false)
         || name.contains("::")
+}
+
+fn looks_like_split_object_array(branch: &BranchRecord) -> bool {
+    let Some(leaf) = branch.leaf.as_ref() else {
+        return false;
+    };
+    leaf.counter_name.is_none()
+        && leaf.name.ends_with('_')
+        && !branch.split_children.is_empty()
+        && branch.split_children.iter().all(|child| {
+            child.split_children.is_empty()
+                && child.leaf.as_ref().is_some_and(|child_leaf| {
+                    child_leaf.counter_name.as_deref() == Some(leaf.name.as_str())
+                })
+        })
+}
+
+fn split_object_array_item_spec(mut object: SplitObjectSpec) -> SplitObjectSpec {
+    if let Some(item_class_name) = vector_object_type_name(object.class_name()) {
+        object = SplitObjectSpec::new(
+            object.name().to_owned(),
+            object.title().to_owned(),
+            item_class_name.to_owned(),
+            object.fields().to_vec(),
+        );
+    }
+    object
+}
+
+fn vector_object_type_name(type_name: &str) -> Option<&str> {
+    let trimmed = type_name.trim();
+    let inner = trimmed
+        .strip_prefix("vector<")
+        .and_then(|rest| rest.strip_suffix('>'))?
+        .trim();
+    if inner.is_empty() || inner.starts_with("vector<") || is_builtin_vector_item(inner) {
+        return None;
+    }
+    Some(inner)
+}
+
+fn is_builtin_vector_item(type_name: &str) -> bool {
+    matches!(
+        type_name,
+        "bool"
+            | "char"
+            | "unsigned char"
+            | "short"
+            | "unsigned short"
+            | "int"
+            | "unsigned int"
+            | "long long"
+            | "unsigned long long"
+            | "float"
+            | "double"
+            | "TString"
+    )
 }
