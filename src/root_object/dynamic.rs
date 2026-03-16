@@ -206,87 +206,10 @@ impl<'a> DynamicCursor<'a> {
         type_name: &str,
         registry: &StreamerRegistry,
     ) -> Result<DynamicValue> {
-        let Some(item_type) = supported_vector_item_type(type_name) else {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "dynamic object STL fields",
-                },
-                context: Box::new(self.context_now(type_name)),
-            });
-        };
-
-        let frame = self.read_frame(
-            "dynamic ROOT object",
-            "dynamic object byte count",
-            "std::vector",
-        )?;
-        if frame.version <= 0 {
-            return Err(unsupported_root_class_version(
-                "std::vector",
-                frame.version,
-                None,
-                None,
-                self.context_at(frame.start_offset, type_name),
-            ));
-        }
-
-        let values = if is_supported_vector_object_type(item_type) && (frame.version & 0x4000) != 0
-        {
-            let _class_version_hint = self.read_u16("dynamic ROOT object")?;
-            let len = self.read_i32("dynamic ROOT object")?;
-            let len = usize::try_from(len).map_err(|_| {
-                Error::format(
-                    FormatErrorKind::InvalidLength {
-                        field: "std::vector length",
-                        value: i64::from(len),
-                    },
-                    self.context_at(frame.start_offset, type_name),
-                )
-            })?;
-
-            let schema = resolve_latest_schema(registry, item_type).ok_or_else(|| {
-                unsupported_root_class_version(
-                    item_type,
-                    0,
-                    registry.versions(item_type),
-                    None,
-                    self.context_at(frame.start_offset, type_name),
-                )
-            })?;
-
-            let mut builders = (0..len)
-                .map(|_| LayoutObject::named(item_type, "", ""))
-                .collect::<Vec<_>>();
-            self.read_memberwise_schema_fields(item_type, schema, registry, &mut builders)
-                .map_err(|error| error.with_context(self.context_now(type_name)))?;
-            builders
-                .into_iter()
-                .map(LayoutObject::into_dynamic_object)
-                .map(|object| DynamicValue::Object(Box::new(object)))
-                .collect::<Vec<_>>()
-        } else {
-            let len = self.read_i32("dynamic ROOT object")?;
-            let len = usize::try_from(len).map_err(|_| {
-                Error::format(
-                    FormatErrorKind::InvalidLength {
-                        field: "std::vector length",
-                        value: i64::from(len),
-                    },
-                    self.context_at(frame.start_offset, type_name),
-                )
-            })?;
-
-            let mut values = Vec::with_capacity(len);
-            for _ in 0..len {
-                values.push(self.read_stl_item_value(type_name, item_type, registry)?);
-            }
-            values
-        };
-
-        self.finish_frame(frame, "dynamic ROOT object payload", "std::vector")
-            .map_err(|error| error.with_context(self.context_now(type_name)))?;
-
-        Ok(DynamicValue::stl_vector(values))
+        Ok(
+            LayoutValue::vector(self.read_stl_layout_values(type_name, None, type_name, registry)?)
+                .into_dynamic_value(),
+        )
     }
 
     fn read_objectwise_clones_array_items(
@@ -810,33 +733,27 @@ impl<'a> DynamicCursor<'a> {
         Ok(LayoutField::new(
             element.name().to_owned(),
             element.title().to_owned(),
-            LayoutValue::scalar(self.read_stl_value(class_name, element, registry)?),
+            LayoutValue::array(self.read_stl_layout_values(
+                class_name,
+                Some(element.name()),
+                element.type_name(),
+                registry,
+            )?),
         ))
     }
 
-    fn read_stl_value(
+    fn read_stl_layout_values(
         &mut self,
         class_name: &str,
-        element: &StreamerElementSchema,
+        field_name: Option<&str>,
+        type_name: &str,
         registry: &StreamerRegistry,
-    ) -> Result<DynamicValue> {
-        let StreamerElementSchemaKind::Stl { stl_type, .. } = element.kind() else {
-            unreachable!("read_stl_value called on non-STL element");
-        };
-
-        if *stl_type != 1 {
+    ) -> Result<Vec<LayoutValue>> {
+        let Some(item_type) = supported_vector_item_type(type_name) else {
             return Err(self.unsupported_feature(
                 "dynamic object STL fields",
                 class_name,
-                element.name(),
-            ));
-        }
-
-        let Some(item_type) = supported_vector_item_type(element.type_name()) else {
-            return Err(self.unsupported_feature(
-                "dynamic object STL fields",
-                class_name,
-                element.name(),
+                field_name.unwrap_or(type_name),
             ));
         };
 
@@ -851,14 +768,13 @@ impl<'a> DynamicCursor<'a> {
                 frame.version,
                 None,
                 None,
-                self.context_at(frame.start_offset, class_name)
-                    .with_branch_path(element.name().to_owned()),
+                self.context_for_field_at(frame.start_offset, class_name, field_name),
             ));
         }
 
         let values = if is_supported_vector_object_type(item_type) && (frame.version & 0x4000) != 0
         {
-            self.read_stl_object_values(class_name, element, item_type, frame, registry)?
+            self.read_stl_object_layout_values(class_name, field_name, item_type, frame, registry)?
         } else {
             let len = self.read_i32("dynamic ROOT object")?;
             let len = usize::try_from(len).map_err(|_| {
@@ -867,37 +783,35 @@ impl<'a> DynamicCursor<'a> {
                         field: "std::vector length",
                         value: i64::from(len),
                     },
-                    self.context_at(frame.start_offset, class_name)
-                        .with_branch_path(element.name().to_owned()),
+                    self.context_for_field_at(frame.start_offset, class_name, field_name),
                 )
             })?;
 
             let mut values = Vec::with_capacity(len);
             for _ in 0..len {
-                values.push(self.read_stl_item_value(class_name, item_type, registry)?);
+                values.push(
+                    self.read_stl_item_layout_value(class_name, field_name, item_type, registry)?,
+                );
             }
 
             self.finish_frame(frame, "dynamic ROOT object payload", "std::vector")
                 .map_err(|error| {
-                    error.with_context(
-                        self.context_now(class_name)
-                            .with_branch_path(element.name().to_owned()),
-                    )
+                    error.with_context(self.context_for_field_now(class_name, field_name))
                 })?;
             values
         };
 
-        Ok(DynamicValue::Array(values))
+        Ok(values)
     }
 
-    fn read_stl_object_values(
+    fn read_stl_object_layout_values(
         &mut self,
         class_name: &str,
-        element: &StreamerElementSchema,
+        field_name: Option<&str>,
         item_type: &str,
         frame: ObjectFrame,
         registry: &StreamerRegistry,
-    ) -> Result<Vec<DynamicValue>> {
+    ) -> Result<Vec<LayoutValue>> {
         let _class_version_hint = self.read_u16("dynamic ROOT object")?;
         let len = self.read_i32("dynamic ROOT object")?;
         let len = usize::try_from(len).map_err(|_| {
@@ -906,8 +820,7 @@ impl<'a> DynamicCursor<'a> {
                     field: "std::vector length",
                     value: i64::from(len),
                 },
-                self.context_at(frame.start_offset, class_name)
-                    .with_branch_path(element.name().to_owned()),
+                self.context_for_field_at(frame.start_offset, class_name, field_name),
             )
         })?;
 
@@ -917,8 +830,7 @@ impl<'a> DynamicCursor<'a> {
                 0,
                 registry.versions(item_type),
                 None,
-                self.context_at(frame.start_offset, class_name)
-                    .with_branch_path(element.name().to_owned()),
+                self.context_for_field_at(frame.start_offset, class_name, field_name),
             )
         })?;
 
@@ -927,56 +839,69 @@ impl<'a> DynamicCursor<'a> {
             .collect::<Vec<_>>();
         self.read_memberwise_schema_fields(item_type, schema, registry, &mut builders)
             .map_err(|error| {
-                error.with_context(
-                    self.context_now(class_name)
-                        .with_branch_path(element.name().to_owned()),
-                )
+                error.with_context(self.context_for_field_now(class_name, field_name))
             })?;
 
         self.finish_frame(frame, "dynamic ROOT object payload", "std::vector")
             .map_err(|error| {
-                error.with_context(
-                    self.context_now(class_name)
-                        .with_branch_path(element.name().to_owned()),
-                )
+                error.with_context(self.context_for_field_now(class_name, field_name))
             })?;
 
-        Ok(builders
-            .into_iter()
-            .map(LayoutObject::into_dynamic_object)
-            .map(|object| DynamicValue::Object(Box::new(object)))
-            .collect())
+        Ok(builders.into_iter().map(LayoutValue::object).collect())
     }
 
-    fn read_stl_item_value(
+    fn read_stl_item_layout_value(
         &mut self,
         class_name: &str,
+        field_name: Option<&str>,
         item_type: &str,
         registry: &StreamerRegistry,
-    ) -> Result<DynamicValue> {
+    ) -> Result<LayoutValue> {
         match item_type {
-            class if is_supported_vector_object_type(class) => Ok(DynamicValue::Object(Box::new(
-                self.read_dynamic_object(class, "", "", registry)
-                    .map_err(|error| error.with_context(self.context_now(class_name)))?,
-            ))),
-            "TString" => Ok(DynamicValue::String(
+            class if is_supported_vector_object_type(class) => {
+                Ok(LayoutValue::object(LayoutObject::from_dynamic_object(
+                    self.read_dynamic_object(class, "", "", registry)
+                        .map_err(|error| {
+                            error.with_context(self.context_for_field_now(class_name, field_name))
+                        })?,
+                )))
+            }
+            "TString" => Ok(LayoutValue::scalar(DynamicValue::String(
                 self.read_tstring("dynamic ROOT object")?,
-            )),
-            "bool" => Ok(DynamicValue::Bool(
+            ))),
+            "bool" => Ok(LayoutValue::scalar(DynamicValue::Bool(
                 self.read_u8("dynamic ROOT object")? != 0,
-            )),
-            "char" => Ok(DynamicValue::Int8(
-                self.read_u8("dynamic ROOT object")? as i8
-            )),
-            "unsigned char" => Ok(DynamicValue::UInt8(self.read_u8("dynamic ROOT object")?)),
-            "short" => Ok(DynamicValue::Int16(self.read_i16("dynamic ROOT object")?)),
-            "unsigned short" => Ok(DynamicValue::UInt16(self.read_u16("dynamic ROOT object")?)),
-            "int" => Ok(DynamicValue::Int32(self.read_i32("dynamic ROOT object")?)),
-            "unsigned int" => Ok(DynamicValue::UInt32(self.read_u32("dynamic ROOT object")?)),
-            "long long" => Ok(DynamicValue::Int64(self.read_i64("dynamic ROOT object")?)),
-            "unsigned long long" => Ok(DynamicValue::UInt64(self.read_u64("dynamic ROOT object")?)),
-            "float" => Ok(DynamicValue::Float32(self.read_f32("dynamic ROOT object")?)),
-            "double" => Ok(DynamicValue::Float64(self.read_f64("dynamic ROOT object")?)),
+            ))),
+            "char" => Ok(LayoutValue::scalar(DynamicValue::Int8(
+                self.read_u8("dynamic ROOT object")? as i8,
+            ))),
+            "unsigned char" => Ok(LayoutValue::scalar(DynamicValue::UInt8(
+                self.read_u8("dynamic ROOT object")?,
+            ))),
+            "short" => Ok(LayoutValue::scalar(DynamicValue::Int16(
+                self.read_i16("dynamic ROOT object")?,
+            ))),
+            "unsigned short" => Ok(LayoutValue::scalar(DynamicValue::UInt16(
+                self.read_u16("dynamic ROOT object")?,
+            ))),
+            "int" => Ok(LayoutValue::scalar(DynamicValue::Int32(
+                self.read_i32("dynamic ROOT object")?,
+            ))),
+            "unsigned int" => Ok(LayoutValue::scalar(DynamicValue::UInt32(
+                self.read_u32("dynamic ROOT object")?,
+            ))),
+            "long long" => Ok(LayoutValue::scalar(DynamicValue::Int64(
+                self.read_i64("dynamic ROOT object")?,
+            ))),
+            "unsigned long long" => Ok(LayoutValue::scalar(DynamicValue::UInt64(
+                self.read_u64("dynamic ROOT object")?,
+            ))),
+            "float" => Ok(LayoutValue::scalar(DynamicValue::Float32(
+                self.read_f32("dynamic ROOT object")?,
+            ))),
+            "double" => Ok(LayoutValue::scalar(DynamicValue::Float64(
+                self.read_f64("dynamic ROOT object")?,
+            ))),
             _ => unreachable!("unsupported std::vector item type"),
         }
     }
@@ -1107,6 +1032,23 @@ impl<'a> DynamicCursor<'a> {
 
     fn context_now(&self, class_name: &str) -> ErrorContext {
         self.context_at(self.offset(), class_name)
+    }
+
+    fn context_for_field_at(
+        &self,
+        offset: u64,
+        class_name: &str,
+        field_name: Option<&str>,
+    ) -> ErrorContext {
+        let context = self.context_at(offset, class_name);
+        match field_name {
+            Some(field_name) => context.with_branch_path(field_name.to_owned()),
+            None => context,
+        }
+    }
+
+    fn context_for_field_now(&self, class_name: &str, field_name: Option<&str>) -> ErrorContext {
+        self.context_for_field_at(self.offset(), class_name, field_name)
     }
 
     fn unsupported_feature(&self, name: &'static str, class_name: &str, field_name: &str) -> Error {

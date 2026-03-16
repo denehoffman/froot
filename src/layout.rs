@@ -106,6 +106,7 @@ pub(crate) enum LayoutValue {
     Scalar(DynamicValue),
     Object(LayoutObject),
     Array(Vec<LayoutValue>),
+    Vector(Vec<LayoutValue>),
 }
 
 impl LayoutValue {
@@ -121,11 +122,21 @@ impl LayoutValue {
         Self::Array(values)
     }
 
+    pub(crate) fn vector(values: Vec<LayoutValue>) -> Self {
+        Self::Vector(values)
+    }
+
     pub(crate) fn into_dynamic_value(self) -> DynamicValue {
         match self {
             Self::Scalar(value) => value,
             Self::Object(object) => DynamicValue::from(object.into_dynamic_object()),
             Self::Array(values) => DynamicValue::from(
+                values
+                    .into_iter()
+                    .map(LayoutValue::into_dynamic_value)
+                    .collect::<Vec<_>>(),
+            ),
+            Self::Vector(values) => DynamicValue::Vector(
                 values
                     .into_iter()
                     .map(LayoutValue::into_dynamic_value)
@@ -143,6 +154,9 @@ impl From<DynamicValue> for LayoutValue {
             }
             DynamicValue::Array(values) => {
                 Self::Array(values.into_iter().map(LayoutValue::from).collect())
+            }
+            DynamicValue::Vector(values) => {
+                Self::Vector(values.into_iter().map(LayoutValue::from).collect())
             }
             other => Self::Scalar(other),
         }
