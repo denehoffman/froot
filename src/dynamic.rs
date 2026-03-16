@@ -202,6 +202,17 @@ impl DynamicObject {
             })
     }
 
+    /// Returns one decoded STL map field by name.
+    pub fn get_map(&self, name: &str) -> Result<&[(DynamicValue, DynamicValue)]> {
+        let field = self.get_field(name)?;
+
+        field.value().as_map().ok_or_else(|| Error::SchemaMismatch {
+            expected: ExpectedType::Description("dynamic STL map".to_owned()),
+            found: found_dynamic_type(field.value()),
+            context: Box::new(self.field_context(name)),
+        })
+    }
+
     fn get_field(&self, name: &str) -> Result<&DynamicField> {
         self.field(name).ok_or_else(|| Error::MissingPath {
             path: name.to_owned(),
@@ -277,6 +288,7 @@ pub enum DynamicValue {
     Object(Box<DynamicObject>),
     Array(Vec<DynamicValue>),
     Vector(Vec<DynamicValue>),
+    Map(Vec<(DynamicValue, DynamicValue)>),
 }
 
 impl DynamicValue {
@@ -304,7 +316,8 @@ impl DynamicValue {
             | Self::Float64(_)
             | Self::String(_)
             | Self::Array(_)
-            | Self::Vector(_) => None,
+            | Self::Vector(_)
+            | Self::Map(_) => None,
         }
     }
 
@@ -326,7 +339,8 @@ impl DynamicValue {
             | Self::Float64(_)
             | Self::String(_)
             | Self::Object(_)
-            | Self::Vector(_) => None,
+            | Self::Vector(_)
+            | Self::Map(_) => None,
         }
     }
 
@@ -348,7 +362,31 @@ impl DynamicValue {
             | Self::Float64(_)
             | Self::String(_)
             | Self::Object(_)
-            | Self::Array(_) => None,
+            | Self::Array(_)
+            | Self::Map(_) => None,
+        }
+    }
+
+    /// Returns the entry slice when this value is an STL map field.
+    #[must_use]
+    pub fn as_map(&self) -> Option<&[(DynamicValue, DynamicValue)]> {
+        match self {
+            Self::Map(entries) => Some(entries),
+            Self::Bool(_)
+            | Self::Int8(_)
+            | Self::UInt8(_)
+            | Self::Int16(_)
+            | Self::UInt16(_)
+            | Self::Int32(_)
+            | Self::UInt32(_)
+            | Self::Int64(_)
+            | Self::UInt64(_)
+            | Self::Float32(_)
+            | Self::Float64(_)
+            | Self::String(_)
+            | Self::Object(_)
+            | Self::Array(_)
+            | Self::Vector(_) => None,
         }
     }
 }
@@ -460,6 +498,7 @@ fn found_dynamic_type(value: &DynamicValue) -> FoundType {
         DynamicValue::Object(object) => FoundType::RootClass(object.class_name().to_owned()),
         DynamicValue::Array(_) => FoundType::Description("dynamic array".to_owned()),
         DynamicValue::Vector(_) => FoundType::Description("dynamic STL vector".to_owned()),
+        DynamicValue::Map(_) => FoundType::Description("dynamic STL map".to_owned()),
     }
 }
 

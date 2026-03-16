@@ -25,6 +25,10 @@ impl LayoutField {
     pub(crate) fn into_dynamic_field(self) -> DynamicField {
         DynamicField::new(self.name, self.title, self.value.into_dynamic_value())
     }
+
+    pub(crate) fn into_value(self) -> LayoutValue {
+        self.value
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +78,10 @@ impl LayoutObject {
         self.fields.push(field);
     }
 
+    pub(crate) fn into_fields(self) -> Vec<LayoutField> {
+        self.fields
+    }
+
     pub(crate) fn from_dynamic_object(object: DynamicObject) -> Self {
         Self {
             class_name: object.class_name().to_owned(),
@@ -107,6 +115,7 @@ pub(crate) enum LayoutValue {
     Object(LayoutObject),
     Array(Vec<LayoutValue>),
     Vector(Vec<LayoutValue>),
+    Map(Vec<(LayoutValue, LayoutValue)>),
 }
 
 impl LayoutValue {
@@ -126,6 +135,10 @@ impl LayoutValue {
         Self::Vector(values)
     }
 
+    pub(crate) fn map(values: Vec<(LayoutValue, LayoutValue)>) -> Self {
+        Self::Map(values)
+    }
+
     pub(crate) fn into_dynamic_value(self) -> DynamicValue {
         match self {
             Self::Scalar(value) => value,
@@ -141,6 +154,12 @@ impl LayoutValue {
                     .into_iter()
                     .map(LayoutValue::into_dynamic_value)
                     .collect::<Vec<_>>(),
+            ),
+            Self::Map(values) => DynamicValue::Map(
+                values
+                    .into_iter()
+                    .map(|(key, value)| (key.into_dynamic_value(), value.into_dynamic_value()))
+                    .collect(),
             ),
         }
     }
@@ -158,6 +177,12 @@ impl From<DynamicValue> for LayoutValue {
             DynamicValue::Vector(values) => {
                 Self::Vector(values.into_iter().map(LayoutValue::from).collect())
             }
+            DynamicValue::Map(values) => Self::Map(
+                values
+                    .into_iter()
+                    .map(|(key, value)| (LayoutValue::from(key), LayoutValue::from(value)))
+                    .collect(),
+            ),
             other => Self::Scalar(other),
         }
     }

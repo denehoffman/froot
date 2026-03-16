@@ -3,7 +3,7 @@ use std::fs::File as FsFile;
 use std::path::PathBuf;
 
 use froot::{
-    BranchKind, DynamicField, DynamicObject, Error, ExpectedType, File, FoundType,
+    BranchKind, DynamicField, DynamicObject, DynamicValue, Error, ExpectedType, File, FoundType,
     FromDynamicObject, LorentzVectorObject, PrimitiveKind, Result as FrootResult,
     RootObjectDecoder, UnsupportedKind,
 };
@@ -1021,6 +1021,36 @@ fn iterates_object_branch_entries_with_object_vector_fields() {
     assert_eq!(objects[1].get::<i32>("id").unwrap(), 222);
     assert_eq!(object_array_points(&objects[1], "items"), vec![(5.0, 6.0)]);
     assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
+}
+
+#[test]
+fn iterates_object_branch_entries_with_map_fields() {
+    let file = File::open(fixture_path("tree_stl_map_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        objects[0].get_map("values").unwrap(),
+        &[
+            (DynamicValue::Int32(1), DynamicValue::Int32(10)),
+            (DynamicValue::Int32(3), DynamicValue::Int32(30)),
+        ]
+    );
+    assert_eq!(
+        objects[1].get_map("values").unwrap(),
+        &[
+            (DynamicValue::Int32(2), DynamicValue::Int32(20)),
+            (DynamicValue::Int32(4), DynamicValue::Int32(40)),
+            (DynamicValue::Int32(8), DynamicValue::Int32(80)),
+        ]
+    );
 }
 
 #[test]

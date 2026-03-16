@@ -331,6 +331,7 @@ pub(crate) fn supports_dynamic_schema(
         .iter()
         .all(|element| match element.kind() {
             StreamerElementSchemaKind::BasicType | StreamerElementSchemaKind::String => true,
+            StreamerElementSchemaKind::Base { .. } if element.name() == "TObject" => true,
             StreamerElementSchemaKind::Base { base_version } => registry
                 .get_exact(element.name(), *base_version)
                 .is_some_and(|base| supports_dynamic_schema(base, registry)),
@@ -345,36 +346,42 @@ pub(crate) fn supports_dynamic_schema(
                     .is_some_and(|nested| supports_dynamic_schema(nested, registry))
             }
             StreamerElementSchemaKind::Stl { stl_type, .. } => {
-                *stl_type == 1 && supported_dynamic_stl_type(element.type_name(), registry)
+                supported_dynamic_stl_type(*stl_type, element.type_name(), registry)
             }
             StreamerElementSchemaKind::BasicPointer { .. }
             | StreamerElementSchemaKind::ObjectPointer => false,
         })
 }
 
-fn supported_dynamic_stl_type(type_name: &str, registry: &StreamerRegistry) -> bool {
+fn supported_dynamic_stl_type(stl_type: i32, type_name: &str, registry: &StreamerRegistry) -> bool {
     let trimmed = type_name.trim();
-    matches!(
-        trimmed,
-        "vector<TString>"
-            | "vector<bool>"
-            | "vector<char>"
-            | "vector<unsigned char>"
-            | "vector<short>"
-            | "vector<unsigned short>"
-            | "vector<int>"
-            | "vector<unsigned int>"
-            | "vector<long long>"
-            | "vector<unsigned long long>"
-            | "vector<float>"
-            | "vector<double>"
-    ) || vector_object_type_name(trimmed).is_some_and(|nested| {
-        registry
-            .versions(nested)
-            .and_then(|versions| versions.last().copied())
-            .and_then(|version| registry.get_exact(nested, i32::from(version)))
-            .is_some_and(|nested_schema| supports_dynamic_schema(nested_schema, registry))
-    })
+    match stl_type {
+        1 => {
+            matches!(
+                trimmed,
+                "vector<TString>"
+                    | "vector<bool>"
+                    | "vector<char>"
+                    | "vector<unsigned char>"
+                    | "vector<short>"
+                    | "vector<unsigned short>"
+                    | "vector<int>"
+                    | "vector<unsigned int>"
+                    | "vector<long long>"
+                    | "vector<unsigned long long>"
+                    | "vector<float>"
+                    | "vector<double>"
+            ) || vector_object_type_name(trimmed).is_some_and(|nested| {
+                registry
+                    .versions(nested)
+                    .and_then(|versions| versions.last().copied())
+                    .and_then(|version| registry.get_exact(nested, i32::from(version)))
+                    .is_some_and(|nested_schema| supports_dynamic_schema(nested_schema, registry))
+            })
+        }
+        4 => map_pair_type_name(trimmed).is_some(),
+        _ => false,
+    }
 }
 
 fn vector_object_type_name(type_name: &str) -> Option<&str> {
@@ -402,6 +409,27 @@ fn vector_object_type_name(type_name: &str) -> Option<&str> {
     } else {
         Some(inner)
     }
+}
+
+fn map_pair_type_name(type_name: &str) -> Option<&str> {
+    let inner = type_name
+        .trim()
+        .strip_prefix("map<")?
+        .strip_suffix('>')?
+        .trim();
+    let mut parts = inner.split(',').map(str::trim);
+    let left = parts.next()?;
+    let right = parts.next()?;
+    if !matches!(left, "int" | "TString") || !matches!(right, "int" | "TString") {
+        return None;
+    }
+    Some(match (left, right) {
+        ("int", "int") => "pair<int,int>",
+        ("TString", "int") => "pair<TString,int>",
+        ("int", "TString") => "pair<int,TString>",
+        ("TString", "TString") => "pair<TString,TString>",
+        _ => return None,
+    })
 }
 
 fn nested_class_name(type_name: &str) -> Option<&str> {
@@ -1365,6 +1393,16 @@ fn collect_nested_dynamic_objects(
                     pending.push(((**nested).clone(), include_tobject_base));
                 }
             }
+            DynamicValue::Map(entries) => {
+                for (key, value) in entries {
+                    if let DynamicValue::Object(nested) = key {
+                        pending.push(((**nested).clone(), include_tobject_base));
+                    }
+                    if let DynamicValue::Object(nested) = value {
+                        pending.push(((**nested).clone(), include_tobject_base));
+                    }
+                }
+            }
             DynamicValue::Bool(_)
             | DynamicValue::Int8(_)
             | DynamicValue::UInt8(_)
@@ -1717,6 +1755,25 @@ fn validate_stl_field_against_schema(
     element: &StreamerElementSchema,
     object: &DynamicObject,
 ) -> Result<()> {
+    match stl_type {
+        1 => validate_stl_vector_field_against_schema(field, c_type, element, object),
+        4 => validate_stl_map_field_against_schema(field, c_type, element, object),
+        _ => Err(dynamic_object_schema_error(
+            object,
+            format!(
+                "field `{}` is not compatible with registered STL schema type",
+                field.name()
+            ),
+        )),
+    }
+}
+
+fn validate_stl_vector_field_against_schema(
+    field: &DynamicField,
+    c_type: i32,
+    element: &StreamerElementSchema,
+    object: &DynamicObject,
+) -> Result<()> {
     let DynamicValue::Vector(values) = field.value() else {
         return Err(dynamic_object_schema_error(
             object,
@@ -1726,15 +1783,6 @@ fn validate_stl_field_against_schema(
             ),
         ));
     };
-    if stl_type != 1 {
-        return Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field `{}` is not compatible with registered STL schema type",
-                field.name()
-            ),
-        ));
-    }
     if c_type == 61 {
         let Some(item_class_name) = vector_object_type_name(element.type_name()) else {
             return Err(dynamic_object_schema_error(
@@ -1786,6 +1834,80 @@ fn validate_stl_field_against_schema(
     Ok(())
 }
 
+fn validate_stl_map_field_against_schema(
+    field: &DynamicField,
+    c_type: i32,
+    element: &StreamerElementSchema,
+    object: &DynamicObject,
+) -> Result<()> {
+    if c_type != 61 {
+        return Err(dynamic_object_schema_error(
+            object,
+            format!(
+                "field `{}` is not compatible with registered STL map schema type",
+                field.name()
+            ),
+        ));
+    }
+    let DynamicValue::Map(values) = field.value() else {
+        return Err(dynamic_object_schema_error(
+            object,
+            format!(
+                "field `{}` is not compatible with registered STL map schema",
+                field.name()
+            ),
+        ));
+    };
+    let Some(pair_type_name) = map_pair_type_name(element.type_name()) else {
+        return Err(dynamic_object_schema_error(
+            object,
+            format!(
+                "field `{}` has unsupported registered STL map schema type `{}`",
+                field.name(),
+                element.type_name()
+            ),
+        ));
+    };
+    let (Some(left_type), Some(right_type)) = pair_type_name
+        .strip_prefix("pair<")
+        .and_then(|inner| inner.strip_suffix('>'))
+        .and_then(|inner| inner.split_once(','))
+        .map(|(left, right)| (Some(left.trim()), Some(right.trim())))
+        .unwrap_or((None, None))
+    else {
+        return Err(dynamic_object_schema_error(
+            object,
+            format!(
+                "field `{}` has invalid pair schema `{pair_type_name}`",
+                field.name()
+            ),
+        ));
+    };
+    for (key, value) in values {
+        if !dynamic_value_matches_named_stl_item_type(key, left_type) {
+            return Err(dynamic_object_schema_error(
+                object,
+                format!(
+                    "field `{}` key type does not match registered STL map schema `{}`",
+                    field.name(),
+                    element.type_name()
+                ),
+            ));
+        }
+        if !dynamic_value_matches_named_stl_item_type(value, right_type) {
+            return Err(dynamic_object_schema_error(
+                object,
+                format!(
+                    "field `{}` value type does not match registered STL map schema `{}`",
+                    field.name(),
+                    element.type_name()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn dynamic_value_matches_primitive_type(value: &DynamicValue, type_name: &str) -> bool {
     matches!(
         (value, type_name),
@@ -1820,6 +1942,11 @@ fn dynamic_value_matches_stl_item_type(value: &DynamicValue, c_type: i32) -> boo
             | (DynamicValue::Float32(_), 5)
             | (DynamicValue::Float64(_), 8)
     )
+}
+
+fn dynamic_value_matches_named_stl_item_type(value: &DynamicValue, type_name: &str) -> bool {
+    dynamic_value_matches_primitive_type(value, type_name)
+        || matches!((value, type_name), (DynamicValue::String(_), "TString"))
 }
 
 fn dynamic_object_schema_error(object: &DynamicObject, message: String) -> Error {
@@ -1925,6 +2052,12 @@ fn dynamic_field_to_streamer_element(field: &DynamicField) -> Result<OwnedStream
         )),
         DynamicValue::Array(values) => dynamic_fixed_array_to_streamer_element(field, values),
         DynamicValue::Vector(values) => dynamic_vector_to_streamer_element(field, values),
+        DynamicValue::Map(_) => Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing dynamic STL maps",
+            },
+            context: Box::new(ErrorContext::default().with_branch_path(field.name().to_owned())),
+        }),
     }
 }
 
@@ -2055,6 +2188,12 @@ fn dynamic_fixed_array_to_streamer_element(
             })
         }
         DynamicValue::Vector(_) => unreachable!("vectors are handled separately"),
+        DynamicValue::Map(_) => Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing STL maps inside fixed arrays",
+            },
+            context: Box::new(ErrorContext::default().with_branch_path(field.name().to_owned())),
+        }),
     }
 }
 
@@ -2210,6 +2349,12 @@ fn dynamic_vector_to_streamer_element(
             context: Box::new(ErrorContext::default().with_branch_path(field.name().to_owned())),
         }),
         DynamicValue::Vector(_) => unreachable!("nested vectors are handled separately"),
+        DynamicValue::Map(_) => Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "writing STL maps inside STL vectors",
+            },
+            context: Box::new(ErrorContext::default().with_branch_path(field.name().to_owned())),
+        }),
     }
 }
 

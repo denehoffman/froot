@@ -2,8 +2,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 use froot::{
-    DynamicField, DynamicObject, Error, File, FoundType, FromDynamicObject, LorentzVectorObject,
-    Result as FrootResult, RootObjectDecoder,
+    DynamicField, DynamicObject, DynamicValue, Error, File, FoundType, FromDynamicObject,
+    LorentzVectorObject, Result as FrootResult, RootObjectDecoder,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -1410,6 +1410,42 @@ fn selects_object_entries_with_object_vector_fields() {
     assert_eq!(second.get::<i32>("id").unwrap(), 222);
     assert_eq!(object_array_points(second, "items"), vec![(5.0, 6.0)]);
     assert_eq!(second.get::<String>("label").unwrap(), "second");
+}
+
+#[test]
+fn selects_object_entries_with_map_fields() {
+    let file = File::open(fixture_path("tree_stl_map_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let entries = tree
+        .select(["value"])
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(
+        entries[0]
+            .get_object("value")
+            .unwrap()
+            .get_map("values")
+            .unwrap(),
+        &[
+            (DynamicValue::Int32(1), DynamicValue::Int32(10)),
+            (DynamicValue::Int32(3), DynamicValue::Int32(30)),
+        ]
+    );
+    assert_eq!(
+        entries[1]
+            .get_object("value")
+            .unwrap()
+            .get_map("values")
+            .unwrap(),
+        &[
+            (DynamicValue::Int32(2), DynamicValue::Int32(20)),
+            (DynamicValue::Int32(4), DynamicValue::Int32(40)),
+            (DynamicValue::Int32(8), DynamicValue::Int32(80)),
+        ]
+    );
 }
 
 #[test]

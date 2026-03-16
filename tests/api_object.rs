@@ -749,6 +749,26 @@ fn reads_auto_streamed_object_with_object_vector_field_dynamically() {
 }
 
 #[test]
+fn reads_auto_streamed_object_with_map_field_dynamically() {
+    let path = fixture_path("stl_map_object.root");
+    let file = File::open(&path).unwrap();
+    let object = file.key("object").unwrap().read().unwrap();
+
+    assert_eq!(object.class_name(), "StlMapObject");
+
+    let dynamic = object.as_dynamic().expect("dynamic object");
+    let entries = dynamic.get_map("values").unwrap();
+    assert_eq!(
+        entries,
+        &[
+            (DynamicValue::Int32(1), DynamicValue::Int32(10)),
+            (DynamicValue::Int32(2), DynamicValue::Int32(20)),
+            (DynamicValue::Int32(4), DynamicValue::Int32(40)),
+        ]
+    );
+}
+
+#[test]
 fn dynamic_object_get_reports_missing_fields_and_schema_mismatches() {
     let path = fixture_path("unsupported_auto_streamed.root");
     let file = File::open(&path).unwrap();

@@ -3783,6 +3783,7 @@ fn serialize_dynamic_value(
                 match value {
                     DynamicValue::Array(_)
                     | DynamicValue::Vector(_)
+                    | DynamicValue::Map(_)
                     | DynamicValue::String(_)
                     | DynamicValue::Object(_) => {
                         return Err(Error::Unsupported {
@@ -3800,6 +3801,14 @@ fn serialize_dynamic_value(
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::Feature {
                     name: "writing STL vectors outside STL schema elements",
+                },
+                context: Box::new(file_context(Path::new(""))),
+            });
+        }
+        DynamicValue::Map(_) => {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "writing STL maps outside STL schema elements",
                 },
                 context: Box::new(file_context(Path::new(""))),
             });
