@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use super::*;
 use crate::FormatErrorKind;
+use crate::rootio::streamer::StreamerElementSchemaKind;
 use crate::tree::{
     BasketMetadata, Branch, BranchHeader, PrimitiveKind, SplitFieldSpec, SplitObjectSpec,
     StringKind,
@@ -232,8 +233,30 @@ impl TreeCursor<'_> {
         let _branch_type = self.read_i32(section)?;
         let streamer_type = self.read_i32(section)?;
         let _maximum = self.read_i32(section)?;
-        let branch_count = self.read_object_any(section)?;
-        let branch_count2 = self.read_object_any(section)?;
+        let branch_count = match self.read_object_any(section) {
+            Ok(object) => object,
+            Err(Error::Format {
+                kind:
+                    FormatErrorKind::InvalidOffset {
+                        field: "object reference tag",
+                        ..
+                    },
+                ..
+            }) => None,
+            Err(error) => return Err(error),
+        };
+        let branch_count2 = match self.read_object_any(section) {
+            Ok(object) => object,
+            Err(Error::Format {
+                kind:
+                    FormatErrorKind::InvalidOffset {
+                        field: "object reference tag",
+                        ..
+                    },
+                ..
+            }) => None,
+            Err(error) => return Err(error),
+        };
 
         self.finish_frame(frame, "TBranchElement payload")?;
 
@@ -285,6 +308,22 @@ impl TreeCursor<'_> {
             leaf.kind = LeafKind::String(StringKind::TString);
         }
 
+        if branch.split_children.is_empty()
+            && streamer_type == ROOT_STREAMER_STL
+            && matches!(
+                branch.leaf.as_ref().map(|leaf| leaf.kind),
+                Some(LeafKind::Object)
+            )
+            && let Some(type_name) = self.resolve_split_stl_type_name(
+                &element_class_name,
+                i32::from(class_version),
+                branch.name.as_str(),
+            )
+        {
+            branch.object_class_name = Some(type_name);
+            branch.object_class_version = None;
+        }
+
         if !branch.split_children.is_empty() {
             branch.class_name = "TBranchElement".to_owned();
             branch.object_class_name = Some(element_class_name);
@@ -314,9 +353,17 @@ impl TreeCursor<'_> {
             name: branch.name,
             title: branch.title,
             class_name: "TBranchElement".to_owned(),
-            object_class_name: matches!(leaf.kind, LeafKind::Object).then_some(element_class_name),
-            object_class_version: matches!(leaf.kind, LeafKind::Object)
-                .then_some(i32::from(class_version)),
+            object_class_name: matches!(leaf.kind, LeafKind::Object).then(|| {
+                branch
+                    .object_class_name
+                    .clone()
+                    .unwrap_or(element_class_name.clone())
+            }),
+            object_class_version: matches!(leaf.kind, LeafKind::Object).then_some(
+                branch
+                    .object_class_version
+                    .unwrap_or(i32::from(class_version)),
+            ),
             leaf: branch.leaf,
             split_children: Vec::new(),
             uses_offset_layout: branch.uses_offset_layout,
@@ -485,32 +532,37 @@ impl TreeCursor<'_> {
 
         self.finish_frame(frame, "leaf payload")?;
 
-        let kind = match normalize_leaf_element_type_code(leaf_type) {
-            1 => LeafKind::Primitive(PrimitiveKind::Int8),
-            2 => LeafKind::Primitive(PrimitiveKind::Int16),
-            3 => LeafKind::Primitive(PrimitiveKind::Int32),
-            6 => LeafKind::Primitive(PrimitiveKind::Int32),
-            5 => LeafKind::Primitive(PrimitiveKind::Float32),
-            8 => LeafKind::Primitive(PrimitiveKind::Float64),
-            11 => LeafKind::Primitive(PrimitiveKind::UInt8),
-            12 => LeafKind::Primitive(PrimitiveKind::UInt16),
-            13 => LeafKind::Primitive(PrimitiveKind::UInt32),
-            16 => LeafKind::Primitive(PrimitiveKind::Int64),
-            17 => LeafKind::Primitive(PrimitiveKind::UInt64),
-            18 => LeafKind::Primitive(PrimitiveKind::Bool),
-            ROOT_STREAMER_OBJECT => LeafKind::Object,
-            ROOT_STREAMER_TSTRING => LeafKind::String(StringKind::TString),
-            _other => {
-                return Err(Error::Unsupported {
-                    kind: UnsupportedKind::LeafType {
-                        root_type: format!("TLeafElement type {leaf_type}"),
-                    },
-                    context: Box::new(
-                        self.branch_context_at(frame.start_offset, &base.name)
-                            .with_class_name("TLeafElement")
-                            .with_class_version(frame.version),
-                    ),
-                });
+        let normalized_leaf_type = normalize_leaf_element_type_code(leaf_type);
+        let kind = if leaf_type == ROOT_STREAMER_STL || normalized_leaf_type == ROOT_STREAMER_STL {
+            LeafKind::Object
+        } else {
+            match normalized_leaf_type {
+                1 => LeafKind::Primitive(PrimitiveKind::Int8),
+                2 => LeafKind::Primitive(PrimitiveKind::Int16),
+                3 => LeafKind::Primitive(PrimitiveKind::Int32),
+                6 => LeafKind::Primitive(PrimitiveKind::Int32),
+                5 => LeafKind::Primitive(PrimitiveKind::Float32),
+                8 => LeafKind::Primitive(PrimitiveKind::Float64),
+                11 => LeafKind::Primitive(PrimitiveKind::UInt8),
+                12 => LeafKind::Primitive(PrimitiveKind::UInt16),
+                13 => LeafKind::Primitive(PrimitiveKind::UInt32),
+                16 => LeafKind::Primitive(PrimitiveKind::Int64),
+                17 => LeafKind::Primitive(PrimitiveKind::UInt64),
+                18 => LeafKind::Primitive(PrimitiveKind::Bool),
+                ROOT_STREAMER_OBJECT => LeafKind::Object,
+                ROOT_STREAMER_TSTRING => LeafKind::String(StringKind::TString),
+                _other => {
+                    return Err(Error::Unsupported {
+                        kind: UnsupportedKind::LeafType {
+                            root_type: format!("TLeafElement type {leaf_type}"),
+                        },
+                        context: Box::new(
+                            self.branch_context_at(frame.start_offset, &base.name)
+                                .with_class_name("TLeafElement")
+                                .with_class_version(frame.version),
+                        ),
+                    });
+                }
             }
         };
 
@@ -615,6 +667,32 @@ impl TreeCursor<'_> {
             is_unsigned,
             counter_name,
         })
+    }
+}
+
+impl TreeCursor<'_> {
+    fn resolve_split_stl_type_name(
+        &self,
+        parent_class_name: &str,
+        parent_class_version: i32,
+        branch_name: &str,
+    ) -> Option<String> {
+        let registry = self.state.streamer_registry().ok()?;
+        let schema = registry
+            .get_exact(parent_class_name, parent_class_version)
+            .or_else(|| registry.get_latest(parent_class_name))?;
+        let field_name = branch_name.rsplit('.').next()?;
+        schema
+            .elements()
+            .iter()
+            .find(|element| {
+                element.name() == field_name
+                    && matches!(
+                        element.kind(),
+                        StreamerElementSchemaKind::Stl { stl_type: 1, .. }
+                    )
+            })
+            .map(|element| element.type_name().to_owned())
     }
 }
 

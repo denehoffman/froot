@@ -11,6 +11,7 @@ use crate::file::FileState;
 use crate::raw::key::{BasketRecord, read_basket_record};
 use crate::root_object::dynamic::{
     decode_dynamic_branch_object_body, decode_dynamic_clones_array, decode_dynamic_object,
+    decode_dynamic_stl_value,
 };
 use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::payload::ObjectCursor;
@@ -877,6 +878,14 @@ impl Branch {
 
     pub(crate) fn is_string(&self) -> bool {
         self.kind.is_string()
+    }
+
+    pub(crate) fn is_stl_vector(&self) -> bool {
+        self.kind.is_object()
+            && self
+                .object_class_name
+                .as_deref()
+                .is_some_and(|type_name| type_name.starts_with("vector<"))
     }
 
     pub(crate) fn is_clones_array(&self) -> bool {
@@ -1872,6 +1881,40 @@ impl BranchCursor {
         Ok(decoded)
     }
 
+    pub(crate) fn next_stl_vector(&mut self) -> Result<Vec<DynamicValue>> {
+        let entry = self.next_entry;
+        let basket_index = self.locate_basket(entry)?;
+        self.ensure_basket_loaded(basket_index)?;
+
+        let basket = self.branch.baskets()[basket_index].clone();
+        let loaded = self
+            .loaded_basket
+            .as_ref()
+            .expect("basket payload should be loaded");
+        let (bytes, entry_offset) = self.offset_layout_entry(&basket, loaded, entry)?;
+        let basket_context =
+            self.branch
+                .basket_context(basket_index, basket.first_entry(), basket.seek_key());
+        let type_name = self
+            .branch
+            .object_class_name
+            .as_deref()
+            .expect("STL vector branches always carry a declared type name");
+        let registry = self.branch.state.streamer_registry()?;
+        let value = decode_dynamic_stl_value(bytes, type_name, entry_offset, registry.as_ref())
+            .map_err(|error| error.with_context(basket_context.clone()))?;
+
+        self.next_entry = self.next_entry.saturating_add(1);
+        value
+            .as_vector()
+            .map(|values| values.to_vec())
+            .ok_or_else(|| Error::SchemaMismatch {
+                expected: ExpectedType::Description("dynamic STL vector".to_owned()),
+                found: FoundType::Description("non-vector dynamic value".to_owned()),
+                context: Box::new(basket_context),
+            })
+    }
+
     fn decode_object_entry(
         &self,
         bytes: &[u8],
@@ -2763,6 +2806,9 @@ fn split_cursor_value(cursor: &mut BranchCursor) -> Result<DynamicValue> {
         BranchKind::FixedArray { len, .. } => fixed_array_branch_value(cursor, *len),
         BranchKind::Jagged { .. } => jagged_branch_value(cursor),
         BranchKind::String(_) => string_branch_value(cursor),
+        BranchKind::Object if cursor.branch.is_stl_vector() => {
+            Ok(DynamicValue::stl_vector(cursor.next_stl_vector()?))
+        }
         BranchKind::ClonesArray | BranchKind::Object => Err(Error::SchemaMismatch {
             expected: ExpectedType::Description("split object leaf".to_owned()),
             found: cursor.branch.found_type(),

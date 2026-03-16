@@ -32,6 +32,16 @@ pub(crate) fn decode_dynamic_branch_object_body(
     cursor.read_dynamic_branch_object_body(class_name, class_version, name, title, registry)
 }
 
+pub(crate) fn decode_dynamic_stl_value(
+    payload: &[u8],
+    type_name: &str,
+    offset: u64,
+    registry: &StreamerRegistry,
+) -> Result<DynamicValue> {
+    let mut cursor = DynamicCursor::new(payload, offset, type_name.to_owned());
+    cursor.read_dynamic_stl_container_value(type_name, registry)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DynamicClonesArrayData {
     pub(crate) name: String,
@@ -201,6 +211,94 @@ impl<'a> DynamicCursor<'a> {
                 .map(DynamicObjectBuilder::finish)
                 .collect(),
         })
+    }
+
+    fn read_dynamic_stl_container_value(
+        &mut self,
+        type_name: &str,
+        registry: &StreamerRegistry,
+    ) -> Result<DynamicValue> {
+        let Some(item_type) = supported_vector_item_type(type_name) else {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "dynamic object STL fields",
+                },
+                context: Box::new(self.context_now(type_name)),
+            });
+        };
+
+        let frame = self.read_frame(
+            "dynamic ROOT object",
+            "dynamic object byte count",
+            "std::vector",
+        )?;
+        if frame.version <= 0 {
+            return Err(unsupported_root_class_version(
+                "std::vector",
+                frame.version,
+                None,
+                None,
+                self.context_at(frame.start_offset, type_name),
+            ));
+        }
+
+        let values = if is_supported_vector_object_type(item_type) && (frame.version & 0x4000) != 0
+        {
+            let _class_version_hint = self.read_u16("dynamic ROOT object")?;
+            let len = self.read_i32("dynamic ROOT object")?;
+            let len = usize::try_from(len).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "std::vector length",
+                        value: i64::from(len),
+                    },
+                    self.context_at(frame.start_offset, type_name),
+                )
+            })?;
+
+            let schema = resolve_latest_schema(registry, item_type).ok_or_else(|| {
+                unsupported_root_class_version(
+                    item_type,
+                    0,
+                    registry.versions(item_type),
+                    None,
+                    self.context_at(frame.start_offset, type_name),
+                )
+            })?;
+
+            let mut builders = (0..len)
+                .map(|_| DynamicObjectBuilder::new(item_type))
+                .collect::<Vec<_>>();
+            self.read_memberwise_schema_fields(item_type, schema, registry, &mut builders)
+                .map_err(|error| error.with_context(self.context_now(type_name)))?;
+            builders
+                .into_iter()
+                .map(DynamicObjectBuilder::finish)
+                .map(|object| DynamicValue::Object(Box::new(object)))
+                .collect::<Vec<_>>()
+        } else {
+            let len = self.read_i32("dynamic ROOT object")?;
+            let len = usize::try_from(len).map_err(|_| {
+                Error::format(
+                    FormatErrorKind::InvalidLength {
+                        field: "std::vector length",
+                        value: i64::from(len),
+                    },
+                    self.context_at(frame.start_offset, type_name),
+                )
+            })?;
+
+            let mut values = Vec::with_capacity(len);
+            for _ in 0..len {
+                values.push(self.read_stl_item_value(type_name, item_type, registry)?);
+            }
+            values
+        };
+
+        self.finish_frame(frame, "dynamic ROOT object payload", "std::vector")
+            .map_err(|error| error.with_context(self.context_now(type_name)))?;
+
+        Ok(DynamicValue::stl_vector(values))
     }
 
     fn read_objectwise_clones_array_items(

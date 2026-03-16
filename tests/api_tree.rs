@@ -292,6 +292,38 @@ impl FromDynamicObject for SplitIntegerValue {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct SplitStlInner {
+    id: i32,
+    values: Vec<i32>,
+    labels: Vec<String>,
+}
+
+impl FromDynamicObject for SplitStlInner {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            id: value.get("id")?,
+            values: value.get_vec("values")?,
+            labels: value.get_vec("labels")?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SplitStlValue {
+    event: i32,
+    inner: SplitStlInner,
+}
+
+impl FromDynamicObject for SplitStlValue {
+    fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            event: value.get("event")?,
+            inner: value.get_object("inner")?.cast()?,
+        })
+    }
+}
+
 impl FromDynamicObject for SplitJaggedValue {
     fn from_dynamic_object(value: &DynamicObject) -> Result<Self, Error> {
         Ok(Self {
@@ -2386,6 +2418,107 @@ fn reads_split_jagged_object_tree_branches() {
                 inner: SplitJaggedInner {
                     m: 2,
                     weights: vec![30.5, 31.5],
+                },
+            },
+        ]
+    );
+}
+
+#[test]
+fn reads_split_stl_object_tree_branches() {
+    let path = fixture_path("split_stl_object.root");
+    let file = File::open(&path).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let names = tree
+        .branches()
+        .iter()
+        .map(|branch| branch.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            "value.event".to_owned(),
+            "value.inner.id".to_owned(),
+            "value.inner.values".to_owned(),
+            "value.inner.labels".to_owned(),
+        ]
+    );
+
+    assert_eq!(tree.branch("event").unwrap().type_name(), "Int_t");
+    assert_eq!(
+        tree.branch("inner.values").unwrap().type_name(),
+        "vector<int>"
+    );
+    assert_eq!(
+        tree.branch("labels").unwrap().type_name(),
+        "vector<TString>"
+    );
+
+    let values = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(values[0].get::<i32>("event").unwrap(), 1);
+    let inner = values[0].get_object("inner").unwrap();
+    assert_eq!(inner.get::<i32>("id").unwrap(), 10);
+    assert_eq!(inner.get_vec::<i32>("values").unwrap(), vec![1, 2]);
+    assert_eq!(
+        inner.get_vec::<String>("labels").unwrap(),
+        vec!["alpha".to_owned(), "beta".to_owned()]
+    );
+    assert_eq!(
+        values[1]
+            .get_object("inner")
+            .unwrap()
+            .get_vec::<i32>("values")
+            .unwrap(),
+        vec![]
+    );
+    assert_eq!(
+        values[2]
+            .get_object("inner")
+            .unwrap()
+            .get_vec::<String>("labels")
+            .unwrap(),
+        Vec::<String>::new()
+    );
+
+    let typed = tree
+        .branch("value")
+        .unwrap()
+        .iter_cast::<SplitStlValue>()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        typed,
+        vec![
+            SplitStlValue {
+                event: 1,
+                inner: SplitStlInner {
+                    id: 10,
+                    values: vec![1, 2],
+                    labels: vec!["alpha".to_owned(), "beta".to_owned()],
+                },
+            },
+            SplitStlValue {
+                event: 2,
+                inner: SplitStlInner {
+                    id: 11,
+                    values: vec![],
+                    labels: vec!["solo".to_owned()],
+                },
+            },
+            SplitStlValue {
+                event: 3,
+                inner: SplitStlInner {
+                    id: 12,
+                    values: vec![-1, -2, -3],
+                    labels: vec![],
                 },
             },
         ]

@@ -448,7 +448,8 @@ impl SelectionObject {
 /// Flat values and strings are decoded on demand by [`Entry::get`].
 /// Variable-length primitive branches can be accessed with
 /// [`Entry::get_slice`], object branches with [`Entry::get_object`], and
-/// `TClonesArray` object branches with [`Entry::get_clones`].
+/// `TClonesArray` object branches with [`Entry::get_clones`]. STL vector
+/// branches can be accessed with [`Entry::get_vec`].
 #[derive(Debug)]
 pub struct Entry {
     entry_index: u64,
@@ -528,6 +529,35 @@ impl Entry {
                 .as_slice::<T>()
                 .ok_or_else(|| self.schema_mismatch(field, T::expected_type())),
             _ => Err(self.get_slice_mismatch(field, T::expected_type())),
+        }
+    }
+
+    /// Decodes a selected STL vector branch into a `Vec` by name.
+    ///
+    /// This accessor is intended for supported ROOT `std::vector<T>` tree
+    /// branches selected through [`crate::Tree::select`].
+    pub fn get_vec<T>(&self, name: &str) -> Result<Vec<T>>
+    where
+        T: crate::dynamic::DynamicFieldValue,
+    {
+        let field = self.find_field(name)?;
+
+        match &field.value {
+            EntryFieldValue::Vector(values) if field.layout == FieldLayout::Vector => values
+                .iter()
+                .map(|value| {
+                    T::decode(value).ok_or_else(|| {
+                        self.schema_mismatch(
+                            field,
+                            ExpectedType::Description(format!("Vec<{}>", T::expected_type())),
+                        )
+                    })
+                })
+                .collect(),
+            _ => Err(self.get_vec_mismatch(
+                field,
+                ExpectedType::Description(format!("Vec<{}>", T::expected_type())),
+            )),
         }
     }
 
@@ -637,6 +667,10 @@ impl Entry {
                 field,
                 ExpectedType::Description("slice via Entry::get_slice(...)".to_owned()),
             ),
+            FieldLayout::Vector => self.schema_mismatch(
+                field,
+                ExpectedType::Description("Vec via Entry::get_vec(...)".to_owned()),
+            ),
             FieldLayout::ClonesArray => self.schema_mismatch(
                 field,
                 ExpectedType::Description("TClonesArray via Entry::get_clones(...)".to_owned()),
@@ -655,6 +689,10 @@ impl Entry {
                 field,
                 ExpectedType::Description("scalar value via Entry::get(...)".to_owned()),
             ),
+            FieldLayout::Vector => self.schema_mismatch(
+                field,
+                ExpectedType::Description("Vec via Entry::get_vec(...)".to_owned()),
+            ),
             FieldLayout::ClonesArray => self.schema_mismatch(
                 field,
                 ExpectedType::Description("TClonesArray via Entry::get_clones(...)".to_owned()),
@@ -667,11 +705,37 @@ impl Entry {
         }
     }
 
+    fn get_vec_mismatch(&self, field: &EntryField, expected: ExpectedType) -> Error {
+        match field.layout {
+            FieldLayout::Flat(_) | FieldLayout::String => self.schema_mismatch(
+                field,
+                ExpectedType::Description("scalar value via Entry::get(...)".to_owned()),
+            ),
+            FieldLayout::Jagged => self.schema_mismatch(
+                field,
+                ExpectedType::Description("slice via Entry::get_slice(...)".to_owned()),
+            ),
+            FieldLayout::ClonesArray => self.schema_mismatch(
+                field,
+                ExpectedType::Description("TClonesArray via Entry::get_clones(...)".to_owned()),
+            ),
+            FieldLayout::Object => self.schema_mismatch(
+                field,
+                ExpectedType::Description("ROOT object via Entry::get_object(...)".to_owned()),
+            ),
+            FieldLayout::Vector => self.schema_mismatch(field, expected),
+        }
+    }
+
     fn get_object_mismatch(&self, field: &EntryField) -> Error {
         match field.layout {
             FieldLayout::ClonesArray => self.schema_mismatch(
                 field,
                 ExpectedType::Description("TClonesArray via Entry::get_clones(...)".to_owned()),
+            ),
+            FieldLayout::Vector => self.schema_mismatch(
+                field,
+                ExpectedType::Description("Vec via Entry::get_vec(...)".to_owned()),
             ),
             FieldLayout::Jagged => self.schema_mismatch(
                 field,
@@ -692,6 +756,10 @@ impl Entry {
             FieldLayout::Object => self.schema_mismatch(
                 field,
                 ExpectedType::Description("ROOT object via Entry::get_object(...)".to_owned()),
+            ),
+            FieldLayout::Vector => self.schema_mismatch(
+                field,
+                ExpectedType::Description("Vec via Entry::get_vec(...)".to_owned()),
             ),
             FieldLayout::Jagged => self.schema_mismatch(
                 field,
@@ -724,6 +792,8 @@ impl SelectionColumn {
         let type_name = branch.type_name();
         let layout = if branch.is_string() {
             FieldLayout::String
+        } else if branch.is_stl_vector() {
+            FieldLayout::Vector
         } else if branch.is_clones_array() {
             FieldLayout::ClonesArray
         } else if branch.is_object() {
@@ -796,6 +866,11 @@ impl SelectionColumn {
             FieldLayout::String => EntryFieldValue::String(
                 self.cursor
                     .next_string_bytes()
+                    .map_err(|error| self.cursor.fail(error))?,
+            ),
+            FieldLayout::Vector => EntryFieldValue::Vector(
+                self.cursor
+                    .next_stl_vector()
                     .map_err(|error| self.cursor.fail(error))?,
             ),
             FieldLayout::ClonesArray => EntryFieldValue::ClonesArray(
@@ -900,20 +975,25 @@ impl SelectionColumn {
                     offsets,
                 ))
             }
-            FieldLayout::ClonesArray | FieldLayout::Object => Err(Error::Unsupported {
-                kind: crate::UnsupportedKind::Feature {
-                    name: if self.layout == FieldLayout::ClonesArray {
-                        "batching TClonesArray tree branches"
-                    } else {
-                        "batching ROOT object tree branches"
+            FieldLayout::ClonesArray | FieldLayout::Object | FieldLayout::Vector => {
+                Err(Error::Unsupported {
+                    kind: crate::UnsupportedKind::Feature {
+                        name: match self.layout {
+                            FieldLayout::ClonesArray => "batching TClonesArray tree branches",
+                            FieldLayout::Object => "batching ROOT object tree branches",
+                            FieldLayout::Vector => "batching STL vector tree branches",
+                            FieldLayout::Flat(_) | FieldLayout::Jagged | FieldLayout::String => {
+                                unreachable!("handled in earlier match arms")
+                            }
+                        },
                     },
-                },
-                context: Box::new({
-                    let mut context = self.context.clone();
-                    context.entry = Some(entry_start);
-                    context
-                }),
-            }),
+                    context: Box::new({
+                        let mut context = self.context.clone();
+                        context.entry = Some(entry_start);
+                        context
+                    }),
+                })
+            }
         }
     }
 
@@ -926,6 +1006,7 @@ impl SelectionColumn {
             ),
             FieldLayout::Jagged
             | FieldLayout::String
+            | FieldLayout::Vector
             | FieldLayout::ClonesArray
             | FieldLayout::Object => 0,
         }
@@ -946,6 +1027,7 @@ pub(crate) enum FieldLayout {
     Flat(usize),
     Jagged,
     String,
+    Vector,
     ClonesArray,
     Object,
 }
@@ -955,6 +1037,7 @@ enum EntryFieldValue {
     Flat(Vec<u8>),
     Jagged(JaggedValues),
     String(Vec<u8>),
+    Vector(Vec<DynamicValue>),
     ClonesArray(ClonesArrayObject),
     Object(DynamicObject),
 }
@@ -989,6 +1072,7 @@ fn found_type(type_name: &str, layout: FieldLayout) -> FoundType {
         FieldLayout::Flat(len) => FoundType::Primitive(format!("{type_name}[{len}]")),
         FieldLayout::Jagged => FoundType::Primitive(format!("{type_name}[]")),
         FieldLayout::String => FoundType::Description("ROOT string".to_owned()),
+        FieldLayout::Vector => FoundType::Description(format!("{type_name} STL vector")),
         FieldLayout::ClonesArray => FoundType::Description("TClonesArray".to_owned()),
         FieldLayout::Object => FoundType::RootClass(type_name.to_owned()),
     }
@@ -1055,6 +1139,9 @@ fn entry_field_to_dynamic_value(field: &EntryField) -> Result<DynamicValue> {
             String::from_utf8(bytes.clone())
                 .map_err(|_| Error::format(FormatErrorKind::InvalidUtf8, field.context.clone()))?,
         )),
+        (EntryFieldValue::Vector(values), FieldLayout::Vector) => {
+            Ok(DynamicValue::stl_vector(values.clone()))
+        }
         (EntryFieldValue::Object(object), FieldLayout::Object) => {
             Ok(DynamicValue::from(object.clone()))
         }

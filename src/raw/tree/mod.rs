@@ -18,6 +18,7 @@ mod metadata;
 use metadata::{BranchRecord, LeafRecord, NamedFields};
 
 const OBJECT_REFERENCED_BIT: u32 = 1 << 4;
+const ROOT_STREAMER_STL: i32 = 300;
 const ROOT_STREAMER_TSTRING: i32 = 65;
 const ROOT_STREAMER_OBJECT: i32 = -1;
 
@@ -106,14 +107,24 @@ impl<'a> TreeCursor<'a> {
         self.read_tio_features("TTree payload")?;
 
         let branch_objects = self.read_obj_array("TTree payload")?;
-        let _leaf_objects = self.read_obj_array("TTree payload")?;
-        let _aliases = self.read_object_any("TTree payload")?;
+        self.skip_obj_array("TTree payload")?;
+        let _aliases = self.read_object_any("TTree payload").map_err(|error| {
+            error.with_context(self.context_now().with_branch_path("TTree::fAliases"))
+        })?;
         self.skip_tarray_d("TTree payload")?;
         self.skip_tarray_i("TTree payload")?;
-        let _tree_index = self.read_object_any("TTree payload")?;
-        let _friends = self.read_object_any("TTree payload")?;
-        let user_info = self.read_object_any("TTree payload")?;
-        let _branch_ref = self.read_object_any("TTree payload")?;
+        let _tree_index = self.read_object_any("TTree payload").map_err(|error| {
+            error.with_context(self.context_now().with_branch_path("TTree::fTreeIndex"))
+        })?;
+        let _friends = self.read_object_any("TTree payload").map_err(|error| {
+            error.with_context(self.context_now().with_branch_path("TTree::fFriends"))
+        })?;
+        let user_info = self.read_object_any("TTree payload").map_err(|error| {
+            error.with_context(self.context_now().with_branch_path("TTree::fUserInfo"))
+        })?;
+        let _branch_ref = self.read_object_any("TTree payload").map_err(|error| {
+            error.with_context(self.context_now().with_branch_path("TTree::fBranchRef"))
+        })?;
 
         self.finish_frame(frame, "TTree payload")?;
 
@@ -181,6 +192,13 @@ impl<'a> TreeCursor<'a> {
         }
         self.finish_frame(frame, "TObjArray payload")?;
         Ok(objects)
+    }
+
+    fn skip_obj_array(&mut self, section: &'static str) -> Result<()> {
+        let frame = self.read_frame(section, "TObjArray")?;
+        self.expect_version("TObjArray", frame, 3)?;
+        self.position = frame.end;
+        Ok(())
     }
 
     fn skip_tarray_i(&mut self, section: &'static str) -> Result<()> {
