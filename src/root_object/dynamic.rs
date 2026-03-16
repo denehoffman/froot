@@ -1,16 +1,14 @@
+use crate::container::{ContainerItemSchema, ContainerSchema, parse_container_schema};
 use crate::dynamic::{DynamicObject, DynamicValue};
 use crate::error::unsupported_root_class_version;
 use crate::file::FileState;
 use crate::layout::{LayoutField, LayoutObject, LayoutValue};
+use crate::root_object::layout_decode::StlLayoutDecodeBackend;
 use crate::rootio::payload::{ObjectCursor, ObjectFrame};
 use crate::rootio::streamer::{
     StreamerElementSchema, StreamerElementSchemaKind, StreamerRegistry, StreamerSchema,
-    SupportedStlCollection, SupportedStlItem, SupportedStlPrimitive, stl_pair_type_name,
-    supported_stl_collection_type,
 };
-use crate::{
-    Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result, UnsupportedKind,
-};
+use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
 pub(crate) fn decode_dynamic_object(
     payload: &[u8],
@@ -210,7 +208,7 @@ impl<'a> DynamicCursor<'a> {
         type_name: &str,
         registry: &StreamerRegistry,
     ) -> Result<DynamicValue> {
-        let Some(collection) = supported_stl_collection_type(type_name) else {
+        let Some(collection) = parse_container_schema(type_name) else {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::Feature {
                     name: "dynamic object STL fields",
@@ -219,7 +217,7 @@ impl<'a> DynamicCursor<'a> {
             });
         };
         Ok(self
-            .read_stl_collection_value(type_name, None, collection, registry)?
+            .read_stl_collection_layout_value(type_name, None, collection, registry)?
             .into_dynamic_value())
     }
 
@@ -741,7 +739,7 @@ impl<'a> DynamicCursor<'a> {
         element: &StreamerElementSchema,
         registry: &StreamerRegistry,
     ) -> Result<LayoutField> {
-        let Some(collection) = supported_stl_collection_type(element.type_name()) else {
+        let Some(collection) = parse_container_schema(element.type_name()) else {
             return Err(self.unsupported_feature(
                 "dynamic object STL fields",
                 class_name,
@@ -751,89 +749,13 @@ impl<'a> DynamicCursor<'a> {
         Ok(LayoutField::new(
             element.name().to_owned(),
             element.title().to_owned(),
-            match self.read_stl_collection_value(
+            self.read_stl_collection_layout_value(
                 class_name,
                 Some(element.name()),
                 collection,
                 registry,
-            )? {
-                LayoutValue::Vector(values) => LayoutValue::array(values),
-                other => other,
-            },
+            )?,
         ))
-    }
-
-    fn read_stl_collection_value(
-        &mut self,
-        class_name: &str,
-        field_name: Option<&str>,
-        collection: SupportedStlCollection<'_>,
-        registry: &StreamerRegistry,
-    ) -> Result<LayoutValue> {
-        let frame = self.read_frame(
-            "dynamic ROOT object",
-            "dynamic object byte count",
-            collection.class_name(),
-        )?;
-        if frame.version <= 0 {
-            return Err(unsupported_root_class_version(
-                collection.class_name(),
-                frame.version,
-                None,
-                None,
-                self.context_for_field_at(frame.start_offset, class_name, field_name),
-            ));
-        }
-
-        match collection {
-            SupportedStlCollection::Vector { item } => Ok(LayoutValue::vector(
-                self.read_stl_vector_layout_values(class_name, field_name, item, frame, registry)?,
-            )),
-            SupportedStlCollection::Map { key, value } => {
-                Ok(LayoutValue::map(self.read_stl_map_layout_entries(
-                    class_name, field_name, key, value, frame, registry,
-                )?))
-            }
-        }
-    }
-
-    fn read_stl_vector_layout_values(
-        &mut self,
-        class_name: &str,
-        field_name: Option<&str>,
-        item: SupportedStlItem<'_>,
-        frame: ObjectFrame,
-        registry: &StreamerRegistry,
-    ) -> Result<Vec<LayoutValue>> {
-        if let SupportedStlItem::Object(item_type) = item
-            && (frame.version & 0x4000) != 0
-        {
-            return self.read_stl_memberwise_object_layout_values(
-                class_name, field_name, item_type, frame, registry,
-            );
-        }
-
-        let len = self.read_i32("dynamic ROOT object")?;
-        let len = usize::try_from(len).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidLength {
-                    field: "std::vector length",
-                    value: i64::from(len),
-                },
-                self.context_for_field_at(frame.start_offset, class_name, field_name),
-            )
-        })?;
-
-        let mut values = Vec::with_capacity(len);
-        for _ in 0..len {
-            values.push(self.read_stl_item_layout_value(class_name, field_name, item, registry)?);
-        }
-
-        self.finish_frame(frame, "dynamic ROOT object payload", "std::vector")
-            .map_err(|error| {
-                error.with_context(self.context_for_field_now(class_name, field_name))
-            })?;
-        Ok(values)
     }
 
     fn read_stl_memberwise_layout_objects(
@@ -857,154 +779,6 @@ impl<'a> DynamicCursor<'a> {
         .map_err(|error| error.with_context(self.context_for_field_now(class_name, field_name)))?;
 
         Ok(builders)
-    }
-
-    fn read_stl_memberwise_object_layout_values(
-        &mut self,
-        class_name: &str,
-        field_name: Option<&str>,
-        item_type: &str,
-        frame: ObjectFrame,
-        registry: &StreamerRegistry,
-    ) -> Result<Vec<LayoutValue>> {
-        let _class_version_hint = self.read_u16("dynamic ROOT object")?;
-        let len = self.read_i32("dynamic ROOT object")?;
-        let len = usize::try_from(len).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidLength {
-                    field: "std::vector length",
-                    value: i64::from(len),
-                },
-                self.context_for_field_at(frame.start_offset, class_name, field_name),
-            )
-        })?;
-
-        let schema = resolve_latest_schema(registry, item_type).ok_or_else(|| {
-            unsupported_root_class_version(
-                item_type,
-                0,
-                registry.versions(item_type),
-                None,
-                self.context_for_field_at(frame.start_offset, class_name, field_name),
-            )
-        })?;
-
-        let values = self
-            .read_stl_memberwise_layout_objects(
-                class_name, field_name, item_type, schema, len, registry,
-            )?
-            .into_iter()
-            .map(LayoutValue::object)
-            .collect();
-
-        self.finish_frame(frame, "dynamic ROOT object payload", "std::vector")
-            .map_err(|error| {
-                error.with_context(self.context_for_field_now(class_name, field_name))
-            })?;
-
-        Ok(values)
-    }
-
-    fn read_stl_map_layout_entries(
-        &mut self,
-        class_name: &str,
-        field_name: Option<&str>,
-        key: SupportedStlItem<'_>,
-        value: SupportedStlItem<'_>,
-        frame: ObjectFrame,
-        registry: &StreamerRegistry,
-    ) -> Result<Vec<(LayoutValue, LayoutValue)>> {
-        let _class_version_hint = self.read_u16("dynamic ROOT object")?;
-        let checksum = self.read_u32("dynamic ROOT object")?;
-        let len = self.read_i32("dynamic ROOT object")?;
-        let len = usize::try_from(len).map_err(|_| {
-            Error::format(
-                FormatErrorKind::InvalidLength {
-                    field: "std::map length",
-                    value: i64::from(len),
-                },
-                self.context_for_field_at(frame.start_offset, class_name, field_name),
-            )
-        })?;
-
-        let pair_type = stl_pair_type_name(key, value);
-        let schema = registry
-            .get_by_checksum(&pair_type, checksum)
-            .ok_or_else(|| {
-                unsupported_root_class_version(
-                    &pair_type,
-                    0,
-                    registry.versions(&pair_type),
-                    None,
-                    self.context_for_field_at(frame.start_offset, class_name, field_name),
-                )
-            })?;
-
-        let builders = self.read_stl_memberwise_layout_objects(
-            class_name, field_name, &pair_type, schema, len, registry,
-        )?;
-
-        self.finish_frame(frame, "dynamic ROOT object payload", "std::map")
-            .map_err(|error| {
-                error.with_context(self.context_for_field_now(class_name, field_name))
-            })?;
-
-        builders.into_iter().map(layout_pair_entry).collect()
-    }
-
-    fn read_stl_item_layout_value(
-        &mut self,
-        class_name: &str,
-        field_name: Option<&str>,
-        item: SupportedStlItem<'_>,
-        registry: &StreamerRegistry,
-    ) -> Result<LayoutValue> {
-        match item {
-            SupportedStlItem::Object(class) => {
-                Ok(LayoutValue::object(LayoutObject::from_dynamic_object(
-                    self.read_dynamic_object(class, "", "", registry)
-                        .map_err(|error| {
-                            error.with_context(self.context_for_field_now(class_name, field_name))
-                        })?,
-                )))
-            }
-            SupportedStlItem::String => Ok(LayoutValue::scalar(DynamicValue::String(
-                self.read_tstring("dynamic ROOT object")?,
-            ))),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::Bool) => Ok(LayoutValue::scalar(
-                DynamicValue::Bool(self.read_u8("dynamic ROOT object")? != 0),
-            )),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::Char) => Ok(LayoutValue::scalar(
-                DynamicValue::Int8(self.read_u8("dynamic ROOT object")? as i8),
-            )),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::UChar) => Ok(LayoutValue::scalar(
-                DynamicValue::UInt8(self.read_u8("dynamic ROOT object")?),
-            )),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::Short) => Ok(LayoutValue::scalar(
-                DynamicValue::Int16(self.read_i16("dynamic ROOT object")?),
-            )),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::UShort) => Ok(LayoutValue::scalar(
-                DynamicValue::UInt16(self.read_u16("dynamic ROOT object")?),
-            )),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::Int) => Ok(LayoutValue::scalar(
-                DynamicValue::Int32(self.read_i32("dynamic ROOT object")?),
-            )),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::UInt) => Ok(LayoutValue::scalar(
-                DynamicValue::UInt32(self.read_u32("dynamic ROOT object")?),
-            )),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::LongLong) => Ok(
-                LayoutValue::scalar(DynamicValue::Int64(self.read_i64("dynamic ROOT object")?)),
-            ),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::ULongLong) => Ok(
-                LayoutValue::scalar(DynamicValue::UInt64(self.read_u64("dynamic ROOT object")?)),
-            ),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::Float) => Ok(LayoutValue::scalar(
-                DynamicValue::Float32(self.read_f32("dynamic ROOT object")?),
-            )),
-            SupportedStlItem::Primitive(SupportedStlPrimitive::Double) => Ok(LayoutValue::scalar(
-                DynamicValue::Float64(self.read_f64("dynamic ROOT object")?),
-            )),
-        }
     }
 
     fn read_scalar_value(
@@ -1169,6 +943,212 @@ impl<'a> DynamicCursor<'a> {
     }
 }
 
+impl StlLayoutDecodeBackend for DynamicCursor<'_> {
+    fn read_collection_frame(
+        &mut self,
+        collection: &ContainerSchema<'_>,
+        _class_name: &str,
+        _field_name: Option<&str>,
+    ) -> Result<ObjectFrame> {
+        self.read_frame(
+            "dynamic ROOT object",
+            "dynamic object byte count",
+            collection.class_name(),
+        )
+    }
+
+    fn finish_collection_frame(
+        &mut self,
+        frame: ObjectFrame,
+        what: &'static str,
+        class_name: &str,
+        field_name: Option<&str>,
+    ) -> Result<()> {
+        self.finish_frame(frame, what, class_name)
+            .map_err(|error| error.with_context(self.context_for_field_now(class_name, field_name)))
+    }
+
+    fn read_collection_u8(&mut self) -> Result<u8> {
+        self.read_u8("dynamic ROOT object")
+    }
+
+    fn read_collection_u16(&mut self) -> Result<u16> {
+        self.read_u16("dynamic ROOT object")
+    }
+
+    fn read_collection_i32(&mut self) -> Result<i32> {
+        self.read_i32("dynamic ROOT object")
+    }
+
+    fn read_collection_u32(&mut self) -> Result<u32> {
+        self.read_u32("dynamic ROOT object")
+    }
+
+    fn read_collection_i64(&mut self) -> Result<i64> {
+        self.read_i64("dynamic ROOT object")
+    }
+
+    fn read_collection_u64(&mut self) -> Result<u64> {
+        self.read_u64("dynamic ROOT object")
+    }
+
+    fn read_collection_i16(&mut self) -> Result<i16> {
+        self.read_i16("dynamic ROOT object")
+    }
+
+    fn read_collection_f32(&mut self) -> Result<f32> {
+        self.read_f32("dynamic ROOT object")
+    }
+
+    fn read_collection_f64(&mut self) -> Result<f64> {
+        self.read_f64("dynamic ROOT object")
+    }
+
+    fn read_collection_tstring(&mut self) -> Result<String> {
+        self.read_tstring("dynamic ROOT object")
+    }
+
+    fn field_context_at(
+        &self,
+        offset: u64,
+        class_name: &str,
+        field_name: Option<&str>,
+    ) -> ErrorContext {
+        self.context_for_field_at(offset, class_name, field_name)
+    }
+
+    fn read_object_item(
+        &mut self,
+        class_name: &str,
+        field_name: Option<&str>,
+        item_class_name: &str,
+        registry: &StreamerRegistry,
+    ) -> Result<LayoutObject> {
+        self.read_dynamic_object(item_class_name, "", "", registry)
+            .map(LayoutObject::from_dynamic_object)
+            .map_err(|error| error.with_context(self.context_for_field_now(class_name, field_name)))
+    }
+
+    fn read_memberwise_object_layout_values(
+        &mut self,
+        class_name: &str,
+        field_name: Option<&str>,
+        item_class_name: &str,
+        frame: ObjectFrame,
+        registry: &StreamerRegistry,
+    ) -> Result<Vec<LayoutValue>> {
+        let _class_version_hint = self.read_u16("dynamic ROOT object")?;
+        let len = self.read_len_i32(
+            "std::vector length",
+            frame.start_offset,
+            class_name,
+            field_name,
+        )?;
+
+        let schema = resolve_latest_schema(registry, item_class_name).ok_or_else(|| {
+            unsupported_root_class_version(
+                item_class_name,
+                0,
+                registry.versions(item_class_name),
+                None,
+                self.context_for_field_at(frame.start_offset, class_name, field_name),
+            )
+        })?;
+
+        let values = self
+            .read_stl_memberwise_layout_objects(
+                class_name,
+                field_name,
+                item_class_name,
+                schema,
+                len,
+                registry,
+            )?
+            .into_iter()
+            .map(LayoutValue::object)
+            .collect();
+
+        self.finish_collection_frame(
+            frame,
+            "dynamic ROOT object payload",
+            "std::vector",
+            field_name,
+        )?;
+        Ok(values)
+    }
+
+    fn read_memberwise_container_values(
+        &mut self,
+        class_name: &str,
+        field_name: Option<&str>,
+        schema: &ContainerSchema<'_>,
+        frame: ObjectFrame,
+        registry: &StreamerRegistry,
+    ) -> Result<Vec<LayoutValue>> {
+        let len = self.read_len_i32(
+            "std::vector length",
+            frame.start_offset,
+            class_name,
+            field_name,
+        )?;
+
+        let mut values = Vec::with_capacity(len);
+        for _ in 0..len {
+            values.push(
+                self.read_inline_container_item_impl(class_name, field_name, schema, registry)?,
+            );
+        }
+
+        self.finish_collection_frame(
+            frame,
+            "dynamic ROOT object payload",
+            "std::vector",
+            field_name,
+        )?;
+        Ok(values)
+    }
+
+    fn read_inline_container_item(
+        &mut self,
+        class_name: &str,
+        field_name: Option<&str>,
+        schema: &ContainerSchema<'_>,
+        registry: &StreamerRegistry,
+    ) -> Result<LayoutValue> {
+        self.read_inline_container_item_impl(class_name, field_name, schema, registry)
+    }
+
+    fn read_inline_map_entries(
+        &mut self,
+        class_name: &str,
+        field_name: Option<&str>,
+        _key: &ContainerItemSchema<'_>,
+        _value: &ContainerItemSchema<'_>,
+        _registry: &StreamerRegistry,
+    ) -> Result<Vec<(LayoutValue, LayoutValue)>> {
+        Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "nested STL maps in dynamic object fields",
+            },
+            context: Box::new(self.context_for_field_now(class_name, field_name)),
+        })
+    }
+}
+
+impl DynamicCursor<'_> {
+    fn read_inline_container_item_impl(
+        &mut self,
+        class_name: &str,
+        field_name: Option<&str>,
+        schema: &ContainerSchema<'_>,
+        registry: &StreamerRegistry,
+    ) -> Result<LayoutValue> {
+        schema
+            .codec()
+            .decode_inline_item(self, class_name, field_name, schema.args(), registry)
+    }
+}
+
 fn fixed_array_len(element: &StreamerElementSchema) -> usize {
     if element.array_dim() <= 0 && element.array_length() <= 0 {
         return 1;
@@ -1189,25 +1169,6 @@ fn fixed_array_len(element: &StreamerElementSchema) -> usize {
         len = len.saturating_mul(dim);
     }
     len.max(1)
-}
-
-fn layout_pair_entry(object: LayoutObject) -> Result<(LayoutValue, LayoutValue)> {
-    let mut fields = object.into_fields().into_iter();
-    let Some(first) = fields.next() else {
-        return Err(Error::SchemaMismatch {
-            expected: ExpectedType::Description("std::pair first field".to_owned()),
-            found: FoundType::Description("empty pair object".to_owned()),
-            context: Box::new(ErrorContext::default()),
-        });
-    };
-    let Some(second) = fields.next() else {
-        return Err(Error::SchemaMismatch {
-            expected: ExpectedType::Description("std::pair second field".to_owned()),
-            found: FoundType::Description("truncated pair object".to_owned()),
-            context: Box::new(ErrorContext::default()),
-        });
-    };
-    Ok((first.into_value(), second.into_value()))
 }
 
 fn clones_array_uses_objectwise_layout(bytes: &[u8]) -> bool {

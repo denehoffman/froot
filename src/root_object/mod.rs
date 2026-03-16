@@ -7,6 +7,7 @@ pub(crate) mod builtin;
 mod collection;
 pub(crate) mod decode;
 pub(crate) mod dynamic;
+pub(crate) mod layout_decode;
 pub mod physics;
 pub(crate) mod top_level;
 

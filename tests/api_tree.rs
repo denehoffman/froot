@@ -17,12 +17,12 @@ fn fixture_path(name: &str) -> PathBuf {
 }
 
 fn object_array_points(object: &DynamicObject, field_name: &str) -> Vec<(f64, f64)> {
-    object
-        .field(field_name)
-        .unwrap()
-        .value()
-        .as_array()
-        .unwrap()
+    let values = match object.field(field_name).unwrap().value() {
+        DynamicValue::Array(values) | DynamicValue::Vector(values) => values.as_slice(),
+        other => panic!("expected object array/vector field, found {other:?}"),
+    };
+
+    values
         .iter()
         .map(|value| {
             let point = value.as_object().unwrap();
@@ -1024,6 +1024,41 @@ fn iterates_object_branch_entries_with_object_vector_fields() {
 }
 
 #[test]
+fn iterates_object_branch_entries_with_nested_vector_fields() {
+    let file = File::open(fixture_path("tree_stl_nested_vector_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects[0].get::<i32>("id").unwrap(), 101);
+    assert_eq!(objects[0].get::<String>("label").unwrap(), "first");
+    assert_eq!(
+        objects[0].field("items").unwrap().value(),
+        &DynamicValue::Vector(vec![
+            DynamicValue::Vector(vec![DynamicValue::Int32(1), DynamicValue::Int32(2)]),
+            DynamicValue::Vector(vec![DynamicValue::Int32(3), DynamicValue::Int32(4)]),
+        ])
+    );
+
+    assert_eq!(objects[1].get::<i32>("id").unwrap(), 202);
+    assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
+    assert_eq!(
+        objects[1].field("items").unwrap().value(),
+        &DynamicValue::Vector(vec![DynamicValue::Vector(vec![
+            DynamicValue::Int32(5),
+            DynamicValue::Int32(6),
+            DynamicValue::Int32(7),
+        ])])
+    );
+}
+
+#[test]
 fn iterates_object_branch_entries_with_map_fields() {
     let file = File::open(fixture_path("tree_stl_map_object.root")).unwrap();
     let tree = file.tree("Events").unwrap();
@@ -1051,6 +1086,40 @@ fn iterates_object_branch_entries_with_map_fields() {
             (DynamicValue::Int32(8), DynamicValue::Int32(80)),
         ]
     );
+}
+
+#[test]
+fn iterates_object_branch_entries_with_object_map_fields() {
+    let file = File::open(fixture_path("tree_stl_object_map_object.root")).unwrap();
+    let tree = file.tree("Events").unwrap();
+
+    let objects = tree
+        .branch("value")
+        .unwrap()
+        .iter_objects()
+        .unwrap()
+        .collect::<FrootResult<Vec<_>>>()
+        .unwrap();
+
+    assert_eq!(objects[0].get::<i32>("id").unwrap(), 101);
+    assert_eq!(objects[0].get::<String>("label").unwrap(), "first");
+    let first_entries = objects[0].get_map("values").unwrap();
+    assert_eq!(first_entries.len(), 2);
+    let DynamicValue::Object(alpha) = &first_entries[0].1 else {
+        panic!("expected object-valued map entry");
+    };
+    assert_eq!(alpha.get::<f64>("x").unwrap(), 1.0);
+    assert_eq!(alpha.get::<f64>("y").unwrap(), 2.0);
+
+    assert_eq!(objects[1].get::<i32>("id").unwrap(), 202);
+    assert_eq!(objects[1].get::<String>("label").unwrap(), "second");
+    let second_entries = objects[1].get_map("values").unwrap();
+    assert_eq!(second_entries.len(), 1);
+    let DynamicValue::Object(gamma) = &second_entries[0].1 else {
+        panic!("expected object-valued map entry");
+    };
+    assert_eq!(gamma.get::<f64>("x").unwrap(), 5.0);
+    assert_eq!(gamma.get::<f64>("y").unwrap(), 6.0);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 #include "TFile.h"
 #include "Rtypes.h"
 #include "TString.h"
+#include <map>
 #include <vector>
 
 #ifdef __CLING__
@@ -31,7 +32,7 @@ class DemoPoint {
 
 class DemoNested {
  public:
-  std::vector<std::vector<int>> items;
+  std::vector<std::map<int, int>> items;
 
   ClassDefNV(DemoNested, 1);
 };
@@ -64,8 +65,8 @@ void generate_unsupported_auto_streamed() {
 
   DemoNested nested;
   nested.items = {
-      {1, 2},
-      {3, 4, 5},
+      {{1, 2}, {3, 4}},
+      {{5, 6}},
   };
 
   DemoComposite composite;

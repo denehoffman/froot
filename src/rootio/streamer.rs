@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use crate::container::{ContainerItemSchema, ContainerSchema, parse_container_schema};
 use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
 use crate::rootio::classes::common::{TNamedV1, TObjArrayV3};
 use crate::rootio::refs::{BYTE_COUNT_MASK, ObjectRefState, ReadObjectRefBackend};
@@ -354,182 +355,57 @@ pub(crate) fn supports_dynamic_schema(
 }
 
 fn supported_dynamic_stl_type(stl_type: i32, type_name: &str, registry: &StreamerRegistry) -> bool {
-    supported_stl_collection_type(type_name).is_some_and(|collection| {
-        match (stl_type, collection) {
-            (1, SupportedStlCollection::Vector { item }) => {
-                supported_dynamic_stl_item(item, registry)
-            }
-            (4, SupportedStlCollection::Map { key, value }) => {
-                supported_dynamic_stl_item(key, registry)
-                    && supported_dynamic_stl_item(value, registry)
-            }
-            _ => false,
-        }
-    })
+    parse_container_schema(type_name)
+        .filter(|schema| schema.stl_type() == stl_type)
+        .is_some_and(|schema| supported_dynamic_container_schema(&schema, registry))
 }
 
-fn supported_dynamic_stl_item(item: SupportedStlItem<'_>, registry: &StreamerRegistry) -> bool {
+fn supported_dynamic_container_schema(
+    schema: &ContainerSchema<'_>,
+    registry: &StreamerRegistry,
+) -> bool {
+    schema
+        .codec()
+        .supports_recursive_items(schema.args(), &mut |item| {
+            supported_dynamic_container_item(item, registry)
+        })
+}
+
+fn supported_dynamic_container_item(
+    item: &ContainerItemSchema<'_>,
+    registry: &StreamerRegistry,
+) -> bool {
     match item {
-        SupportedStlItem::Primitive(_) | SupportedStlItem::String => true,
-        SupportedStlItem::Object(class_name) => registry
+        ContainerItemSchema::Primitive(_) | ContainerItemSchema::String => true,
+        ContainerItemSchema::Object(class_name) => registry
             .versions(class_name)
             .and_then(|versions| versions.last().copied())
             .and_then(|version| registry.get_exact(class_name, i32::from(version)))
             .is_some_and(|nested_schema| supports_dynamic_schema(nested_schema, registry)),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SupportedStlPrimitive {
-    Bool,
-    Char,
-    UChar,
-    Short,
-    UShort,
-    Int,
-    UInt,
-    LongLong,
-    ULongLong,
-    Float,
-    Double,
-}
-
-impl SupportedStlPrimitive {
-    pub(crate) fn type_name(self) -> &'static str {
-        match self {
-            Self::Bool => "bool",
-            Self::Char => "char",
-            Self::UChar => "unsigned char",
-            Self::Short => "short",
-            Self::UShort => "unsigned short",
-            Self::Int => "int",
-            Self::UInt => "unsigned int",
-            Self::LongLong => "long long",
-            Self::ULongLong => "unsigned long long",
-            Self::Float => "float",
-            Self::Double => "double",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SupportedStlItem<'a> {
-    Primitive(SupportedStlPrimitive),
-    String,
-    Object(&'a str),
-}
-
-impl<'a> SupportedStlItem<'a> {
-    pub(crate) fn type_name(self) -> &'a str {
-        match self {
-            Self::Primitive(primitive) => primitive.type_name(),
-            Self::String => "TString",
-            Self::Object(class_name) => class_name,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SupportedStlCollection<'a> {
-    Vector {
-        item: SupportedStlItem<'a>,
-    },
-    Map {
-        key: SupportedStlItem<'a>,
-        value: SupportedStlItem<'a>,
-    },
-}
-
-impl SupportedStlCollection<'_> {
-    pub(crate) fn class_name(self) -> &'static str {
-        match self {
-            Self::Vector { .. } => "std::vector",
-            Self::Map { .. } => "std::map",
-        }
-    }
-}
-
-pub(crate) fn supported_stl_collection_type(type_name: &str) -> Option<SupportedStlCollection<'_>> {
-    let trimmed = type_name.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix("vector<")
-        .and_then(|inner| inner.strip_suffix('>'))
-    {
-        let args = split_template_args(inner);
-        let [item] = args.as_slice() else {
-            return None;
-        };
-        return supported_stl_item_type(item).map(|item| SupportedStlCollection::Vector { item });
-    }
-
-    if let Some(inner) = trimmed
-        .strip_prefix("map<")
-        .and_then(|inner| inner.strip_suffix('>'))
-    {
-        let args = split_template_args(inner);
-        let [key, value] = args.as_slice() else {
-            return None;
-        };
-        return Some(SupportedStlCollection::Map {
-            key: supported_stl_item_type(key)?,
-            value: supported_stl_item_type(value)?,
-        });
-    }
-
-    None
-}
-
-pub(crate) fn stl_pair_type_name(key: SupportedStlItem<'_>, value: SupportedStlItem<'_>) -> String {
-    format!("pair<{},{}>", key.type_name(), value.type_name())
-}
-
-fn supported_stl_item_type(type_name: &str) -> Option<SupportedStlItem<'_>> {
-    let trimmed = type_name.trim();
-    match trimmed {
-        "TString" => Some(SupportedStlItem::String),
-        "bool" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Bool)),
-        "char" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Char)),
-        "unsigned char" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::UChar)),
-        "short" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Short)),
-        "unsigned short" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::UShort)),
-        "int" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Int)),
-        "unsigned int" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::UInt)),
-        "long long" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::LongLong)),
-        "unsigned long long" => Some(SupportedStlItem::Primitive(
-            SupportedStlPrimitive::ULongLong,
-        )),
-        "float" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Float)),
-        "double" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Double)),
-        _ if trimmed.is_empty()
-            || trimmed.starts_with("vector<")
-            || trimmed.starts_with("map<") =>
-        {
-            None
-        }
-        _ => Some(SupportedStlItem::Object(trimmed)),
-    }
-}
-
-fn split_template_args(inner: &str) -> Vec<&str> {
-    let mut args = Vec::new();
-    let mut depth = 0_i32;
-    let mut start = 0_usize;
-    for (index, ch) in inner.char_indices() {
-        match ch {
-            '<' => depth += 1,
-            '>' => depth -= 1,
-            ',' if depth == 0 => {
-                args.push(inner[start..index].trim());
-                start = index + 1;
+        ContainerItemSchema::Container(schema) => {
+            if let Some(item) = schema.vector_item() {
+                supported_dynamic_nested_container_item(item, registry)
+            } else {
+                false
             }
-            _ => {}
         }
     }
-    let tail = inner[start..].trim();
-    if !tail.is_empty() {
-        args.push(tail);
+}
+
+fn supported_dynamic_nested_container_item(
+    item: &ContainerItemSchema<'_>,
+    registry: &StreamerRegistry,
+) -> bool {
+    match item {
+        ContainerItemSchema::Container(schema) => {
+            if let Some(item) = schema.vector_item() {
+                supported_dynamic_nested_container_item(item, registry)
+            } else {
+                false
+            }
+        }
+        other => supported_dynamic_container_item(other, registry),
     }
-    args
 }
 
 fn nested_class_name(type_name: &str) -> Option<&str> {
@@ -1884,10 +1760,17 @@ fn validate_stl_vector_field_against_schema(
         ));
     };
     if c_type == 61 {
-        let Some(SupportedStlCollection::Vector {
-            item: SupportedStlItem::Object(item_class_name),
-        }) = supported_stl_collection_type(element.type_name())
-        else {
+        let Some(schema) = parse_container_schema(element.type_name()) else {
+            return Err(dynamic_object_schema_error(
+                object,
+                format!(
+                    "field `{}` has unsupported registered STL object schema type `{}`",
+                    field.name(),
+                    element.type_name()
+                ),
+            ));
+        };
+        let Some(ContainerItemSchema::Object(item_class_name)) = schema.vector_item() else {
             return Err(dynamic_object_schema_error(
                 object,
                 format!(
@@ -1908,7 +1791,7 @@ fn validate_stl_vector_field_against_schema(
                     ),
                 ));
             };
-            if nested.class_name() != item_class_name {
+            if nested.class_name() != *item_class_name {
                 return Err(dynamic_object_schema_error(
                     object,
                     format!(
@@ -1961,11 +1844,17 @@ fn validate_stl_map_field_against_schema(
             ),
         ));
     };
-    let Some(SupportedStlCollection::Map {
-        key,
-        value: item_value,
-    }) = supported_stl_collection_type(element.type_name())
-    else {
+    let Some(schema) = parse_container_schema(element.type_name()) else {
+        return Err(dynamic_object_schema_error(
+            object,
+            format!(
+                "field `{}` has unsupported registered STL map schema type `{}`",
+                field.name(),
+                element.type_name()
+            ),
+        ));
+    };
+    let Some((key, item_value)) = schema.map_items() else {
         return Err(dynamic_object_schema_error(
             object,
             format!(
@@ -1976,7 +1865,7 @@ fn validate_stl_map_field_against_schema(
         ));
     };
     for (entry_key, entry_value) in values {
-        if !dynamic_value_matches_stl_supported_item(entry_key, key) {
+        if !dynamic_value_matches_container_item(entry_key, key) {
             return Err(dynamic_object_schema_error(
                 object,
                 format!(
@@ -1986,7 +1875,7 @@ fn validate_stl_map_field_against_schema(
                 ),
             ));
         }
-        if !dynamic_value_matches_stl_supported_item(entry_value, item_value) {
+        if !dynamic_value_matches_container_item(entry_value, item_value) {
             return Err(dynamic_object_schema_error(
                 object,
                 format!(
@@ -2041,18 +1930,23 @@ fn dynamic_value_matches_named_stl_item_type(value: &DynamicValue, type_name: &s
         || matches!((value, type_name), (DynamicValue::String(_), "TString"))
 }
 
-fn dynamic_value_matches_stl_supported_item(
+fn dynamic_value_matches_container_item(
     value: &DynamicValue,
-    item: SupportedStlItem<'_>,
+    item: &ContainerItemSchema<'_>,
 ) -> bool {
     match item {
-        SupportedStlItem::Primitive(primitive) => {
+        ContainerItemSchema::Primitive(primitive) => {
             dynamic_value_matches_named_stl_item_type(value, primitive.type_name())
         }
-        SupportedStlItem::String => dynamic_value_matches_named_stl_item_type(value, "TString"),
-        SupportedStlItem::Object(class_name) => matches!(
+        ContainerItemSchema::String => dynamic_value_matches_named_stl_item_type(value, "TString"),
+        ContainerItemSchema::Object(class_name) => matches!(
             value,
-            DynamicValue::Object(object) if object.class_name() == class_name
+            DynamicValue::Object(object) if object.class_name() == *class_name
+        ),
+        ContainerItemSchema::Container(collection) => collection.codec().matches_dynamic_value(
+            value,
+            collection.args(),
+            &mut dynamic_value_matches_container_item,
         ),
     }
 }

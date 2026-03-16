@@ -18,12 +18,12 @@ fn fixture_path(name: &str) -> PathBuf {
 }
 
 fn object_array_points(object: &DynamicObject, field_name: &str) -> Vec<(f64, f64)> {
-    object
-        .field(field_name)
-        .unwrap()
-        .value()
-        .as_array()
-        .unwrap()
+    let values = match object.field(field_name).unwrap().value() {
+        DynamicValue::Array(values) | DynamicValue::Vector(values) => values.as_slice(),
+        other => panic!("expected object array/vector field, found {other:?}"),
+    };
+
+    values
         .iter()
         .map(|value| {
             let point = value.as_object().unwrap();
@@ -677,7 +677,7 @@ fn reads_auto_streamed_object_with_vector_field_dynamically() {
     assert_eq!(dynamic.get::<String>("label").unwrap(), "vector demo");
     assert_eq!(
         dynamic.field("items").unwrap().value(),
-        &DynamicValue::Array(vec![
+        &DynamicValue::Vector(vec![
             DynamicValue::Int32(1),
             DynamicValue::Int32(2),
             DynamicValue::Int32(3),
@@ -749,6 +749,33 @@ fn reads_auto_streamed_object_with_object_vector_field_dynamically() {
 }
 
 #[test]
+fn reads_auto_streamed_object_with_nested_vector_field_dynamically() {
+    let path = fixture_path("stl_nested_vector_object.root");
+    let file = File::open(&path).unwrap();
+    let object = file.key("value").unwrap().read().unwrap();
+
+    assert_eq!(object.class_name(), "DemoNestedVectorObject");
+
+    let dynamic = object.as_dynamic().expect("dynamic object");
+    assert_eq!(dynamic.get::<i32>("id").unwrap(), 21);
+    assert_eq!(
+        dynamic.get::<String>("label").unwrap(),
+        "nested vector demo"
+    );
+    assert_eq!(
+        dynamic.field("items").unwrap().value(),
+        &DynamicValue::Vector(vec![
+            DynamicValue::Vector(vec![DynamicValue::Int32(1), DynamicValue::Int32(2)]),
+            DynamicValue::Vector(vec![
+                DynamicValue::Int32(3),
+                DynamicValue::Int32(4),
+                DynamicValue::Int32(5),
+            ]),
+        ])
+    );
+}
+
+#[test]
 fn reads_auto_streamed_object_with_map_field_dynamically() {
     let path = fixture_path("stl_map_object.root");
     let file = File::open(&path).unwrap();
@@ -766,6 +793,36 @@ fn reads_auto_streamed_object_with_map_field_dynamically() {
             (DynamicValue::Int32(4), DynamicValue::Int32(40)),
         ]
     );
+}
+
+#[test]
+fn reads_auto_streamed_object_with_object_map_field_dynamically() {
+    let path = fixture_path("stl_object_map_object.root");
+    let file = File::open(&path).unwrap();
+    let object = file.key("value").unwrap().read().unwrap();
+
+    assert_eq!(object.class_name(), "DemoObjectMapObject");
+
+    let dynamic = object.as_dynamic().expect("dynamic object");
+    assert_eq!(dynamic.get::<i32>("id").unwrap(), 17);
+    assert_eq!(dynamic.get::<String>("label").unwrap(), "object map demo");
+
+    let entries = dynamic.get_map("values").unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].0, DynamicValue::String("first".to_owned()));
+    assert_eq!(entries[1].0, DynamicValue::String("second".to_owned()));
+
+    let DynamicValue::Object(first) = &entries[0].1 else {
+        panic!("expected object-valued map entry");
+    };
+    assert_eq!(first.get::<f64>("x").unwrap(), 1.0);
+    assert_eq!(first.get::<f64>("y").unwrap(), 2.0);
+
+    let DynamicValue::Object(second) = &entries[1].1 else {
+        panic!("expected object-valued map entry");
+    };
+    assert_eq!(second.get::<f64>("x").unwrap(), 3.0);
+    assert_eq!(second.get::<f64>("y").unwrap(), 5.0);
 }
 
 #[test]
@@ -848,7 +905,7 @@ fn rejects_nested_auto_streamed_object_with_streamer_schema_details() {
             kind: UnsupportedKind::Feature { name },
             context,
         } => {
-            assert_eq!(name, "dynamic object STL fields");
+            assert_eq!(name, "nested STL maps in dynamic object fields");
             assert_eq!(context.file_path.as_deref(), Some(path.as_path()));
             assert_eq!(context.object_path.as_deref(), Some("nested"));
             assert_eq!(context.branch_path.as_deref(), Some("items"));

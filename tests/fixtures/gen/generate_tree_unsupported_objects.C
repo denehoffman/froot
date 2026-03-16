@@ -1,6 +1,7 @@
 #include "TFile.h"
 #include "TString.h"
 #include "TTree.h"
+#include <map>
 #include <vector>
 
 class DemoUnsupportedTreePoint {
@@ -13,7 +14,7 @@ public:
 
 class DemoUnsupportedTreeObject {
 public:
-  std::vector<std::vector<int>> items;
+  std::vector<std::map<int, int>> items;
   TString label;
 
   ClassDefNV(DemoUnsupportedTreeObject, 1);
@@ -35,15 +36,15 @@ void generate_tree_unsupported_objects() {
 
   event = 1;
   final_state->items = {
-      {1, 2},
-      {3, 4},
+      {{1, 2}, {3, 4}},
+      {{5, 6}},
   };
   final_state->label = "first";
   tree.Fill();
 
   event = 2;
   final_state->items = {
-      {5, 6, 7},
+      {{7, 8}},
   };
   final_state->label = "second";
   tree.Fill();

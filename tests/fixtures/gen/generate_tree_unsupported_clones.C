@@ -3,11 +3,12 @@
 #include "TObject.h"
 #include "TString.h"
 #include "TTree.h"
+#include <map>
 #include <vector>
 
 class DemoUnsupportedClone : public TObject {
 public:
-  std::vector<std::vector<int>> items;
+  std::vector<std::map<int, int>> items;
   TString label;
 
   DemoUnsupportedClone() = default;
@@ -16,7 +17,7 @@ public:
     int seed = 1;
     for (const char *ignored : values) {
       (void)ignored;
-      items.push_back({seed, seed + 1});
+      items.push_back({{seed, seed + 1}});
       seed += 2;
     }
   }

@@ -293,14 +293,18 @@ impl ToDynamicObject for WrittenVectorPoint {
 
 impl FromDynamicObject for WrittenObjectVectorObject {
     fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
-        let items = object
-            .field("items")
-            .and_then(|field| field.value().as_array())
-            .ok_or_else(|| Error::SchemaMismatch {
-                expected: froot::ExpectedType::Description("Vec<dynamic object>".to_owned()),
-                found: froot::FoundType::Description("non-array field".to_owned()),
-                context: Box::new(froot::ErrorContext::default()),
-            })?
+        let values = match object.field("items").map(|field| field.value()) {
+            Some(DynamicValue::Array(values) | DynamicValue::Vector(values)) => values.as_slice(),
+            _ => {
+                return Err(Error::SchemaMismatch {
+                    expected: froot::ExpectedType::Description("Vec<dynamic object>".to_owned()),
+                    found: froot::FoundType::Description("non-array field".to_owned()),
+                    context: Box::new(froot::ErrorContext::default()),
+                });
+            }
+        };
+
+        let items = values
             .iter()
             .map(|value| {
                 let point = value.as_object().ok_or_else(|| Error::SchemaMismatch {

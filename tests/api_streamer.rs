@@ -268,6 +268,18 @@ fn reports_class_support_for_supported_map_schema() {
 }
 
 #[test]
+fn reports_class_support_for_supported_nested_vector_schema() {
+    let file = File::open(fixture_path("stl_nested_vector_object.root")).unwrap();
+    let support = file.class_support().unwrap();
+
+    let object = support
+        .iter()
+        .find(|entry| entry.class_name() == "DemoNestedVectorObject")
+        .unwrap();
+    assert_eq!(object.mode(), &SupportMode::Dynamic);
+}
+
+#[test]
 fn reports_class_support_for_registered_custom_decoders() {
     let file = File::open(fixture_path("unsupported_auto_streamed.root")).unwrap();
     file.register_decoder(DemoNestedDecoder { version: 1 });

@@ -25,10 +25,6 @@ impl LayoutField {
     pub(crate) fn into_dynamic_field(self) -> DynamicField {
         DynamicField::new(self.name, self.title, self.value.into_dynamic_value())
     }
-
-    pub(crate) fn into_value(self) -> LayoutValue {
-        self.value
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,10 +72,6 @@ impl LayoutObject {
 
     pub(crate) fn push_field(&mut self, field: LayoutField) {
         self.fields.push(field);
-    }
-
-    pub(crate) fn into_fields(self) -> Vec<LayoutField> {
-        self.fields
     }
 
     pub(crate) fn from_dynamic_object(object: DynamicObject) -> Self {
