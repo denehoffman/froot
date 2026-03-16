@@ -354,82 +354,182 @@ pub(crate) fn supports_dynamic_schema(
 }
 
 fn supported_dynamic_stl_type(stl_type: i32, type_name: &str, registry: &StreamerRegistry) -> bool {
-    let trimmed = type_name.trim();
-    match stl_type {
-        1 => {
-            matches!(
-                trimmed,
-                "vector<TString>"
-                    | "vector<bool>"
-                    | "vector<char>"
-                    | "vector<unsigned char>"
-                    | "vector<short>"
-                    | "vector<unsigned short>"
-                    | "vector<int>"
-                    | "vector<unsigned int>"
-                    | "vector<long long>"
-                    | "vector<unsigned long long>"
-                    | "vector<float>"
-                    | "vector<double>"
-            ) || vector_object_type_name(trimmed).is_some_and(|nested| {
-                registry
-                    .versions(nested)
-                    .and_then(|versions| versions.last().copied())
-                    .and_then(|version| registry.get_exact(nested, i32::from(version)))
-                    .is_some_and(|nested_schema| supports_dynamic_schema(nested_schema, registry))
-            })
+    supported_stl_collection_type(type_name).is_some_and(|collection| {
+        match (stl_type, collection) {
+            (1, SupportedStlCollection::Vector { item }) => {
+                supported_dynamic_stl_item(item, registry)
+            }
+            (4, SupportedStlCollection::Map { key, value }) => {
+                supported_dynamic_stl_item(key, registry)
+                    && supported_dynamic_stl_item(value, registry)
+            }
+            _ => false,
         }
-        4 => map_pair_type_name(trimmed).is_some(),
-        _ => false,
-    }
-}
-
-fn vector_object_type_name(type_name: &str) -> Option<&str> {
-    let inner = type_name.strip_prefix("vector<")?.strip_suffix('>')?.trim();
-    let inner = inner.split_once(',').map_or(inner, |(head, _)| head).trim();
-    if inner.is_empty()
-        || inner.starts_with("vector<")
-        || matches!(
-            inner,
-            "TString"
-                | "bool"
-                | "char"
-                | "unsigned char"
-                | "short"
-                | "unsigned short"
-                | "int"
-                | "unsigned int"
-                | "long long"
-                | "unsigned long long"
-                | "float"
-                | "double"
-        )
-    {
-        None
-    } else {
-        Some(inner)
-    }
-}
-
-fn map_pair_type_name(type_name: &str) -> Option<&str> {
-    let inner = type_name
-        .trim()
-        .strip_prefix("map<")?
-        .strip_suffix('>')?
-        .trim();
-    let mut parts = inner.split(',').map(str::trim);
-    let left = parts.next()?;
-    let right = parts.next()?;
-    if !matches!(left, "int" | "TString") || !matches!(right, "int" | "TString") {
-        return None;
-    }
-    Some(match (left, right) {
-        ("int", "int") => "pair<int,int>",
-        ("TString", "int") => "pair<TString,int>",
-        ("int", "TString") => "pair<int,TString>",
-        ("TString", "TString") => "pair<TString,TString>",
-        _ => return None,
     })
+}
+
+fn supported_dynamic_stl_item(item: SupportedStlItem<'_>, registry: &StreamerRegistry) -> bool {
+    match item {
+        SupportedStlItem::Primitive(_) | SupportedStlItem::String => true,
+        SupportedStlItem::Object(class_name) => registry
+            .versions(class_name)
+            .and_then(|versions| versions.last().copied())
+            .and_then(|version| registry.get_exact(class_name, i32::from(version)))
+            .is_some_and(|nested_schema| supports_dynamic_schema(nested_schema, registry)),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SupportedStlPrimitive {
+    Bool,
+    Char,
+    UChar,
+    Short,
+    UShort,
+    Int,
+    UInt,
+    LongLong,
+    ULongLong,
+    Float,
+    Double,
+}
+
+impl SupportedStlPrimitive {
+    pub(crate) fn type_name(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Char => "char",
+            Self::UChar => "unsigned char",
+            Self::Short => "short",
+            Self::UShort => "unsigned short",
+            Self::Int => "int",
+            Self::UInt => "unsigned int",
+            Self::LongLong => "long long",
+            Self::ULongLong => "unsigned long long",
+            Self::Float => "float",
+            Self::Double => "double",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SupportedStlItem<'a> {
+    Primitive(SupportedStlPrimitive),
+    String,
+    Object(&'a str),
+}
+
+impl<'a> SupportedStlItem<'a> {
+    pub(crate) fn type_name(self) -> &'a str {
+        match self {
+            Self::Primitive(primitive) => primitive.type_name(),
+            Self::String => "TString",
+            Self::Object(class_name) => class_name,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SupportedStlCollection<'a> {
+    Vector {
+        item: SupportedStlItem<'a>,
+    },
+    Map {
+        key: SupportedStlItem<'a>,
+        value: SupportedStlItem<'a>,
+    },
+}
+
+impl SupportedStlCollection<'_> {
+    pub(crate) fn class_name(self) -> &'static str {
+        match self {
+            Self::Vector { .. } => "std::vector",
+            Self::Map { .. } => "std::map",
+        }
+    }
+}
+
+pub(crate) fn supported_stl_collection_type(type_name: &str) -> Option<SupportedStlCollection<'_>> {
+    let trimmed = type_name.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("vector<")
+        .and_then(|inner| inner.strip_suffix('>'))
+    {
+        let args = split_template_args(inner);
+        let [item] = args.as_slice() else {
+            return None;
+        };
+        return supported_stl_item_type(item).map(|item| SupportedStlCollection::Vector { item });
+    }
+
+    if let Some(inner) = trimmed
+        .strip_prefix("map<")
+        .and_then(|inner| inner.strip_suffix('>'))
+    {
+        let args = split_template_args(inner);
+        let [key, value] = args.as_slice() else {
+            return None;
+        };
+        return Some(SupportedStlCollection::Map {
+            key: supported_stl_item_type(key)?,
+            value: supported_stl_item_type(value)?,
+        });
+    }
+
+    None
+}
+
+pub(crate) fn stl_pair_type_name(key: SupportedStlItem<'_>, value: SupportedStlItem<'_>) -> String {
+    format!("pair<{},{}>", key.type_name(), value.type_name())
+}
+
+fn supported_stl_item_type(type_name: &str) -> Option<SupportedStlItem<'_>> {
+    let trimmed = type_name.trim();
+    match trimmed {
+        "TString" => Some(SupportedStlItem::String),
+        "bool" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Bool)),
+        "char" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Char)),
+        "unsigned char" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::UChar)),
+        "short" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Short)),
+        "unsigned short" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::UShort)),
+        "int" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Int)),
+        "unsigned int" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::UInt)),
+        "long long" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::LongLong)),
+        "unsigned long long" => Some(SupportedStlItem::Primitive(
+            SupportedStlPrimitive::ULongLong,
+        )),
+        "float" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Float)),
+        "double" => Some(SupportedStlItem::Primitive(SupportedStlPrimitive::Double)),
+        _ if trimmed.is_empty()
+            || trimmed.starts_with("vector<")
+            || trimmed.starts_with("map<") =>
+        {
+            None
+        }
+        _ => Some(SupportedStlItem::Object(trimmed)),
+    }
+}
+
+fn split_template_args(inner: &str) -> Vec<&str> {
+    let mut args = Vec::new();
+    let mut depth = 0_i32;
+    let mut start = 0_usize;
+    for (index, ch) in inner.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                args.push(inner[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        args.push(tail);
+    }
+    args
 }
 
 fn nested_class_name(type_name: &str) -> Option<&str> {
@@ -1784,7 +1884,10 @@ fn validate_stl_vector_field_against_schema(
         ));
     };
     if c_type == 61 {
-        let Some(item_class_name) = vector_object_type_name(element.type_name()) else {
+        let Some(SupportedStlCollection::Vector {
+            item: SupportedStlItem::Object(item_class_name),
+        }) = supported_stl_collection_type(element.type_name())
+        else {
             return Err(dynamic_object_schema_error(
                 object,
                 format!(
@@ -1858,7 +1961,11 @@ fn validate_stl_map_field_against_schema(
             ),
         ));
     };
-    let Some(pair_type_name) = map_pair_type_name(element.type_name()) else {
+    let Some(SupportedStlCollection::Map {
+        key,
+        value: item_value,
+    }) = supported_stl_collection_type(element.type_name())
+    else {
         return Err(dynamic_object_schema_error(
             object,
             format!(
@@ -1868,23 +1975,8 @@ fn validate_stl_map_field_against_schema(
             ),
         ));
     };
-    let (Some(left_type), Some(right_type)) = pair_type_name
-        .strip_prefix("pair<")
-        .and_then(|inner| inner.strip_suffix('>'))
-        .and_then(|inner| inner.split_once(','))
-        .map(|(left, right)| (Some(left.trim()), Some(right.trim())))
-        .unwrap_or((None, None))
-    else {
-        return Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field `{}` has invalid pair schema `{pair_type_name}`",
-                field.name()
-            ),
-        ));
-    };
-    for (key, value) in values {
-        if !dynamic_value_matches_named_stl_item_type(key, left_type) {
+    for (entry_key, entry_value) in values {
+        if !dynamic_value_matches_stl_supported_item(entry_key, key) {
             return Err(dynamic_object_schema_error(
                 object,
                 format!(
@@ -1894,7 +1986,7 @@ fn validate_stl_map_field_against_schema(
                 ),
             ));
         }
-        if !dynamic_value_matches_named_stl_item_type(value, right_type) {
+        if !dynamic_value_matches_stl_supported_item(entry_value, item_value) {
             return Err(dynamic_object_schema_error(
                 object,
                 format!(
@@ -1947,6 +2039,22 @@ fn dynamic_value_matches_stl_item_type(value: &DynamicValue, c_type: i32) -> boo
 fn dynamic_value_matches_named_stl_item_type(value: &DynamicValue, type_name: &str) -> bool {
     dynamic_value_matches_primitive_type(value, type_name)
         || matches!((value, type_name), (DynamicValue::String(_), "TString"))
+}
+
+fn dynamic_value_matches_stl_supported_item(
+    value: &DynamicValue,
+    item: SupportedStlItem<'_>,
+) -> bool {
+    match item {
+        SupportedStlItem::Primitive(primitive) => {
+            dynamic_value_matches_named_stl_item_type(value, primitive.type_name())
+        }
+        SupportedStlItem::String => dynamic_value_matches_named_stl_item_type(value, "TString"),
+        SupportedStlItem::Object(class_name) => matches!(
+            value,
+            DynamicValue::Object(object) if object.class_name() == class_name
+        ),
+    }
 }
 
 fn dynamic_object_schema_error(object: &DynamicObject, message: String) -> Error {
