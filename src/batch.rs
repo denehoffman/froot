@@ -116,7 +116,7 @@ impl Batch {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     /// let mut batches = tree.select(["px", "arr"])?.batches(1024)?;
     /// let batch = batches.next().unwrap()?;
     ///
@@ -145,7 +145,7 @@ impl Batch {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     /// let mut batches = tree.select(["tracks_pt"])?.batches(1024)?;
     /// let batch = batches.next().unwrap()?;
     ///
@@ -173,7 +173,7 @@ impl Batch {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     /// let mut batches = tree.select(["label"])?.batches(1024)?;
     /// let batch = batches.next().unwrap()?;
     ///

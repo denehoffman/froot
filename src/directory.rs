@@ -2,10 +2,9 @@ use std::rc::Rc;
 
 use crate::file::{FileState, join_key_path, parse_key_path};
 use crate::key::Key;
-use crate::object::Object;
+use crate::object::FromRootObject;
 use crate::raw::file::{DirectoryHeader, read_directory_header};
 use crate::raw::key::read_keys_list;
-use crate::tree::Tree;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
 /// Metadata handle for a ROOT directory.
@@ -161,36 +160,22 @@ impl Directory {
         })
     }
 
-    /// Reads one object by relative path within this directory.
+    /// Reads one keyed object by relative path within this directory.
     ///
-    /// This is a convenience wrapper over [`Directory::key`] followed by
-    /// [`crate::Key::read`].
+    /// The requested type `T` is produced through [`crate::FromRootObject`].
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
     /// let dir = file.directory("dir")?;
-    /// let object = dir.object("name")?;
+    /// let object = dir.get::<froot::Object>("name")?;
     /// # let _ = object;
     /// # Ok::<(), froot::Error>(())
     /// ```
-    pub fn object(&self, path: &str) -> Result<Object> {
-        self.key(path)?.read()
-    }
-
-    /// Reads one tree by relative path within this directory.
-    ///
-    /// This is a convenience wrapper over [`Directory::key`] followed by
-    /// [`crate::Key::read_tree`].
-    ///
-    /// ```no_run
-    /// let file = froot::File::open("data.root")?;
-    /// let dir = file.directory("dir")?;
-    /// let tree = dir.tree("Events")?;
-    /// # let _ = tree;
-    /// # Ok::<(), froot::Error>(())
-    /// ```
-    pub fn tree(&self, path: &str) -> Result<Tree> {
-        self.key(path)?.read_tree()
+    pub fn get<T>(&self, path: &str) -> Result<T>
+    where
+        T: FromRootObject,
+    {
+        self.key(path)?.get()
     }
 
     /// Returns one subdirectory by relative path within this directory.

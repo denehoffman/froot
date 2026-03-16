@@ -1,11 +1,8 @@
 use std::rc::Rc;
 
-use crate::directory::Directory;
 use crate::file::FileState;
 use crate::layout::layout_objects_into_dynamic;
 use crate::object::{NamedObject, Object};
-use crate::raw::file::DirectoryHeader;
-use crate::raw::key::RawKey;
 use crate::raw::tree::decode_tree;
 use crate::root_object::decode::{
     CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
@@ -46,79 +43,6 @@ impl BuiltinRootObjectClass {
             "TDirectoryFile" => Some(Self::DirectoryFile),
             "TTree" => Some(Self::Tree),
             _ => None,
-        }
-    }
-
-    pub(crate) fn needs_payload(self) -> bool {
-        !matches!(self, Self::DirectoryFile)
-    }
-
-    pub(crate) fn needs_streamer_registry(self) -> bool {
-        matches!(self, Self::ClonesArray)
-    }
-
-    pub(crate) fn decode_payload_object(
-        self,
-        payload: &[u8],
-        raw: &RawKey,
-        path: &str,
-        state: Rc<FileState>,
-        registry: Option<&StreamerRegistry>,
-    ) -> Result<Object> {
-        match self {
-            Self::Named => decode_tnamed(payload, raw.payload_offset()),
-            Self::Collection(class) => decode_collection_object(
-                payload,
-                class.class_name(),
-                raw.payload_offset(),
-                u32::from(raw.key_len()),
-            ),
-            Self::ClonesArray => decode_tclones_array(
-                payload,
-                raw.payload_offset(),
-                registry.expect("TClonesArray decoding requires streamer registry"),
-                state.as_ref(),
-            ),
-            Self::Tree => decode_tree_payload(
-                payload,
-                raw.payload_offset(),
-                u32::from(raw.key_len()),
-                path.to_owned(),
-                state,
-            )
-            .map(Object::Tree),
-            Self::DirectoryFile => unreachable!("directory objects do not decode from payload"),
-        }
-    }
-
-    pub(crate) fn decode_directory_object(
-        self,
-        state: Rc<FileState>,
-        file_version: u32,
-        header: DirectoryHeader,
-        path: String,
-        name: String,
-        title: String,
-    ) -> Object {
-        debug_assert!(matches!(self, Self::DirectoryFile));
-        Object::Directory(Directory::nested(
-            state,
-            file_version,
-            header,
-            path,
-            name,
-            title,
-        ))
-    }
-}
-
-impl CollectionRootObjectClass {
-    fn class_name(self) -> &'static str {
-        match self {
-            Self::ObjString => "TObjString",
-            Self::ObjArray => "TObjArray",
-            Self::List => "TList",
-            Self::Map => "TMap",
         }
     }
 }

@@ -42,7 +42,7 @@ use crate::{Entry, Result};
 /// }
 ///
 /// let file = froot::File::open("data.root")?;
-/// let tree = file.tree("Events")?;
+/// let tree = file.get::<froot::Tree>("Events")?;
 /// let rows = tree.rows::<Event>()?;
 /// # let _ = rows;
 /// # Ok::<(), froot::Error>(())
@@ -140,7 +140,7 @@ impl Tree {
     /// }
     ///
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     /// let rows = tree.rows::<Event>()?;
     /// # let _ = rows;
     /// # Ok::<(), froot::Error>(())

@@ -214,7 +214,7 @@ impl FromEntry for MismatchRow {
 #[test]
 fn rows_decode_flat_owned_values() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let rows = tree
         .rows::<FlatRow>()
@@ -235,7 +235,7 @@ fn rows_decode_flat_owned_values() {
 #[test]
 fn rows_size_hint_tracks_remaining_rows() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let mut rows = tree.rows::<FlatRow>().unwrap();
 
     assert_eq!(rows.size_hint(), (1, Some(3)));
@@ -260,7 +260,7 @@ fn rows_size_hint_tracks_remaining_rows() {
 #[test]
 fn rows_decode_jagged_owned_values() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let rows = tree
         .rows::<JaggedRow>()
@@ -298,7 +298,7 @@ fn rows_decode_jagged_owned_values() {
 #[test]
 fn rows_decode_jagged_integer_values() {
     let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let rows = tree
         .rows::<JaggedIntegerRow>()
@@ -340,7 +340,7 @@ fn rows_decode_jagged_integer_values() {
 #[test]
 fn rows_decode_string_values() {
     let file = File::open(fixture_path("strings.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let third = tree.rows::<StringRow>().unwrap().nth(2).unwrap().unwrap();
 
@@ -356,7 +356,7 @@ fn rows_decode_string_values() {
 #[test]
 fn rows_decode_extended_integer_values() {
     let file = File::open(fixture_path("integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let rows = tree
         .rows::<IntegerRow>()
@@ -384,7 +384,7 @@ fn rows_decode_extended_integer_values() {
 #[test]
 fn rows_decode_object_branch_values() {
     let file = File::open(fixture_path("tree_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let rows = tree
         .rows::<ObjectBranchRow>()
@@ -416,7 +416,7 @@ fn rows_decode_object_branch_values() {
 #[test]
 fn rows_decode_clones_branch_values() {
     let file = File::open(fixture_path("tree_clones.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let rows = tree
         .rows::<ClonesBranchRow>()
@@ -454,7 +454,7 @@ fn rows_decode_clones_branch_values() {
 #[test]
 fn rows_report_missing_projection_paths() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let error = tree.rows::<MissingProjectionRow>().unwrap_err();
 
@@ -467,7 +467,7 @@ fn rows_report_missing_projection_paths() {
 #[test]
 fn rows_report_schema_mismatches_from_entry_decoding() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let error = tree
         .rows::<MismatchRow>()

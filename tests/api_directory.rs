@@ -97,17 +97,17 @@ fn reads_relative_objects_and_trees_from_directories() {
     let file = File::open(fixture_path("directories_keys.root")).unwrap();
     let dir = file.directory("dir").unwrap();
 
-    let inside = dir.object("inside").unwrap();
+    let inside = dir.get::<froot::Object>("inside").unwrap();
     assert_eq!(inside.class_name(), "TNamed");
     assert_eq!(inside.name(), "inside");
     assert_eq!(inside.title(), "inside dir");
 
-    let deep = dir.object("sub/deep").unwrap();
+    let deep = dir.get::<froot::Object>("sub/deep").unwrap();
     assert_eq!(deep.class_name(), "TNamed");
     assert_eq!(deep.name(), "deep");
     assert_eq!(deep.title(), "deep value");
 
-    let sub_object = dir.object("sub").unwrap();
+    let sub_object = dir.get::<froot::Object>("sub").unwrap();
     assert_eq!(sub_object.class_name(), "TDirectoryFile");
     let sub_directory = sub_object.as_directory().expect("directory object");
     assert_eq!(sub_directory.path(), "dir/sub");
@@ -116,13 +116,13 @@ fn reads_relative_objects_and_trees_from_directories() {
 
     let flat_file = File::open(fixture_path("flat_primitives.root")).unwrap();
     let root = flat_file.root_dir().unwrap();
-    let object = root.object("Events").unwrap();
+    let object = root.get::<froot::Object>("Events").unwrap();
     assert_eq!(object.class_name(), "TTree");
     let object_tree = object.as_tree().expect("tree object");
     assert_eq!(object_tree.path(), "Events");
     assert_eq!(object_tree.entry_count(), 3);
 
-    let tree = root.tree("Events").unwrap();
+    let tree = root.get::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.path(), "Events");
     assert_eq!(tree.name(), "Events");
     assert_eq!(tree.entry_count(), 3);
@@ -158,7 +158,7 @@ fn directory_lookup_reports_missing_paths_and_type_mismatches() {
         other => panic!("unexpected error: {other:?}"),
     }
 
-    let tree_mismatch = root.tree("top").unwrap_err();
+    let tree_mismatch = root.get::<froot::Tree>("top").unwrap_err();
     match tree_mismatch {
         Error::SchemaMismatch {
             expected,

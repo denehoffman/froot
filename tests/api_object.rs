@@ -208,7 +208,7 @@ fn reads_top_level_collection_objects() {
     assert_eq!(greeting.title(), "Collectable string class");
     assert_eq!(greeting.as_obj_string().unwrap().value(), "hello");
 
-    let labels = file.object("labels").unwrap();
+    let labels = file.get::<froot::Object>("labels").unwrap();
     assert_eq!(labels.class_name(), "TList");
     let list = labels.as_list().unwrap();
     assert_eq!(list.name(), "Labels");
@@ -216,7 +216,7 @@ fn reads_top_level_collection_objects() {
     assert_eq!(list.items()[0].as_obj_string().unwrap().value(), "first");
     assert_eq!(list.items()[1].as_obj_string().unwrap().value(), "second");
 
-    let lookup = file.object("lookup").unwrap();
+    let lookup = file.get::<froot::Object>("lookup").unwrap();
     assert_eq!(lookup.class_name(), "TMap");
     let map = lookup.as_map().unwrap();
     assert_eq!(map.name(), "Lookup");
@@ -235,7 +235,7 @@ fn reads_top_level_collection_objects() {
     assert_eq!(nested.items()[0].as_obj_string().unwrap().value(), "left");
     assert_eq!(nested.items()[1].as_obj_string().unwrap().value(), "right");
 
-    let bundle = file.object("bundle").unwrap();
+    let bundle = file.get::<froot::Object>("bundle").unwrap();
     assert_eq!(bundle.class_name(), "TObjArray");
     let array = bundle.as_obj_array().unwrap();
     assert_eq!(array.name(), "Bundle");
@@ -279,7 +279,7 @@ fn reads_top_level_collection_objects() {
 fn reads_top_level_clones_array_object() {
     let file = File::open(fixture_path("top_level_clones.root")).unwrap();
 
-    let object = file.object("clones").unwrap();
+    let object = file.get::<froot::Object>("clones").unwrap();
     assert_eq!(object.class_name(), "TClonesArray");
     assert_eq!(object.name(), "Clones");
 
@@ -346,7 +346,7 @@ fn reads_top_level_clones_array_object() {
 #[test]
 fn casts_dynamic_physics_objects_through_public_wrappers() {
     let file = File::open(fixture_path("tree_branch_object_lorentz.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let object = tree
         .branch("FinalState")
         .unwrap()
@@ -430,7 +430,7 @@ fn registered_streamers_show_up_in_public_metadata_and_support() {
 fn reads_tnamed_object_from_file_convenience_helper() {
     let file = File::open(fixture_path("keys.root")).unwrap();
 
-    let object = file.object("dup;1").unwrap();
+    let object = file.get::<froot::Object>("dup;1").unwrap();
 
     assert_eq!(object.class_name(), "TNamed");
     assert_eq!(object.name(), "dup");
@@ -441,7 +441,7 @@ fn reads_tnamed_object_from_file_convenience_helper() {
 fn reads_nested_tnamed_object_from_file_convenience_helper() {
     let file = File::open(fixture_path("directories_keys.root")).unwrap();
 
-    let object = file.object("dir/sub/deep").unwrap();
+    let object = file.get::<froot::Object>("dir/sub/deep").unwrap();
 
     assert_eq!(object.class_name(), "TNamed");
     assert_eq!(object.name(), "deep");
@@ -467,7 +467,7 @@ fn reads_directory_object_from_key_and_file_helpers() {
         _ => panic!("unexpected object variant"),
     }
 
-    let object = file.object("dir/sub").unwrap();
+    let object = file.get::<froot::Object>("dir/sub").unwrap();
     assert_eq!(object.class_name(), "TDirectoryFile");
     let directory = object.as_directory().expect("directory object");
     assert_eq!(directory.path(), "dir/sub");
@@ -493,7 +493,7 @@ fn reads_tree_object_from_key_and_file_helpers() {
         _ => panic!("unexpected object variant"),
     }
 
-    let object = file.object("Events").unwrap();
+    let object = file.get::<froot::Object>("Events").unwrap();
     let tree = object.as_tree().expect("tree object");
     assert_eq!(tree.name(), "Events");
     assert_eq!(tree.entry_count(), 3);
@@ -921,7 +921,7 @@ fn registered_decoder_reads_otherwise_unsupported_top_level_object() {
     let file = File::open(fixture_path("unsupported_auto_streamed.root")).unwrap();
     file.register_decoder(DemoNestedDecoder);
 
-    let object = file.object("nested").unwrap();
+    let object = file.get::<froot::Object>("nested").unwrap();
     assert_eq!(object.class_name(), "DemoNested");
 
     let dynamic = object.as_dynamic().expect("dynamic object");
@@ -949,7 +949,7 @@ fn opens_with_shared_registry_for_registered_extensions() {
 
     let unsupported =
         File::open_with_registry(fixture_path("unsupported_auto_streamed.root"), registry).unwrap();
-    let object = unsupported.object("nested").unwrap();
+    let object = unsupported.get::<froot::Object>("nested").unwrap();
     let decoded = object.as_dynamic().expect("dynamic object");
     assert_eq!(decoded.class_name(), "DemoNested");
     assert_eq!(

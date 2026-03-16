@@ -17,7 +17,7 @@ fn fixture_path(name: &str) -> PathBuf {
 #[test]
 fn par_batches_reads_path_backed_batches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let batches = tree
         .select(["n", "values"])
@@ -74,7 +74,7 @@ fn par_batches_reads_path_backed_batches() {
 #[test]
 fn par_iter_reads_path_backed_flat_branches() {
     let file = File::open(fixture_path("codec_zlib.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let ints = tree
         .branch("i")
@@ -104,7 +104,7 @@ fn par_iter_reads_path_backed_flat_branches() {
 #[test]
 fn par_iter_reads_path_backed_string_branches() {
     let file = File::open(fixture_path("strings.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let labels = tree
         .branch("label")
@@ -125,7 +125,7 @@ fn par_iter_reads_path_backed_string_branches() {
 #[test]
 fn par_iter_reads_path_backed_jagged_branches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let values = tree
         .branch("values")
@@ -153,7 +153,7 @@ fn par_iter_reads_path_backed_jagged_branches() {
 fn par_iter_rejects_reader_sources() {
     let reader = FsFile::open(fixture_path("flat_primitives.root")).unwrap();
     let file = File::from_reader(reader).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let result = tree.branch("i").unwrap().par_iter::<i32>();
     let error = result.err().unwrap();
@@ -175,7 +175,7 @@ fn par_iter_rejects_reader_sources() {
 fn par_batches_rejects_reader_sources() {
     let reader = FsFile::open(fixture_path("flat_primitives.root")).unwrap();
     let file = File::from_reader(reader).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let result = tree.select(["i"]).unwrap().par_batches(2);
     let error = result.err().unwrap();

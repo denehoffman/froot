@@ -13,7 +13,7 @@ fn fixture_path(name: &str) -> PathBuf {
 #[test]
 fn batches_flat_columns_and_fixed_arrays() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let mut batches = tree.select(["i", "arr"]).unwrap().batches(2).unwrap();
 
@@ -51,7 +51,7 @@ fn batches_flat_columns_and_fixed_arrays() {
 #[test]
 fn batches_jagged_columns_with_borrowed_rows() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let mut batches = tree
         .select(["n", "values", "tags"])
@@ -103,7 +103,7 @@ fn batches_jagged_columns_with_borrowed_rows() {
 #[test]
 fn batches_extended_integer_and_bool_columns() {
     let file = File::open(fixture_path("integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let mut batches = tree
         .select(["flag", "u16v", "bits", "wide"])
@@ -149,7 +149,7 @@ fn batches_extended_integer_and_bool_columns() {
 #[test]
 fn batches_jagged_integer_columns_with_borrowed_rows() {
     let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let batch = tree
         .select(["flags", "deltas", "ids"])
@@ -200,7 +200,7 @@ fn batches_jagged_integer_columns_with_borrowed_rows() {
 #[test]
 fn batch_iter_supports_standard_iterator_adapters() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let batch = tree
         .select(["y"])
@@ -221,7 +221,7 @@ fn batch_iter_supports_standard_iterator_adapters() {
 #[test]
 fn batch_iter_size_hint_tracks_remaining_batches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let mut batches = tree.select(["i"]).unwrap().batches(2).unwrap();
 
     assert_eq!(batches.size_hint(), (1, Some(2)));
@@ -237,7 +237,7 @@ fn batch_iter_size_hint_tracks_remaining_batches() {
 #[test]
 fn batch_iter_supports_large_nth_skips() {
     let file = File::open(fixture_path("codec_zlib.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let batch = tree
         .select(["i", "arr"])
@@ -263,7 +263,7 @@ fn batch_iter_supports_large_nth_skips() {
 #[test]
 fn batch_iter_nth_supports_jagged_batches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let batch = tree
         .select(["n", "values"])
@@ -294,7 +294,7 @@ fn batch_iter_nth_supports_jagged_batches() {
 #[test]
 fn batch_column_reports_missing_paths_and_schema_mismatches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let batch = tree
         .select(["n", "values"])
         .unwrap()
@@ -336,7 +336,7 @@ fn batch_column_reports_missing_paths_and_schema_mismatches() {
 #[test]
 fn batches_reject_zero_entries_per_batch() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let error = tree.select(["i"]).unwrap().batches(0).unwrap_err();
 

@@ -1,12 +1,11 @@
 use std::rc::Rc;
 
 use crate::file::FileState;
+use crate::object::FromRootObject;
 use crate::object::Object;
-use crate::raw::file::read_directory_header;
-use crate::raw::key::{RawKey, read_object_payload};
-use crate::root_object::{TopLevelObjectPlan, decode_tree_payload};
-use crate::tree::Tree;
-use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
+use crate::raw::key::RawKey;
+use crate::root_object::decode_keyed_object;
+use crate::{ErrorContext, Result};
 
 /// Cheap metadata handle for an object stored in a ROOT file.
 #[derive(Clone, Debug)]
@@ -84,110 +83,42 @@ impl Key {
         self.raw.seek_key()
     }
 
-    /// Reads and decodes the object referenced by this key.
+    /// Reads and converts the object referenced by this key.
     ///
-    /// The initial implementation supports uncompressed and zlib-compressed
-    /// `TNamed`, `TDirectoryFile`, `TTree`, and a narrow schema-driven subset
-    /// of auto-streamed classes described by `TStreamerInfo`, plus
-    /// LZ4-compressed payloads when the `lz4` cargo feature is enabled. It
-    /// returns structured `Unsupported` errors for other classes or
-    /// compression codecs.
+    /// The requested type `T` is produced through [`crate::FromRootObject`].
+    /// Built-in ROOT wrappers such as [`crate::Tree`], [`crate::Directory`],
+    /// [`crate::Object`], and the collection wrapper types implement that
+    /// conversion directly. Any type that implements
+    /// [`crate::FromDynamicObject`] can also be read directly from a dynamic
+    /// top-level object.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let object = file.key("name")?.read()?;
+    /// let object = file.key("name")?.get::<froot::Object>()?;
     /// # let _ = object;
     /// # Ok::<(), froot::Error>(())
     /// ```
-    pub fn read(&self) -> Result<Object> {
-        let plan = TopLevelObjectPlan::classify(
-            self.class_name(),
-            self.state.streamer_versions(self.class_name()),
-            self.object_context(),
-        )?;
-
-        if plan.needs_payload() {
-            let registry = if plan.needs_streamer_registry() {
-                Some(
-                    self.state
-                        .streamer_registry()
-                        .map_err(|error| error.with_context(self.object_context()))?,
-                )
-            } else {
-                None
-            };
-            let payload = {
-                let mut source = self.state.source.borrow_mut();
-                read_object_payload(source.reader_mut(), &self.raw)
-            }
-            .map_err(|error| error.with_context(self.object_context()))?;
-
-            return plan
-                .decode_payload_object(
-                    &payload,
-                    &self.raw,
-                    &self.path,
-                    Rc::clone(&self.state),
-                    registry.as_deref(),
-                )
-                .map_err(|error| error.with_context(self.object_context()));
-        }
-
-        debug_assert!(plan.is_directory_only());
-        let mut source = self.state.source.borrow_mut();
-        let header = read_directory_header(
-            source.reader_mut(),
-            self.raw.seek_key(),
-            u32::from(self.raw.key_len()),
-            self.file_version,
-            "directory record",
-        )
-        .map_err(|error| error.with_context(self.object_context()))?;
-
-        Ok(plan.decode_directory_object(
+    pub fn get<T>(&self) -> Result<T>
+    where
+        T: FromRootObject,
+    {
+        let context = self.object_context();
+        let object = decode_keyed_object(
             Rc::clone(&self.state),
             self.file_version,
-            header,
-            self.path.clone(),
-            self.name().to_owned(),
-            self.title().to_owned(),
-        ))
+            &self.raw,
+            &self.path,
+            context.clone(),
+        )
+        .map_err(|error| error.with_context(context))?;
+        T::from_root_object(object)
     }
 
-    /// Reads and decodes the initial tree surface for a `TTree` key.
+    /// Reads and decodes the referenced key as a generic [`crate::Object`].
     ///
-    /// This entry point exposes the tree name, title, entry count, branch
-    /// metadata, and flat primitive branch iteration.
-    ///
-    /// ```no_run
-    /// let file = froot::File::open("data.root")?;
-    /// let tree = file.key("Events")?.read_tree()?;
-    /// # let _ = tree;
-    /// # Ok::<(), froot::Error>(())
-    /// ```
-    pub fn read_tree(&self) -> Result<Tree> {
-        if self.class_name() != "TTree" {
-            return Err(Error::SchemaMismatch {
-                expected: ExpectedType::RootClass("TTree".to_owned()),
-                found: FoundType::RootClass(self.class_name().to_owned()),
-                context: Box::new(self.object_context()),
-            });
-        }
-
-        let payload = {
-            let mut source = self.state.source.borrow_mut();
-            read_object_payload(source.reader_mut(), &self.raw)
-        }
-        .map_err(|error| error.with_context(self.object_context()))?;
-
-        decode_tree_payload(
-            &payload,
-            self.raw.payload_offset(),
-            u32::from(self.raw.key_len()),
-            self.path.clone(),
-            Rc::clone(&self.state),
-        )
-        .map_err(|error| error.with_context(self.object_context()))
+    /// This is shorthand for [`Key::get`] with `T = crate::Object`.
+    pub fn read(&self) -> Result<Object> {
+        self.get()
     }
 
     fn object_context(&self) -> ErrorContext {

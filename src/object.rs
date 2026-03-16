@@ -6,6 +6,39 @@ use crate::root_object::{
 use crate::tree::Tree;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
+/// Conversion from a decoded keyed ROOT object into a concrete Rust type.
+///
+/// [`crate::File::get`], [`crate::Directory::get`], and [`crate::Key::get`]
+/// decode one keyed ROOT object and then convert it through this trait.
+///
+/// Built-in ROOT wrappers like [`Object`], [`Tree`], [`Directory`],
+/// [`ObjStringObject`], and [`MapObject`] implement it directly. Any type that
+/// implements [`crate::FromDynamicObject`] also implements `FromRootObject`,
+/// which lets typed dynamic adapters work directly at the file boundary:
+///
+/// ```no_run
+/// struct Particle {
+///     pt: f64,
+/// }
+///
+/// impl froot::FromDynamicObject for Particle {
+///     fn from_dynamic_object(object: &froot::DynamicObject) -> froot::Result<Self> {
+///         Ok(Self {
+///             pt: object.get("pt")?,
+///         })
+///     }
+/// }
+///
+/// let file = froot::File::open("data.root")?;
+/// let particle = file.get::<Particle>("event")?;
+/// # let _ = particle;
+/// # Ok::<(), froot::Error>(())
+/// ```
+pub trait FromRootObject: Sized {
+    /// Converts one decoded keyed ROOT object into `Self`.
+    fn from_root_object(object: Object) -> Result<Self>;
+}
+
 /// Decoded ROOT object.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -240,7 +273,7 @@ impl Object {
     /// }
     ///
     /// let file = froot::File::open("data.root")?;
-    /// let particle = file.object("event")?.cast::<Particle>()?;
+    /// let particle = file.get::<froot::Object>("event")?.cast::<Particle>()?;
     /// # let _ = particle;
     /// # Ok::<(), froot::Error>(())
     /// ```
@@ -259,6 +292,127 @@ impl Object {
         })?;
 
         dynamic.cast()
+    }
+}
+
+impl FromRootObject for Object {
+    fn from_root_object(object: Object) -> Result<Self> {
+        Ok(object)
+    }
+}
+
+impl FromRootObject for NamedObject {
+    fn from_root_object(object: Object) -> Result<Self> {
+        match object {
+            Object::Named(named) => Ok(named),
+            other => Err(root_class_mismatch("TNamed", &other)),
+        }
+    }
+}
+
+impl FromRootObject for Directory {
+    fn from_root_object(object: Object) -> Result<Self> {
+        match object {
+            Object::Directory(directory) => Ok(directory),
+            other => Err(root_class_mismatch("TDirectoryFile", &other)),
+        }
+    }
+}
+
+impl FromRootObject for Tree {
+    fn from_root_object(object: Object) -> Result<Self> {
+        match object {
+            Object::Tree(tree) => Ok(tree),
+            other => Err(root_class_mismatch("TTree", &other)),
+        }
+    }
+}
+
+impl FromRootObject for ObjStringObject {
+    fn from_root_object(object: Object) -> Result<Self> {
+        match object {
+            Object::ObjString(value) => Ok(value),
+            other => Err(root_class_mismatch("TObjString", &other)),
+        }
+    }
+}
+
+impl FromRootObject for ObjArrayObject {
+    fn from_root_object(object: Object) -> Result<Self> {
+        match object {
+            Object::ObjArray(value) => Ok(value),
+            other => Err(root_class_mismatch("TObjArray", &other)),
+        }
+    }
+}
+
+impl FromRootObject for ClonesArrayObject {
+    fn from_root_object(object: Object) -> Result<Self> {
+        match object {
+            Object::ClonesArray(value) => Ok(value),
+            other => Err(root_class_mismatch("TClonesArray", &other)),
+        }
+    }
+}
+
+impl FromRootObject for ListObject {
+    fn from_root_object(object: Object) -> Result<Self> {
+        match object {
+            Object::List(value) => Ok(value),
+            other => Err(root_class_mismatch("TList", &other)),
+        }
+    }
+}
+
+impl FromRootObject for MapObject {
+    fn from_root_object(object: Object) -> Result<Self> {
+        match object {
+            Object::Map(value) => Ok(value),
+            other => Err(root_class_mismatch("TMap", &other)),
+        }
+    }
+}
+
+impl FromRootObject for DynamicObject {
+    fn from_root_object(object: Object) -> Result<Self> {
+        match object {
+            Object::Dynamic(dynamic) => Ok(dynamic),
+            other => Err(dynamic_object_mismatch(&other)),
+        }
+    }
+}
+
+impl<T> FromRootObject for T
+where
+    T: FromDynamicObject,
+{
+    fn from_root_object(object: Object) -> Result<Self> {
+        let dynamic = DynamicObject::from_root_object(object)?;
+        T::from_dynamic_object(&dynamic)
+    }
+}
+
+fn root_class_mismatch(expected: &str, object: &Object) -> Error {
+    Error::SchemaMismatch {
+        expected: ExpectedType::RootClass(expected.to_owned()),
+        found: FoundType::RootClass(object.class_name().to_owned()),
+        context: Box::new(
+            ErrorContext::default()
+                .with_class_name(object.class_name().to_owned())
+                .with_object_path(object.name().to_owned()),
+        ),
+    }
+}
+
+fn dynamic_object_mismatch(object: &Object) -> Error {
+    Error::SchemaMismatch {
+        expected: ExpectedType::Description("dynamic object".to_owned()),
+        found: FoundType::RootClass(object.class_name().to_owned()),
+        context: Box::new(
+            ErrorContext::default()
+                .with_class_name(object.class_name().to_owned())
+                .with_object_path(object.name().to_owned()),
+        ),
     }
 }
 

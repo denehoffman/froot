@@ -8,6 +8,7 @@ use crate::codec::{RootObjectDecoder, RootObjectEncoder, RootRegistry};
 use crate::directory::Directory;
 use crate::dynamic::ToDynamicObject;
 use crate::key::Key;
+use crate::object::FromRootObject;
 use crate::object::Object;
 use crate::raw::file::{
     DEFAULT_FILE_VERSION, DirectoryHeader, FileHeader, read_directory_header,
@@ -18,7 +19,6 @@ use crate::rootio::streamer::StreamerRegistry;
 use crate::source::Source;
 use crate::streamer::StreamerInfo;
 use crate::support::ClassSupport;
-use crate::tree::Tree;
 use crate::writer::{DirectoryWriter, PendingWriter, TreeWriter};
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
@@ -428,31 +428,25 @@ impl File {
         })
     }
 
-    /// Reads one object by canonical path.
+    /// Reads one keyed object by canonical path and converts it into `T`.
     ///
-    /// This is a convenience wrapper over [`File::key`] followed by
-    /// [`crate::Key::read`].
+    /// The requested type `T` is produced through [`crate::FromRootObject`].
+    /// Built-in ROOT wrappers such as [`crate::Tree`], [`crate::Directory`],
+    /// [`crate::Object`], and the collection wrappers implement it directly.
+    /// Any type that implements [`crate::FromDynamicObject`] can also be read
+    /// directly from a dynamic top-level object.
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let object = file.object("name")?;
+    /// let object = file.get::<froot::Object>("name")?;
     /// # let _ = object;
     /// # Ok::<(), froot::Error>(())
     /// ```
-    pub fn object(&self, path: &str) -> Result<Object> {
-        self.key(path)?.read()
-    }
-
-    /// Reads the initial `TTree` surface stored at the given key path.
-    ///
-    /// ```no_run
-    /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
-    /// # let _ = tree;
-    /// # Ok::<(), froot::Error>(())
-    /// ```
-    pub fn tree(&self, path: &str) -> Result<Tree> {
-        self.key(path)?.read_tree()
+    pub fn get<T>(&self, path: &str) -> Result<T>
+    where
+        T: FromRootObject,
+    {
+        self.key(path)?.get()
     }
 
     /// Starts writing one top-level `TTree` in a file created with

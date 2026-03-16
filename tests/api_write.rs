@@ -767,7 +767,7 @@ fn writes_flat_tree_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 3);
 
     let runs = tree
@@ -829,7 +829,7 @@ fn writes_object_branch_tree_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
 
     let events = tree
@@ -882,7 +882,7 @@ fn writes_object_branch_tree_with_stl_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     let objects = tree
         .branch("FinalState")
         .unwrap()
@@ -924,7 +924,7 @@ fn writes_object_branch_tree_with_tstring_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     let objects = tree
         .branch("FinalState")
         .unwrap()
@@ -969,7 +969,7 @@ fn writes_object_branch_tree_with_object_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     let objects = tree
         .branch("FinalState")
         .unwrap()
@@ -1012,7 +1012,7 @@ fn writes_object_branch_tree_with_registered_encoder() {
 
     let reopened = File::open(&path).unwrap();
     reopened.register_decoder(CustomEncodedObjectDecoder);
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     let decoded = tree
         .branch("FinalState")
         .unwrap()
@@ -1186,7 +1186,7 @@ fn writes_clones_branch_tree_that_reopens_through_froot() {
     assert_eq!(clones_streamer.version(), 1);
     assert_ne!(clones_streamer.checksum(), 0);
     assert_eq!(clones_streamer.elements()[0].name(), "TObject");
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
 
     let clones = tree
@@ -1241,7 +1241,7 @@ fn writes_clones_branch_tree_with_registered_encoder() {
 
     let reopened = File::open(&path).unwrap();
     reopened.register_decoder(CustomEncodedObjectDecoder);
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     let clones = tree
         .branch("clones")
         .unwrap()
@@ -1406,7 +1406,7 @@ fn writes_tstring_branch_tree_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     let branch = tree.branch("label").unwrap();
     assert_eq!(branch.class_name(), "TBranchElement");
     assert_eq!(branch.leaf_class_name(), "TLeafElement");
@@ -1446,7 +1446,7 @@ fn writes_jagged_primitive_tree_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     let count_values = tree
         .branch("nvalues")
         .unwrap()
@@ -1489,7 +1489,7 @@ fn writes_jagged_primitive_tree_with_explicit_count_name() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.branch("values").unwrap().counter_name(), Some("n"));
     let counts = tree
         .branch("n")
@@ -1522,7 +1522,7 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let object = reopened.object("event").unwrap();
+    let object = reopened.get::<froot::Object>("event").unwrap();
     let decoded = object.cast::<WrittenObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1555,7 +1555,7 @@ fn writes_top_level_dynamic_object_with_stl_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let object = reopened.object("vector_object").unwrap();
+    let object = reopened.get::<froot::Object>("vector_object").unwrap();
     let decoded = object.cast::<WrittenVectorObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1591,7 +1591,9 @@ fn writes_top_level_dynamic_object_with_tstring_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let object = reopened.object("string_vector_object").unwrap();
+    let object = reopened
+        .get::<froot::Object>("string_vector_object")
+        .unwrap();
     let decoded = object.cast::<WrittenStringVectorObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1631,7 +1633,9 @@ fn writes_top_level_dynamic_object_with_object_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let object = reopened.object("object_vector_object").unwrap();
+    let object = reopened
+        .get::<froot::Object>("object_vector_object")
+        .unwrap();
     let decoded = object.cast::<WrittenObjectVectorObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1679,7 +1683,7 @@ fn writes_top_level_dynamic_object_with_registered_streamers() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let object = reopened.object("event").unwrap();
+    let object = reopened.get::<froot::Object>("event").unwrap();
     let decoded = object.cast::<WrittenObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1729,7 +1733,7 @@ fn creates_with_shared_registry_for_registered_extensions() {
 
     let reopened = File::open_with_registry(&path, registry).unwrap();
     let decoded = reopened
-        .object("event")
+        .get::<froot::Object>("event")
         .unwrap()
         .cast::<WrittenObject>()
         .unwrap();
@@ -1757,7 +1761,7 @@ fn writes_top_level_dynamic_object_with_registered_encoder() {
 
     let reopened = File::open(&path).unwrap();
     reopened.register_decoder(CustomEncodedObjectDecoder);
-    let object = reopened.object("custom").unwrap();
+    let object = reopened.get::<froot::Object>("custom").unwrap();
     let decoded = object.cast::<CustomEncodedObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1903,12 +1907,12 @@ fn writes_multiple_top_level_dynamic_objects_that_reopen_through_froot() {
 
     let reopened = File::open(&path).unwrap();
     let object = reopened
-        .object("event")
+        .get::<froot::Object>("event")
         .unwrap()
         .cast::<WrittenObject>()
         .unwrap();
     let summary = reopened
-        .object("summary")
+        .get::<froot::Object>("summary")
         .unwrap()
         .cast::<AnotherWrittenObject>()
         .unwrap();
@@ -1953,7 +1957,7 @@ fn writes_tree_and_top_level_object_that_reopen_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.tree("Events").unwrap();
+    let tree = reopened.get::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
     let runs = tree
         .branch("run")
@@ -1965,7 +1969,7 @@ fn writes_tree_and_top_level_object_that_reopen_through_froot() {
     assert_eq!(runs, vec![1, 2]);
 
     let summary = reopened
-        .object("summary")
+        .get::<froot::Object>("summary")
         .unwrap()
         .cast::<AnotherWrittenObject>()
         .unwrap();
@@ -2017,7 +2021,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
 
     let reopened = File::open(&path).unwrap();
     let directory = reopened.directory("analysis").unwrap();
-    let tree = directory.tree("Events").unwrap();
+    let tree = directory.get::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
     let runs = tree
         .branch("run")
@@ -2029,7 +2033,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
     assert_eq!(runs, vec![1, 2]);
 
     let summary = directory
-        .object("summary")
+        .get::<froot::Object>("summary")
         .unwrap()
         .cast::<AnotherWrittenObject>()
         .unwrap();
@@ -2038,7 +2042,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
     let nested_tree = reopened
         .directory("analysis/sub")
         .unwrap()
-        .tree("MoreEvents")
+        .get::<froot::Tree>("MoreEvents")
         .unwrap();
     let nested_runs = nested_tree
         .branch("run")
@@ -2052,7 +2056,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
     let nested_summary = reopened
         .directory("analysis/meta")
         .unwrap()
-        .object("summary")
+        .get::<froot::Object>("summary")
         .unwrap()
         .cast::<AnotherWrittenObject>()
         .unwrap();
@@ -2122,16 +2126,16 @@ fn writes_top_level_collection_objects_that_reopen_through_froot() {
 
     let reopened = File::open(&path).unwrap();
 
-    let greeting = reopened.object("hello world").unwrap();
+    let greeting = reopened.get::<froot::Object>("hello world").unwrap();
     assert_eq!(greeting.as_obj_string().unwrap().value(), "hello world");
 
-    let labels = reopened.object("labels").unwrap();
+    let labels = reopened.get::<froot::Object>("labels").unwrap();
     let labels = labels.as_list().unwrap();
     assert_eq!(labels.len(), 2);
     assert_eq!(labels.items()[0].as_obj_string().unwrap().value(), "alpha");
     assert_eq!(labels.items()[1].as_obj_string().unwrap().value(), "beta");
 
-    let mapping = reopened.object("mapping").unwrap();
+    let mapping = reopened.get::<froot::Object>("mapping").unwrap();
     let mapping = mapping.as_map().unwrap();
     assert_eq!(mapping.len(), 2);
     assert_eq!(
@@ -2147,7 +2151,7 @@ fn writes_top_level_collection_objects_that_reopen_through_froot() {
     assert_eq!(up.items()[0].as_obj_string().unwrap().value(), "north");
     assert_eq!(up.items()[1].as_obj_string().unwrap().value(), "east");
 
-    let array = reopened.object("items").unwrap();
+    let array = reopened.get::<froot::Object>("items").unwrap();
     let array = array.as_obj_array().unwrap();
     assert_eq!(array.len(), 3);
     assert_eq!(
@@ -2202,7 +2206,7 @@ fn writes_directory_collection_object_that_reopens_through_froot() {
     let summary = reopened
         .directory("meta")
         .unwrap()
-        .object("summary")
+        .get::<froot::Object>("summary")
         .unwrap();
     let summary = summary.as_map().unwrap();
     assert_eq!(

@@ -40,7 +40,7 @@ pub use crate::error::{
 };
 pub use crate::file::File;
 pub use crate::key::Key;
-pub use crate::object::{NamedObject, Object};
+pub use crate::object::{FromRootObject, NamedObject, Object};
 pub use crate::plan::{PlannedBatch, PlannedBatches, SelectionPlan};
 pub use crate::root_object::{
     ClonesArrayObject, CollectionObject, ListObject, LorentzVectorObject, MapObject,

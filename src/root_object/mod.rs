@@ -7,13 +7,12 @@ pub(crate) mod builtin;
 mod collection;
 pub(crate) mod decode;
 pub(crate) mod dynamic;
+pub(crate) mod keyed;
 pub(crate) mod layout_decode;
 pub mod physics;
-pub(crate) mod top_level;
 
 pub use self::physics::{LorentzVectorObject, Vector3Object};
-pub(crate) use builtin::decode_tree_payload;
 pub use collection::{
     ClonesArrayObject, CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
 };
-pub(crate) use top_level::TopLevelObjectPlan;
+pub(crate) use keyed::decode_keyed_object;

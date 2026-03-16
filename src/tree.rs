@@ -112,7 +112,7 @@ impl Tree {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     /// let branch = tree.branch("px")?;
     /// # let _ = branch;
     /// # Ok::<(), froot::Error>(())
@@ -168,7 +168,7 @@ impl Tree {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     ///
     /// let mut rows = tree.select(["px", "py"])?;
     /// let first = rows.next().unwrap()?;
@@ -618,7 +618,7 @@ impl Branch {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     /// let values = tree
     ///     .branch("px")?
     ///     .iter::<f64>()?
@@ -649,7 +649,7 @@ impl Branch {
     /// use rayon::prelude::*;
     ///
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     /// let values = tree
     ///     .branch("px")?
     ///     .par_iter::<f64>()?
@@ -690,7 +690,7 @@ impl Branch {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     /// let tracks = tree
     ///     .branch("tracks_pt")?
     ///     .iter_jagged::<f32>()?
@@ -773,7 +773,7 @@ impl Branch {
     /// use rayon::prelude::*;
     ///
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
+    /// let tree = file.get::<froot::Tree>("Events")?;
     /// let tracks = tree
     ///     .branch("tracks_pt")?
     ///     .par_iter_jagged::<f32>()?

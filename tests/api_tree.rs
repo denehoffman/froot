@@ -506,7 +506,7 @@ impl FromDynamicObject for CloneParticle {
 fn reads_flat_tree_metadata_from_path() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
 
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     assert_eq!(tree.path(), "Events");
     assert_eq!(tree.name(), "Events");
@@ -567,7 +567,7 @@ fn reads_flat_tree_metadata_from_reader_and_key() {
     let reader = FsFile::open(fixture_path("flat_primitives.root")).unwrap();
     let file = File::from_reader(reader).unwrap();
 
-    let tree = file.key("Events").unwrap().read_tree().unwrap();
+    let tree = file.key("Events").unwrap().get::<froot::Tree>().unwrap();
 
     assert_eq!(tree.name(), "Events");
     assert_eq!(tree.entry_count(), 3);
@@ -579,7 +579,7 @@ fn reads_flat_tree_metadata_from_reader_and_key() {
 #[test]
 fn reads_tree_user_info_metadata() {
     let file = File::open(fixture_path("tree_userinfo_maps.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     assert_eq!(tree.entry_count(), 3);
     assert_eq!(tree.user_info().len(), 3);
@@ -638,7 +638,7 @@ fn reads_tree_user_info_metadata() {
 #[test]
 fn reads_clones_array_branch_metadata() {
     let file = File::open(fixture_path("tree_clones.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     assert_eq!(tree.entry_count(), 2);
     assert_eq!(tree.branches().len(), 2);
@@ -656,7 +656,7 @@ fn reads_clones_array_branch_metadata() {
 #[test]
 fn iterates_clones_array_branch_entries() {
     let file = File::open(fixture_path("tree_clones.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let clones = tree
         .branch("clones")
@@ -753,7 +753,7 @@ fn iterates_clones_array_branch_entries() {
 #[test]
 fn iterates_objectwise_clones_array_branch_entries() {
     let file = File::open(fixture_path("tree_clones_lorentz.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let clones = tree
         .branch("clones")
@@ -810,7 +810,7 @@ fn iterates_objectwise_clones_array_branch_entries() {
 #[test]
 fn reads_object_branch_metadata() {
     let file = File::open(fixture_path("tree_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let branch = tree.branch("FinalState").unwrap();
     assert_eq!(branch.path(), "Events/FinalState");
@@ -826,7 +826,7 @@ fn reads_object_branch_metadata() {
 #[test]
 fn iterates_object_branch_entries() {
     let file = File::open(fixture_path("tree_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("FinalState")
@@ -902,7 +902,7 @@ fn iterates_object_branch_entries() {
 #[test]
 fn iterates_object_branch_entries_with_vector_fields() {
     let file = File::open(fixture_path("tree_stl_vector_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("FinalState")
@@ -948,7 +948,7 @@ fn iterates_object_branch_entries_with_vector_fields() {
 #[test]
 fn iterates_object_branch_entries_with_tstring_vector_fields() {
     let file = File::open(fixture_path("tree_stl_tstring_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("FinalState")
@@ -1000,7 +1000,7 @@ fn iterates_object_branch_entries_with_tstring_vector_fields() {
 #[test]
 fn iterates_object_branch_entries_with_object_vector_fields() {
     let file = File::open(fixture_path("tree_stl_object_vector_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("FinalState")
@@ -1026,7 +1026,7 @@ fn iterates_object_branch_entries_with_object_vector_fields() {
 #[test]
 fn iterates_object_branch_entries_with_nested_vector_fields() {
     let file = File::open(fixture_path("tree_stl_nested_vector_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("value")
@@ -1061,7 +1061,7 @@ fn iterates_object_branch_entries_with_nested_vector_fields() {
 #[test]
 fn iterates_object_branch_entries_with_map_fields() {
     let file = File::open(fixture_path("tree_stl_map_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("value")
@@ -1091,7 +1091,7 @@ fn iterates_object_branch_entries_with_map_fields() {
 #[test]
 fn iterates_object_branch_entries_with_object_map_fields() {
     let file = File::open(fixture_path("tree_stl_object_map_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("value")
@@ -1125,7 +1125,7 @@ fn iterates_object_branch_entries_with_object_map_fields() {
 #[test]
 fn reads_composite_object_branch_metadata() {
     let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let branch = tree.branch("FinalState").unwrap();
     assert_eq!(branch.path(), "Events/FinalState");
@@ -1141,7 +1141,7 @@ fn reads_composite_object_branch_metadata() {
 #[test]
 fn iterates_composite_object_branch_entries() {
     let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("FinalState")
@@ -1190,7 +1190,7 @@ fn iterates_composite_object_branch_entries() {
 #[test]
 fn reads_branch_object_lorentz_metadata() {
     let file = File::open(fixture_path("tree_branch_object_lorentz.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let branch = tree.branch("FinalState").unwrap();
     assert_eq!(branch.path(), "Events/FinalState");
@@ -1206,7 +1206,7 @@ fn reads_branch_object_lorentz_metadata() {
 #[test]
 fn iterates_branch_object_lorentz_entries() {
     let file = File::open(fixture_path("tree_branch_object_lorentz.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("FinalState")
@@ -1244,7 +1244,7 @@ fn iterates_branch_object_lorentz_entries() {
 #[test]
 fn reads_tobject_object_branch_metadata() {
     let file = File::open(fixture_path("tree_tobject_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let branch = tree.branch("FinalState").unwrap();
     assert_eq!(branch.path(), "Events/FinalState");
@@ -1260,7 +1260,7 @@ fn reads_tobject_object_branch_metadata() {
 #[test]
 fn iterates_tobject_object_branch_entries() {
     let file = File::open(fixture_path("tree_tobject_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("FinalState")
@@ -1308,7 +1308,7 @@ fn iterates_tobject_object_branch_entries() {
 fn registered_decoder_reads_otherwise_unsupported_object_branch_entries() {
     let file = File::open(fixture_path("tree_unsupported_objects.root")).unwrap();
     file.register_decoder(UnsupportedTreeDecoder::new());
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let objects = tree
         .branch("FinalState")
@@ -1330,7 +1330,7 @@ fn registered_decoder_reads_otherwise_unsupported_object_branch_entries() {
 fn registered_decoder_reads_otherwise_unsupported_clones_entries() {
     let file = File::open(fixture_path("tree_unsupported_clones.root")).unwrap();
     file.register_decoder(UnsupportedCloneDecoder::new());
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .branch("clones")
@@ -1374,7 +1374,7 @@ fn registered_decoder_reads_otherwise_unsupported_clones_entries() {
 fn clones_decoder_version_mismatches_surface_registered_versions() {
     let file = File::open(fixture_path("tree_unsupported_clones.root")).unwrap();
     file.register_decoder(UnsupportedCloneWrongVersionDecoder);
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let error = tree
         .branch("clones")
@@ -1406,7 +1406,7 @@ fn clones_decoder_version_mismatches_surface_registered_versions() {
 #[test]
 fn reads_extended_integer_tree_metadata() {
     let file = File::open(fixture_path("integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     assert_eq!(tree.path(), "Events");
     assert_eq!(tree.name(), "Events");
@@ -1491,7 +1491,7 @@ fn reads_zlib_compressed_tree_metadata() {
     let key = keys.iter().find(|key| key.path() == "Events").unwrap();
     assert!(key.uncompressed_bytes() > key.compressed_bytes());
 
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     assert_eq!(tree.path(), "Events");
     assert_eq!(tree.name(), "Events");
@@ -1504,7 +1504,7 @@ fn reads_zlib_compressed_tree_metadata() {
 #[test]
 fn reads_jagged_branch_metadata() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     assert_eq!(tree.entry_count(), 5);
 
@@ -1547,7 +1547,7 @@ fn reads_jagged_branch_metadata() {
 #[test]
 fn reads_jagged_integer_branch_metadata() {
     let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     assert_eq!(tree.entry_count(), 4);
 
@@ -1586,7 +1586,7 @@ fn reads_jagged_integer_branch_metadata() {
 #[test]
 fn resolves_nested_branch_paths() {
     let file = File::open(fixture_path("nested_paths.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     assert_eq!(tree.entry_count(), 3);
     assert_eq!(tree.branches().len(), 5);
@@ -1612,7 +1612,7 @@ fn resolves_nested_branch_paths() {
 #[test]
 fn ambiguous_nested_branch_suffix_returns_error() {
     let file = File::open(fixture_path("nested_paths.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let error = tree.branch("pt").unwrap_err();
 
@@ -1633,7 +1633,7 @@ fn ambiguous_nested_branch_suffix_returns_error() {
 #[test]
 fn iterates_flat_primitive_scalar_branches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let i = tree
         .branch("i")
@@ -1668,7 +1668,7 @@ fn iterates_flat_primitive_scalar_branches() {
 #[test]
 fn branch_iter_size_hint_tracks_remaining_values() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let mut iter = tree.branch("i").unwrap().iter::<i32>().unwrap();
 
     assert_eq!(iter.size_hint(), (1, Some(3)));
@@ -1684,7 +1684,7 @@ fn branch_iter_size_hint_tracks_remaining_values() {
 #[test]
 fn jagged_branch_iter_size_hint_tracks_remaining_values() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let mut iter = tree.branch("values").unwrap().iter_jagged::<f32>().unwrap();
 
     assert_eq!(iter.size_hint(), (1, Some(5)));
@@ -1697,7 +1697,7 @@ fn jagged_branch_iter_size_hint_tracks_remaining_values() {
 #[test]
 fn iterates_fixed_size_primitive_arrays() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let arr = tree
         .branch("arr")
@@ -1713,7 +1713,7 @@ fn iterates_fixed_size_primitive_arrays() {
 #[test]
 fn iterates_extended_integer_and_bool_branches() {
     let file = File::open(fixture_path("integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let flags = tree
         .branch("flag")
@@ -1816,7 +1816,7 @@ fn iterates_extended_integer_and_bool_branches() {
 #[test]
 fn iterates_zlib_compressed_flat_tree_branches() {
     let file = File::open(fixture_path("codec_zlib.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let i = tree
         .branch("i")
@@ -1857,7 +1857,7 @@ fn handles_lz4_compressed_tree_reads() {
 
     #[cfg(feature = "lz4")]
     {
-        let tree = file.tree("Events").unwrap();
+        let tree = file.get::<froot::Tree>("Events").unwrap();
         assert_eq!(tree.entry_count(), 256);
         assert_eq!(tree.branch("arr").unwrap().fixed_len(), Some(2));
 
@@ -1875,7 +1875,7 @@ fn handles_lz4_compressed_tree_reads() {
 
     #[cfg(not(feature = "lz4"))]
     {
-        let error = file.tree("Events").unwrap_err();
+        let error = file.get::<froot::Tree>("Events").unwrap_err();
         match error {
             Error::Unsupported {
                 kind: froot::UnsupportedKind::CompressionCodec { codec },
@@ -1894,7 +1894,7 @@ fn reads_simple_split_object_tree_branches() {
 
     assert_eq!(key.class_name(), "TTree");
 
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let names = tree
         .branches()
         .iter()
@@ -1929,7 +1929,7 @@ fn reads_simple_split_object_tree_branches() {
     assert_eq!(values_a, vec![1, 2, 3]);
     assert_eq!(values_b, vec![0.5, 1.5, 2.5]);
 
-    let key_tree = key.read_tree().unwrap();
+    let key_tree = key.get::<froot::Tree>().unwrap();
     assert_eq!(key_tree.branch("value.a").unwrap().type_name(), "Int_t");
 }
 
@@ -1937,7 +1937,7 @@ fn reads_simple_split_object_tree_branches() {
 fn reads_nested_split_object_tree_branches() {
     let path = fixture_path("nested_split_object.root");
     let file = File::open(&path).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let names = tree
         .branches()
@@ -2029,7 +2029,7 @@ fn reads_nested_split_object_tree_branches() {
 fn reads_split_base_object_tree_branches() {
     let path = fixture_path("split_base_object.root");
     let file = File::open(&path).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let names = tree
         .branches()
@@ -2135,7 +2135,7 @@ fn reads_split_base_object_tree_branches() {
 fn reads_split_tstring_object_tree_branches() {
     let path = fixture_path("split_tstring_object.root");
     let file = File::open(&path).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let names = tree
         .branches()
@@ -2224,7 +2224,7 @@ fn reads_split_tstring_object_tree_branches() {
 fn reads_split_array_object_tree_branches() {
     let path = fixture_path("split_array_object.root");
     let file = File::open(&path).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let names = tree
         .branches()
@@ -2320,7 +2320,7 @@ fn reads_split_array_object_tree_branches() {
 fn reads_split_integer_object_tree_branches() {
     let path = fixture_path("split_integer_object.root");
     let file = File::open(&path).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let names = tree
         .branches()
@@ -2437,7 +2437,7 @@ fn reads_split_integer_object_tree_branches() {
 fn reads_split_jagged_object_tree_branches() {
     let path = fixture_path("split_jagged_object.root");
     let file = File::open(&path).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let names = tree
         .branches()
@@ -2564,7 +2564,7 @@ fn reads_split_jagged_object_tree_branches() {
 fn reads_split_stl_object_tree_branches() {
     let path = fixture_path("split_stl_object.root");
     let file = File::open(&path).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let names = tree
         .branches()
@@ -2665,7 +2665,7 @@ fn reads_split_stl_object_tree_branches() {
 fn reads_split_object_vector_tree_branches() {
     let path = fixture_path("split_object_vector_object.root");
     let file = File::open(&path).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let names = tree
         .branches()
@@ -2752,7 +2752,7 @@ fn reads_split_object_vector_tree_branches() {
 #[test]
 fn iterates_count_leaf_jagged_branches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let values = tree
         .branch("values")
@@ -2787,7 +2787,7 @@ fn iterates_count_leaf_jagged_branches() {
 #[test]
 fn iterates_extended_jagged_integer_and_bool_branches() {
     let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let flags = tree
         .branch("flags")
@@ -2836,7 +2836,7 @@ fn iterates_extended_jagged_integer_and_bool_branches() {
 #[test]
 fn branch_iters_support_nth_across_baskets() {
     let file = File::open(fixture_path("codec_zlib.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let value = tree
         .branch("y")
@@ -2862,7 +2862,7 @@ fn branch_iters_support_nth_across_baskets() {
 #[test]
 fn jagged_branch_iter_supports_nth() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let values = tree
         .branch("values")
@@ -2878,7 +2878,7 @@ fn jagged_branch_iter_supports_nth() {
 #[test]
 fn jagged_branch_iter_reports_schema_mismatch() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let error = tree.branch("values").unwrap().iter::<f32>().unwrap_err();
 
@@ -2896,7 +2896,7 @@ fn jagged_branch_iter_reports_schema_mismatch() {
 #[test]
 fn branch_iter_reports_schema_mismatch() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let error = tree.branch("x").unwrap().iter::<f64>().unwrap_err();
 
@@ -2915,7 +2915,7 @@ fn branch_iter_reports_schema_mismatch() {
 fn missing_tree_path_returns_missing_path() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
 
-    let error = file.tree("Missing").unwrap_err();
+    let error = file.get::<froot::Tree>("Missing").unwrap_err();
 
     match error {
         Error::MissingPath { path, .. } => assert_eq!(path, "Missing"),
@@ -2926,7 +2926,7 @@ fn missing_tree_path_returns_missing_path() {
 #[test]
 fn missing_branch_returns_missing_path() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let error = tree.branch("missing").unwrap_err();
 
@@ -2939,7 +2939,7 @@ fn missing_branch_returns_missing_path() {
 #[test]
 fn selection_rejects_ambiguous_nested_branch_suffix() {
     let file = File::open(fixture_path("nested_paths.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let error = tree.select(["pt"]).unwrap_err();
 
@@ -2961,7 +2961,7 @@ fn selection_rejects_ambiguous_nested_branch_suffix() {
 fn read_tree_on_non_tree_key_returns_schema_mismatch() {
     let file = File::open(fixture_path("keys.root")).unwrap();
 
-    let error = file.key("dup").unwrap().read_tree().unwrap_err();
+    let error = file.key("dup").unwrap().get::<froot::Tree>().unwrap_err();
 
     match error {
         Error::SchemaMismatch {

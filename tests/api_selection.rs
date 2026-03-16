@@ -374,7 +374,7 @@ impl FromDynamicObject for SelectedLorentzParticle {
 #[test]
 fn selects_flat_entries_and_decodes_values_by_name() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["i", "x", "arr"])
@@ -397,7 +397,7 @@ fn selects_flat_entries_and_decodes_values_by_name() {
 #[test]
 fn selection_supports_standard_iterator_adapters() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["y", "arr"])
@@ -416,7 +416,7 @@ fn selection_supports_standard_iterator_adapters() {
 #[test]
 fn selects_extended_integer_and_bool_entries() {
     let file = File::open(fixture_path("integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["flag", "i16v", "u64v", "bits", "wide"])
@@ -448,7 +448,7 @@ fn selects_extended_integer_and_bool_entries() {
 #[test]
 fn selection_size_hint_tracks_remaining_entries() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let mut selection = tree.select(["i", "x"]).unwrap();
 
     assert_eq!(selection.size_hint(), (1, Some(3)));
@@ -467,7 +467,7 @@ fn selection_size_hint_tracks_remaining_entries() {
 #[test]
 fn selection_supports_nth_across_large_skips() {
     let file = File::open(fixture_path("codec_zlib.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entry = tree
         .select(["i", "y", "arr"])
@@ -485,7 +485,7 @@ fn selection_supports_nth_across_large_skips() {
 #[test]
 fn selection_nth_supports_jagged_entries() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entry = tree
         .select(["n", "values", "tags"])
@@ -506,7 +506,7 @@ fn selection_nth_supports_jagged_entries() {
 #[test]
 fn selects_clones_array_entries() {
     let file = File::open(fixture_path("tree_clones.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "clones"])
@@ -571,7 +571,7 @@ fn selects_clones_array_entries() {
 #[test]
 fn selects_objectwise_clones_array_entries() {
     let file = File::open(fixture_path("tree_clones_lorentz.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["clones"])
@@ -617,7 +617,7 @@ fn selects_objectwise_clones_array_entries() {
 #[test]
 fn selects_object_entries() {
     let file = File::open(fixture_path("tree_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "FinalState"])
@@ -668,7 +668,7 @@ fn selects_object_entries() {
 #[test]
 fn selects_simple_split_object_tree_branches() {
     let file = File::open(fixture_path("unsupported_split_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["a", "value.b"])
@@ -688,7 +688,7 @@ fn selects_simple_split_object_tree_branches() {
 #[test]
 fn selects_nested_split_object_tree_branches() {
     let file = File::open(fixture_path("nested_split_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["id", "value.point.x", "point.y"])
@@ -711,7 +711,7 @@ fn selects_nested_split_object_tree_branches() {
 #[test]
 fn selects_split_base_object_tree_branches() {
     let file = File::open(fixture_path("split_base_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let rows = tree
         .select(["value"]) // reconstructed split parent
@@ -767,7 +767,7 @@ fn selects_split_base_object_tree_branches() {
 #[test]
 fn selects_reconstructed_nested_split_objects() {
     let file = File::open(fixture_path("nested_split_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -793,7 +793,7 @@ fn selects_reconstructed_nested_split_objects() {
 #[test]
 fn selects_split_tstring_object_tree_branches() {
     let file = File::open(fixture_path("split_tstring_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["id", "label", "value.inner.note"])
@@ -828,7 +828,7 @@ fn selects_split_tstring_object_tree_branches() {
 #[test]
 fn selects_split_array_object_tree_branches() {
     let file = File::open(fixture_path("split_array_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["id", "coords", "value.inner.axes"])
@@ -869,7 +869,7 @@ fn selects_split_array_object_tree_branches() {
 #[test]
 fn selects_split_integer_object_tree_branches() {
     let file = File::open(fixture_path("split_integer_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select([
@@ -921,7 +921,7 @@ fn selects_split_integer_object_tree_branches() {
 #[test]
 fn selects_split_jagged_object_tree_branches() {
     let file = File::open(fixture_path("split_jagged_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select([
@@ -970,7 +970,7 @@ fn selects_split_jagged_object_tree_branches() {
 #[test]
 fn selects_reconstructed_split_jagged_objects() {
     let file = File::open(fixture_path("split_jagged_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -1001,7 +1001,7 @@ fn selects_reconstructed_split_jagged_objects() {
 #[test]
 fn selects_reconstructed_split_tstring_objects() {
     let file = File::open(fixture_path("split_tstring_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -1039,7 +1039,7 @@ fn selects_reconstructed_split_tstring_objects() {
 #[test]
 fn selects_reconstructed_split_array_objects() {
     let file = File::open(fixture_path("split_array_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -1077,7 +1077,7 @@ fn selects_reconstructed_split_array_objects() {
 #[test]
 fn selects_reconstructed_split_integer_objects() {
     let file = File::open(fixture_path("split_integer_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -1119,7 +1119,7 @@ fn selects_reconstructed_split_integer_objects() {
 #[test]
 fn selects_split_stl_object_tree_branches() {
     let file = File::open(fixture_path("split_stl_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value.inner.values", "value.inner.labels"])
@@ -1147,7 +1147,7 @@ fn selects_split_stl_object_tree_branches() {
 #[test]
 fn selects_reconstructed_split_stl_objects() {
     let file = File::open(fixture_path("split_stl_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -1206,7 +1206,7 @@ fn selects_reconstructed_split_stl_objects() {
 #[test]
 fn selects_split_object_vector_tree_branches() {
     let file = File::open(fixture_path("split_object_vector_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value.inner.points.x", "value.inner.points.y"])
@@ -1227,7 +1227,7 @@ fn selects_split_object_vector_tree_branches() {
 #[test]
 fn selects_reconstructed_split_object_vector_objects() {
     let file = File::open(fixture_path("split_object_vector_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -1278,7 +1278,7 @@ fn selects_reconstructed_split_object_vector_objects() {
 #[test]
 fn selects_composite_object_entries() {
     let file = File::open(fixture_path("tree_composite_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "FinalState"])
@@ -1306,7 +1306,7 @@ fn selects_composite_object_entries() {
 #[test]
 fn selects_object_entries_with_vector_fields() {
     let file = File::open(fixture_path("tree_stl_vector_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "FinalState"])
@@ -1343,7 +1343,7 @@ fn selects_object_entries_with_vector_fields() {
 #[test]
 fn selects_object_entries_with_tstring_vector_fields() {
     let file = File::open(fixture_path("tree_stl_tstring_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "FinalState"])
@@ -1386,7 +1386,7 @@ fn selects_object_entries_with_tstring_vector_fields() {
 #[test]
 fn selects_object_entries_with_object_vector_fields() {
     let file = File::open(fixture_path("tree_stl_object_vector_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "FinalState"])
@@ -1415,7 +1415,7 @@ fn selects_object_entries_with_object_vector_fields() {
 #[test]
 fn selects_object_entries_with_nested_vector_fields() {
     let file = File::open(fixture_path("tree_stl_nested_vector_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -1453,7 +1453,7 @@ fn selects_object_entries_with_nested_vector_fields() {
 #[test]
 fn selects_object_entries_with_map_fields() {
     let file = File::open(fixture_path("tree_stl_map_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -1489,7 +1489,7 @@ fn selects_object_entries_with_map_fields() {
 #[test]
 fn selects_object_entries_with_object_map_fields() {
     let file = File::open(fixture_path("tree_stl_object_map_object.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["value"])
@@ -1525,7 +1525,7 @@ fn selects_object_entries_with_object_map_fields() {
 #[test]
 fn selects_branch_object_lorentz_entries() {
     let file = File::open(fixture_path("tree_branch_object_lorentz.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "FinalState"])
@@ -1556,7 +1556,7 @@ fn selects_branch_object_lorentz_entries() {
 #[test]
 fn selects_tobject_object_entries() {
     let file = File::open(fixture_path("tree_tobject_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "FinalState"])
@@ -1592,7 +1592,7 @@ fn selects_tobject_object_entries() {
 fn selects_object_entries_through_registered_decoder() {
     let file = File::open(fixture_path("tree_unsupported_objects.root")).unwrap();
     file.register_decoder(UnsupportedSelectionDecoder::new());
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "FinalState"])
@@ -1616,7 +1616,7 @@ fn selects_object_entries_through_registered_decoder() {
 fn selects_clones_entries_through_registered_decoder() {
     let file = File::open(fixture_path("tree_unsupported_clones.root")).unwrap();
     file.register_decoder(UnsupportedClonesSelectionDecoder::new());
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["event", "clones"])
@@ -1642,7 +1642,7 @@ fn selects_clones_entries_through_registered_decoder() {
 #[test]
 fn entry_get_reports_missing_paths_and_schema_mismatches() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let entry = tree
         .select(["x"])
         .unwrap()
@@ -1672,7 +1672,7 @@ fn entry_get_reports_missing_paths_and_schema_mismatches() {
 #[test]
 fn selects_jagged_entries_and_borrows_slices() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["n", "values", "tags"])
@@ -1712,7 +1712,7 @@ fn selects_jagged_entries_and_borrows_slices() {
 #[test]
 fn selects_jagged_integer_entries_and_borrows_slices() {
     let file = File::open(fixture_path("jagged_integer_matrix.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["n", "flags", "deltas", "ids"])
@@ -1756,7 +1756,7 @@ fn selects_jagged_integer_entries_and_borrows_slices() {
 #[test]
 fn entry_get_slice_reports_schema_mismatches() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let entry = tree
         .select(["n", "values"])
         .unwrap()
@@ -1791,7 +1791,7 @@ fn entry_get_slice_reports_schema_mismatches() {
 #[test]
 fn entry_accessor_errors_suggest_the_right_method() {
     let file = File::open(fixture_path("tree_objects.root")).unwrap();
-    let tree = file.tree("Events").unwrap();
+    let tree = file.get::<froot::Tree>("Events").unwrap();
     let object_entry = tree
         .select(["FinalState"])
         .unwrap()
@@ -1815,7 +1815,7 @@ fn entry_accessor_errors_suggest_the_right_method() {
     }
 
     let clones_file = File::open(fixture_path("tree_clones.root")).unwrap();
-    let clones_tree = clones_file.tree("Events").unwrap();
+    let clones_tree = clones_file.get::<froot::Tree>("Events").unwrap();
     let clones_entry = clones_tree
         .select(["clones"])
         .unwrap()
@@ -1839,7 +1839,7 @@ fn entry_accessor_errors_suggest_the_right_method() {
     }
 
     let jagged_file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let jagged_tree = jagged_file.tree("Events").unwrap();
+    let jagged_tree = jagged_file.get::<froot::Tree>("Events").unwrap();
     let jagged_entry = jagged_tree
         .select(["values"])
         .unwrap()
