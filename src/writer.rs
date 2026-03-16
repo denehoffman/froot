@@ -1,4 +1,4 @@
-use std::cell::{RefCell, RefMut};
+use std::cell::RefCell;
 use std::fmt;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -232,14 +232,12 @@ pub fn jagged<T>(values: &[T]) -> Jagged<'_, T> {
 pub trait TreeEntry: private::Sealed {
     #[doc(hidden)]
     fn write_into(self, writer: &mut TreeWriter<'_>) -> Result<()>;
-
-    #[doc(hidden)]
-    fn write_into_directory_tree(self, writer: &mut DirectoryTreeWriter<'_, '_>) -> Result<()>;
 }
 
-/// Writer for one pending top-level `TTree`.
+/// Writer for one pending `TTree`.
 pub struct TreeWriter<'a> {
-    pending_writer: RefMut<'a, Option<PendingWriter>>,
+    pending_writer: &'a RefCell<Option<PendingWriter>>,
+    directory_path: Vec<usize>,
 }
 
 /// Writer for one pending top-level subdirectory.
@@ -274,6 +272,58 @@ pub trait RootBuildable: Sized {
         directory: &'a mut DirectoryWriter<'b>,
         path: &str,
     ) -> Result<Self::DirectoryWriter<'a, 'b>>;
+}
+
+fn parse_directory_path<'a>(path: &'a str, file_path: &Path) -> Result<Vec<&'a str>> {
+    let (directories, leaf) = parse_write_path(path, file_path)?;
+    let mut all = directories;
+    all.push(leaf);
+    Ok(all)
+}
+
+fn ensure_pending_directory_path(
+    content: &mut PendingContent,
+    directories: &[&str],
+    user_streamers: &Rc<RefCell<StreamerRegistry>>,
+    file_path: &Path,
+) -> Result<Vec<usize>> {
+    let mut indices = Vec::with_capacity(directories.len());
+    let mut current = content;
+
+    for name in directories {
+        if name.is_empty() || name.contains('/') {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "directory names must be non-empty single path segments",
+                },
+                context: Box::new(file_context(file_path)),
+            });
+        }
+
+        let index = if let Some(index) = current
+            .directories
+            .iter()
+            .position(|directory| directory.name == *name)
+        {
+            index
+        } else {
+            current.directories.push(PendingDirectory {
+                name: (*name).to_owned(),
+                title: (*name).to_owned(),
+                content: PendingContent {
+                    tree: None,
+                    objects: Vec::new(),
+                    directories: Vec::new(),
+                },
+                user_streamers: Rc::clone(user_streamers),
+            });
+            current.directories.len() - 1
+        };
+        indices.push(index);
+        current = &mut current.directories[index].content;
+    }
+
+    Ok(indices)
 }
 
 struct KeyRecord<'a> {
@@ -372,65 +422,11 @@ impl PendingWriter {
         }
     }
 
-    fn create_tree(&mut self, name: &str) -> Result<()> {
-        if self.content.tree.is_some() {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "multiple writable trees in one file",
-                },
-                context: Box::new(file_context(self.path.as_path())),
-            });
-        }
-
-        self.content.tree.replace(PendingTree::new(
-            name,
-            Rc::clone(&self.registry.user_streamers),
-        ));
-        Ok(())
-    }
-
     fn tree_mut(&mut self) -> &mut PendingTree {
         self.content
             .tree
             .as_mut()
             .expect("tree writer should only exist for pending trees")
-    }
-
-    fn create_directory(&mut self, name: &str, title: &str) -> Result<usize> {
-        if name.is_empty() || name.contains('/') {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "directory names must be non-empty single path segments",
-                },
-                context: Box::new(file_context(self.path.as_path())),
-            });
-        }
-
-        if self
-            .content
-            .directories
-            .iter()
-            .any(|directory| directory.name == name)
-        {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "duplicate writable directories in one file",
-                },
-                context: Box::new(file_context(self.path.as_path())),
-            });
-        }
-
-        self.content.directories.push(PendingDirectory {
-            name: name.to_owned(),
-            title: title.to_owned(),
-            content: PendingContent {
-                tree: None,
-                objects: Vec::new(),
-                directories: Vec::new(),
-            },
-            user_streamers: Rc::clone(&self.registry.user_streamers),
-        });
-        Ok(self.content.directories.len() - 1)
     }
 
     fn directory_mut_path(&mut self, path: &[usize]) -> &mut PendingDirectory {
@@ -466,6 +462,47 @@ impl PendingWriter {
 
     pub(crate) fn path(&self) -> &Path {
         self.path.as_path()
+    }
+
+    pub(crate) fn ensure_directory_path(&mut self, path: &str) -> Result<Vec<usize>> {
+        let directories = parse_directory_path(path, self.path.as_path())?;
+        ensure_pending_directory_path(
+            &mut self.content,
+            directories.as_slice(),
+            &self.registry.user_streamers,
+            self.path.as_path(),
+        )
+    }
+
+    pub(crate) fn ensure_tree_path(&mut self, path: &str) -> Result<Vec<usize>> {
+        let (directories, leaf) = parse_write_path(path, self.path.as_path())?;
+        let directory_path = ensure_pending_directory_path(
+            &mut self.content,
+            directories.as_slice(),
+            &self.registry.user_streamers,
+            self.path.as_path(),
+        )?;
+        let mut content = &mut self.content;
+        for index in &directory_path {
+            content = &mut content.directories[*index].content;
+        }
+        if content.tree.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: if directory_path.is_empty() {
+                        "multiple writable trees in one file"
+                    } else {
+                        "multiple writable trees in one directory"
+                    },
+                },
+                context: Box::new(file_context(self.path.as_path())),
+            });
+        }
+        content.tree.replace(PendingTree::new(
+            leaf,
+            Rc::clone(&self.registry.user_streamers),
+        ));
+        Ok(directory_path)
     }
 }
 
@@ -754,59 +791,6 @@ impl PendingTree {
 }
 
 impl PendingDirectory {
-    fn create_directory(&mut self, name: &str, title: &str, path: &Path) -> Result<usize> {
-        if name.is_empty() || name.contains('/') {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "directory names must be non-empty single path segments",
-                },
-                context: Box::new(file_context(path)),
-            });
-        }
-
-        if self
-            .content
-            .directories
-            .iter()
-            .any(|directory| directory.name == name)
-        {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "duplicate writable directories in one directory",
-                },
-                context: Box::new(file_context(path)),
-            });
-        }
-
-        self.content.directories.push(PendingDirectory {
-            name: name.to_owned(),
-            title: title.to_owned(),
-            content: PendingContent {
-                tree: None,
-                objects: Vec::new(),
-                directories: Vec::new(),
-            },
-            user_streamers: Rc::clone(&self.user_streamers),
-        });
-        Ok(self.content.directories.len() - 1)
-    }
-
-    fn create_tree(&mut self, name: &str, path: &Path) -> Result<()> {
-        if self.content.tree.is_some() {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "multiple writable trees in one directory",
-                },
-                context: Box::new(file_context(path)),
-            });
-        }
-
-        self.content
-            .tree
-            .replace(PendingTree::new(name, Rc::clone(&self.user_streamers)));
-        Ok(())
-    }
-
     fn tree_mut(&mut self) -> &mut PendingTree {
         self.content
             .tree
@@ -832,6 +816,42 @@ impl PendingDirectory {
             object,
         });
         Ok(())
+    }
+
+    fn ensure_directory_path(&mut self, path: &str, file_path: &Path) -> Result<Vec<usize>> {
+        let directories = parse_directory_path(path, file_path)?;
+        ensure_pending_directory_path(
+            &mut self.content,
+            directories.as_slice(),
+            &self.user_streamers,
+            file_path,
+        )
+    }
+
+    fn ensure_tree_path(&mut self, path: &str, file_path: &Path) -> Result<Vec<usize>> {
+        let (directories, leaf) = parse_write_path(path, file_path)?;
+        let directory_path = ensure_pending_directory_path(
+            &mut self.content,
+            directories.as_slice(),
+            &self.user_streamers,
+            file_path,
+        )?;
+        let mut content = &mut self.content;
+        for index in &directory_path {
+            content = &mut content.directories[*index].content;
+        }
+        if content.tree.is_some() {
+            return Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "multiple writable trees in one directory",
+                },
+                context: Box::new(file_context(file_path)),
+            });
+        }
+        content
+            .tree
+            .replace(PendingTree::new(leaf, Rc::clone(&self.user_streamers)));
+        Ok(directory_path)
     }
 }
 
@@ -866,46 +886,12 @@ fn ensure_pending_content_path<'a>(
     user_streamers: &Rc<RefCell<StreamerRegistry>>,
     file_path: &Path,
 ) -> Result<&'a mut PendingContent> {
-    if directories.is_empty() {
-        return Ok(content);
+    let indices = ensure_pending_directory_path(content, directories, user_streamers, file_path)?;
+    let mut current = content;
+    for index in indices {
+        current = &mut current.directories[index].content;
     }
-
-    let name = directories[0];
-    if name.is_empty() || name.contains('/') {
-        return Err(Error::Unsupported {
-            kind: UnsupportedKind::Feature {
-                name: "directory names must be non-empty single path segments",
-            },
-            context: Box::new(file_context(file_path)),
-        });
-    }
-
-    let index = if let Some(index) = content
-        .directories
-        .iter()
-        .position(|directory| directory.name == name)
-    {
-        index
-    } else {
-        content.directories.push(PendingDirectory {
-            name: name.to_owned(),
-            title: name.to_owned(),
-            content: PendingContent {
-                tree: None,
-                objects: Vec::new(),
-                directories: Vec::new(),
-            },
-            user_streamers: Rc::clone(user_streamers),
-        });
-        content.directories.len() - 1
-    };
-
-    ensure_pending_content_path(
-        &mut content.directories[index].content,
-        &directories[1..],
-        user_streamers,
-        file_path,
-    )
+    Ok(current)
 }
 
 impl PendingBranch {
@@ -974,15 +960,14 @@ fn pending_writable_object_from_public(value: &Object) -> Result<PendingWritable
 }
 
 impl<'a> TreeWriter<'a> {
-    pub(crate) fn new(
-        mut pending_writer: RefMut<'a, Option<PendingWriter>>,
-        name: &str,
-    ) -> Result<Self> {
-        pending_writer
-            .as_mut()
-            .expect("tree writer requires a pending file writer")
-            .create_tree(name)?;
-        Ok(Self { pending_writer })
+    pub(crate) fn from_tree_path(
+        pending_writer: &'a RefCell<Option<PendingWriter>>,
+        directory_path: Vec<usize>,
+    ) -> Self {
+        Self {
+            pending_writer,
+            directory_path,
+        }
     }
 
     /// Declares one flat primitive or fixed-array branch.
@@ -994,8 +979,7 @@ impl<'a> TreeWriter<'a> {
     where
         T: TreeBranchType,
     {
-        let path = self.path().to_path_buf();
-        self.tree_mut().branch::<T>(name, path.as_path())
+        self.with_tree_mut(|tree, path| tree.branch::<T>(name, path))
     }
 
     /// Declares one unsplit schema-described object branch.
@@ -1007,15 +991,12 @@ impl<'a> TreeWriter<'a> {
     where
         T: ToBranchValue,
     {
-        let path = self.path().to_path_buf();
-        self.tree_mut()
-            .branch_object(name, prototype, path.as_path())
+        self.with_tree_mut(|tree, path| tree.branch_object(name, prototype, path))
     }
 
     /// Declares one scalar `TString` branch.
     pub fn branch_string(&mut self, name: &str) -> Result<()> {
-        let path = self.path().to_path_buf();
-        self.tree_mut().branch_string(name, path.as_path())
+        self.with_tree_mut(|tree, path| tree.branch_string(name, path))
     }
 
     /// Declares one count-based jagged primitive branch.
@@ -1027,12 +1008,13 @@ impl<'a> TreeWriter<'a> {
     where
         T: JaggedBranchType,
     {
-        let path = self.path().to_path_buf();
-        self.tree_mut().branch_jagged::<T>(
-            name,
-            generated_jagged_count_branch_name(name).as_str(),
-            path.as_path(),
-        )
+        self.with_tree_mut(|tree, path| {
+            tree.branch_jagged::<T>(
+                name,
+                generated_jagged_count_branch_name(name).as_str(),
+                path,
+            )
+        })
     }
 
     /// Declares one count-based jagged primitive branch with an explicit count branch name.
@@ -1040,9 +1022,7 @@ impl<'a> TreeWriter<'a> {
     where
         T: JaggedBranchType,
     {
-        let path = self.path().to_path_buf();
-        self.tree_mut()
-            .branch_jagged::<T>(name, count_branch_name, path.as_path())
+        self.with_tree_mut(|tree, path| tree.branch_jagged::<T>(name, count_branch_name, path))
     }
 
     /// Declares one `TClonesArray` object branch.
@@ -1050,9 +1030,7 @@ impl<'a> TreeWriter<'a> {
     where
         T: ToBranchValue,
     {
-        let path = self.path().to_path_buf();
-        self.tree_mut()
-            .branch_clones(name, prototype, path.as_path())
+        self.with_tree_mut(|tree, path| tree.branch_clones(name, prototype, path))
     }
 
     /// Writes one entry in declared branch order.
@@ -1066,18 +1044,30 @@ impl<'a> TreeWriter<'a> {
         entry.write_into(self)
     }
 
-    fn tree_mut(&mut self) -> &mut PendingTree {
-        self.pending_writer
+    fn with_tree_mut<R>(
+        &mut self,
+        f: impl FnOnce(&mut PendingTree, &Path) -> Result<R>,
+    ) -> Result<R> {
+        let path = self.path();
+        let mut pending_writer = self.pending_writer.borrow_mut();
+        let pending_writer = pending_writer
             .as_mut()
-            .expect("tree writer requires a pending file writer")
-            .tree_mut()
+            .expect("tree writer requires a pending file writer");
+        if self.directory_path.is_empty() {
+            f(pending_writer.tree_mut(), path.as_path())
+        } else {
+            let directory = pending_writer.directory_mut_path(self.directory_path.as_slice());
+            f(directory.tree_mut(), path.as_path())
+        }
     }
 
-    fn path(&self) -> &Path {
+    fn path(&self) -> PathBuf {
         self.pending_writer
+            .borrow()
             .as_ref()
             .expect("tree writer requires a pending file writer")
             .path()
+            .to_path_buf()
     }
 }
 
@@ -1087,7 +1077,7 @@ impl RootBuildable for crate::Tree {
     where
         Self: 'a;
     type DirectoryWriter<'a, 'b>
-        = DirectoryTreeWriter<'a, 'b>
+        = TreeWriter<'a>
     where
         Self: 'a,
         Self: 'b,
@@ -1097,19 +1087,6 @@ impl RootBuildable for crate::Tree {
         file: &'a mut crate::File,
         path: &str,
     ) -> Result<Self::FileWriter<'a>> {
-        if path.contains('/') {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "streaming tree writers currently require a single path segment",
-                },
-                context: Box::new(
-                    file.path()
-                        .map(file_context)
-                        .unwrap_or_default()
-                        .with_object_path(path.to_owned()),
-                ),
-            });
-        }
         file.tree_writer(path)
     }
 
@@ -1117,39 +1094,64 @@ impl RootBuildable for crate::Tree {
         directory: &'a mut DirectoryWriter<'b>,
         path: &str,
     ) -> Result<Self::DirectoryWriter<'a, 'b>> {
-        if path.contains('/') {
-            return Err(Error::Unsupported {
-                kind: UnsupportedKind::Feature {
-                    name: "streaming tree writers currently require a single path segment",
-                },
-                context: Box::new(
-                    file_context(directory.path().as_path()).with_object_path(path.to_owned()),
-                ),
-            });
-        }
         let file_path = directory.path();
-        directory.with_directory_mut(|pending_directory| {
-            pending_directory.create_tree(path, file_path.as_path())
+        let relative_path = directory.with_directory_mut(|pending_directory| {
+            pending_directory.ensure_tree_path(path, file_path.as_path())
         })?;
-        Ok(DirectoryTreeWriter { directory })
+        let mut full_path = directory.directory_path.clone();
+        full_path.extend(relative_path);
+        Ok(TreeWriter::from_tree_path(
+            directory.pending_writer,
+            full_path,
+        ))
+    }
+}
+
+impl RootBuildable for crate::Directory {
+    type FileWriter<'a>
+        = DirectoryWriter<'a>
+    where
+        Self: 'a;
+    type DirectoryWriter<'a, 'b>
+        = DirectoryWriter<'a>
+    where
+        Self: 'a,
+        Self: 'b,
+        'b: 'a;
+
+    fn create_file_writer<'a>(
+        file: &'a mut crate::File,
+        path: &str,
+    ) -> Result<Self::FileWriter<'a>> {
+        file.directory_writer(path)
+    }
+
+    fn create_directory_writer<'a, 'b>(
+        directory: &'a mut DirectoryWriter<'b>,
+        path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
+        let file_path = directory.path();
+        let mut relative_path = directory.with_directory_mut(|pending_directory| {
+            pending_directory.ensure_directory_path(path, file_path.as_path())
+        })?;
+        let mut full_path = directory.directory_path.clone();
+        full_path.append(&mut relative_path);
+        Ok(DirectoryWriter::from_directory_path(
+            directory.pending_writer,
+            full_path,
+        ))
     }
 }
 
 impl<'a> DirectoryWriter<'a> {
-    pub(crate) fn new(
+    pub(crate) fn from_directory_path(
         pending_writer: &'a RefCell<Option<PendingWriter>>,
-        name: &str,
-        title: &str,
-    ) -> Result<Self> {
-        let directory_index = pending_writer
-            .borrow_mut()
-            .as_mut()
-            .expect("directory writer requires a pending file writer")
-            .create_directory(name, title)?;
-        Ok(Self {
+        directory_path: Vec<usize>,
+    ) -> Self {
+        Self {
             pending_writer,
-            directory_path: vec![directory_index],
-        })
+            directory_path,
+        }
     }
 
     /// Starts a streaming writer for a keyed ROOT type inside this directory.
@@ -1158,24 +1160,6 @@ impl<'a> DirectoryWriter<'a> {
         T: RootBuildable,
     {
         T::create_directory_writer(self, path)
-    }
-
-    /// Starts writing one nested subdirectory inside this directory.
-    pub fn create_directory<'b>(
-        &'b mut self,
-        name: &str,
-        title: &str,
-    ) -> Result<DirectoryWriter<'b>> {
-        let path = self.path();
-        let index = self.with_directory_mut(|directory| {
-            directory.create_directory(name, title, path.as_path())
-        })?;
-        let mut directory_path = self.directory_path.clone();
-        directory_path.push(index);
-        Ok(DirectoryWriter {
-            pending_writer: self.pending_writer,
-            directory_path,
-        })
     }
 
     fn with_directory_mut<R>(
@@ -1206,105 +1190,6 @@ impl<'a> DirectoryWriter<'a> {
     {
         let file_path = self.path();
         self.with_directory_mut(|directory| directory.write(path, value, file_path.as_path()))
-    }
-}
-
-pub struct DirectoryTreeWriter<'b, 'a> {
-    directory: &'b mut DirectoryWriter<'a>,
-}
-
-impl<'b, 'a> DirectoryTreeWriter<'b, 'a> {
-    /// Declares one flat primitive or fixed-array branch inside the directory tree.
-    pub fn branch<T>(&mut self, name: &str) -> Result<()>
-    where
-        T: TreeBranchType,
-    {
-        let path = self.directory.path();
-        self.directory
-            .with_directory_mut(|directory| directory.tree_mut().branch::<T>(name, path.as_path()))
-    }
-
-    /// Declares one unsplit schema-described object branch inside the directory tree.
-    pub fn branch_object<T>(&mut self, name: &str, prototype: &T) -> Result<()>
-    where
-        T: ToBranchValue,
-    {
-        let path = self.directory.path();
-        self.directory.with_directory_mut(|directory| {
-            directory
-                .tree_mut()
-                .branch_object(name, prototype, path.as_path())
-        })
-    }
-
-    /// Declares one scalar `TString` branch inside the directory tree.
-    pub fn branch_string(&mut self, name: &str) -> Result<()> {
-        let path = self.directory.path();
-        self.directory.with_directory_mut(|directory| {
-            directory.tree_mut().branch_string(name, path.as_path())
-        })
-    }
-
-    /// Declares one count-based jagged primitive branch inside the directory tree.
-    pub fn branch_jagged<T>(&mut self, name: &str) -> Result<()>
-    where
-        T: JaggedBranchType,
-    {
-        let path = self.directory.path();
-        self.directory.with_directory_mut(|directory| {
-            directory.tree_mut().branch_jagged::<T>(
-                name,
-                generated_jagged_count_branch_name(name).as_str(),
-                path.as_path(),
-            )
-        })
-    }
-
-    /// Declares one count-based jagged primitive branch with an explicit count branch name inside the directory tree.
-    pub fn branch_jagged_with_count<T>(&mut self, name: &str, count_branch_name: &str) -> Result<()>
-    where
-        T: JaggedBranchType,
-    {
-        let path = self.directory.path();
-        self.directory.with_directory_mut(|directory| {
-            directory
-                .tree_mut()
-                .branch_jagged::<T>(name, count_branch_name, path.as_path())
-        })
-    }
-
-    /// Declares one `TClonesArray` object branch inside the directory tree.
-    pub fn branch_clones<T>(&mut self, name: &str, prototype: &T) -> Result<()>
-    where
-        T: ToBranchValue,
-    {
-        let path = self.directory.path();
-        self.directory.with_directory_mut(|directory| {
-            directory
-                .tree_mut()
-                .branch_clones(name, prototype, path.as_path())
-        })
-    }
-
-    /// Writes one entry in declared branch order for the directory tree.
-    pub fn write_entry<T>(&mut self, entry: T) -> Result<()>
-    where
-        T: TreeEntry,
-    {
-        entry.write_into_directory_tree(self)
-    }
-
-    fn with_tree_mut<R>(
-        &mut self,
-        f: impl FnOnce(&mut PendingTree, &Path) -> Result<R>,
-    ) -> Result<R> {
-        let path = self.path();
-        self.directory
-            .with_directory_mut(|directory| f(directory.tree_mut(), path.as_path()))
-    }
-
-    fn path(&self) -> PathBuf {
-        self.directory.path()
     }
 }
 
@@ -5301,14 +5186,6 @@ macro_rules! impl_tree_entry_tuple {
             $($ty: EntryValue,)+
         {
             fn write_into(self, writer: &mut TreeWriter<'_>) -> Result<()> {
-                let path = writer.path().to_path_buf();
-                write_tree_entry_tuple($arity, self, writer.tree_mut(), path.as_path())
-            }
-
-            fn write_into_directory_tree(
-                self,
-                writer: &mut DirectoryTreeWriter<'_, '_>,
-            ) -> Result<()> {
                 writer.with_tree_mut(|tree, path| write_tree_entry_tuple($arity, self, tree, path))
             }
         }

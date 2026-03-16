@@ -1992,30 +1992,29 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut directory = file.create_directory("analysis", "analysis dir").unwrap();
-        {
-            let mut tree = directory.writer::<froot::Tree>("Events").unwrap();
-            tree.branch::<i32>("run").unwrap();
-            tree.branch::<f64>("px").unwrap();
-            tree.write_entry((&1_i32, &1.5_f64)).unwrap();
-            tree.write_entry((&2_i32, &2.5_f64)).unwrap();
-        }
+        let mut tree = file.writer::<froot::Tree>("analysis/Events").unwrap();
+        tree.branch::<i32>("run").unwrap();
+        tree.branch::<f64>("px").unwrap();
+        tree.write_entry((&1_i32, &1.5_f64)).unwrap();
+        tree.write_entry((&2_i32, &2.5_f64)).unwrap();
+    }
+    {
+        let mut directory = file.writer::<froot::Directory>("analysis").unwrap();
         directory.write("summary", &object).unwrap();
-
         {
-            let mut nested = directory.create_directory("sub", "nested dir").unwrap();
-            let mut tree = nested.writer::<froot::Tree>("MoreEvents").unwrap();
+            let mut tree = directory.writer::<froot::Tree>("sub/MoreEvents").unwrap();
             tree.branch::<i32>("run").unwrap();
             tree.write_entry((&9_i32,)).unwrap();
             tree.write_entry((&10_i32,)).unwrap();
         }
-
-        let nested_object = AnotherWrittenObject {
-            value: 99,
-            enabled: false,
-        };
-        let mut nested = directory.create_directory("meta", "meta dir").unwrap();
-        nested.write("summary", &nested_object).unwrap();
+    }
+    let nested_object = AnotherWrittenObject {
+        value: 99,
+        enabled: false,
+    };
+    {
+        let mut nested_directory = file.writer::<froot::Directory>("analysis/meta").unwrap();
+        nested_directory.write("summary", &nested_object).unwrap();
     }
     file.close().unwrap();
 
@@ -2197,7 +2196,7 @@ fn writes_directory_collection_object_that_reopens_through_froot() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut directory = file.create_directory("meta", "metadata").unwrap();
+        let mut directory = file.writer::<froot::Directory>("meta").unwrap();
         directory.write("summary", &summary).unwrap();
     }
     file.close().unwrap();

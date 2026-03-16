@@ -466,21 +466,19 @@ impl File {
             });
         }
 
-        TreeWriter::new(self.pending_writer.borrow_mut(), name)
+        let directory_path = self
+            .pending_writer
+            .borrow_mut()
+            .as_mut()
+            .expect("tree writer requires a pending file writer")
+            .ensure_tree_path(name)?;
+        Ok(TreeWriter::from_tree_path(
+            &self.pending_writer,
+            directory_path,
+        ))
     }
 
-    /// Starts writing one top-level subdirectory in a file created with
-    /// [`File::create`].
-    ///
-    /// The returned [`crate::DirectoryWriter`] can write the same currently
-    /// supported content as the file root: one flat primitive tree and/or
-    /// schema-described objects. Nested writable directories are still out of
-    /// scope in this first slice.
-    pub fn create_directory<'a>(
-        &'a mut self,
-        name: &str,
-        title: &str,
-    ) -> Result<DirectoryWriter<'a>> {
+    pub(crate) fn directory_writer<'a>(&'a self, path: &str) -> Result<DirectoryWriter<'a>> {
         if self.pending_writer.borrow().is_none() {
             return Err(Error::Unsupported {
                 kind: crate::UnsupportedKind::Feature {
@@ -490,7 +488,16 @@ impl File {
             });
         }
 
-        DirectoryWriter::new(&self.pending_writer, name, title)
+        let directory_path = self
+            .pending_writer
+            .borrow_mut()
+            .as_mut()
+            .expect("directory writer requires a pending file writer")
+            .ensure_directory_path(path)?;
+        Ok(DirectoryWriter::from_directory_path(
+            &self.pending_writer,
+            directory_path,
+        ))
     }
 
     /// Writes one top-level payload-backed ROOT object in a file created with

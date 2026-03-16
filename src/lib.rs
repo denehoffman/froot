@@ -55,6 +55,6 @@ pub use crate::tree::{
     ObjectBranchIter, PrimitiveKind, StringKind, Tree,
 };
 pub use crate::writer::{
-    DirectoryTreeWriter, DirectoryWriter, Jagged, JaggedBranchType, RootBuildable, TreeBranchType,
-    TreeEntry, TreeWriter, jagged,
+    DirectoryWriter, Jagged, JaggedBranchType, RootBuildable, TreeBranchType, TreeEntry,
+    TreeWriter, jagged,
 };
