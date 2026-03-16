@@ -38,8 +38,8 @@ fn path_and_reader_sources_support_the_same_sequential_tree_reads() {
     let reader = FsFile::open(fixture_path("flat_primitives.root")).unwrap();
     let reader_file = File::from_reader(reader).unwrap();
 
-    let path_tree = path_file.get::<froot::Tree>("Events").unwrap();
-    let reader_tree = reader_file.get::<froot::Tree>("Events").unwrap();
+    let path_tree = path_file.read::<froot::Tree>("Events").unwrap();
+    let reader_tree = reader_file.read::<froot::Tree>("Events").unwrap();
 
     let path_values = path_tree
         .branch("i")
@@ -106,7 +106,7 @@ fn path_and_reader_sources_support_the_same_sequential_tree_reads() {
 fn reader_sources_reject_path_only_capabilities() {
     let reader = FsFile::open(fixture_path("flat_primitives.root")).unwrap();
     let file = File::from_reader(reader).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
 
     let error = tree.select(["i"]).unwrap().plan_batches(2).unwrap_err();
     match error {

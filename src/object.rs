@@ -8,7 +8,7 @@ use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
 /// Conversion from a decoded keyed ROOT object into a concrete Rust type.
 ///
-/// [`crate::File::get`], [`crate::Directory::get`], and [`crate::Key::get`]
+/// [`crate::File::read`], [`crate::Directory::read`], and [`crate::Key::read`]
 /// decode one keyed ROOT object and then convert it through this trait.
 ///
 /// Built-in ROOT wrappers like [`Object`], [`Tree`], [`Directory`],
@@ -30,7 +30,7 @@ use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 /// }
 ///
 /// let file = froot::File::open("data.root")?;
-/// let particle = file.get::<Particle>("event")?;
+/// let particle = file.read::<Particle>("event")?;
 /// # let _ = particle;
 /// # Ok::<(), froot::Error>(())
 /// ```
@@ -299,7 +299,7 @@ impl Object {
     /// }
     ///
     /// let file = froot::File::open("data.root")?;
-    /// let particle = file.get::<froot::Object>("event")?.cast::<Particle>()?;
+    /// let particle = file.read::<froot::Object>("event")?.cast::<Particle>()?;
     /// # let _ = particle;
     /// # Ok::<(), froot::Error>(())
     /// ```

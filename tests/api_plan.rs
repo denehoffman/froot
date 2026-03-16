@@ -15,7 +15,7 @@ fn fixture_path(name: &str) -> PathBuf {
 #[test]
 fn plans_path_backed_batches_without_decoding_immediately() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
 
     let plan = tree.select(["i", "arr"]).unwrap().plan_batches(2).unwrap();
     assert_eq!(plan.entries_per_batch(), 2);
@@ -54,7 +54,7 @@ fn plans_path_backed_batches_without_decoding_immediately() {
 #[test]
 fn planned_batches_respect_current_selection_position() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
 
     let mut selection = tree.select(["i"]).unwrap();
     let first = selection.next().unwrap().unwrap();
@@ -75,7 +75,7 @@ fn planned_batches_respect_current_selection_position() {
 #[test]
 fn planned_batches_support_user_managed_parallel_reads() {
     let file = File::open(fixture_path("jagged_counts.root")).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
 
     let planned = tree
         .select(["n", "values"])
@@ -123,7 +123,7 @@ fn planned_batches_support_user_managed_parallel_reads() {
 #[test]
 fn plan_batches_reject_zero_entries_per_batch() {
     let file = File::open(fixture_path("flat_primitives.root")).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
 
     let error = tree.select(["i"]).unwrap().plan_batches(0).unwrap_err();
     match error {
@@ -144,7 +144,7 @@ fn plan_batches_reject_zero_entries_per_batch() {
 fn plan_batches_reject_reader_sources() {
     let reader = FsFile::open(fixture_path("flat_primitives.root")).unwrap();
     let file = File::from_reader(reader).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
 
     let error = tree.select(["i"]).unwrap().plan_batches(2).unwrap_err();
     match error {

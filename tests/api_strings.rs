@@ -32,7 +32,7 @@ fn assert_string_branch_metadata_and_iterates_values(
     expected_string_kind: StringKind,
 ) {
     let file = File::open(fixture_path(fixture)).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
 
     assert_eq!(tree.entry_count(), 4);
 
@@ -56,7 +56,7 @@ fn assert_string_branch_metadata_and_iterates_values(
 
 fn assert_selects_string_entries_and_decodes_values_by_name(fixture: &str) {
     let file = File::open(fixture_path(fixture)).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
 
     let entries = tree
         .select(["id", "label"])
@@ -78,7 +78,7 @@ fn assert_selects_string_entries_and_decodes_values_by_name(fixture: &str) {
 
 fn assert_batches_string_columns_as_borrowed_strs(fixture: &str) {
     let file = File::open(fixture_path(fixture)).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
     let long_label = long_label();
 
     let mut batches = tree.select(["id", "label"]).unwrap().batches(3).unwrap();
@@ -121,7 +121,7 @@ fn assert_batches_string_columns_as_borrowed_strs(fixture: &str) {
 
 fn assert_string_access_reports_schema_mismatches(fixture: &str) {
     let file = File::open(fixture_path(fixture)).unwrap();
-    let tree = file.get::<froot::Tree>("Events").unwrap();
+    let tree = file.read::<froot::Tree>("Events").unwrap();
 
     let entry = tree.select(["label"]).unwrap().next().unwrap().unwrap();
     let mismatch = entry.get::<i32>("label").unwrap_err();

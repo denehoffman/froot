@@ -27,7 +27,7 @@ use std::path::PathBuf;
 ///
 /// ```no_run
 /// let file = froot::File::open("data.root")?;
-/// let tree = file.get::<froot::Tree>("Events")?;
+/// let tree = file.read::<froot::Tree>("Events")?;
 ///
 /// let rows = tree.select(["px", "py"])?;
 /// for entry in rows.take(10) {
@@ -151,7 +151,7 @@ impl Selection {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.get::<froot::Tree>("Events")?;
+    /// let tree = file.read::<froot::Tree>("Events")?;
     /// let mut batches = tree.select(["px", "tracks_pt"])?.batches(1024)?;
     /// let batch = batches.next().unwrap()?;
     /// # let _ = batch;
@@ -172,7 +172,7 @@ impl Selection {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.get::<froot::Tree>("Events")?;
+    /// let tree = file.read::<froot::Tree>("Events")?;
     /// let plan = tree.select(["px", "tracks_pt"])?.plan_batches(1024)?;
     /// let first = plan.batch(0).unwrap();
     /// let batch = first.read()?;
@@ -473,7 +473,7 @@ impl Entry {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.get::<froot::Tree>("Events")?;
+    /// let tree = file.read::<froot::Tree>("Events")?;
     /// let mut rows = tree.select(["px", "arr"])?;
     /// let first = rows.next().unwrap()?;
     ///
@@ -511,7 +511,7 @@ impl Entry {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.get::<froot::Tree>("Events")?;
+    /// let tree = file.read::<froot::Tree>("Events")?;
     /// let mut rows = tree.select(["tracks_pt"])?;
     /// let first = rows.next().unwrap()?;
     ///
@@ -590,7 +590,7 @@ impl Entry {
     /// }
     ///
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.get::<froot::Tree>("Events")?;
+    /// let tree = file.read::<froot::Tree>("Events")?;
     /// let entry = tree.select(["hits"])?.next().transpose()?.unwrap();
     /// let hits = entry.cast_clones::<Hit>("hits")?;
     /// # let _ = hits;
@@ -629,7 +629,7 @@ impl Entry {
     /// }
     ///
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.get::<froot::Tree>("Events")?;
+    /// let tree = file.read::<froot::Tree>("Events")?;
     /// let entry = tree.select(["FinalState"])?.next().transpose()?.unwrap();
     /// let particle = entry.cast_object::<Particle>("FinalState")?;
     /// # let _ = particle;

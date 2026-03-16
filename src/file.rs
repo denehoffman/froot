@@ -437,32 +437,26 @@ impl File {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let object = file.get::<froot::Object>("name")?;
+    /// let object = file.read::<froot::Object>("name")?;
     /// # let _ = object;
     /// # Ok::<(), froot::Error>(())
     /// ```
-    pub fn get<T>(&self, path: &str) -> Result<T>
-    where
-        T: FromRootObject,
-    {
-        self.key(path)?.get()
-    }
-
-    /// Reads one keyed object by canonical path and converts it into `T`.
     pub fn read<T>(&self, path: &str) -> Result<T>
     where
         T: FromRootObject,
     {
-        self.get(path)
+        self.key(path)?.read()
     }
 
-    /// Starts writing one top-level `TTree` in a file created with
-    /// [`File::create`].
-    ///
-    /// The initial writer surface is schema-first: callers declare branches on
-    /// the returned [`crate::TreeWriter`] and then write entries in branch
-    /// order.
-    pub fn create_tree<'a>(&'a mut self, name: &str) -> Result<TreeWriter<'a>> {
+    /// Starts a streaming writer for a keyed ROOT type at the file root.
+    pub fn writer<T>(&mut self, path: &str) -> Result<T::FileWriter<'_>>
+    where
+        T: RootBuildable,
+    {
+        T::create_file_writer(self, path)
+    }
+
+    pub(crate) fn tree_writer<'a>(&'a self, name: &str) -> Result<TreeWriter<'a>> {
         if self.pending_writer.borrow().is_none() {
             return Err(Error::Unsupported {
                 kind: crate::UnsupportedKind::Feature {
@@ -473,14 +467,6 @@ impl File {
         }
 
         TreeWriter::new(self.pending_writer.borrow_mut(), name)
-    }
-
-    /// Starts a streaming writer for a keyed ROOT type at the file root.
-    pub fn writer<T>(&mut self, path: &str) -> Result<T::FileWriter<'_>>
-    where
-        T: RootBuildable,
-    {
-        T::create_file_writer(self, path)
     }
 
     /// Starts writing one top-level subdirectory in a file created with
@@ -880,7 +866,7 @@ mod tests {
 
         let mut file = File::create(&path).unwrap();
         {
-            let mut tree = file.create_tree("Events").unwrap();
+            let mut tree = file.writer::<crate::Tree>("Events").unwrap();
             tree.branch::<i32>("run").unwrap();
             tree.branch::<f64>("px").unwrap();
             tree.write_entry((&1_i32, &1.5_f64)).unwrap();

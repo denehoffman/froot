@@ -1110,7 +1110,7 @@ impl RootBuildable for crate::Tree {
                 ),
             });
         }
-        file.create_tree(path)
+        file.tree_writer(path)
     }
 
     fn create_directory_writer<'a, 'b>(
@@ -1127,7 +1127,11 @@ impl RootBuildable for crate::Tree {
                 ),
             });
         }
-        directory.create_tree(path)
+        let file_path = directory.path();
+        directory.with_directory_mut(|pending_directory| {
+            pending_directory.create_tree(path, file_path.as_path())
+        })?;
+        Ok(DirectoryTreeWriter { directory })
     }
 }
 
@@ -1154,13 +1158,6 @@ impl<'a> DirectoryWriter<'a> {
         T: RootBuildable,
     {
         T::create_directory_writer(self, path)
-    }
-
-    /// Starts writing one `TTree` inside this directory.
-    pub fn create_tree<'b>(&'b mut self, name: &str) -> Result<DirectoryTreeWriter<'b, 'a>> {
-        let path = self.path();
-        self.with_directory_mut(|directory| directory.create_tree(name, path.as_path()))?;
-        Ok(DirectoryTreeWriter { directory: self })
     }
 
     /// Starts writing one nested subdirectory inside this directory.

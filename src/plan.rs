@@ -67,7 +67,7 @@ impl SelectionPlan {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let tree = file.get::<froot::Tree>("Events")?;
+    /// let tree = file.read::<froot::Tree>("Events")?;
     /// let plan = tree.select(["px", "py"])?.plan_batches(1024)?;
     /// let first = plan.batch(0).unwrap();
     /// let batch = first.read()?;

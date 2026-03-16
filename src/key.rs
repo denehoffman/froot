@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use crate::file::FileState;
 use crate::object::FromRootObject;
-use crate::object::Object;
 use crate::raw::key::RawKey;
 use crate::root_object::decode_keyed_object;
 use crate::{ErrorContext, Result};
@@ -94,11 +93,11 @@ impl Key {
     ///
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
-    /// let object = file.key("name")?.get::<froot::Object>()?;
+    /// let object = file.key("name")?.read::<froot::Object>()?;
     /// # let _ = object;
     /// # Ok::<(), froot::Error>(())
     /// ```
-    pub fn get<T>(&self) -> Result<T>
+    pub fn read<T>(&self) -> Result<T>
     where
         T: FromRootObject,
     {
@@ -112,13 +111,6 @@ impl Key {
         )
         .map_err(|error| error.with_context(context))?;
         T::from_root_object(object)
-    }
-
-    /// Reads and decodes the referenced key as a generic [`crate::Object`].
-    ///
-    /// This is shorthand for [`Key::get`] with `T = crate::Object`.
-    pub fn read(&self) -> Result<Object> {
-        self.get()
     }
 
     fn object_context(&self) -> ErrorContext {

@@ -752,7 +752,7 @@ fn writes_flat_tree_that_reopens_through_froot() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("run").unwrap();
         tree.branch::<f64>("px").unwrap();
         tree.branch::<[f32; 2]>("cov").unwrap();
@@ -767,7 +767,7 @@ fn writes_flat_tree_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 3);
 
     let runs = tree
@@ -820,7 +820,7 @@ fn writes_object_branch_tree_that_reopens_through_froot() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("event").unwrap();
         tree.branch_object("FinalState", &first).unwrap();
         tree.write_entry((&1_i32, &first)).unwrap();
@@ -829,7 +829,7 @@ fn writes_object_branch_tree_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
 
     let events = tree
@@ -873,7 +873,7 @@ fn writes_object_branch_tree_with_stl_vector_field() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("event").unwrap();
         tree.branch_object("FinalState", &first).unwrap();
         tree.write_entry((&1_i32, &first)).unwrap();
@@ -882,7 +882,7 @@ fn writes_object_branch_tree_with_stl_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     let objects = tree
         .branch("FinalState")
         .unwrap()
@@ -915,7 +915,7 @@ fn writes_object_branch_tree_with_tstring_vector_field() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("event").unwrap();
         tree.branch_object("FinalState", &first).unwrap();
         tree.write_entry((&1_i32, &first)).unwrap();
@@ -924,7 +924,7 @@ fn writes_object_branch_tree_with_tstring_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     let objects = tree
         .branch("FinalState")
         .unwrap()
@@ -960,7 +960,7 @@ fn writes_object_branch_tree_with_object_vector_field() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("event").unwrap();
         tree.branch_object("FinalState", &first).unwrap();
         tree.write_entry((&1_i32, &first)).unwrap();
@@ -969,7 +969,7 @@ fn writes_object_branch_tree_with_object_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     let objects = tree
         .branch("FinalState")
         .unwrap()
@@ -1002,7 +1002,7 @@ fn writes_object_branch_tree_with_registered_encoder() {
     file.register_streamer(custom_encoded_object_streamer(5, 5_005));
     file.register_encoder(CustomEncodedObjectEncoder);
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("event").unwrap();
         tree.branch_object("FinalState", &first).unwrap();
         tree.write_entry((&1_i32, &first)).unwrap();
@@ -1012,7 +1012,7 @@ fn writes_object_branch_tree_with_registered_encoder() {
 
     let reopened = File::open(&path).unwrap();
     reopened.register_decoder(CustomEncodedObjectDecoder);
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     let decoded = tree
         .branch("FinalState")
         .unwrap()
@@ -1038,7 +1038,7 @@ fn custom_encoder_requires_matching_streamer_schema_for_object_branches() {
     let mut file = File::create(&path).unwrap();
     file.register_encoder(CustomEncodedObjectEncoder);
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch_object("FinalState", &value).unwrap();
         tree.write_entry((&value,)).unwrap();
     }
@@ -1074,7 +1074,7 @@ fn custom_encoder_reports_version_mismatch_for_object_branches() {
     file.register_streamer(custom_encoded_object_streamer(5, 5_005));
     file.register_encoder(OtherVersionCustomEncodedObjectEncoder);
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch_object("FinalState", &value).unwrap();
         tree.write_entry((&value,)).unwrap();
     }
@@ -1114,7 +1114,7 @@ fn custom_encoder_reports_duplicate_registrations_for_object_branches() {
     file.register_encoder(CustomEncodedObjectEncoder);
     file.register_encoder(DuplicateCustomEncodedObjectEncoder);
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch_object("FinalState", &value).unwrap();
         tree.write_entry((&value,)).unwrap();
     }
@@ -1168,7 +1168,7 @@ fn writes_clones_branch_tree_that_reopens_through_froot() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("event").unwrap();
         tree.branch_clones("clones", &prototype).unwrap();
         tree.write_entry((&1_i32, first.as_slice())).unwrap();
@@ -1186,7 +1186,7 @@ fn writes_clones_branch_tree_that_reopens_through_froot() {
     assert_eq!(clones_streamer.version(), 1);
     assert_ne!(clones_streamer.checksum(), 0);
     assert_eq!(clones_streamer.elements()[0].name(), "TObject");
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
 
     let clones = tree
@@ -1231,7 +1231,7 @@ fn writes_clones_branch_tree_with_registered_encoder() {
     file.register_streamer(custom_encoded_object_streamer(5, 5_005));
     file.register_encoder(CustomEncodedObjectEncoder);
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("event").unwrap();
         tree.branch_clones("clones", &prototype).unwrap();
         tree.write_entry((&1_i32, first.as_slice())).unwrap();
@@ -1241,7 +1241,7 @@ fn writes_clones_branch_tree_with_registered_encoder() {
 
     let reopened = File::open(&path).unwrap();
     reopened.register_decoder(CustomEncodedObjectDecoder);
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     let clones = tree
         .branch("clones")
         .unwrap()
@@ -1271,7 +1271,7 @@ fn custom_encoder_requires_matching_streamer_schema_for_clones_branches() {
     let mut file = File::create(&path).unwrap();
     file.register_encoder(CustomEncodedObjectEncoder);
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch_clones("clones", &prototype).unwrap();
         tree.write_entry((values.as_slice(),)).unwrap();
     }
@@ -1314,7 +1314,7 @@ fn custom_encoder_reports_version_mismatch_for_clones_branches() {
     file.register_streamer(custom_encoded_object_streamer(5, 5_005));
     file.register_encoder(OtherVersionCustomEncodedObjectEncoder);
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch_clones("clones", &prototype).unwrap();
         tree.write_entry((values.as_slice(),)).unwrap();
     }
@@ -1358,7 +1358,7 @@ fn custom_encoder_reports_duplicate_registrations_for_clones_branches() {
     file.register_encoder(CustomEncodedObjectEncoder);
     file.register_encoder(DuplicateCustomEncodedObjectEncoder);
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch_clones("clones", &prototype).unwrap();
         tree.write_entry((values.as_slice(),)).unwrap();
     }
@@ -1396,7 +1396,7 @@ fn writes_tstring_branch_tree_that_reopens_through_froot() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("id").unwrap();
         tree.branch_string("label").unwrap();
         for (index, value) in values.iter().enumerate() {
@@ -1406,7 +1406,7 @@ fn writes_tstring_branch_tree_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     let branch = tree.branch("label").unwrap();
     assert_eq!(branch.class_name(), "TBranchElement");
     assert_eq!(branch.leaf_class_name(), "TLeafElement");
@@ -1437,7 +1437,7 @@ fn writes_jagged_primitive_tree_that_reopens_through_froot() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch_jagged::<f64>("values").unwrap();
         for entry in &values {
             tree.write_entry((jagged(entry.as_slice()),)).unwrap();
@@ -1446,7 +1446,7 @@ fn writes_jagged_primitive_tree_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     let count_values = tree
         .branch("nvalues")
         .unwrap()
@@ -1480,7 +1480,7 @@ fn writes_jagged_primitive_tree_with_explicit_count_name() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch_jagged_with_count::<i16>("values", "n").unwrap();
         for entry in &values {
             tree.write_entry((jagged(entry.as_slice()),)).unwrap();
@@ -1489,7 +1489,7 @@ fn writes_jagged_primitive_tree_with_explicit_count_name() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.branch("values").unwrap().counter_name(), Some("n"));
     let counts = tree
         .branch("n")
@@ -1522,7 +1522,7 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let object = reopened.get::<froot::Object>("event").unwrap();
+    let object = reopened.read::<froot::Object>("event").unwrap();
     let decoded = object.cast::<WrittenObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1555,7 +1555,7 @@ fn writes_top_level_dynamic_object_with_stl_vector_field() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let object = reopened.get::<froot::Object>("vector_object").unwrap();
+    let object = reopened.read::<froot::Object>("vector_object").unwrap();
     let decoded = object.cast::<WrittenVectorObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1592,7 +1592,7 @@ fn writes_top_level_dynamic_object_with_tstring_vector_field() {
 
     let reopened = File::open(&path).unwrap();
     let object = reopened
-        .get::<froot::Object>("string_vector_object")
+        .read::<froot::Object>("string_vector_object")
         .unwrap();
     let decoded = object.cast::<WrittenStringVectorObject>().unwrap();
     assert_eq!(decoded, value);
@@ -1634,7 +1634,7 @@ fn writes_top_level_dynamic_object_with_object_vector_field() {
 
     let reopened = File::open(&path).unwrap();
     let object = reopened
-        .get::<froot::Object>("object_vector_object")
+        .read::<froot::Object>("object_vector_object")
         .unwrap();
     let decoded = object.cast::<WrittenObjectVectorObject>().unwrap();
     assert_eq!(decoded, value);
@@ -1683,7 +1683,7 @@ fn writes_top_level_dynamic_object_with_registered_streamers() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let object = reopened.get::<froot::Object>("event").unwrap();
+    let object = reopened.read::<froot::Object>("event").unwrap();
     let decoded = object.cast::<WrittenObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1733,7 +1733,7 @@ fn creates_with_shared_registry_for_registered_extensions() {
 
     let reopened = File::open_with_registry(&path, registry).unwrap();
     let decoded = reopened
-        .get::<froot::Object>("event")
+        .read::<froot::Object>("event")
         .unwrap()
         .cast::<WrittenObject>()
         .unwrap();
@@ -1761,7 +1761,7 @@ fn writes_top_level_dynamic_object_with_registered_encoder() {
 
     let reopened = File::open(&path).unwrap();
     reopened.register_decoder(CustomEncodedObjectDecoder);
-    let object = reopened.get::<froot::Object>("custom").unwrap();
+    let object = reopened.read::<froot::Object>("custom").unwrap();
     let decoded = object.cast::<CustomEncodedObject>().unwrap();
     assert_eq!(decoded, value);
 
@@ -1907,12 +1907,12 @@ fn writes_multiple_top_level_dynamic_objects_that_reopen_through_froot() {
 
     let reopened = File::open(&path).unwrap();
     let object = reopened
-        .get::<froot::Object>("event")
+        .read::<froot::Object>("event")
         .unwrap()
         .cast::<WrittenObject>()
         .unwrap();
     let summary = reopened
-        .get::<froot::Object>("summary")
+        .read::<froot::Object>("summary")
         .unwrap()
         .cast::<AnotherWrittenObject>()
         .unwrap();
@@ -1947,7 +1947,7 @@ fn writes_tree_and_top_level_object_that_reopen_through_froot() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("run").unwrap();
         tree.branch::<f64>("px").unwrap();
         tree.write_entry((&1_i32, &1.5_f64)).unwrap();
@@ -1957,7 +1957,7 @@ fn writes_tree_and_top_level_object_that_reopen_through_froot() {
     file.close().unwrap();
 
     let reopened = File::open(&path).unwrap();
-    let tree = reopened.get::<froot::Tree>("Events").unwrap();
+    let tree = reopened.read::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
     let runs = tree
         .branch("run")
@@ -1969,7 +1969,7 @@ fn writes_tree_and_top_level_object_that_reopen_through_froot() {
     assert_eq!(runs, vec![1, 2]);
 
     let summary = reopened
-        .get::<froot::Object>("summary")
+        .read::<froot::Object>("summary")
         .unwrap()
         .cast::<AnotherWrittenObject>()
         .unwrap();
@@ -1994,7 +1994,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
     {
         let mut directory = file.create_directory("analysis", "analysis dir").unwrap();
         {
-            let mut tree = directory.create_tree("Events").unwrap();
+            let mut tree = directory.writer::<froot::Tree>("Events").unwrap();
             tree.branch::<i32>("run").unwrap();
             tree.branch::<f64>("px").unwrap();
             tree.write_entry((&1_i32, &1.5_f64)).unwrap();
@@ -2004,7 +2004,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
 
         {
             let mut nested = directory.create_directory("sub", "nested dir").unwrap();
-            let mut tree = nested.create_tree("MoreEvents").unwrap();
+            let mut tree = nested.writer::<froot::Tree>("MoreEvents").unwrap();
             tree.branch::<i32>("run").unwrap();
             tree.write_entry((&9_i32,)).unwrap();
             tree.write_entry((&10_i32,)).unwrap();
@@ -2021,7 +2021,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
 
     let reopened = File::open(&path).unwrap();
     let directory = reopened.directory("analysis").unwrap();
-    let tree = directory.get::<froot::Tree>("Events").unwrap();
+    let tree = directory.read::<froot::Tree>("Events").unwrap();
     assert_eq!(tree.entry_count(), 2);
     let runs = tree
         .branch("run")
@@ -2033,7 +2033,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
     assert_eq!(runs, vec![1, 2]);
 
     let summary = directory
-        .get::<froot::Object>("summary")
+        .read::<froot::Object>("summary")
         .unwrap()
         .cast::<AnotherWrittenObject>()
         .unwrap();
@@ -2042,7 +2042,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
     let nested_tree = reopened
         .directory("analysis/sub")
         .unwrap()
-        .get::<froot::Tree>("MoreEvents")
+        .read::<froot::Tree>("MoreEvents")
         .unwrap();
     let nested_runs = nested_tree
         .branch("run")
@@ -2056,7 +2056,7 @@ fn writes_directory_tree_and_object_that_reopen_through_froot() {
     let nested_summary = reopened
         .directory("analysis/meta")
         .unwrap()
-        .get::<froot::Object>("summary")
+        .read::<froot::Object>("summary")
         .unwrap()
         .cast::<AnotherWrittenObject>()
         .unwrap();
@@ -2126,16 +2126,16 @@ fn writes_top_level_collection_objects_that_reopen_through_froot() {
 
     let reopened = File::open(&path).unwrap();
 
-    let greeting = reopened.get::<froot::Object>("hello world").unwrap();
+    let greeting = reopened.read::<froot::Object>("hello world").unwrap();
     assert_eq!(greeting.as_obj_string().unwrap().value(), "hello world");
 
-    let labels = reopened.get::<froot::Object>("labels").unwrap();
+    let labels = reopened.read::<froot::Object>("labels").unwrap();
     let labels = labels.as_list().unwrap();
     assert_eq!(labels.len(), 2);
     assert_eq!(labels.items()[0].as_obj_string().unwrap().value(), "alpha");
     assert_eq!(labels.items()[1].as_obj_string().unwrap().value(), "beta");
 
-    let mapping = reopened.get::<froot::Object>("mapping").unwrap();
+    let mapping = reopened.read::<froot::Object>("mapping").unwrap();
     let mapping = mapping.as_map().unwrap();
     assert_eq!(mapping.len(), 2);
     assert_eq!(
@@ -2151,7 +2151,7 @@ fn writes_top_level_collection_objects_that_reopen_through_froot() {
     assert_eq!(up.items()[0].as_obj_string().unwrap().value(), "north");
     assert_eq!(up.items()[1].as_obj_string().unwrap().value(), "east");
 
-    let array = reopened.get::<froot::Object>("items").unwrap();
+    let array = reopened.read::<froot::Object>("items").unwrap();
     let array = array.as_obj_array().unwrap();
     assert_eq!(array.len(), 3);
     assert_eq!(
@@ -2206,7 +2206,7 @@ fn writes_directory_collection_object_that_reopens_through_froot() {
     let summary = reopened
         .directory("meta")
         .unwrap()
-        .get::<froot::Object>("summary")
+        .read::<froot::Object>("summary")
         .unwrap();
     let summary = summary.as_map().unwrap();
     assert_eq!(

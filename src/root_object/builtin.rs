@@ -14,39 +14,6 @@ use crate::rootio::refs::{ObjectRefState, ReadObjectRefBackend};
 use crate::rootio::streamer::StreamerRegistry;
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BuiltinRootObjectClass {
-    Named,
-    Collection(CollectionRootObjectClass),
-    ClonesArray,
-    DirectoryFile,
-    Tree,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CollectionRootObjectClass {
-    ObjString,
-    ObjArray,
-    List,
-    Map,
-}
-
-impl BuiltinRootObjectClass {
-    pub(crate) fn from_class_name(class_name: &str) -> Option<Self> {
-        match class_name {
-            "TNamed" => Some(Self::Named),
-            "TObjString" => Some(Self::Collection(CollectionRootObjectClass::ObjString)),
-            "TObjArray" => Some(Self::Collection(CollectionRootObjectClass::ObjArray)),
-            "TList" => Some(Self::Collection(CollectionRootObjectClass::List)),
-            "TMap" => Some(Self::Collection(CollectionRootObjectClass::Map)),
-            "TClonesArray" => Some(Self::ClonesArray),
-            "TDirectoryFile" => Some(Self::DirectoryFile),
-            "TTree" => Some(Self::Tree),
-            _ => None,
-        }
-    }
-}
-
 pub(crate) fn decode_tnamed(payload: &[u8], offset: u64) -> Result<Object> {
     let mut cursor = ObjectCursor::new(payload, offset);
     let context = ErrorContext::default().with_offset(offset);

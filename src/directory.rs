@@ -167,15 +167,15 @@ impl Directory {
     /// ```no_run
     /// let file = froot::File::open("data.root")?;
     /// let dir = file.directory("dir")?;
-    /// let object = dir.get::<froot::Object>("name")?;
+    /// let object = dir.read::<froot::Object>("name")?;
     /// # let _ = object;
     /// # Ok::<(), froot::Error>(())
     /// ```
-    pub fn get<T>(&self, path: &str) -> Result<T>
+    pub fn read<T>(&self, path: &str) -> Result<T>
     where
         T: FromRootObject,
     {
-        self.key(path)?.get()
+        self.key(path)?.read()
     }
 
     /// Returns one subdirectory by relative path within this directory.

@@ -139,7 +139,7 @@ fn lists_writer_generated_streamers() {
 
     let mut file = File::create(&path).unwrap();
     {
-        let mut tree = file.create_tree("Events").unwrap();
+        let mut tree = file.writer::<froot::Tree>("Events").unwrap();
         tree.branch::<i32>("run").unwrap();
         tree.branch::<f64>("px").unwrap();
         tree.write_entry((&1_i32, &1.5_f64)).unwrap();

@@ -6,8 +6,7 @@ use crate::object::Object;
 use crate::raw::file::{DirectoryHeader, read_directory_header};
 use crate::raw::key::{RawKey, read_object_payload};
 use crate::root_object::builtin::{
-    BuiltinRootObjectClass, decode_collection_object, decode_tclones_array, decode_tnamed,
-    decode_tree_payload,
+    decode_collection_object, decode_tclones_array, decode_tnamed, decode_tree_payload,
 };
 use crate::root_object::dynamic::decode_dynamic_object;
 use crate::rootio::streamer::has_known_custom_streamer;
@@ -20,8 +19,15 @@ pub(crate) fn decode_keyed_object(
     path: &str,
     context: ErrorContext,
 ) -> Result<Object> {
-    if let Some(codec) = builtin_keyed_codec(raw.class_name()) {
-        return codec.decode(state, file_version, raw, path, context);
+    let request = KeyedDecodeRequest {
+        state: Rc::clone(&state),
+        file_version,
+        raw,
+        path,
+        context: context.clone(),
+    };
+    if let Some(codec) = BUILTIN_KEYED_CODECS.find(raw.class_name()) {
+        return codec.decode(request);
     }
 
     let versions = state.streamer_versions(raw.class_name());
@@ -41,15 +47,41 @@ pub(crate) fn decode_keyed_object(
     decode_dynamic_keyed_object(state, raw, versions.unwrap_or_default(), context)
 }
 
-trait KeyedObjectCodec {
-    fn decode(
-        &self,
-        state: Rc<FileState>,
-        file_version: u32,
-        raw: &RawKey,
-        path: &str,
-        context: ErrorContext,
-    ) -> Result<Object>;
+trait KeyedObjectCodec: Sync {
+    fn class_name(&self) -> &'static str;
+
+    fn decode(&self, request: KeyedDecodeRequest<'_>) -> Result<Object>;
+}
+
+struct KeyedDecodeRequest<'a> {
+    state: Rc<FileState>,
+    file_version: u32,
+    raw: &'a RawKey,
+    path: &'a str,
+    context: ErrorContext,
+}
+
+impl KeyedDecodeRequest<'_> {
+    fn read_payload(&self) -> Result<Vec<u8>> {
+        read_key_payload(self.state.as_ref(), self.raw, &self.context)
+    }
+}
+
+struct KeyedCodecRegistry {
+    codecs: &'static [&'static dyn KeyedObjectCodec],
+}
+
+impl KeyedCodecRegistry {
+    const fn new(codecs: &'static [&'static dyn KeyedObjectCodec]) -> Self {
+        Self { codecs }
+    }
+
+    fn find(&self, class_name: &str) -> Option<&'static dyn KeyedObjectCodec> {
+        self.codecs
+            .iter()
+            .copied()
+            .find(|codec| codec.class_name() == class_name)
+    }
 }
 
 struct NamedKeyedCodec;
@@ -74,122 +106,103 @@ static MAP_CODEC: CollectionKeyedCodec = CollectionKeyedCodec { class_name: "TMa
 static CLONES_CODEC: ClonesArrayKeyedCodec = ClonesArrayKeyedCodec;
 static DIRECTORY_CODEC: DirectoryFileKeyedCodec = DirectoryFileKeyedCodec;
 static TREE_CODEC: TreeKeyedCodec = TreeKeyedCodec;
-
-fn builtin_keyed_codec(class_name: &str) -> Option<&'static dyn KeyedObjectCodec> {
-    match BuiltinRootObjectClass::from_class_name(class_name)? {
-        BuiltinRootObjectClass::Named => Some(&NAMED_CODEC),
-        BuiltinRootObjectClass::Collection(class) => Some(match class {
-            crate::root_object::builtin::CollectionRootObjectClass::ObjString => &OBJ_STRING_CODEC,
-            crate::root_object::builtin::CollectionRootObjectClass::ObjArray => &OBJ_ARRAY_CODEC,
-            crate::root_object::builtin::CollectionRootObjectClass::List => &LIST_CODEC,
-            crate::root_object::builtin::CollectionRootObjectClass::Map => &MAP_CODEC,
-        }),
-        BuiltinRootObjectClass::ClonesArray => Some(&CLONES_CODEC),
-        BuiltinRootObjectClass::DirectoryFile => Some(&DIRECTORY_CODEC),
-        BuiltinRootObjectClass::Tree => Some(&TREE_CODEC),
-    }
-}
+static BUILTIN_KEYED_CODECS: KeyedCodecRegistry = KeyedCodecRegistry::new(&[
+    &NAMED_CODEC,
+    &OBJ_STRING_CODEC,
+    &OBJ_ARRAY_CODEC,
+    &LIST_CODEC,
+    &MAP_CODEC,
+    &CLONES_CODEC,
+    &DIRECTORY_CODEC,
+    &TREE_CODEC,
+]);
 
 impl KeyedObjectCodec for NamedKeyedCodec {
-    fn decode(
-        &self,
-        state: Rc<FileState>,
-        _file_version: u32,
-        raw: &RawKey,
-        _path: &str,
-        context: ErrorContext,
-    ) -> Result<Object> {
-        let payload = read_key_payload(state.as_ref(), raw, &context)?;
-        decode_tnamed(&payload, raw.payload_offset())
+    fn class_name(&self) -> &'static str {
+        "TNamed"
+    }
+
+    fn decode(&self, request: KeyedDecodeRequest<'_>) -> Result<Object> {
+        let payload = request.read_payload()?;
+        decode_tnamed(&payload, request.raw.payload_offset())
     }
 }
 
 impl KeyedObjectCodec for CollectionKeyedCodec {
-    fn decode(
-        &self,
-        state: Rc<FileState>,
-        _file_version: u32,
-        raw: &RawKey,
-        _path: &str,
-        context: ErrorContext,
-    ) -> Result<Object> {
-        let payload = read_key_payload(state.as_ref(), raw, &context)?;
+    fn class_name(&self) -> &'static str {
+        self.class_name
+    }
+
+    fn decode(&self, request: KeyedDecodeRequest<'_>) -> Result<Object> {
+        let payload = request.read_payload()?;
         decode_collection_object(
             &payload,
             self.class_name,
-            raw.payload_offset(),
-            u32::from(raw.key_len()),
+            request.raw.payload_offset(),
+            u32::from(request.raw.key_len()),
         )
     }
 }
 
 impl KeyedObjectCodec for ClonesArrayKeyedCodec {
-    fn decode(
-        &self,
-        state: Rc<FileState>,
-        _file_version: u32,
-        raw: &RawKey,
-        _path: &str,
-        context: ErrorContext,
-    ) -> Result<Object> {
-        let registry = state
+    fn class_name(&self) -> &'static str {
+        "TClonesArray"
+    }
+
+    fn decode(&self, request: KeyedDecodeRequest<'_>) -> Result<Object> {
+        let registry = request
+            .state
             .streamer_registry()
-            .map_err(|error| error.with_context(context.clone()))?;
-        let payload = read_key_payload(state.as_ref(), raw, &context)?;
+            .map_err(|error| error.with_context(request.context.clone()))?;
+        let payload = request.read_payload()?;
         decode_tclones_array(
             &payload,
-            raw.payload_offset(),
+            request.raw.payload_offset(),
             registry.as_ref(),
-            state.as_ref(),
+            request.state.as_ref(),
         )
     }
 }
 
 impl KeyedObjectCodec for DirectoryFileKeyedCodec {
-    fn decode(
-        &self,
-        state: Rc<FileState>,
-        file_version: u32,
-        raw: &RawKey,
-        path: &str,
-        context: ErrorContext,
-    ) -> Result<Object> {
+    fn class_name(&self) -> &'static str {
+        "TDirectoryFile"
+    }
+
+    fn decode(&self, request: KeyedDecodeRequest<'_>) -> Result<Object> {
         let header = read_directory_header(
-            state.source.borrow_mut().reader_mut(),
-            raw.seek_key(),
-            u32::from(raw.key_len()),
-            file_version,
+            request.state.source.borrow_mut().reader_mut(),
+            request.raw.seek_key(),
+            u32::from(request.raw.key_len()),
+            request.file_version,
             "directory record",
         )
-        .map_err(|error| error.with_context(context))?;
+        .map_err(|error| error.with_context(request.context))?;
 
         Ok(decode_directory_object(
-            state,
-            file_version,
+            request.state,
+            request.file_version,
             header,
-            path.to_owned(),
-            raw.name().to_owned(),
-            raw.title().to_owned(),
+            request.path.to_owned(),
+            request.raw.name().to_owned(),
+            request.raw.title().to_owned(),
         ))
     }
 }
 
 impl KeyedObjectCodec for TreeKeyedCodec {
-    fn decode(
-        &self,
-        state: Rc<FileState>,
-        _file_version: u32,
-        raw: &RawKey,
-        path: &str,
-        context: ErrorContext,
-    ) -> Result<Object> {
-        let payload = read_key_payload(state.as_ref(), raw, &context)?;
+    fn class_name(&self) -> &'static str {
+        "TTree"
+    }
+
+    fn decode(&self, request: KeyedDecodeRequest<'_>) -> Result<Object> {
+        let payload = request.read_payload()?;
         decode_tree_payload(
             &payload,
-            raw.payload_offset(),
-            u32::from(raw.key_len()),
-            path.to_owned(),
-            state,
+            request.raw.payload_offset(),
+            u32::from(request.raw.key_len()),
+            request.path.to_owned(),
+            request.state,
         )
         .map(Object::Tree)
     }
