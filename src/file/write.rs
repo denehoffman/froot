@@ -53,7 +53,7 @@ impl File {
     }
 
     /// Starts a streaming writer for a keyed ROOT type at the file root.
-    pub fn writer<T>(&mut self, path: &str) -> Result<T::FileWriter<'_>>
+    pub fn writer<T>(&mut self, path: &str) -> Result<<T as RootBuildable>::FileWriter<'_>>
     where
         T: RootBuildable,
     {

@@ -102,7 +102,7 @@ impl<'a> DirectoryWriter<'a> {
     }
 
     /// Starts a streaming writer for a keyed ROOT type inside this directory.
-    pub fn writer<T>(&mut self, path: &str) -> Result<T::DirectoryWriter<'_, 'a>>
+    pub fn writer<T>(&mut self, path: &str) -> Result<<T as RootBuildable>::DirectoryWriter<'_, 'a>>
     where
         T: RootBuildable,
     {
