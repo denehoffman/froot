@@ -85,28 +85,6 @@ where
     }
 }
 
-pub(crate) trait KeyedBuilderCodec: Sized {
-    type FileWriter<'a>
-    where
-        Self: 'a;
-
-    type DirectoryWriter<'a, 'b>
-    where
-        Self: 'a,
-        Self: 'b,
-        'b: 'a;
-
-    fn create_keyed_file_writer<'a>(
-        file: &'a mut crate::File,
-        path: &str,
-    ) -> Result<Self::FileWriter<'a>>;
-
-    fn create_keyed_directory_writer<'a, 'b>(
-        directory: &'a mut crate::writer::DirectoryWriter<'b>,
-        path: &str,
-    ) -> Result<Self::DirectoryWriter<'a, 'b>>;
-}
-
 /// Shared user extension registry for custom ROOT schemas and codecs.
 ///
 /// A `RootRegistry` can be cloned and reused across multiple files so the same

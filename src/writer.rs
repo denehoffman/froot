@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::codec::{
-    BranchValueCodec, BranchValueWriteContext, KeyedBuilderCodec, KeyedRootCodec,
-    RootObjectEncoder, RootRegistry, RootValueCodec, ValueWriteContext,
+    BranchValueCodec, BranchValueWriteContext, KeyedRootCodec, RootObjectEncoder, RootRegistry,
+    RootValueCodec, ValueWriteContext,
 };
 use crate::dynamic::{DynamicObject, DynamicValue};
 use crate::object::{Object, ToBranchValue, ToRootObject};
@@ -192,6 +192,65 @@ impl KeyedRootCodec for PendingWritableObject {
             Self::Dynamic(object) => object.encode_keyed_payload(context),
             Self::Collection(object) => object.encode_keyed_payload(context),
         }
+    }
+}
+
+trait KeyedWriteType: Sized {
+    type FileWriter<'a>;
+
+    type DirectoryWriter<'a, 'b>
+    where
+        'b: 'a;
+
+    fn to_pending_keyed_object(&self) -> Result<PendingWritableObject>;
+
+    fn create_keyed_file_writer<'a>(
+        file: &'a mut crate::File,
+        path: &str,
+    ) -> Result<Self::FileWriter<'a>>;
+
+    fn create_keyed_directory_writer<'a, 'b>(
+        directory: &'a mut DirectoryWriter<'b>,
+        path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>>;
+}
+
+impl<T> KeyedWriteType for T
+where
+    T: ToRootObject,
+{
+    type FileWriter<'a> = ();
+    type DirectoryWriter<'a, 'b>
+        = ()
+    where
+        'b: 'a;
+
+    fn to_pending_keyed_object(&self) -> Result<PendingWritableObject> {
+        pending_writable_object_from_public(&self.to_root_object()?)
+    }
+
+    fn create_keyed_file_writer<'a>(
+        _file: &'a mut crate::File,
+        _path: &str,
+    ) -> Result<Self::FileWriter<'a>> {
+        Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "payload-backed keyed objects do not support streaming writers",
+            },
+            context: Box::new(ErrorContext::default()),
+        })
+    }
+
+    fn create_keyed_directory_writer<'a, 'b>(
+        _directory: &'a mut DirectoryWriter<'b>,
+        _path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
+        Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "payload-backed keyed objects do not support streaming writers",
+            },
+            context: Box::new(ErrorContext::default()),
+        })
     }
 }
 
@@ -444,7 +503,7 @@ impl PendingWriter {
     where
         T: ToRootObject,
     {
-        let object = pending_writable_object_from_public(&value.to_root_object()?)?;
+        let object = <T as KeyedWriteType>::to_pending_keyed_object(value)?;
         let (directories, leaf) = parse_write_path(path, self.path.as_path())?;
         let content = ensure_pending_content_path(
             &mut self.content,
@@ -802,7 +861,7 @@ impl PendingDirectory {
     where
         T: ToRootObject,
     {
-        let object = pending_writable_object_from_public(&value.to_root_object()?)?;
+        let object = <T as KeyedWriteType>::to_pending_keyed_object(value)?;
         let (directories, leaf) = parse_write_path(path, file_path)?;
         let content = ensure_pending_content_path(
             &mut self.content,
@@ -1071,17 +1130,21 @@ impl<'a> TreeWriter<'a> {
     }
 }
 
-impl KeyedBuilderCodec for crate::Tree {
-    type FileWriter<'a>
-        = TreeWriter<'a>
-    where
-        Self: 'a;
+impl KeyedWriteType for crate::Tree {
+    type FileWriter<'a> = TreeWriter<'a>;
     type DirectoryWriter<'a, 'b>
         = TreeWriter<'a>
     where
-        Self: 'a,
-        Self: 'b,
         'b: 'a;
+
+    fn to_pending_keyed_object(&self) -> Result<PendingWritableObject> {
+        Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "trees are written through streaming builders, not payload-backed writes",
+            },
+            context: Box::new(ErrorContext::default()),
+        })
+    }
 
     fn create_keyed_file_writer<'a>(
         file: &'a mut crate::File,
@@ -1141,28 +1204,32 @@ impl RootBuildable for crate::Tree {
         file: &'a mut crate::File,
         path: &str,
     ) -> Result<Self::FileWriter<'a>> {
-        <Self as KeyedBuilderCodec>::create_keyed_file_writer(file, path)
+        <Self as KeyedWriteType>::create_keyed_file_writer(file, path)
     }
 
     fn create_directory_writer<'a, 'b>(
         directory: &'a mut DirectoryWriter<'b>,
         path: &str,
     ) -> Result<Self::DirectoryWriter<'a, 'b>> {
-        <Self as KeyedBuilderCodec>::create_keyed_directory_writer(directory, path)
+        <Self as KeyedWriteType>::create_keyed_directory_writer(directory, path)
     }
 }
 
-impl KeyedBuilderCodec for crate::Directory {
-    type FileWriter<'a>
-        = DirectoryWriter<'a>
-    where
-        Self: 'a;
+impl KeyedWriteType for crate::Directory {
+    type FileWriter<'a> = DirectoryWriter<'a>;
     type DirectoryWriter<'a, 'b>
         = DirectoryWriter<'a>
     where
-        Self: 'a,
-        Self: 'b,
         'b: 'a;
+
+    fn to_pending_keyed_object(&self) -> Result<PendingWritableObject> {
+        Err(Error::Unsupported {
+            kind: UnsupportedKind::Feature {
+                name: "directories are written through streaming builders, not payload-backed writes",
+            },
+            context: Box::new(ErrorContext::default()),
+        })
+    }
 
     fn create_keyed_file_writer<'a>(
         file: &'a mut crate::File,
@@ -1222,14 +1289,14 @@ impl RootBuildable for crate::Directory {
         file: &'a mut crate::File,
         path: &str,
     ) -> Result<Self::FileWriter<'a>> {
-        <Self as KeyedBuilderCodec>::create_keyed_file_writer(file, path)
+        <Self as KeyedWriteType>::create_keyed_file_writer(file, path)
     }
 
     fn create_directory_writer<'a, 'b>(
         directory: &'a mut DirectoryWriter<'b>,
         path: &str,
     ) -> Result<Self::DirectoryWriter<'a, 'b>> {
-        <Self as KeyedBuilderCodec>::create_keyed_directory_writer(directory, path)
+        <Self as KeyedWriteType>::create_keyed_directory_writer(directory, path)
     }
 }
 
