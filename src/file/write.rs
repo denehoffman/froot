@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use crate::codec::{RootObjectDecoder, RootObjectEncoder, RootRegistry};
+use crate::codec::{
+    RootKeyedObjectDecoder, RootKeyedObjectEncoder, RootObjectDecoder, RootObjectEncoder,
+    RootRegistry,
+};
 use crate::object::ToRootObject;
 use crate::streamer::StreamerInfo;
 use crate::writer::{PendingWriter, RootBuildable};
@@ -116,6 +119,22 @@ impl File {
         E: RootObjectEncoder + 'static,
     {
         self.registry.register_encoder(encoder);
+    }
+
+    /// Registers one user-supplied keyed payload decoder.
+    pub fn register_keyed_decoder<D>(&self, decoder: D)
+    where
+        D: RootKeyedObjectDecoder + 'static,
+    {
+        self.registry.register_keyed_decoder(decoder);
+    }
+
+    /// Registers one user-supplied keyed payload encoder.
+    pub fn register_keyed_encoder<E>(&self, encoder: E)
+    where
+        E: RootKeyedObjectEncoder + 'static,
+    {
+        self.registry.register_keyed_encoder(encoder);
     }
 
     /// Closes the file handle.

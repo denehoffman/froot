@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use crate::codec::KeyedObjectInfo;
 use crate::directory::Directory;
 use crate::error::unsupported_root_class_with_streamers;
 use crate::file::FileState;
@@ -27,6 +28,11 @@ pub(crate) fn decode_keyed_object(
         path,
         context: context.clone(),
     };
+    if let Some(decoder) = state.user_keyed_decoder(raw.class_name()) {
+        let payload = request.read_payload()?;
+        let info = request.info();
+        return decoder.decode_keyed_object(&payload, &info);
+    }
     if let Some(codec) = BUILTIN_KEYED_CODECS.find(raw.class_name()) {
         return codec.decode(request);
     }
@@ -65,6 +71,18 @@ struct KeyedDecodeRequest<'a> {
 impl KeyedDecodeRequest<'_> {
     fn read_payload(&self) -> Result<Vec<u8>> {
         read_key_payload(self.state.as_ref(), self.raw, &self.context)
+    }
+
+    fn info(&self) -> KeyedObjectInfo {
+        KeyedObjectInfo::new(
+            self.raw.class_name(),
+            self.raw.name(),
+            self.raw.title(),
+            self.path,
+            self.file_version,
+            u32::from(self.raw.key_len()),
+            self.raw.payload_offset(),
+        )
     }
 }
 

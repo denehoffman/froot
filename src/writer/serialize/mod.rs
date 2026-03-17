@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::codec::{
-    BranchValueCodec, BranchValueWriteContext, KeyedRootCodec, RootObjectEncoder, RootValueCodec,
-    ValueWriteContext,
+    BranchValueCodec, BranchValueWriteContext, KeyedRootCodec, RootKeyedObjectEncoder,
+    RootObjectEncoder, RootValueCodec, ValueWriteContext,
 };
 use crate::dynamic::{DynamicObject, DynamicValue};
 use crate::object::ToBranchValue;

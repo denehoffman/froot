@@ -7,10 +7,12 @@ pub(super) fn serialize_top_level_object(
     object: &PendingWritableObject,
     user_streamers: &StreamerRegistry,
     user_encoders: &[Rc<dyn RootObjectEncoder>],
+    user_keyed_encoders: &[Rc<dyn RootKeyedObjectEncoder>],
 ) -> Result<Vec<u8>> {
     let context = ValueWriteContext {
         streamers: user_streamers,
         encoders: user_encoders,
+        keyed_encoders: user_keyed_encoders,
     };
     object.encode_keyed_payload(&context)
 }

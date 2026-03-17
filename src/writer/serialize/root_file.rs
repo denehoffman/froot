@@ -2,6 +2,12 @@ use super::tree::{BranchBasket, BranchBasketContext, serialize_tree_payload};
 use super::value::serialize_top_level_object;
 use super::*;
 
+struct ObjectWriteCodecs<'a> {
+    user_streamers: &'a StreamerRegistry,
+    user_encoders: &'a [Rc<dyn RootObjectEncoder>],
+    user_keyed_encoders: &'a [Rc<dyn RootKeyedObjectEncoder>],
+}
+
 pub(in crate::writer) fn write_empty_root_file(path: &Path) -> Result<()> {
     let name = path.to_string_lossy();
     let name_bytes = name.as_bytes();
@@ -437,8 +443,7 @@ fn build_object_records(
     start_offset: u64,
     seek_pdir: u64,
     datime: u32,
-    user_streamers: &StreamerRegistry,
-    user_encoders: &[Rc<dyn RootObjectEncoder>],
+    codecs: &ObjectWriteCodecs<'_>,
 ) -> Result<Vec<SerializedObjectRecord>> {
     let mut next_offset = start_offset;
     let mut objects: Vec<SerializedObjectRecord> = Vec::with_capacity(pending.len());
@@ -446,7 +451,12 @@ fn build_object_records(
         let object = &pending_object.object;
         let key_name = pending_object.key_name.as_bytes();
         let key_title = pending_object.key_title.as_bytes();
-        let payload = serialize_top_level_object(object, user_streamers, user_encoders)?;
+        let payload = serialize_top_level_object(
+            object,
+            codecs.user_streamers,
+            codecs.user_encoders,
+            codecs.user_keyed_encoders,
+        )?;
         let record = OwnedKeyRecord {
             nbytes: key_record_nbytes(
                 SMALL_KEY_VERSION,
@@ -499,8 +509,7 @@ fn build_tree_records(
     start_offset: u64,
     seek_pdir: u64,
     datime: u32,
-    user_streamers: &StreamerRegistry,
-    user_encoders: &[Rc<dyn RootObjectEncoder>],
+    codecs: &ObjectWriteCodecs<'_>,
 ) -> Result<Option<BuiltTreeRecords>> {
     let Some(tree) = Some(tree).filter(|tree| !tree.branches.is_empty()) else {
         return Ok(None);
@@ -511,8 +520,8 @@ fn build_tree_records(
     let basket_context = BranchBasketContext {
         path,
         tree_name: &tree.name,
-        user_streamers,
-        user_encoders,
+        user_streamers: codecs.user_streamers,
+        user_encoders: codecs.user_encoders,
     };
     for branch in &tree.branches {
         let basket = if tree.entry_count == 0 {
@@ -537,7 +546,8 @@ fn build_tree_records(
         tree.title.as_bytes(),
         b"",
     );
-    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len, user_streamers)?;
+    let tree_payload =
+        serialize_tree_payload(tree, &branch_baskets, tree_key_len, codecs.user_streamers)?;
     let record = OwnedKeyRecord {
         nbytes: key_record_nbytes(
             SMALL_KEY_VERSION,
@@ -587,8 +597,7 @@ fn build_directory_records(
     start_offset: u64,
     seek_parent: u64,
     datime: u32,
-    user_streamers: &StreamerRegistry,
-    user_encoders: &[Rc<dyn RootObjectEncoder>],
+    codecs: &ObjectWriteCodecs<'_>,
 ) -> Result<BuiltDirectoryRecords> {
     let directory_key_len = key_header_len(
         SMALL_KEY_VERSION,
@@ -640,8 +649,7 @@ fn build_directory_records(
             start_offset.saturating_add(u64::from(directory_record.nbytes)),
             directory_record.seek_key,
             datime,
-            user_streamers,
-            user_encoders,
+            codecs,
         )?
     } else {
         None
@@ -659,8 +667,7 @@ fn build_directory_records(
         objects_start,
         directory_record.seek_key,
         datime,
-        user_streamers,
-        user_encoders,
+        codecs,
     )?;
 
     let mut next_offset = objects
@@ -683,8 +690,7 @@ fn build_directory_records(
             next_offset,
             directory_record.seek_key,
             datime,
-            user_streamers,
-            user_encoders,
+            codecs,
         )?;
         next_offset = records
             .keys_record
@@ -768,6 +774,7 @@ pub(in crate::writer) fn write_objects_root_file(
     pending: &[PendingObject],
     user_streamers: &StreamerRegistry,
     user_encoders: &[Rc<dyn RootObjectEncoder>],
+    user_keyed_encoders: &[Rc<dyn RootKeyedObjectEncoder>],
 ) -> Result<()> {
     if pending.is_empty() {
         return write_empty_root_file(path);
@@ -784,6 +791,11 @@ pub(in crate::writer) fn write_objects_root_file(
         }
     }
 
+    let codecs = ObjectWriteCodecs {
+        user_streamers,
+        user_encoders,
+        user_keyed_encoders,
+    };
     let name = path.to_string_lossy();
     let name_bytes = name.as_bytes();
     let name_len = u16::try_from(name_bytes.len()).unwrap_or(u16::MAX);
@@ -803,8 +815,7 @@ pub(in crate::writer) fn write_objects_root_file(
         u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)),
         u64::from(DEFAULT_FILE_BEGIN),
         datime,
-        user_streamers,
-        user_encoders,
+        &codecs,
     )?;
 
     let dynamic_objects: Vec<_> = pending
@@ -1006,6 +1017,7 @@ pub(in crate::writer) fn write_tree_and_objects_root_file(
     objects_pending: &[PendingObject],
     user_streamers: &StreamerRegistry,
     user_encoders: &[Rc<dyn RootObjectEncoder>],
+    user_keyed_encoders: &[Rc<dyn RootKeyedObjectEncoder>],
 ) -> Result<()> {
     if tree.branches.is_empty() {
         return Err(Error::Unsupported {
@@ -1016,6 +1028,11 @@ pub(in crate::writer) fn write_tree_and_objects_root_file(
         });
     }
 
+    let codecs = ObjectWriteCodecs {
+        user_streamers,
+        user_encoders,
+        user_keyed_encoders,
+    };
     let name = path.to_string_lossy();
     let name_bytes = name.as_bytes();
     let name_len = u16::try_from(name_bytes.len()).unwrap_or(u16::MAX);
@@ -1035,8 +1052,8 @@ pub(in crate::writer) fn write_tree_and_objects_root_file(
     let basket_context = BranchBasketContext {
         path,
         tree_name: &tree.name,
-        user_streamers,
-        user_encoders,
+        user_streamers: codecs.user_streamers,
+        user_encoders: codecs.user_encoders,
     };
     for branch in &tree.branches {
         let basket = if tree.entry_count == 0 {
@@ -1061,7 +1078,8 @@ pub(in crate::writer) fn write_tree_and_objects_root_file(
         tree.title.as_bytes(),
         b"",
     );
-    let tree_payload = serialize_tree_payload(tree, &branch_baskets, tree_key_len, user_streamers)?;
+    let tree_payload =
+        serialize_tree_payload(tree, &branch_baskets, tree_key_len, codecs.user_streamers)?;
     let tree_record = KeyRecord {
         nbytes: key_record_nbytes(
             SMALL_KEY_VERSION,
@@ -1091,8 +1109,7 @@ pub(in crate::writer) fn write_tree_and_objects_root_file(
         next_offset,
         u64::from(DEFAULT_FILE_BEGIN),
         datime,
-        user_streamers,
-        user_encoders,
+        &codecs,
     )?;
     let seek_info = objects
         .last()
@@ -1323,6 +1340,7 @@ pub(in crate::writer) fn write_root_file_with_directories(
     content: &PendingContent,
     user_streamers: &StreamerRegistry,
     user_encoders: &[Rc<dyn RootObjectEncoder>],
+    user_keyed_encoders: &[Rc<dyn RootKeyedObjectEncoder>],
 ) -> Result<()> {
     if let Some(tree) = content.tree.as_ref()
         && tree.branches.is_empty()
@@ -1350,6 +1368,11 @@ pub(in crate::writer) fn write_root_file_with_directories(
         validate_directory_content(path, directory)?;
     }
 
+    let codecs = ObjectWriteCodecs {
+        user_streamers,
+        user_encoders,
+        user_keyed_encoders,
+    };
     let name = path.to_string_lossy();
     let name_bytes = name.as_bytes();
     let name_len = u16::try_from(name_bytes.len()).unwrap_or(u16::MAX);
@@ -1371,8 +1394,7 @@ pub(in crate::writer) fn write_root_file_with_directories(
             u64::from(DEFAULT_FILE_BEGIN).saturating_add(u64::from(file_nbytes)),
             u64::from(DEFAULT_FILE_BEGIN),
             datime,
-            user_streamers,
-            user_encoders,
+            &codecs,
         )?
     } else {
         None
@@ -1390,8 +1412,7 @@ pub(in crate::writer) fn write_root_file_with_directories(
         root_objects_start,
         u64::from(DEFAULT_FILE_BEGIN),
         datime,
-        user_streamers,
-        user_encoders,
+        &codecs,
     )?;
 
     let mut next_offset = root_objects
@@ -1414,8 +1435,7 @@ pub(in crate::writer) fn write_root_file_with_directories(
             next_offset,
             u64::from(DEFAULT_FILE_BEGIN),
             datime,
-            user_streamers,
-            user_encoders,
+            &codecs,
         )?;
         next_offset = records
             .keys_record

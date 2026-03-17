@@ -5,9 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use froot::jagged;
 use froot::{CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject, Object};
 use froot::{
-    DynamicField, DynamicObject, DynamicValue, Error, File, FromDynamicObject, RootObjectDecoder,
-    RootObjectEncoder, RootRegistry, StreamerElement, StreamerElementKind, StreamerInfo,
-    ToDynamicObject, UnsupportedKind,
+    DynamicField, DynamicObject, DynamicValue, Error, File, FromDynamicObject, KeyedObjectInfo,
+    RootKeyedObjectDecoder, RootKeyedObjectEncoder, RootObjectDecoder, RootObjectEncoder,
+    RootRegistry, StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
+    UnsupportedKind,
 };
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
@@ -41,6 +42,71 @@ fn maybe_keep_output(path: &Path, env_var: &str) -> bool {
             true
         }
         None => false,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct RegisteredKeyedObject {
+    value: String,
+}
+
+impl FromDynamicObject for RegisteredKeyedObject {
+    fn from_dynamic_object(object: &DynamicObject) -> Result<Self, Error> {
+        Ok(Self {
+            value: object.get("value")?,
+        })
+    }
+}
+
+impl ToDynamicObject for RegisteredKeyedObject {
+    fn to_dynamic_object(&self) -> Result<DynamicObject, Error> {
+        Ok(DynamicObject::new(
+            "RegisteredKeyedObject",
+            "",
+            "",
+            vec![DynamicField::new(
+                "value",
+                "custom keyed payload value",
+                DynamicValue::String(self.value.clone()),
+            )],
+        ))
+    }
+}
+
+struct RegisteredKeyedDecoder;
+
+impl RootKeyedObjectDecoder for RegisteredKeyedDecoder {
+    fn class_name(&self) -> &str {
+        "RegisteredKeyedObject"
+    }
+
+    fn decode_keyed_object(&self, payload: &[u8], info: &KeyedObjectInfo) -> Result<Object, Error> {
+        let value = String::from_utf8(payload.to_vec()).unwrap();
+        Ok(Object::Dynamic(DynamicObject::new(
+            info.class_name(),
+            info.name(),
+            info.title(),
+            vec![DynamicField::new(
+                "value",
+                "custom keyed payload value",
+                DynamicValue::String(value),
+            )],
+        )))
+    }
+}
+
+struct RegisteredKeyedEncoder;
+
+impl RootKeyedObjectEncoder for RegisteredKeyedEncoder {
+    fn class_name(&self) -> &str {
+        "RegisteredKeyedObject"
+    }
+
+    fn encode_keyed_object(&self, object: &Object) -> Result<Vec<u8>, Error> {
+        let Object::Dynamic(object) = object else {
+            unreachable!("registered keyed encoder is only used for dynamic objects");
+        };
+        Ok(object.get::<String>("value")?.into_bytes())
     }
 }
 
@@ -1538,6 +1604,31 @@ fn writes_top_level_dynamic_object_that_reopens_through_froot() {
     if !maybe_keep_output(&path, "FROOT_KEEP_WRITTEN_OBJECT_PATH") {
         remove_if_exists(&path);
     }
+}
+
+#[test]
+fn registered_keyed_codecs_roundtrip_through_file_read_and_write() {
+    let path = output_path("object-write-registered-keyed-codec");
+    remove_if_exists(&path);
+
+    let registry = RootRegistry::new();
+    registry.register_keyed_decoder(RegisteredKeyedDecoder);
+    registry.register_keyed_encoder(RegisteredKeyedEncoder);
+
+    let mut file = File::create_with_registry(&path, registry.clone()).unwrap();
+    let value = RegisteredKeyedObject {
+        value: "hello keyed codec".to_owned(),
+    };
+    file.write("registered", &value).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open_with_registry(&path, registry).unwrap();
+    let decoded = reopened
+        .read::<RegisteredKeyedObject>("registered")
+        .unwrap();
+    assert_eq!(decoded, value);
+
+    remove_if_exists(&path);
 }
 
 #[test]

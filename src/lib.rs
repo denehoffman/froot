@@ -29,7 +29,10 @@ mod value;
 mod writer;
 
 pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow, StringColumn};
-pub use crate::codec::{RootObjectDecoder, RootObjectEncoder, RootRegistry};
+pub use crate::codec::{
+    KeyedObjectInfo, RootKeyedObjectDecoder, RootKeyedObjectEncoder, RootObjectDecoder,
+    RootObjectEncoder, RootRegistry,
+};
 pub use crate::directory::{Directory, DirectoryWriter};
 pub use crate::dynamic::{
     DynamicField, DynamicFieldValue, DynamicObject, DynamicValue, FromDynamicObject,

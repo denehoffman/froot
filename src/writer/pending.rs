@@ -175,10 +175,32 @@ impl PendingWritableObject {
             Self::Collection(object) => object.title(),
         }
     }
+
+    fn to_public_object(&self) -> Object {
+        match self {
+            Self::Dynamic(object) => Object::Dynamic(object.clone()),
+            Self::Collection(CollectionObject::ObjString(object)) => {
+                Object::ObjString(object.clone())
+            }
+            Self::Collection(CollectionObject::ObjArray(object)) => {
+                Object::ObjArray(object.clone())
+            }
+            Self::Collection(CollectionObject::List(object)) => Object::List(object.clone()),
+            Self::Collection(CollectionObject::Map(object)) => Object::Map(object.clone()),
+        }
+    }
 }
 
 impl KeyedRootCodec for PendingWritableObject {
     fn encode_keyed_payload(&self, context: &ValueWriteContext<'_>) -> Result<Vec<u8>> {
+        if let Some(encoder) = context
+            .keyed_encoders
+            .iter()
+            .rev()
+            .find(|encoder| encoder.class_name() == self.class_name())
+        {
+            return encoder.encode_keyed_object(&self.to_public_object());
+        }
         match self {
             Self::Dynamic(object) => object.encode_keyed_payload(context),
             Self::Collection(object) => object.encode_keyed_payload(context),
@@ -230,12 +252,14 @@ impl PendingWriter {
     pub(crate) fn finalize(&self) -> Result<()> {
         let user_streamers = self.registry.user_streamers.borrow();
         let user_encoders = self.registry.user_encoders.borrow();
+        let user_keyed_encoders = self.registry.user_keyed_encoders.borrow();
         if !self.content.directories.is_empty() {
             return write_root_file_with_directories(
                 self.path.as_path(),
                 &self.content,
                 &user_streamers,
                 &user_encoders,
+                &user_keyed_encoders,
             );
         }
 
@@ -249,6 +273,7 @@ impl PendingWriter {
                 &self.content.objects,
                 &user_streamers,
                 &user_encoders,
+                &user_keyed_encoders,
             ),
             (Some(tree), false) => write_tree_and_objects_root_file(
                 self.path.as_path(),
@@ -256,6 +281,7 @@ impl PendingWriter {
                 &self.content.objects,
                 &user_streamers,
                 &user_encoders,
+                &user_keyed_encoders,
             ),
         }
     }

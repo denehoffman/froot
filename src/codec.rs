@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::Result;
 use crate::dynamic::DynamicObject;
+use crate::object::Object;
 use crate::rootio::streamer::StreamerRegistry;
 use crate::streamer::StreamerInfo;
 
@@ -47,9 +48,114 @@ pub trait RootObjectEncoder {
     fn encode_object(&self, object: &DynamicObject) -> Result<Vec<u8>>;
 }
 
+/// Metadata describing one keyed ROOT payload presented to a registered codec.
+#[derive(Clone, Debug)]
+pub struct KeyedObjectInfo {
+    class_name: String,
+    name: String,
+    title: String,
+    path: String,
+    file_version: u32,
+    key_len: u32,
+    payload_offset: u64,
+}
+
+impl KeyedObjectInfo {
+    pub(crate) fn new(
+        class_name: impl Into<String>,
+        name: impl Into<String>,
+        title: impl Into<String>,
+        path: impl Into<String>,
+        file_version: u32,
+        key_len: u32,
+        payload_offset: u64,
+    ) -> Self {
+        Self {
+            class_name: class_name.into(),
+            name: name.into(),
+            title: title.into(),
+            path: path.into(),
+            file_version,
+            key_len,
+            payload_offset,
+        }
+    }
+
+    /// Returns the declared ROOT class name from the key header.
+    #[must_use]
+    pub fn class_name(&self) -> &str {
+        &self.class_name
+    }
+
+    /// Returns the key name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the key title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Returns the canonical slash-separated key path.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Returns the parsed ROOT file format version.
+    #[must_use]
+    pub fn file_version(&self) -> u32 {
+        self.file_version
+    }
+
+    /// Returns the raw key header length in bytes.
+    #[must_use]
+    pub fn key_len(&self) -> u32 {
+        self.key_len
+    }
+
+    /// Returns the absolute payload offset in the ROOT file image.
+    #[must_use]
+    pub fn payload_offset(&self) -> u64 {
+        self.payload_offset
+    }
+}
+
+/// Read-side hook for user-supplied keyed ROOT payload decoders.
+///
+/// This is the extension point for top-level keyed payloads that are not
+/// adequately handled by the built-in keyed readers. It is intentionally
+/// payload-oriented: the codec receives the raw key payload bytes together with
+/// the parsed key metadata and returns a public [`crate::Object`].
+pub trait RootKeyedObjectDecoder {
+    /// The ROOT class name this keyed payload decoder handles.
+    fn class_name(&self) -> &str;
+
+    /// Decodes one keyed payload into a public ROOT object wrapper.
+    fn decode_keyed_object(&self, payload: &[u8], info: &KeyedObjectInfo) -> Result<Object>;
+}
+
+/// Write-side hook for user-supplied keyed ROOT payload encoders.
+///
+/// This is the top-level keyed companion to [`RootObjectEncoder`]. It applies
+/// to payload-backed keyed objects written through [`crate::File::write`] or
+/// [`crate::DirectoryWriter::write`].
+pub trait RootKeyedObjectEncoder {
+    /// The ROOT class name this keyed payload encoder handles.
+    fn class_name(&self) -> &str;
+
+    /// Encodes one public ROOT object wrapper into the payload bytes stored
+    /// under a `TKey`.
+    fn encode_keyed_object(&self, object: &Object) -> Result<Vec<u8>>;
+}
+
 pub(crate) struct ValueWriteContext<'a> {
     pub(crate) streamers: &'a StreamerRegistry,
     pub(crate) encoders: &'a [Rc<dyn RootObjectEncoder>],
+    pub(crate) keyed_encoders: &'a [Rc<dyn RootKeyedObjectEncoder>],
 }
 
 pub(crate) struct BranchValueWriteContext<'a> {
@@ -95,6 +201,8 @@ pub struct RootRegistry {
     pub(crate) user_streamers: Rc<RefCell<StreamerRegistry>>,
     pub(crate) user_decoders: Rc<RefCell<Vec<Rc<dyn RootObjectDecoder>>>>,
     pub(crate) user_encoders: Rc<RefCell<Vec<Rc<dyn RootObjectEncoder>>>>,
+    pub(crate) user_keyed_decoders: Rc<RefCell<Vec<Rc<dyn RootKeyedObjectDecoder>>>>,
+    pub(crate) user_keyed_encoders: Rc<RefCell<Vec<Rc<dyn RootKeyedObjectEncoder>>>>,
 }
 
 impl RootRegistry {
@@ -136,6 +244,22 @@ impl RootRegistry {
     {
         self.user_encoders.borrow_mut().push(Rc::new(encoder));
     }
+
+    /// Registers one user-supplied keyed payload decoder.
+    pub fn register_keyed_decoder<D>(&self, decoder: D)
+    where
+        D: RootKeyedObjectDecoder + 'static,
+    {
+        self.user_keyed_decoders.borrow_mut().push(Rc::new(decoder));
+    }
+
+    /// Registers one user-supplied keyed payload encoder.
+    pub fn register_keyed_encoder<E>(&self, encoder: E)
+    where
+        E: RootKeyedObjectEncoder + 'static,
+    {
+        self.user_keyed_encoders.borrow_mut().push(Rc::new(encoder));
+    }
 }
 
 impl fmt::Debug for RootRegistry {
@@ -145,6 +269,14 @@ impl fmt::Debug for RootRegistry {
             .field("streamer_count", &self.user_streamers.borrow().len())
             .field("decoder_count", &self.user_decoders.borrow().len())
             .field("encoder_count", &self.user_encoders.borrow().len())
+            .field(
+                "keyed_decoder_count",
+                &self.user_keyed_decoders.borrow().len(),
+            )
+            .field(
+                "keyed_encoder_count",
+                &self.user_keyed_encoders.borrow().len(),
+            )
             .finish()
     }
 }

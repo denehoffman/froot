@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::codec::{RootObjectDecoder, RootRegistry};
+use crate::codec::{RootKeyedObjectDecoder, RootObjectDecoder, RootRegistry};
 use crate::key::Key;
 use crate::raw::file::{DirectoryHeader, FileHeader, read_directory_header};
 use crate::raw::key::{read_key_record, read_keys_list, read_object_payload};
@@ -65,6 +65,14 @@ impl fmt::Debug for FileState {
             .field(
                 "user_decoder_count",
                 &self.registry.user_decoders.borrow().len(),
+            )
+            .field(
+                "user_keyed_decoder_count",
+                &self.registry.user_keyed_decoders.borrow().len(),
+            )
+            .field(
+                "user_keyed_encoder_count",
+                &self.registry.user_keyed_encoders.borrow().len(),
             )
             .finish_non_exhaustive()
     }
@@ -158,6 +166,19 @@ impl FileState {
         versions.sort_unstable();
         versions.dedup();
         versions
+    }
+
+    pub(crate) fn user_keyed_decoder(
+        &self,
+        class_name: &str,
+    ) -> Option<Rc<dyn RootKeyedObjectDecoder>> {
+        self.registry
+            .user_keyed_decoders
+            .borrow()
+            .iter()
+            .rev()
+            .find(|decoder| decoder.class_name() == class_name)
+            .cloned()
     }
 }
 
