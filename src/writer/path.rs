@@ -6,7 +6,7 @@ use crate::rootio::streamer::StreamerRegistry;
 use crate::tree::PrimitiveKind;
 use crate::{Error, ErrorContext, Result, UnsupportedKind};
 
-use super::{PendingContent, PendingDirectory};
+use super::pending::{PendingContent, PendingDirectory};
 
 pub(super) fn parse_directory_path<'a>(path: &'a str, file_path: &Path) -> Result<Vec<&'a str>> {
     let (directories, leaf) = parse_write_path(path, file_path)?;
