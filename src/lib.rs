@@ -31,7 +31,7 @@ mod writer;
 
 pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow, StringColumn};
 pub use crate::codec::{RootObjectDecoder, RootObjectEncoder, RootRegistry};
-pub use crate::directory::Directory;
+pub use crate::directory::{Directory, DirectoryWriter};
 pub use crate::dynamic::{
     DynamicField, DynamicFieldValue, DynamicObject, DynamicValue, FromDynamicObject,
     ToDynamicObject,
@@ -56,4 +56,4 @@ pub use crate::value::{
     ClonesArrayObject, CollectionObject, ListObject, LorentzVectorObject, MapObject,
     ObjArrayObject, ObjStringObject, Vector3Object,
 };
-pub use crate::writer::{DirectoryWriter, RootBuildable};
+pub use crate::writer::RootBuildable;

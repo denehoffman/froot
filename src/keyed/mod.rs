@@ -1,7 +1,8 @@
 mod read;
 
+use crate::directory::DirectoryWriter;
 use crate::object::ToRootObject;
-use crate::writer::{DirectoryWriter, PendingWritableObject};
+use crate::writer::PendingWritableObject;
 use crate::{Error, ErrorContext, Result, UnsupportedKind};
 
 pub(crate) use read::decode_keyed_object;

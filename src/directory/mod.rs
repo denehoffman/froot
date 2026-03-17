@@ -7,6 +7,9 @@ use crate::raw::file::{DirectoryHeader, read_directory_header};
 use crate::raw::key::read_keys_list;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
+mod write;
+pub use write::DirectoryWriter;
+
 /// Metadata handle for a ROOT directory.
 ///
 /// `Directory` provides metadata-only navigation over nested ROOT directories.

@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use crate::directory::DirectoryWriter;
 use crate::keyed::KeyedWriteType;
-use crate::writer::{DirectoryWriter, PendingTree, PendingWriter, RootBuildable};
+use crate::writer::{PendingTree, PendingWriter, RootBuildable};
 use crate::{
     Error, ErrorContext, ExpectedType, PrimitiveKind, Result, ToBranchValue, UnsupportedKind,
 };
