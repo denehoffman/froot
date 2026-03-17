@@ -3,11 +3,11 @@ use crate::dynamic::{DynamicObject, DynamicValue};
 use crate::error::unsupported_root_class_version;
 use crate::file::FileState;
 use crate::layout::{LayoutField, LayoutObject, LayoutValue};
-use crate::root_object::layout_decode::StlLayoutDecodeBackend;
 use crate::rootio::payload::{ObjectCursor, ObjectFrame};
 use crate::rootio::streamer::{
     StreamerElementSchema, StreamerElementSchemaKind, StreamerRegistry, StreamerSchema,
 };
+use crate::value::layout_decode::StlLayoutDecodeBackend;
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
 pub(crate) fn decode_dynamic_object(

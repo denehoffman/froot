@@ -3,9 +3,9 @@ use std::borrow::Cow;
 use crate::Result;
 use crate::dynamic::DynamicValue;
 use crate::layout::LayoutValue;
-use crate::root_object::layout_decode::StlLayoutDecodeBackend;
 use crate::rootio::payload::ObjectFrame;
 use crate::rootio::streamer::StreamerRegistry;
+use crate::value::layout_decode::StlLayoutDecodeBackend;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ContainerPrimitive {

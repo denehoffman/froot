@@ -5,11 +5,11 @@ use crate::file::FileState;
 use crate::object::Object;
 use crate::raw::file::{DirectoryHeader, read_directory_header};
 use crate::raw::key::{RawKey, read_object_payload};
-use crate::root_object::builtin::{
+use crate::rootio::streamer::has_known_custom_streamer;
+use crate::value::builtin::{
     decode_collection_object, decode_tclones_array, decode_tnamed, decode_tree_payload,
 };
-use crate::root_object::dynamic::decode_dynamic_object;
-use crate::rootio::streamer::has_known_custom_streamer;
+use crate::value::dynamic::decode_dynamic_object;
 use crate::{ErrorContext, Result};
 
 pub(crate) fn decode_keyed_object(

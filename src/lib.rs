@@ -18,7 +18,6 @@ mod layout;
 mod object;
 mod plan;
 mod raw;
-mod root_object;
 mod rootio;
 mod row;
 mod selection;
@@ -26,6 +25,7 @@ mod source;
 mod streamer;
 mod support;
 mod tree;
+mod value;
 mod writer;
 
 pub use crate::batch::{Batch, BatchIter, Column, JaggedColumn, JaggedRow, StringColumn};
@@ -42,10 +42,6 @@ pub use crate::file::File;
 pub use crate::key::Key;
 pub use crate::object::{FromRootObject, NamedObject, Object, ToBranchValue, ToRootObject};
 pub use crate::plan::{PlannedBatch, PlannedBatches, SelectionPlan};
-pub use crate::root_object::{
-    ClonesArrayObject, CollectionObject, ListObject, LorentzVectorObject, MapObject,
-    ObjArrayObject, ObjStringObject, Vector3Object,
-};
 pub use crate::row::{FromEntry, Rows};
 pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::streamer::{StreamerElement, StreamerElementKind, StreamerInfo};
@@ -53,6 +49,10 @@ pub use crate::support::{ClassSupport, SupportMode, UnsupportedSupportReason};
 pub use crate::tree::{
     Branch, BranchItem, BranchIter, BranchKind, ClonesBranchIter, JaggedBranchIter,
     ObjectBranchIter, PrimitiveKind, StringKind, Tree,
+};
+pub use crate::value::{
+    ClonesArrayObject, CollectionObject, ListObject, LorentzVectorObject, MapObject,
+    ObjArrayObject, ObjStringObject, Vector3Object,
 };
 pub use crate::writer::{
     DirectoryWriter, Jagged, JaggedBranchType, RootBuildable, TreeBranchType, TreeEntry,

@@ -10,13 +10,13 @@ use crate::error::unsupported_root_class_version;
 use crate::file::FileState;
 use crate::layout::{build_split_layout_object, layout_objects_into_dynamic};
 use crate::raw::key::{BasketRecord, read_basket_record};
-use crate::root_object::dynamic::{
+use crate::rootio::payload::ObjectCursor;
+use crate::selection::Selection;
+use crate::value::dynamic::{
     decode_dynamic_branch_object_body, decode_dynamic_clones_array, decode_dynamic_object,
     decode_dynamic_stl_value,
 };
-use crate::root_object::{ClonesArrayObject, CollectionObject};
-use crate::rootio::payload::ObjectCursor;
-use crate::selection::Selection;
+use crate::value::{ClonesArrayObject, CollectionObject};
 use crate::{DynamicObject, DynamicValue, FromDynamicObject};
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 

@@ -1,5 +1,5 @@
-use crate::root_object::CollectionObject;
 use crate::rootio::payload::ObjectFrame;
+use crate::value::CollectionObject;
 use crate::{Error, Result};
 
 pub(crate) type CollectionFrame = ObjectFrame;

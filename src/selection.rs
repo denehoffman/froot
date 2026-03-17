@@ -2,11 +2,11 @@ use crate::batch::{Batch, BatchColumn, BatchIter};
 use crate::dynamic::DynamicValue;
 use crate::layout::build_split_layout_object;
 use crate::plan::{PlannedColumnSpec, SelectionPlan};
-use crate::root_object::ClonesArrayObject;
 use crate::tree::{
     Branch, BranchCursor, BranchItem, PrimitiveKind, SplitFieldSpec, SplitObjectSpec, Tree,
     open_state,
 };
+use crate::value::ClonesArrayObject;
 use crate::{DynamicObject, FromDynamicObject};
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 use std::any::Any;

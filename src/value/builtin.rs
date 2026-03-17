@@ -4,14 +4,14 @@ use crate::file::FileState;
 use crate::layout::layout_objects_into_dynamic;
 use crate::object::{NamedObject, Object};
 use crate::raw::tree::decode_tree;
-use crate::root_object::decode::{
-    CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
-};
-use crate::root_object::dynamic::{DynamicClonesArrayData, decode_dynamic_clones_array};
-use crate::root_object::{ClonesArrayObject, CollectionObject};
 use crate::rootio::payload::ObjectCursor;
 use crate::rootio::refs::{ObjectRefState, ReadObjectRefBackend};
 use crate::rootio::streamer::StreamerRegistry;
+use crate::value::decode::{
+    CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
+};
+use crate::value::dynamic::{DynamicClonesArrayData, decode_dynamic_clones_array};
+use crate::value::{ClonesArrayObject, CollectionObject};
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
 pub(crate) fn decode_tnamed(payload: &[u8], offset: u64) -> Result<Object> {

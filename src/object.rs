@@ -1,9 +1,7 @@
 use crate::directory::Directory;
 use crate::dynamic::{DynamicObject, FromDynamicObject, ToDynamicObject};
-use crate::root_object::{
-    ClonesArrayObject, ListObject, MapObject, ObjArrayObject, ObjStringObject,
-};
 use crate::tree::Tree;
+use crate::value::{ClonesArrayObject, ListObject, MapObject, ObjArrayObject, ObjStringObject};
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result};
 
 /// Conversion from a decoded keyed ROOT object into a concrete Rust type.

@@ -13,7 +13,6 @@ use crate::codec::{
 use crate::dynamic::{DynamicObject, DynamicValue};
 use crate::object::{Object, ToBranchValue, ToRootObject};
 use crate::raw::file::{DEFAULT_FILE_BEGIN, FileHeader};
-use crate::root_object::CollectionObject;
 use crate::rootio::classes::tree::{
     BranchBasketInfo, ObjectBranchSpec, PrimitiveBranchSpec, TBasketHeaderV3, TBranchElementV10,
     TBranchObjectV1, TBranchV13, TTreeV20, TreeBranchRecord,
@@ -29,6 +28,7 @@ use crate::rootio::write::{
     write_i32, write_i64, write_u16, write_u32, write_u64,
 };
 use crate::tree::{PrimitiveKind, StringKind};
+use crate::value::CollectionObject;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result, UnsupportedKind};
 
 const SMALL_KEY_VERSION: u16 = 4;
@@ -3251,7 +3251,7 @@ fn serialize_collection_object_any(object: &CollectionObject) -> Result<Vec<u8>>
     ))
 }
 
-fn serialize_obj_string_object(object: &crate::root_object::ObjStringObject) -> Vec<u8> {
+fn serialize_obj_string_object(object: &crate::value::ObjStringObject) -> Vec<u8> {
     let mut body = Vec::new();
     write_i16(&mut body, 1);
     write_u32(&mut body, 0);
@@ -3260,7 +3260,7 @@ fn serialize_obj_string_object(object: &crate::root_object::ObjStringObject) -> 
     frame_bytes(1, &body)
 }
 
-fn serialize_obj_array_object(object: &crate::root_object::ObjArrayObject) -> Result<Vec<u8>> {
+fn serialize_obj_array_object(object: &crate::value::ObjArrayObject) -> Result<Vec<u8>> {
     let objects = object
         .items()
         .iter()
@@ -3283,7 +3283,7 @@ fn serialize_obj_array_object(object: &crate::root_object::ObjArrayObject) -> Re
     ))
 }
 
-fn serialize_list_object(object: &crate::root_object::ListObject) -> Result<Vec<u8>> {
+fn serialize_list_object(object: &crate::value::ListObject) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     write_i16(&mut body, 5);
     write_u32(&mut body, 0);
@@ -3297,7 +3297,7 @@ fn serialize_list_object(object: &crate::root_object::ListObject) -> Result<Vec<
     Ok(frame_bytes(5, &body))
 }
 
-fn serialize_map_object(object: &crate::root_object::MapObject) -> Result<Vec<u8>> {
+fn serialize_map_object(object: &crate::value::MapObject) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     write_i16(&mut body, 3);
     write_u32(&mut body, 0);

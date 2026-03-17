@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use crate::error::{unsupported_root_class_version, unsupported_root_class_with_streamers};
 use crate::file::FileState;
-use crate::root_object::CollectionObject;
-use crate::root_object::decode::{
-    CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
-};
 use crate::rootio::refs::{BYTE_COUNT_MASK, ObjectRefState, ReadObjectRefBackend};
 use crate::tree::Tree;
+use crate::value::CollectionObject;
+use crate::value::decode::{
+    CollectionDecodeBackend, CollectionFrame, read_collection_object_by_class,
+};
 use crate::{Error, ErrorContext, Result, UnsupportedKind};
 
 mod basket;
