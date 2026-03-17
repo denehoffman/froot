@@ -20,6 +20,9 @@ use crate::value::{ClonesArrayObject, CollectionObject};
 use crate::{DynamicObject, DynamicValue, FromDynamicObject};
 use crate::{Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
 
+pub mod write;
+pub use write::{Jagged, JaggedBranchType, TreeBranchType, TreeEntry, TreeWriter, jagged};
+
 /// Metadata for a decoded `TTree`.
 ///
 /// This initial tree surface exposes tree metadata together with lazy

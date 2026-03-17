@@ -47,14 +47,12 @@ pub use crate::selection::{Entry, Selection, SliceItem};
 pub use crate::streamer::{StreamerElement, StreamerElementKind, StreamerInfo};
 pub use crate::support::{ClassSupport, SupportMode, UnsupportedSupportReason};
 pub use crate::tree::{
-    Branch, BranchItem, BranchIter, BranchKind, ClonesBranchIter, JaggedBranchIter,
-    ObjectBranchIter, PrimitiveKind, StringKind, Tree,
+    Branch, BranchItem, BranchIter, BranchKind, ClonesBranchIter, Jagged, JaggedBranchIter,
+    JaggedBranchType, ObjectBranchIter, PrimitiveKind, StringKind, Tree, TreeBranchType, TreeEntry,
+    TreeWriter, jagged,
 };
 pub use crate::value::{
     ClonesArrayObject, CollectionObject, ListObject, LorentzVectorObject, MapObject,
     ObjArrayObject, ObjStringObject, Vector3Object,
 };
-pub use crate::writer::{
-    DirectoryWriter, Jagged, JaggedBranchType, RootBuildable, TreeBranchType, TreeEntry,
-    TreeWriter, jagged,
-};
+pub use crate::writer::{DirectoryWriter, RootBuildable};

@@ -27,7 +27,10 @@ use crate::rootio::write::{
     append_tstring, frame_bytes, tstring_size, tstring_size_bytes, write_f32, write_f64, write_i16,
     write_i32, write_i64, write_u16, write_u32, write_u64,
 };
-use crate::tree::{PrimitiveKind, StringKind};
+use crate::tree::write::private as tree_private;
+use crate::tree::{
+    Jagged, JaggedBranchType, PrimitiveKind, StringKind, TreeBranchType, TreeEntry, TreeWriter,
+};
 use crate::value::CollectionObject;
 use crate::{Error, ErrorContext, ExpectedType, FoundType, Result, UnsupportedKind};
 
@@ -87,7 +90,7 @@ struct PendingContent {
 }
 
 #[derive(Debug)]
-struct PendingDirectory {
+pub(crate) struct PendingDirectory {
     name: String,
     title: String,
     content: PendingContent,
@@ -95,7 +98,7 @@ struct PendingDirectory {
 }
 
 #[derive(Debug)]
-struct PendingTree {
+pub(crate) struct PendingTree {
     name: String,
     title: String,
     branches: Vec<PendingBranch>,
@@ -161,7 +164,7 @@ struct PendingObject {
 }
 
 #[derive(Debug)]
-enum PendingWritableObject {
+pub(crate) enum PendingWritableObject {
     Dynamic(DynamicObject),
     Collection(CollectionObject),
 }
@@ -195,7 +198,7 @@ impl KeyedRootCodec for PendingWritableObject {
     }
 }
 
-trait KeyedWriteType: Sized {
+pub(crate) trait KeyedWriteType: Sized {
     type FileWriter<'a>;
 
     type DirectoryWriter<'a, 'b>
@@ -254,55 +257,10 @@ where
     }
 }
 
-/// Declares a supported branch type for the schema-first tree writer.
-pub trait TreeBranchType: private::Sealed {
-    #[doc(hidden)]
-    fn primitive_kind() -> PrimitiveKind;
-
-    #[doc(hidden)]
-    fn storage_len() -> usize;
-
-    #[doc(hidden)]
-    fn expected_type() -> ExpectedType;
-}
-
-/// Declares a supported scalar element type for count-based jagged tree branches.
-pub trait JaggedBranchType: private::Sealed {
-    #[doc(hidden)]
-    fn primitive_kind() -> PrimitiveKind;
-
-    #[doc(hidden)]
-    fn expected_type() -> ExpectedType;
-}
-
-/// One variable-length primitive branch entry passed to [`TreeWriter::write_entry`].
-#[derive(Clone, Copy, Debug)]
-pub struct Jagged<'a, T> {
-    values: &'a [T],
-}
-
-/// Wraps one variable-length primitive slice for a jagged tree branch entry.
-#[must_use]
-pub fn jagged<T>(values: &[T]) -> Jagged<'_, T> {
-    Jagged { values }
-}
-
-/// One entry passed to [`TreeWriter::write_entry`].
-pub trait TreeEntry: private::Sealed {
-    #[doc(hidden)]
-    fn write_into(self, writer: &mut TreeWriter<'_>) -> Result<()>;
-}
-
-/// Writer for one pending `TTree`.
-pub struct TreeWriter<'a> {
-    pending_writer: &'a RefCell<Option<PendingWriter>>,
-    directory_path: Vec<usize>,
-}
-
 /// Writer for one pending top-level subdirectory.
 pub struct DirectoryWriter<'a> {
-    pending_writer: &'a RefCell<Option<PendingWriter>>,
-    directory_path: Vec<usize>,
+    pub(crate) pending_writer: &'a RefCell<Option<PendingWriter>>,
+    pub(crate) directory_path: Vec<usize>,
 }
 
 /// Streaming builder hook for keyed ROOT types that cannot be written as one
@@ -481,14 +439,14 @@ impl PendingWriter {
         }
     }
 
-    fn tree_mut(&mut self) -> &mut PendingTree {
+    pub(crate) fn tree_mut(&mut self) -> &mut PendingTree {
         self.content
             .tree
             .as_mut()
             .expect("tree writer should only exist for pending trees")
     }
 
-    fn directory_mut_path(&mut self, path: &[usize]) -> &mut PendingDirectory {
+    pub(crate) fn directory_mut_path(&mut self, path: &[usize]) -> &mut PendingDirectory {
         let (first, rest) = path
             .split_first()
             .expect("directory path should always contain at least one segment");
@@ -576,7 +534,7 @@ impl PendingTree {
         }
     }
 
-    fn branch<T>(&mut self, name: &str, path: &Path) -> Result<()>
+    pub(crate) fn branch<T>(&mut self, name: &str, path: &Path) -> Result<()>
     where
         T: TreeBranchType,
     {
@@ -613,7 +571,7 @@ impl PendingTree {
         Ok(())
     }
 
-    fn branch_jagged_with_count_name<T>(
+    pub(crate) fn branch_jagged_with_count_name<T>(
         &mut self,
         name: &str,
         count_branch_name: &str,
@@ -671,14 +629,19 @@ impl PendingTree {
         Ok(())
     }
 
-    fn branch_jagged<T>(&mut self, name: &str, count_branch_name: &str, path: &Path) -> Result<()>
+    pub(crate) fn branch_jagged<T>(
+        &mut self,
+        name: &str,
+        count_branch_name: &str,
+        path: &Path,
+    ) -> Result<()>
     where
         T: JaggedBranchType,
     {
         self.branch_jagged_with_count_name::<T>(name, count_branch_name, path)
     }
 
-    fn branch_object<T>(&mut self, name: &str, prototype: &T, path: &Path) -> Result<()>
+    pub(crate) fn branch_object<T>(&mut self, name: &str, prototype: &T, path: &Path) -> Result<()>
     where
         T: ToBranchValue,
     {
@@ -713,7 +676,7 @@ impl PendingTree {
         Ok(())
     }
 
-    fn branch_string(&mut self, name: &str, path: &Path) -> Result<()> {
+    pub(crate) fn branch_string(&mut self, name: &str, path: &Path) -> Result<()> {
         if self.entry_count != 0 {
             return Err(Error::Unsupported {
                 kind: UnsupportedKind::Feature {
@@ -744,7 +707,7 @@ impl PendingTree {
         Ok(())
     }
 
-    fn branch_clones<T>(&mut self, name: &str, prototype: &T, path: &Path) -> Result<()>
+    pub(crate) fn branch_clones<T>(&mut self, name: &str, prototype: &T, path: &Path) -> Result<()>
     where
         T: ToBranchValue,
     {
@@ -785,7 +748,12 @@ impl PendingTree {
         Ok(())
     }
 
-    fn validate_branch_value<V>(&self, index: usize, value: &V, path: &Path) -> Result<()>
+    pub(crate) fn validate_branch_value<V>(
+        &self,
+        index: usize,
+        value: &V,
+        path: &Path,
+    ) -> Result<()>
     where
         V: EntryValue,
     {
@@ -794,7 +762,12 @@ impl PendingTree {
         value.validate(self, index, &user_streamers, path, &self.name)
     }
 
-    fn write_branch_value<V>(&mut self, index: usize, value: V, path: &Path) -> Result<()>
+    pub(crate) fn write_branch_value<V>(
+        &mut self,
+        index: usize,
+        value: V,
+        path: &Path,
+    ) -> Result<()>
     where
         V: EntryValue,
     {
@@ -804,7 +777,7 @@ impl PendingTree {
         value.encode_into(self, index, &user_streamers, path, &tree_name)
     }
 
-    fn validate_entry_arity(&self, arity: usize, path: &Path) -> Result<()> {
+    pub(crate) fn validate_entry_arity(&self, arity: usize, path: &Path) -> Result<()> {
         if self
             .branches
             .iter()
@@ -828,7 +801,7 @@ impl PendingTree {
         })
     }
 
-    fn visible_branch_index(&self, visible_index: usize) -> Result<usize> {
+    pub(crate) fn visible_branch_index(&self, visible_index: usize) -> Result<usize> {
         self.branches
             .iter()
             .enumerate()
@@ -850,7 +823,7 @@ impl PendingTree {
 }
 
 impl PendingDirectory {
-    fn tree_mut(&mut self) -> &mut PendingTree {
+    pub(crate) fn tree_mut(&mut self) -> &mut PendingTree {
         self.content
             .tree
             .as_mut()
@@ -887,7 +860,7 @@ impl PendingDirectory {
         )
     }
 
-    fn ensure_tree_path(&mut self, path: &str, file_path: &Path) -> Result<Vec<usize>> {
+    pub(crate) fn ensure_tree_path(&mut self, path: &str, file_path: &Path) -> Result<Vec<usize>> {
         let (directories, leaf) = parse_write_path(path, file_path)?;
         let directory_path = ensure_pending_directory_path(
             &mut self.content,
@@ -986,10 +959,6 @@ impl PendingBranch {
     }
 }
 
-fn generated_jagged_count_branch_name(branch_name: &str) -> String {
-    format!("n{branch_name}")
-}
-
 fn pending_writable_object_from_public(value: &Object) -> Result<PendingWritableObject> {
     match value {
         Object::ObjString(object) => Ok(PendingWritableObject::Collection(
@@ -1015,203 +984,6 @@ fn pending_writable_object_from_public(value: &Object) -> Result<PendingWritable
                     .with_object_path(value.name().to_owned()),
             ),
         }),
-    }
-}
-
-impl<'a> TreeWriter<'a> {
-    pub(crate) fn from_tree_path(
-        pending_writer: &'a RefCell<Option<PendingWriter>>,
-        directory_path: Vec<usize>,
-    ) -> Self {
-        Self {
-            pending_writer,
-            directory_path,
-        }
-    }
-
-    /// Declares one flat primitive or fixed-array branch.
-    ///
-    /// Supported types are Rust primitives such as `i32`, `u64`, `bool`,
-    /// `f32`, and `f64`, plus fixed-size arrays of those primitive types such
-    /// as `[f32; 4]`.
-    pub fn branch<T>(&mut self, name: &str) -> Result<()>
-    where
-        T: TreeBranchType,
-    {
-        self.with_tree_mut(|tree, path| tree.branch::<T>(name, path))
-    }
-
-    /// Declares one unsplit schema-described object branch.
-    ///
-    /// The prototype value is only used to declare the branch class and schema
-    /// shape. Written entries must produce compatible [`crate::DynamicObject`]
-    /// values through [`crate::ToBranchValue`].
-    pub fn branch_object<T>(&mut self, name: &str, prototype: &T) -> Result<()>
-    where
-        T: ToBranchValue,
-    {
-        self.with_tree_mut(|tree, path| tree.branch_object(name, prototype, path))
-    }
-
-    /// Declares one scalar `TString` branch.
-    pub fn branch_string(&mut self, name: &str) -> Result<()> {
-        self.with_tree_mut(|tree, path| tree.branch_string(name, path))
-    }
-
-    /// Declares one count-based jagged primitive branch.
-    ///
-    /// `froot` writes and manages the corresponding count branch
-    /// automatically. The on-file count branch name defaults to `n{name}`.
-    /// Entry values for this branch are passed with [`jagged`].
-    pub fn branch_jagged<T>(&mut self, name: &str) -> Result<()>
-    where
-        T: JaggedBranchType,
-    {
-        self.with_tree_mut(|tree, path| {
-            tree.branch_jagged::<T>(
-                name,
-                generated_jagged_count_branch_name(name).as_str(),
-                path,
-            )
-        })
-    }
-
-    /// Declares one count-based jagged primitive branch with an explicit count branch name.
-    pub fn branch_jagged_with_count<T>(&mut self, name: &str, count_branch_name: &str) -> Result<()>
-    where
-        T: JaggedBranchType,
-    {
-        self.with_tree_mut(|tree, path| tree.branch_jagged::<T>(name, count_branch_name, path))
-    }
-
-    /// Declares one `TClonesArray` object branch.
-    pub fn branch_clones<T>(&mut self, name: &str, prototype: &T) -> Result<()>
-    where
-        T: ToBranchValue,
-    {
-        self.with_tree_mut(|tree, path| tree.branch_clones(name, prototype, path))
-    }
-
-    /// Writes one entry in declared branch order.
-    ///
-    /// Each tuple item is passed by reference and must match the declared
-    /// branch schema exactly.
-    pub fn write_entry<T>(&mut self, entry: T) -> Result<()>
-    where
-        T: TreeEntry,
-    {
-        entry.write_into(self)
-    }
-
-    fn with_tree_mut<R>(
-        &mut self,
-        f: impl FnOnce(&mut PendingTree, &Path) -> Result<R>,
-    ) -> Result<R> {
-        let path = self.path();
-        let mut pending_writer = self.pending_writer.borrow_mut();
-        let pending_writer = pending_writer
-            .as_mut()
-            .expect("tree writer requires a pending file writer");
-        if self.directory_path.is_empty() {
-            f(pending_writer.tree_mut(), path.as_path())
-        } else {
-            let directory = pending_writer.directory_mut_path(self.directory_path.as_slice());
-            f(directory.tree_mut(), path.as_path())
-        }
-    }
-
-    fn path(&self) -> PathBuf {
-        self.pending_writer
-            .borrow()
-            .as_ref()
-            .expect("tree writer requires a pending file writer")
-            .path()
-            .to_path_buf()
-    }
-}
-
-impl KeyedWriteType for crate::Tree {
-    type FileWriter<'a> = TreeWriter<'a>;
-    type DirectoryWriter<'a, 'b>
-        = TreeWriter<'a>
-    where
-        'b: 'a;
-
-    fn to_pending_keyed_object(&self) -> Result<PendingWritableObject> {
-        Err(Error::Unsupported {
-            kind: UnsupportedKind::Feature {
-                name: "trees are written through streaming builders, not payload-backed writes",
-            },
-            context: Box::new(ErrorContext::default()),
-        })
-    }
-
-    fn create_keyed_file_writer<'a>(
-        file: &'a mut crate::File,
-        path: &str,
-    ) -> Result<Self::FileWriter<'a>> {
-        if file.pending_writer_cell().borrow().is_none() {
-            return Err(Error::Unsupported {
-                kind: crate::UnsupportedKind::Feature {
-                    name: "tree writing requires File::create(path) before finalization",
-                },
-                context: Box::new(file.writer_context()),
-            });
-        }
-
-        let directory_path = file
-            .pending_writer_cell()
-            .borrow_mut()
-            .as_mut()
-            .expect("tree writer requires a pending file writer")
-            .ensure_tree_path(path)?;
-        Ok(TreeWriter::from_tree_path(
-            file.pending_writer_cell(),
-            directory_path,
-        ))
-    }
-
-    fn create_keyed_directory_writer<'a, 'b>(
-        directory: &'a mut DirectoryWriter<'b>,
-        path: &str,
-    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
-        let file_path = directory.path();
-        let relative_path = directory.with_directory_mut(|pending_directory| {
-            pending_directory.ensure_tree_path(path, file_path.as_path())
-        })?;
-        let mut full_path = directory.directory_path.clone();
-        full_path.extend(relative_path);
-        Ok(TreeWriter::from_tree_path(
-            directory.pending_writer,
-            full_path,
-        ))
-    }
-}
-
-impl RootBuildable for crate::Tree {
-    type FileWriter<'a>
-        = TreeWriter<'a>
-    where
-        Self: 'a;
-    type DirectoryWriter<'a, 'b>
-        = TreeWriter<'a>
-    where
-        Self: 'a,
-        Self: 'b,
-        'b: 'a;
-
-    fn create_file_writer<'a>(
-        file: &'a mut crate::File,
-        path: &str,
-    ) -> Result<Self::FileWriter<'a>> {
-        <Self as KeyedWriteType>::create_keyed_file_writer(file, path)
-    }
-
-    fn create_directory_writer<'a, 'b>(
-        directory: &'a mut DirectoryWriter<'b>,
-        path: &str,
-    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
-        <Self as KeyedWriteType>::create_keyed_directory_writer(directory, path)
     }
 }
 
@@ -1319,7 +1091,7 @@ impl<'a> DirectoryWriter<'a> {
         T::create_directory_writer(self, path)
     }
 
-    fn with_directory_mut<R>(
+    pub(crate) fn with_directory_mut<R>(
         &self,
         f: impl FnOnce(&mut PendingDirectory) -> Result<R>,
     ) -> Result<R> {
@@ -1331,7 +1103,7 @@ impl<'a> DirectoryWriter<'a> {
         f(directory)
     }
 
-    fn path(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> PathBuf {
         self.pending_writer
             .borrow()
             .as_ref()
@@ -4661,7 +4433,7 @@ fn serialize_key_header(record: &KeyRecord<'_>) -> Vec<u8> {
     bytes
 }
 
-trait EntryValue {
+pub(crate) trait EntryValue {
     fn validate(
         &self,
         tree: &PendingTree,
@@ -4681,28 +4453,10 @@ trait EntryValue {
     ) -> Result<()>;
 }
 
-mod private {
-    use super::{ExpectedType, FoundType, PrimitiveKind};
-
-    pub trait Sealed {}
-
-    pub trait ScalarBranchElement: Sealed + Copy {
-        fn primitive_kind() -> PrimitiveKind;
-        fn rust_type_name() -> &'static str;
-        fn expected_type() -> ExpectedType {
-            ExpectedType::Rust(Self::rust_type_name())
-        }
-        fn found_type() -> FoundType {
-            FoundType::Primitive(Self::rust_type_name().to_owned())
-        }
-        fn encode_scalar(self, buffer: &mut Vec<u8>);
-    }
-}
-
 macro_rules! impl_scalar_branch_element {
     ($ty:ty, $kind:expr, $rust:literal, $encode:expr) => {
-        impl private::Sealed for $ty {}
-        impl private::ScalarBranchElement for $ty {
+        impl tree_private::Sealed for $ty {}
+        impl tree_private::ScalarBranchElement for $ty {
             fn primitive_kind() -> PrimitiveKind {
                 $kind
             }
@@ -4718,7 +4472,7 @@ macro_rules! impl_scalar_branch_element {
 
         impl TreeBranchType for $ty {
             fn primitive_kind() -> PrimitiveKind {
-                <$ty as private::ScalarBranchElement>::primitive_kind()
+                <$ty as tree_private::ScalarBranchElement>::primitive_kind()
             }
 
             fn storage_len() -> usize {
@@ -4726,19 +4480,19 @@ macro_rules! impl_scalar_branch_element {
             }
 
             fn expected_type() -> ExpectedType {
-                <$ty as private::ScalarBranchElement>::expected_type()
+                <$ty as tree_private::ScalarBranchElement>::expected_type()
             }
         }
 
         impl JaggedBranchType for $ty {
             fn primitive_kind() -> PrimitiveKind {
-                <$ty as private::ScalarBranchElement>::primitive_kind()
+                <$ty as tree_private::ScalarBranchElement>::primitive_kind()
             }
 
             fn expected_type() -> ExpectedType {
                 ExpectedType::Description(format!(
                     "{}[]",
-                    <$ty as private::ScalarBranchElement>::rust_type_name()
+                    <$ty as tree_private::ScalarBranchElement>::rust_type_name()
                 ))
             }
         }
@@ -4756,14 +4510,14 @@ macro_rules! impl_scalar_branch_element {
                 match &branch.storage {
                     PendingBranchStorage::Primitive(primitive) => {
                         if primitive.primitive
-                            == <$ty as private::ScalarBranchElement>::primitive_kind()
+                            == <$ty as tree_private::ScalarBranchElement>::primitive_kind()
                             && primitive.len == 1
                         {
                             Ok(())
                         } else {
                             Err(Error::SchemaMismatch {
                                 expected: branch.expected_type(),
-                                found: <$ty as private::ScalarBranchElement>::found_type(),
+                                found: <$ty as tree_private::ScalarBranchElement>::found_type(),
                                 context: Box::new(branch_context(path, tree_name, &branch.name)),
                             })
                         }
@@ -4773,7 +4527,7 @@ macro_rules! impl_scalar_branch_element {
                     | PendingBranchStorage::Object(_)
                     | PendingBranchStorage::Clones(_) => Err(Error::SchemaMismatch {
                         expected: branch.expected_type(),
-                        found: <$ty as private::ScalarBranchElement>::found_type(),
+                        found: <$ty as tree_private::ScalarBranchElement>::found_type(),
                         context: Box::new(branch_context(path, tree_name, &branch.name)),
                     }),
                 }
@@ -4791,11 +4545,14 @@ macro_rules! impl_scalar_branch_element {
                 let PendingBranchStorage::Primitive(primitive) = &mut branch.storage else {
                     return Err(Error::SchemaMismatch {
                         expected: branch.expected_type(),
-                        found: <$ty as private::ScalarBranchElement>::found_type(),
+                        found: <$ty as tree_private::ScalarBranchElement>::found_type(),
                         context: Box::new(branch_context(path, tree_name, &branch.name)),
                     });
                 };
-                <$ty as private::ScalarBranchElement>::encode_scalar(*self, &mut primitive.data);
+                <$ty as tree_private::ScalarBranchElement>::encode_scalar(
+                    *self,
+                    &mut primitive.data,
+                );
                 Ok(())
             }
         }
@@ -4887,11 +4644,11 @@ impl_scalar_branch_element!(f64, PrimitiveKind::Float64, "f64", |value: f64,
     write_f64(buffer, value);
 });
 
-impl<T, const N: usize> private::Sealed for [T; N] where T: private::ScalarBranchElement {}
+impl<T, const N: usize> tree_private::Sealed for [T; N] where T: tree_private::ScalarBranchElement {}
 
 impl<T, const N: usize> TreeBranchType for [T; N]
 where
-    T: private::ScalarBranchElement,
+    T: tree_private::ScalarBranchElement,
 {
     fn primitive_kind() -> PrimitiveKind {
         T::primitive_kind()
@@ -4908,7 +4665,7 @@ where
 
 impl<T, const N: usize> EntryValue for &[T; N]
 where
-    T: private::ScalarBranchElement,
+    T: tree_private::ScalarBranchElement,
 {
     fn validate(
         &self,
@@ -5029,7 +4786,7 @@ where
 
 impl<T> EntryValue for Jagged<'_, T>
 where
-    T: private::ScalarBranchElement,
+    T: tree_private::ScalarBranchElement,
 {
     fn validate(
         &self,
@@ -5333,7 +5090,7 @@ fn dynamic_value_matches_shape(value: &DynamicValue, expected: &DynamicValue) ->
 
 macro_rules! impl_tree_entry_tuple {
     ($arity:expr; $($index:tt => $ty:ident : $value:ident),+) => {
-        impl<$($ty,)+> private::Sealed for ($($ty,)+)
+        impl<$($ty,)+> tree_private::Sealed for ($($ty,)+)
         where
             $($ty: EntryValue,)+
         {}
