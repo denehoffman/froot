@@ -5,6 +5,7 @@
 
 pub(crate) mod builtin;
 mod collection;
+pub(crate) mod container;
 pub(crate) mod decode;
 pub(crate) mod dynamic;
 pub(crate) mod layout_decode;

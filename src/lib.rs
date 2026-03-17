@@ -8,7 +8,6 @@
 
 mod batch;
 mod codec;
-mod container;
 mod directory;
 mod dynamic;
 mod error;

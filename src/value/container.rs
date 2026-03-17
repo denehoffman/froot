@@ -5,7 +5,8 @@ use crate::dynamic::DynamicValue;
 use crate::layout::LayoutValue;
 use crate::rootio::payload::ObjectFrame;
 use crate::rootio::streamer::StreamerRegistry;
-use crate::value::layout_decode::StlLayoutDecodeBackend;
+
+use super::layout_decode::StlLayoutDecodeBackend;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ContainerPrimitive {

@@ -1,9 +1,9 @@
-use crate::container::{ContainerItemSchema, ContainerPrimitive, ContainerSchema};
 use crate::dynamic::DynamicValue;
 use crate::error::unsupported_root_class_version;
 use crate::layout::{LayoutObject, LayoutValue};
 use crate::rootio::payload::ObjectFrame;
 use crate::rootio::streamer::StreamerRegistry;
+use crate::value::container::{ContainerItemSchema, ContainerPrimitive, ContainerSchema};
 use crate::{Error, ErrorContext, FormatErrorKind, Result};
 
 pub(crate) trait StlLayoutDecodeBackend {

@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use crate::container::{ContainerItemSchema, ContainerSchema, parse_container_schema};
 use crate::dynamic::{DynamicField, DynamicObject, DynamicValue};
 use crate::rootio::classes::common::{TNamedV1, TObjArrayV3};
 use crate::rootio::refs::{BYTE_COUNT_MASK, ObjectRefState, ReadObjectRefBackend};
 use crate::rootio::write::{WriteBuffer, WriteContext, wrap_object_any_new_class};
 use crate::rootio::{RootObjectCodec, encode_framed_object};
+use crate::value::container::{ContainerItemSchema, ContainerSchema, parse_container_schema};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
