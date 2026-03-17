@@ -1,12 +1,10 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use crate::codec::{HasRootKeyedBuilderCodec, RootKeyedBuilderCodec};
 use crate::directory::DirectoryWriter;
-use crate::keyed::KeyedWriteType;
-use crate::writer::{PendingTree, PendingWriter, RootBuildable};
-use crate::{
-    Error, ErrorContext, ExpectedType, PrimitiveKind, Result, ToBranchValue, UnsupportedKind,
-};
+use crate::writer::{PendingTree, PendingWriter};
+use crate::{Error, ExpectedType, PrimitiveKind, Result, ToBranchValue, UnsupportedKind};
 
 /// Declares a supported branch type for the schema-first tree writer.
 pub trait TreeBranchType: private::Sealed {
@@ -169,23 +167,24 @@ fn generated_jagged_count_branch_name(branch_name: &str) -> String {
     format!("n{branch_name}")
 }
 
-impl KeyedWriteType for crate::Tree {
+/// Built-in keyed builder codec for [`crate::Tree`].
+pub struct TreeBuilderCodec;
+
+static TREE_BUILDER_CODEC: TreeBuilderCodec = TreeBuilderCodec;
+
+impl RootKeyedBuilderCodec<crate::Tree> for TreeBuilderCodec {
     type FileWriter<'a> = TreeWriter<'a>;
     type DirectoryWriter<'a, 'b>
         = TreeWriter<'a>
     where
         'b: 'a;
 
-    fn to_pending_keyed_object(&self) -> Result<crate::writer::PendingWritableObject> {
-        Err(Error::Unsupported {
-            kind: UnsupportedKind::Feature {
-                name: "trees are written through streaming builders, not payload-backed writes",
-            },
-            context: Box::new(ErrorContext::default()),
-        })
+    fn class_name(&self) -> &str {
+        "TTree"
     }
 
-    fn create_keyed_file_writer<'a>(
+    fn create_file_writer<'a>(
+        &self,
         file: &'a mut crate::File,
         path: &str,
     ) -> Result<Self::FileWriter<'a>> {
@@ -210,7 +209,8 @@ impl KeyedWriteType for crate::Tree {
         ))
     }
 
-    fn create_keyed_directory_writer<'a, 'b>(
+    fn create_directory_writer<'a, 'b>(
+        &self,
         directory: &'a mut DirectoryWriter<'b>,
         path: &str,
     ) -> Result<Self::DirectoryWriter<'a, 'b>> {
@@ -227,30 +227,11 @@ impl KeyedWriteType for crate::Tree {
     }
 }
 
-impl RootBuildable for crate::Tree {
-    type FileWriter<'a>
-        = TreeWriter<'a>
-    where
-        Self: 'a;
-    type DirectoryWriter<'a, 'b>
-        = TreeWriter<'a>
-    where
-        Self: 'a,
-        Self: 'b,
-        'b: 'a;
+impl HasRootKeyedBuilderCodec for crate::Tree {
+    type BuilderCodec = TreeBuilderCodec;
 
-    fn create_file_writer<'a>(
-        file: &'a mut crate::File,
-        path: &str,
-    ) -> Result<Self::FileWriter<'a>> {
-        <Self as KeyedWriteType>::create_keyed_file_writer(file, path)
-    }
-
-    fn create_directory_writer<'a, 'b>(
-        directory: &'a mut DirectoryWriter<'b>,
-        path: &str,
-    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
-        <Self as KeyedWriteType>::create_keyed_directory_writer(directory, path)
+    fn keyed_builder_codec() -> &'static Self::BuilderCodec {
+        &TREE_BUILDER_CODEC
     }
 }
 

@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use froot::jagged;
 use froot::{CollectionObject, ListObject, MapObject, ObjArrayObject, ObjStringObject, Object};
 use froot::{
-    DynamicField, DynamicObject, DynamicValue, Error, File, FromDynamicObject, KeyedObjectInfo,
+    Directory, DirectoryWriter, DynamicField, DynamicObject, DynamicValue, Error, File,
+    FromDynamicObject, HasRootKeyedBuilderCodec, KeyedObjectInfo, RootKeyedBuilderCodec,
     RootKeyedObjectDecoder, RootKeyedObjectEncoder, RootObjectDecoder, RootObjectEncoder,
     RootRegistry, StreamerElement, StreamerElementKind, StreamerInfo, ToDynamicObject,
     UnsupportedKind,
@@ -107,6 +108,48 @@ impl RootKeyedObjectEncoder for RegisteredKeyedEncoder {
             unreachable!("registered keyed encoder is only used for dynamic objects");
         };
         Ok(object.get::<String>("value")?.into_bytes())
+    }
+}
+
+struct RegisteredDirectoryBuilder;
+struct RegisteredDirectoryBuilderCodec;
+
+static REGISTERED_DIRECTORY_BUILDER_CODEC: RegisteredDirectoryBuilderCodec =
+    RegisteredDirectoryBuilderCodec;
+
+impl RootKeyedBuilderCodec<RegisteredDirectoryBuilder> for RegisteredDirectoryBuilderCodec {
+    type FileWriter<'a> = DirectoryWriter<'a>;
+    type DirectoryWriter<'a, 'b>
+        = DirectoryWriter<'a>
+    where
+        'b: 'a;
+
+    fn class_name(&self) -> &str {
+        "TDirectoryFile"
+    }
+
+    fn create_file_writer<'a>(
+        &self,
+        file: &'a mut File,
+        path: &str,
+    ) -> Result<Self::FileWriter<'a>, Error> {
+        file.writer::<Directory>(path)
+    }
+
+    fn create_directory_writer<'a, 'b>(
+        &self,
+        directory: &'a mut DirectoryWriter<'b>,
+        path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>, Error> {
+        directory.writer::<Directory>(path)
+    }
+}
+
+impl HasRootKeyedBuilderCodec for RegisteredDirectoryBuilder {
+    type BuilderCodec = RegisteredDirectoryBuilderCodec;
+
+    fn keyed_builder_codec() -> &'static Self::BuilderCodec {
+        &REGISTERED_DIRECTORY_BUILDER_CODEC
     }
 }
 
@@ -1625,6 +1668,39 @@ fn registered_keyed_codecs_roundtrip_through_file_read_and_write() {
     let reopened = File::open_with_registry(&path, registry).unwrap();
     let decoded = reopened
         .read::<RegisteredKeyedObject>("registered")
+        .unwrap();
+    assert_eq!(decoded, value);
+
+    remove_if_exists(&path);
+}
+
+#[test]
+fn registered_keyed_builder_codec_roundtrips_through_file_writer() {
+    let path = output_path("object-write-registered-keyed-builder-codec");
+    remove_if_exists(&path);
+
+    let mut file = File::create(&path).unwrap();
+    let value = WrittenObject {
+        count: 11,
+        label: "builder".to_owned(),
+        coords: [4.0, 5.0, 6.0],
+        nested: WrittenNestedObject {
+            ratio: 0.5,
+            name: "half".to_owned(),
+        },
+    };
+
+    let mut directory = file
+        .writer::<RegisteredDirectoryBuilder>("analysis")
+        .unwrap();
+    directory.write("event", &value).unwrap();
+    file.close().unwrap();
+
+    let reopened = File::open(&path).unwrap();
+    let decoded = reopened
+        .read::<froot::Object>("analysis/event")
+        .unwrap()
+        .cast::<WrittenObject>()
         .unwrap();
     assert_eq!(decoded, value);
 

@@ -3,10 +3,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::codec::{KeyedRootCodec, RootRegistry, ValueWriteContext};
+use crate::codec::{
+    HasRootKeyedBuilderCodec, KeyedRootCodec, RootKeyedBuilderCodec, RootRegistry,
+    ValueWriteContext,
+};
 use crate::directory::DirectoryWriter;
 use crate::dynamic::DynamicObject;
-use crate::keyed::KeyedWriteType;
 use crate::object::{Object, ToBranchValue, ToRootObject};
 use crate::rootio::streamer::{StreamerRegistry, ensure_generated_dynamic_schema};
 use crate::tree::{JaggedBranchType, PrimitiveKind, StringKind, TreeBranchType};
@@ -210,6 +212,11 @@ impl KeyedRootCodec for PendingWritableObject {
 
 /// Streaming builder hook for keyed ROOT types that cannot be written as one
 /// fully materialized payload.
+///
+/// This is the user-facing typed adapter over [`crate::RootKeyedBuilderCodec`].
+/// Types such as [`crate::Tree`] and [`crate::Directory`] use it to connect the
+/// generic `File::writer::<T>(...)` / `DirectoryWriter::writer::<T>(...)`
+/// surface to their concrete streaming builder implementation.
 pub trait RootBuildable: Sized {
     /// Writer returned when building this type at the file root.
     type FileWriter<'a>
@@ -234,6 +241,42 @@ pub trait RootBuildable: Sized {
         directory: &'a mut DirectoryWriter<'b>,
         path: &str,
     ) -> Result<Self::DirectoryWriter<'a, 'b>>;
+}
+
+impl<T> RootBuildable for T
+where
+    T: HasRootKeyedBuilderCodec,
+{
+    type FileWriter<'a>
+        =
+        <<T as HasRootKeyedBuilderCodec>::BuilderCodec as RootKeyedBuilderCodec<T>>::FileWriter<'a>
+    where
+        Self: 'a;
+
+    type DirectoryWriter<'a, 'b>
+        =
+        <<T as HasRootKeyedBuilderCodec>::BuilderCodec as RootKeyedBuilderCodec<T>>::DirectoryWriter<
+            'a,
+            'b,
+        >
+    where
+        Self: 'a,
+        Self: 'b,
+        'b: 'a;
+
+    fn create_file_writer<'a>(
+        file: &'a mut crate::File,
+        path: &str,
+    ) -> Result<Self::FileWriter<'a>> {
+        T::keyed_builder_codec().create_file_writer(file, path)
+    }
+
+    fn create_directory_writer<'a, 'b>(
+        directory: &'a mut DirectoryWriter<'b>,
+        path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
+        T::keyed_builder_codec().create_directory_writer(directory, path)
+    }
 }
 
 impl PendingWriter {
@@ -308,7 +351,7 @@ impl PendingWriter {
     where
         T: ToRootObject,
     {
-        let object = <T as KeyedWriteType>::to_pending_keyed_object(value)?;
+        let object = PendingWritableObject::from_public(&value.to_root_object()?)?;
         let (directories, leaf) = parse_write_path(path, self.path.as_path())?;
         let content = ensure_pending_content_path(
             &mut self.content,
@@ -681,7 +724,7 @@ impl PendingDirectory {
     where
         T: ToRootObject,
     {
-        let object = <T as KeyedWriteType>::to_pending_keyed_object(value)?;
+        let object = PendingWritableObject::from_public(&value.to_root_object()?)?;
         let (directories, leaf) = parse_write_path(path, file_path)?;
         let content = ensure_pending_content_path(
             &mut self.content,

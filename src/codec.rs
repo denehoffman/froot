@@ -4,6 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crate::Result;
+use crate::directory::DirectoryWriter;
 use crate::dynamic::DynamicObject;
 use crate::object::Object;
 use crate::rootio::streamer::StreamerRegistry;
@@ -150,6 +151,56 @@ pub trait RootKeyedObjectEncoder {
     /// Encodes one public ROOT object wrapper into the payload bytes stored
     /// under a `TKey`.
     fn encode_keyed_object(&self, object: &Object) -> Result<Vec<u8>>;
+}
+
+/// Public builder codec for keyed ROOT types that are written incrementally.
+///
+/// This is the streaming-keyed companion to [`RootKeyedObjectEncoder`]. It is
+/// intended for keyed ROOT types such as `TTree` and `TDirectory` that are not
+/// naturally written as one fully materialized payload.
+pub trait RootKeyedBuilderCodec<T: Sized>: Sync {
+    /// Writer returned when building this keyed type at the file root.
+    type FileWriter<'a>
+    where
+        T: 'a;
+
+    /// Writer returned when building this keyed type inside a directory.
+    type DirectoryWriter<'a, 'b>
+    where
+        T: 'a,
+        T: 'b,
+        'b: 'a;
+
+    /// The ROOT class name this builder codec produces.
+    fn class_name(&self) -> &str;
+
+    /// Starts a streaming writer for this keyed type at the file root.
+    fn create_file_writer<'a>(
+        &self,
+        file: &'a mut crate::File,
+        path: &str,
+    ) -> Result<Self::FileWriter<'a>>;
+
+    /// Starts a streaming writer for this keyed type inside a directory.
+    fn create_directory_writer<'a, 'b>(
+        &self,
+        directory: &'a mut DirectoryWriter<'b>,
+        path: &str,
+    ) -> Result<Self::DirectoryWriter<'a, 'b>>;
+}
+
+/// Associates one keyed ROOT type with its streaming builder codec.
+///
+/// This is the type-side companion to [`RootKeyedBuilderCodec`]. Implementing
+/// it allows `T` to participate in the generic `File::writer::<T>(...)` and
+/// `DirectoryWriter::writer::<T>(...)` APIs through the blanket
+/// [`crate::RootBuildable`] implementation.
+pub trait HasRootKeyedBuilderCodec: Sized {
+    /// Codec type used to create streaming writers for `Self`.
+    type BuilderCodec: RootKeyedBuilderCodec<Self> + 'static;
+
+    /// Returns the static keyed builder codec for this type.
+    fn keyed_builder_codec() -> &'static Self::BuilderCodec;
 }
 
 pub(crate) struct ValueWriteContext<'a> {

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-use crate::keyed::KeyedWriteType;
+use crate::codec::{HasRootKeyedBuilderCodec, RootKeyedBuilderCodec};
 use crate::object::ToRootObject;
 use crate::writer::{PendingDirectory, PendingWriter, RootBuildable};
 use crate::{Error, Result, UnsupportedKind};
@@ -14,14 +14,24 @@ pub struct DirectoryWriter<'a> {
     pub(crate) directory_path: Vec<usize>,
 }
 
-impl KeyedWriteType for Directory {
+/// Built-in keyed builder codec for [`crate::Directory`].
+pub struct DirectoryBuilderCodec;
+
+static DIRECTORY_BUILDER_CODEC: DirectoryBuilderCodec = DirectoryBuilderCodec;
+
+impl RootKeyedBuilderCodec<Directory> for DirectoryBuilderCodec {
     type FileWriter<'a> = DirectoryWriter<'a>;
     type DirectoryWriter<'a, 'b>
         = DirectoryWriter<'a>
     where
         'b: 'a;
 
-    fn create_keyed_file_writer<'a>(
+    fn class_name(&self) -> &str {
+        "TDirectoryFile"
+    }
+
+    fn create_file_writer<'a>(
+        &self,
         file: &'a mut crate::File,
         path: &str,
     ) -> Result<Self::FileWriter<'a>> {
@@ -46,7 +56,8 @@ impl KeyedWriteType for Directory {
         ))
     }
 
-    fn create_keyed_directory_writer<'a, 'b>(
+    fn create_directory_writer<'a, 'b>(
+        &self,
         directory: &'a mut DirectoryWriter<'b>,
         path: &str,
     ) -> Result<Self::DirectoryWriter<'a, 'b>> {
@@ -63,30 +74,11 @@ impl KeyedWriteType for Directory {
     }
 }
 
-impl RootBuildable for Directory {
-    type FileWriter<'a>
-        = DirectoryWriter<'a>
-    where
-        Self: 'a;
-    type DirectoryWriter<'a, 'b>
-        = DirectoryWriter<'a>
-    where
-        Self: 'a,
-        Self: 'b,
-        'b: 'a;
+impl HasRootKeyedBuilderCodec for Directory {
+    type BuilderCodec = DirectoryBuilderCodec;
 
-    fn create_file_writer<'a>(
-        file: &'a mut crate::File,
-        path: &str,
-    ) -> Result<Self::FileWriter<'a>> {
-        <Self as KeyedWriteType>::create_keyed_file_writer(file, path)
-    }
-
-    fn create_directory_writer<'a, 'b>(
-        directory: &'a mut DirectoryWriter<'b>,
-        path: &str,
-    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
-        <Self as KeyedWriteType>::create_keyed_directory_writer(directory, path)
+    fn keyed_builder_codec() -> &'static Self::BuilderCodec {
+        &DIRECTORY_BUILDER_CODEC
     }
 }
 
