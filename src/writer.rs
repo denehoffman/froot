@@ -11,6 +11,7 @@ use crate::codec::{
     RootValueCodec, ValueWriteContext,
 };
 use crate::dynamic::{DynamicObject, DynamicValue};
+use crate::keyed::KeyedWriteType;
 use crate::object::{Object, ToBranchValue, ToRootObject};
 use crate::raw::file::{DEFAULT_FILE_BEGIN, FileHeader};
 use crate::rootio::classes::tree::{
@@ -170,6 +171,30 @@ pub(crate) enum PendingWritableObject {
 }
 
 impl PendingWritableObject {
+    pub(crate) fn from_public(value: &Object) -> Result<Self> {
+        match value {
+            Object::ObjString(object) => Ok(Self::Collection(CollectionObject::ObjString(
+                object.clone(),
+            ))),
+            Object::ObjArray(object) => {
+                Ok(Self::Collection(CollectionObject::ObjArray(object.clone())))
+            }
+            Object::List(object) => Ok(Self::Collection(CollectionObject::List(object.clone()))),
+            Object::Map(object) => Ok(Self::Collection(CollectionObject::Map(object.clone()))),
+            Object::Dynamic(object) => Ok(Self::Dynamic(object.clone())),
+            _ => Err(Error::Unsupported {
+                kind: UnsupportedKind::Feature {
+                    name: "writing unsupported top-level ROOT object classes",
+                },
+                context: Box::new(
+                    ErrorContext::default()
+                        .with_class_name(value.class_name().to_owned())
+                        .with_object_path(value.name().to_owned()),
+                ),
+            }),
+        }
+    }
+
     fn class_name(&self) -> &str {
         match self {
             Self::Dynamic(object) => object.class_name(),
@@ -195,65 +220,6 @@ impl KeyedRootCodec for PendingWritableObject {
             Self::Dynamic(object) => object.encode_keyed_payload(context),
             Self::Collection(object) => object.encode_keyed_payload(context),
         }
-    }
-}
-
-pub(crate) trait KeyedWriteType: Sized {
-    type FileWriter<'a>;
-
-    type DirectoryWriter<'a, 'b>
-    where
-        'b: 'a;
-
-    fn to_pending_keyed_object(&self) -> Result<PendingWritableObject>;
-
-    fn create_keyed_file_writer<'a>(
-        file: &'a mut crate::File,
-        path: &str,
-    ) -> Result<Self::FileWriter<'a>>;
-
-    fn create_keyed_directory_writer<'a, 'b>(
-        directory: &'a mut DirectoryWriter<'b>,
-        path: &str,
-    ) -> Result<Self::DirectoryWriter<'a, 'b>>;
-}
-
-impl<T> KeyedWriteType for T
-where
-    T: ToRootObject,
-{
-    type FileWriter<'a> = ();
-    type DirectoryWriter<'a, 'b>
-        = ()
-    where
-        'b: 'a;
-
-    fn to_pending_keyed_object(&self) -> Result<PendingWritableObject> {
-        pending_writable_object_from_public(&self.to_root_object()?)
-    }
-
-    fn create_keyed_file_writer<'a>(
-        _file: &'a mut crate::File,
-        _path: &str,
-    ) -> Result<Self::FileWriter<'a>> {
-        Err(Error::Unsupported {
-            kind: UnsupportedKind::Feature {
-                name: "payload-backed keyed objects do not support streaming writers",
-            },
-            context: Box::new(ErrorContext::default()),
-        })
-    }
-
-    fn create_keyed_directory_writer<'a, 'b>(
-        _directory: &'a mut DirectoryWriter<'b>,
-        _path: &str,
-    ) -> Result<Self::DirectoryWriter<'a, 'b>> {
-        Err(Error::Unsupported {
-            kind: UnsupportedKind::Feature {
-                name: "payload-backed keyed objects do not support streaming writers",
-            },
-            context: Box::new(ErrorContext::default()),
-        })
     }
 }
 
@@ -956,34 +922,6 @@ impl PendingBranch {
                 branch.prototype.class_name()
             )),
         }
-    }
-}
-
-fn pending_writable_object_from_public(value: &Object) -> Result<PendingWritableObject> {
-    match value {
-        Object::ObjString(object) => Ok(PendingWritableObject::Collection(
-            CollectionObject::ObjString(object.clone()),
-        )),
-        Object::ObjArray(object) => Ok(PendingWritableObject::Collection(
-            CollectionObject::ObjArray(object.clone()),
-        )),
-        Object::List(object) => Ok(PendingWritableObject::Collection(CollectionObject::List(
-            object.clone(),
-        ))),
-        Object::Map(object) => Ok(PendingWritableObject::Collection(CollectionObject::Map(
-            object.clone(),
-        ))),
-        Object::Dynamic(object) => Ok(PendingWritableObject::Dynamic(object.clone())),
-        _ => Err(Error::Unsupported {
-            kind: UnsupportedKind::Feature {
-                name: "writing unsupported top-level ROOT object classes",
-            },
-            context: Box::new(
-                ErrorContext::default()
-                    .with_class_name(value.class_name().to_owned())
-                    .with_object_path(value.name().to_owned()),
-            ),
-        }),
     }
 }
 

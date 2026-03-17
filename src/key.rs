@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use crate::file::FileState;
+use crate::keyed::decode_keyed_object;
 use crate::object::FromRootObject;
 use crate::raw::key::RawKey;
-use crate::value::decode_keyed_object;
 use crate::{ErrorContext, Result};
 
 /// Cheap metadata handle for an object stored in a ROOT file.

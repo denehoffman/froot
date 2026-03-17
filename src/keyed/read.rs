@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use crate::directory::Directory;
 use crate::error::unsupported_root_class_with_streamers;
 use crate::file::FileState;
 use crate::object::Object;
@@ -283,7 +284,7 @@ fn decode_directory_object(
     name: String,
     title: String,
 ) -> Object {
-    Object::Directory(crate::directory::Directory::nested(
+    Object::Directory(Directory::nested(
         state,
         file_version,
         header,
