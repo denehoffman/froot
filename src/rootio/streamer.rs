@@ -7,415 +7,20 @@ use crate::rootio::classes::common::{TNamedV1, TObjArrayV3};
 use crate::rootio::refs::{BYTE_COUNT_MASK, ObjectRefState, ReadObjectRefBackend};
 use crate::rootio::write::{WriteBuffer, WriteContext, wrap_object_any_new_class};
 use crate::rootio::{RootObjectCodec, encode_framed_object};
-use crate::value::container::{ContainerItemSchema, ContainerSchema, parse_container_schema};
 use crate::{Error, ErrorContext, FormatErrorKind, Result, UnsupportedKind};
+mod schema;
+mod support;
+mod validate;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub(crate) struct StreamerDesc {
-    pub(crate) class_name: &'static str,
-    pub(crate) version: i16,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StreamerRegistry {
-    classes: BTreeMap<String, BTreeMap<i32, StreamerSchema>>,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-impl StreamerRegistry {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.classes.is_empty()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.classes.values().map(BTreeMap::len).sum()
-    }
-
-    pub(crate) fn get_exact(&self, class_name: &str, version: i32) -> Option<&StreamerSchema> {
-        self.classes.get(class_name)?.get(&version)
-    }
-
-    pub(crate) fn get_latest(&self, class_name: &str) -> Option<&StreamerSchema> {
-        self.classes.get(class_name)?.values().next_back()
-    }
-
-    pub(crate) fn get_by_checksum(
-        &self,
-        class_name: &str,
-        checksum: u32,
-    ) -> Option<&StreamerSchema> {
-        self.classes
-            .get(class_name)?
-            .values()
-            .find(|schema| schema.checksum() == checksum)
-    }
-
-    pub(crate) fn versions(&self, class_name: &str) -> Option<Vec<i16>> {
-        self.classes.get(class_name).map(|versions| {
-            versions
-                .keys()
-                .filter_map(|version| i16::try_from(*version).ok())
-                .collect()
-        })
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &StreamerSchema> {
-        self.classes.values().flat_map(BTreeMap::values)
-    }
-
-    fn insert(&mut self, schema: StreamerSchema) {
-        self.classes
-            .entry(schema.class_name.clone())
-            .or_default()
-            .insert(schema.version, schema);
-    }
-
-    pub(crate) fn register_schema(&mut self, schema: StreamerSchema) {
-        self.insert(schema);
-    }
-
-    pub(crate) fn extend_from(&mut self, other: &StreamerRegistry) {
-        for schema in other.iter() {
-            self.insert(schema.clone());
-        }
-    }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StreamerSchema {
-    class_name: String,
-    version: i32,
-    checksum: u32,
-    elements: Vec<StreamerElementSchema>,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-impl StreamerSchema {
-    pub(crate) fn new(
-        class_name: String,
-        version: i32,
-        checksum: u32,
-        elements: Vec<StreamerElementSchema>,
-    ) -> Self {
-        Self {
-            class_name,
-            version,
-            checksum,
-            elements,
-        }
-    }
-
-    pub(crate) fn class_name(&self) -> &str {
-        &self.class_name
-    }
-
-    pub(crate) fn version(&self) -> i32 {
-        self.version
-    }
-
-    pub(crate) fn checksum(&self) -> u32 {
-        self.checksum
-    }
-
-    pub(crate) fn elements(&self) -> &[StreamerElementSchema] {
-        &self.elements
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(
-        class_name: &str,
-        version: i32,
-        elements: Vec<StreamerElementSchema>,
-    ) -> Self {
-        Self {
-            class_name: class_name.to_owned(),
-            version,
-            checksum: 0,
-            elements,
-        }
-    }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StreamerElementSchema {
-    class_name: String,
-    name: String,
-    title: String,
-    type_code: i32,
-    type_name: String,
-    size: i32,
-    array_length: i32,
-    array_dim: i32,
-    max_index: [i32; 5],
-    kind: StreamerElementSchemaKind,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-impl StreamerElementSchema {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        class_name: String,
-        name: String,
-        title: String,
-        type_code: i32,
-        type_name: String,
-        size: i32,
-        array_length: i32,
-        array_dim: i32,
-        max_index: [i32; 5],
-        kind: StreamerElementSchemaKind,
-    ) -> Self {
-        Self {
-            class_name,
-            name,
-            title,
-            type_code,
-            type_name,
-            size,
-            array_length,
-            array_dim,
-            max_index,
-            kind,
-        }
-    }
-
-    pub(crate) fn class_name(&self) -> &str {
-        &self.class_name
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub(crate) fn title(&self) -> &str {
-        &self.title
-    }
-
-    pub(crate) fn type_code(&self) -> i32 {
-        self.type_code
-    }
-
-    pub(crate) fn type_name(&self) -> &str {
-        &self.type_name
-    }
-
-    pub(crate) fn size(&self) -> i32 {
-        self.size
-    }
-
-    pub(crate) fn array_length(&self) -> i32 {
-        self.array_length
-    }
-
-    pub(crate) fn array_dim(&self) -> i32 {
-        self.array_dim
-    }
-
-    pub(crate) fn max_index(&self) -> &[i32; 5] {
-        &self.max_index
-    }
-
-    pub(crate) fn kind(&self) -> &StreamerElementSchemaKind {
-        &self.kind
-    }
-
-    #[cfg(test)]
-    pub(crate) fn basic_type_for_test(name: &str, type_name: &str) -> Self {
-        Self {
-            class_name: "TStreamerBasicType".to_owned(),
-            name: name.to_owned(),
-            title: String::new(),
-            type_code: 0,
-            type_name: type_name.to_owned(),
-            size: 0,
-            array_length: 0,
-            array_dim: 0,
-            max_index: [0; 5],
-            kind: StreamerElementSchemaKind::BasicType,
-        }
-    }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum StreamerElementSchemaKind {
-    Base {
-        base_version: i32,
-    },
-    BasicType,
-    BasicPointer {
-        count_name: String,
-        count_class: String,
-        count_version: i32,
-    },
-    Object,
-    ObjectAny,
-    ObjectPointer,
-    String,
-    Stl {
-        stl_type: i32,
-        c_type: i32,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InternalSupportMode {
-    BuiltIn,
-    Dynamic,
-    Unsupported(InternalUnsupportedReason),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InternalUnsupportedReason {
-    CustomStreamer,
-    UnsupportedSchema,
-}
-
-pub(crate) fn classify_schema_support(
-    schema: &StreamerSchema,
-    registry: &StreamerRegistry,
-) -> InternalSupportMode {
-    if is_built_in_class(schema.class_name()) {
-        return InternalSupportMode::BuiltIn;
-    }
-
-    if has_known_custom_streamer(schema.class_name()) {
-        return InternalSupportMode::Unsupported(InternalUnsupportedReason::CustomStreamer);
-    }
-
-    if supports_dynamic_schema(schema, registry) {
-        InternalSupportMode::Dynamic
-    } else {
-        InternalSupportMode::Unsupported(InternalUnsupportedReason::UnsupportedSchema)
-    }
-}
-
-pub(crate) fn is_built_in_class(class_name: &str) -> bool {
-    matches!(
-        class_name,
-        "TNamed"
-            | "TDirectoryFile"
-            | "TTree"
-            | "TObjString"
-            | "TObjArray"
-            | "TClonesArray"
-            | "TList"
-            | "TMap"
-            | "TBranch"
-            | "TLeaf"
-            | "TLeafB"
-            | "TLeafC"
-            | "TLeafD"
-            | "TLeafElement"
-            | "TLeafF"
-            | "TLeafI"
-            | "TLeafL"
-            | "TLeafO"
-            | "TLeafS"
-    )
-}
-
-pub(crate) fn has_known_custom_streamer(class_name: &str) -> bool {
-    matches!(class_name, "TDatime")
-}
-
-pub(crate) fn supports_dynamic_schema(
-    schema: &StreamerSchema,
-    registry: &StreamerRegistry,
-) -> bool {
-    schema
-        .elements()
-        .iter()
-        .all(|element| match element.kind() {
-            StreamerElementSchemaKind::BasicType | StreamerElementSchemaKind::String => true,
-            StreamerElementSchemaKind::Base { .. } if element.name() == "TObject" => true,
-            StreamerElementSchemaKind::Base { base_version } => registry
-                .get_exact(element.name(), *base_version)
-                .is_some_and(|base| supports_dynamic_schema(base, registry)),
-            StreamerElementSchemaKind::Object | StreamerElementSchemaKind::ObjectAny => {
-                nested_class_name(element.type_name())
-                    .and_then(|nested| {
-                        registry
-                            .versions(nested)
-                            .and_then(|versions| versions.last().copied())
-                            .and_then(|version| registry.get_exact(nested, i32::from(version)))
-                    })
-                    .is_some_and(|nested| supports_dynamic_schema(nested, registry))
-            }
-            StreamerElementSchemaKind::Stl { stl_type, .. } => {
-                supported_dynamic_stl_type(*stl_type, element.type_name(), registry)
-            }
-            StreamerElementSchemaKind::BasicPointer { .. }
-            | StreamerElementSchemaKind::ObjectPointer => false,
-        })
-}
-
-fn supported_dynamic_stl_type(stl_type: i32, type_name: &str, registry: &StreamerRegistry) -> bool {
-    parse_container_schema(type_name)
-        .filter(|schema| schema.stl_type() == stl_type)
-        .is_some_and(|schema| supported_dynamic_container_schema(&schema, registry))
-}
-
-fn supported_dynamic_container_schema(
-    schema: &ContainerSchema<'_>,
-    registry: &StreamerRegistry,
-) -> bool {
-    schema
-        .codec()
-        .supports_recursive_items(schema.args(), &mut |item| {
-            supported_dynamic_container_item(item, registry)
-        })
-}
-
-fn supported_dynamic_container_item(
-    item: &ContainerItemSchema<'_>,
-    registry: &StreamerRegistry,
-) -> bool {
-    match item {
-        ContainerItemSchema::Primitive(_) | ContainerItemSchema::String => true,
-        ContainerItemSchema::Object(class_name) => registry
-            .versions(class_name)
-            .and_then(|versions| versions.last().copied())
-            .and_then(|version| registry.get_exact(class_name, i32::from(version)))
-            .is_some_and(|nested_schema| supports_dynamic_schema(nested_schema, registry)),
-        ContainerItemSchema::Container(schema) => {
-            if let Some(item) = schema.vector_item() {
-                supported_dynamic_nested_container_item(item, registry)
-            } else {
-                false
-            }
-        }
-    }
-}
-
-fn supported_dynamic_nested_container_item(
-    item: &ContainerItemSchema<'_>,
-    registry: &StreamerRegistry,
-) -> bool {
-    match item {
-        ContainerItemSchema::Container(schema) => {
-            if let Some(item) = schema.vector_item() {
-                supported_dynamic_nested_container_item(item, registry)
-            } else {
-                false
-            }
-        }
-        other => supported_dynamic_container_item(other, registry),
-    }
-}
-
-fn nested_class_name(type_name: &str) -> Option<&str> {
-    let trimmed = type_name.trim().trim_end_matches('*').trim();
-    if trimmed.is_empty() || trimmed == "BASE" {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
+pub(crate) use self::schema::{
+    StreamerDesc, StreamerElementSchema, StreamerElementSchemaKind, StreamerRegistry,
+    StreamerSchema,
+};
+pub(crate) use self::support::{
+    InternalSupportMode, InternalUnsupportedReason, classify_schema_support,
+    has_known_custom_streamer,
+};
+use self::validate::validate_dynamic_object_against_schema;
 
 pub(crate) fn tree_writer_streamer_info_payload() -> &'static [u8] {
     static PAYLOAD: OnceLock<Vec<u8>> = OnceLock::new();
@@ -685,12 +290,7 @@ impl<'a> StreamerCursor<'a> {
             }
         };
 
-        Ok(StreamerSchema {
-            class_name: named.name,
-            version,
-            checksum,
-            elements,
-        })
+        Ok(StreamerSchema::new(named.name, version, checksum, elements))
     }
 
     fn read_tstreamer_element_v4(
@@ -730,18 +330,18 @@ impl<'a> StreamerCursor<'a> {
         let fields = self.read_tstreamer_element_v4(section)?;
         let base_version = self.read_i32(section)?;
         self.finish_frame(frame, "TStreamerBase payload")?;
-        Ok(StreamerElementSchema {
-            class_name: "TStreamerBase".to_owned(),
-            name: fields.named.name,
-            title: fields.named.title,
-            type_code: fields.type_code,
-            type_name: fields.type_name,
-            size: fields.size,
-            array_length: fields.array_length,
-            array_dim: fields.array_dim,
-            max_index: fields.max_index,
-            kind: StreamerElementSchemaKind::Base { base_version },
-        })
+        Ok(StreamerElementSchema::new(
+            "TStreamerBase".to_owned(),
+            fields.named.name,
+            fields.named.title,
+            fields.type_code,
+            fields.type_name,
+            fields.size,
+            fields.array_length,
+            fields.array_dim,
+            fields.max_index,
+            StreamerElementSchemaKind::Base { base_version },
+        ))
     }
 
     fn read_tstreamer_basic_type(
@@ -752,18 +352,18 @@ impl<'a> StreamerCursor<'a> {
         self.expect_version("TStreamerBasicType", frame, 2)?;
         let fields = self.read_tstreamer_element_v4(section)?;
         self.finish_frame(frame, "TStreamerBasicType payload")?;
-        Ok(StreamerElementSchema {
-            class_name: "TStreamerBasicType".to_owned(),
-            name: fields.named.name,
-            title: fields.named.title,
-            type_code: fields.type_code,
-            type_name: fields.type_name,
-            size: fields.size,
-            array_length: fields.array_length,
-            array_dim: fields.array_dim,
-            max_index: fields.max_index,
-            kind: StreamerElementSchemaKind::BasicType,
-        })
+        Ok(StreamerElementSchema::new(
+            "TStreamerBasicType".to_owned(),
+            fields.named.name,
+            fields.named.title,
+            fields.type_code,
+            fields.type_name,
+            fields.size,
+            fields.array_length,
+            fields.array_dim,
+            fields.max_index,
+            StreamerElementSchemaKind::BasicType,
+        ))
     }
 
     fn read_tstreamer_basic_pointer(
@@ -777,22 +377,22 @@ impl<'a> StreamerCursor<'a> {
         let count_name = self.read_tstring(section)?;
         let count_class = self.read_tstring(section)?;
         self.finish_frame(frame, "TStreamerBasicPointer payload")?;
-        Ok(StreamerElementSchema {
-            class_name: "TStreamerBasicPointer".to_owned(),
-            name: fields.named.name,
-            title: fields.named.title,
-            type_code: fields.type_code,
-            type_name: fields.type_name,
-            size: fields.size,
-            array_length: fields.array_length,
-            array_dim: fields.array_dim,
-            max_index: fields.max_index,
-            kind: StreamerElementSchemaKind::BasicPointer {
+        Ok(StreamerElementSchema::new(
+            "TStreamerBasicPointer".to_owned(),
+            fields.named.name,
+            fields.named.title,
+            fields.type_code,
+            fields.type_name,
+            fields.size,
+            fields.array_length,
+            fields.array_dim,
+            fields.max_index,
+            StreamerElementSchemaKind::BasicPointer {
                 count_name,
                 count_class,
                 count_version,
             },
-        })
+        ))
     }
 
     fn read_tstreamer_object_like(
@@ -806,18 +406,18 @@ impl<'a> StreamerCursor<'a> {
         self.expect_version(class_name, frame, expected_version)?;
         let fields = self.read_tstreamer_element_v4(section)?;
         self.finish_frame(frame, "streamer element payload")?;
-        Ok(StreamerElementSchema {
-            class_name: class_name.to_owned(),
-            name: fields.named.name,
-            title: fields.named.title,
-            type_code: fields.type_code,
-            type_name: fields.type_name,
-            size: fields.size,
-            array_length: fields.array_length,
-            array_dim: fields.array_dim,
-            max_index: fields.max_index,
+        Ok(StreamerElementSchema::new(
+            class_name.to_owned(),
+            fields.named.name,
+            fields.named.title,
+            fields.type_code,
+            fields.type_name,
+            fields.size,
+            fields.array_length,
+            fields.array_dim,
+            fields.max_index,
             kind,
-        })
+        ))
     }
 
     fn read_tstreamer_stl(&mut self, section: &'static str) -> Result<StreamerElementSchema> {
@@ -827,18 +427,18 @@ impl<'a> StreamerCursor<'a> {
         let stl_type = self.read_i32(section)?;
         let c_type = self.read_i32(section)?;
         self.finish_frame(frame, "TStreamerSTL payload")?;
-        Ok(StreamerElementSchema {
-            class_name: "TStreamerSTL".to_owned(),
-            name: fields.named.name,
-            title: fields.named.title,
-            type_code: fields.type_code,
-            type_name: fields.type_name,
-            size: fields.size,
-            array_length: fields.array_length,
-            array_dim: fields.array_dim,
-            max_index: fields.max_index,
-            kind: StreamerElementSchemaKind::Stl { stl_type, c_type },
-        })
+        Ok(StreamerElementSchema::new(
+            "TStreamerSTL".to_owned(),
+            fields.named.name,
+            fields.named.title,
+            fields.type_code,
+            fields.type_name,
+            fields.size,
+            fields.array_length,
+            fields.array_dim,
+            fields.max_index,
+            StreamerElementSchemaKind::Stl { stl_type, c_type },
+        ))
     }
 
     fn read_tnamed(&mut self, section: &'static str) -> Result<NamedFields> {
@@ -1496,471 +1096,6 @@ fn owned_streamer_element_from_schema(schema: &StreamerElementSchema) -> OwnedSt
         array_length: schema.array_length(),
         array_dim: schema.array_dim(),
         max_index: *schema.max_index(),
-    }
-}
-
-fn validate_dynamic_object_against_schema(
-    object: &DynamicObject,
-    schema: &StreamerSchema,
-    registry: &StreamerRegistry,
-) -> Result<()> {
-    let mut field_index = 0_usize;
-    validate_dynamic_object_against_schema_elements(object, schema, registry, &mut field_index)?;
-
-    if field_index != object.fields().len() {
-        return Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field count does not match registered schema for `{}`",
-                schema.class_name()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_dynamic_object_against_schema_elements(
-    object: &DynamicObject,
-    schema: &StreamerSchema,
-    registry: &StreamerRegistry,
-    field_index: &mut usize,
-) -> Result<()> {
-    for element in schema.elements() {
-        match element.kind() {
-            StreamerElementSchemaKind::Base { .. } if element.name() == "TObject" => {
-                if let Some(field) = object.fields().get(*field_index)
-                    && field.name() == "fUniqueID"
-                {
-                    validate_tobject_field(object, field, "fUniqueID")?;
-                    *field_index += 1;
-                }
-                if let Some(field) = object.fields().get(*field_index)
-                    && field.name() == "fBits"
-                {
-                    validate_tobject_field(object, field, "fBits")?;
-                    *field_index += 1;
-                }
-                continue;
-            }
-            StreamerElementSchemaKind::Base { base_version } => {
-                let Some(base_schema) = registry.get_exact(element.name(), *base_version) else {
-                    return Err(dynamic_object_schema_error(
-                        object,
-                        format!(
-                            "field `{}` refers to base class `{}` without a registered schema",
-                            element.name(),
-                            element.name()
-                        ),
-                    ));
-                };
-                validate_dynamic_object_against_schema_elements(
-                    object,
-                    base_schema,
-                    registry,
-                    field_index,
-                )?;
-                continue;
-            }
-            StreamerElementSchemaKind::BasicPointer { .. }
-            | StreamerElementSchemaKind::ObjectPointer => {
-                return Err(dynamic_object_schema_error(
-                    object,
-                    format!(
-                        "registered schema for `{}` uses unsupported writer element kind on field `{}`",
-                        schema.class_name(),
-                        element.name()
-                    ),
-                ));
-            }
-            StreamerElementSchemaKind::BasicType
-            | StreamerElementSchemaKind::String
-            | StreamerElementSchemaKind::Object
-            | StreamerElementSchemaKind::ObjectAny
-            | StreamerElementSchemaKind::Stl { .. } => {}
-        }
-
-        let Some(field) = object.fields().get(*field_index) else {
-            return Err(dynamic_object_schema_error(
-                object,
-                format!(
-                    "field count does not match registered schema for `{}`",
-                    schema.class_name()
-                ),
-            ));
-        };
-
-        if field.name() != element.name() {
-            return Err(dynamic_object_schema_error(
-                object,
-                format!(
-                    "field `{}` does not match registered schema field `{}`",
-                    field.name(),
-                    element.name()
-                ),
-            ));
-        }
-
-        match element.kind() {
-            StreamerElementSchemaKind::BasicType => {
-                validate_basic_field_against_schema(field, element, object)?
-            }
-            StreamerElementSchemaKind::String => {
-                if !matches!(field.value(), DynamicValue::String(_)) {
-                    return Err(dynamic_object_schema_error(
-                        object,
-                        format!(
-                            "field `{}` is not compatible with registered string schema",
-                            field.name()
-                        ),
-                    ));
-                }
-            }
-            StreamerElementSchemaKind::Object | StreamerElementSchemaKind::ObjectAny => {
-                let DynamicValue::Object(nested) = field.value() else {
-                    return Err(dynamic_object_schema_error(
-                        object,
-                        format!(
-                            "field `{}` is not compatible with registered object schema",
-                            field.name()
-                        ),
-                    ));
-                };
-
-                let Some(nested_schema) = registry.get_latest(nested.class_name()) else {
-                    return Err(dynamic_object_schema_error(
-                        object,
-                        format!(
-                            "field `{}` refers to nested class `{}` without a registered schema",
-                            field.name(),
-                            nested.class_name()
-                        ),
-                    ));
-                };
-                validate_dynamic_object_against_schema(nested, nested_schema, registry)?;
-            }
-            StreamerElementSchemaKind::Stl { stl_type, c_type } => {
-                validate_stl_field_against_schema(field, *stl_type, *c_type, element, object)?
-            }
-            StreamerElementSchemaKind::Base { .. }
-            | StreamerElementSchemaKind::BasicPointer { .. }
-            | StreamerElementSchemaKind::ObjectPointer => unreachable!(),
-        }
-
-        *field_index += 1;
-    }
-
-    Ok(())
-}
-
-fn validate_tobject_field(object: &DynamicObject, field: &DynamicField, name: &str) -> Result<()> {
-    if matches!(field.value(), DynamicValue::UInt32(_)) {
-        Ok(())
-    } else {
-        Err(dynamic_object_schema_error(
-            object,
-            format!("field `{name}` does not match registered TObject schema"),
-        ))
-    }
-}
-
-fn validate_basic_field_against_schema(
-    field: &DynamicField,
-    element: &StreamerElementSchema,
-    object: &DynamicObject,
-) -> Result<()> {
-    let array_len = element
-        .max_index()
-        .first()
-        .copied()
-        .unwrap_or(0)
-        .max(element.array_length());
-    let is_array = element.array_dim() > 0 || array_len > 0;
-
-    if is_array {
-        let DynamicValue::Array(values) = field.value() else {
-            return Err(dynamic_object_schema_error(
-                object,
-                format!(
-                    "field `{}` is not compatible with registered array schema",
-                    field.name()
-                ),
-            ));
-        };
-        if usize::try_from(array_len).unwrap_or(usize::MAX) != values.len() {
-            return Err(dynamic_object_schema_error(
-                object,
-                format!(
-                    "field `{}` length does not match registered array schema",
-                    field.name()
-                ),
-            ));
-        }
-        for value in values {
-            if !dynamic_value_matches_primitive_type(value, element.type_name()) {
-                return Err(dynamic_object_schema_error(
-                    object,
-                    format!(
-                        "field `{}` element type does not match registered schema type `{}`",
-                        field.name(),
-                        element.type_name()
-                    ),
-                ));
-            }
-        }
-        return Ok(());
-    }
-
-    if dynamic_value_matches_primitive_type(field.value(), element.type_name()) {
-        Ok(())
-    } else {
-        Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field `{}` does not match registered schema type `{}`",
-                field.name(),
-                element.type_name()
-            ),
-        ))
-    }
-}
-
-fn validate_stl_field_against_schema(
-    field: &DynamicField,
-    stl_type: i32,
-    c_type: i32,
-    element: &StreamerElementSchema,
-    object: &DynamicObject,
-) -> Result<()> {
-    match stl_type {
-        1 => validate_stl_vector_field_against_schema(field, c_type, element, object),
-        4 => validate_stl_map_field_against_schema(field, c_type, element, object),
-        _ => Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field `{}` is not compatible with registered STL schema type",
-                field.name()
-            ),
-        )),
-    }
-}
-
-fn validate_stl_vector_field_against_schema(
-    field: &DynamicField,
-    c_type: i32,
-    element: &StreamerElementSchema,
-    object: &DynamicObject,
-) -> Result<()> {
-    let DynamicValue::Vector(values) = field.value() else {
-        return Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field `{}` is not compatible with registered STL schema",
-                field.name()
-            ),
-        ));
-    };
-    if c_type == 61 {
-        let Some(schema) = parse_container_schema(element.type_name()) else {
-            return Err(dynamic_object_schema_error(
-                object,
-                format!(
-                    "field `{}` has unsupported registered STL object schema type `{}`",
-                    field.name(),
-                    element.type_name()
-                ),
-            ));
-        };
-        let Some(ContainerItemSchema::Object(item_class_name)) = schema.vector_item() else {
-            return Err(dynamic_object_schema_error(
-                object,
-                format!(
-                    "field `{}` has unsupported registered STL object schema type `{}`",
-                    field.name(),
-                    element.type_name()
-                ),
-            ));
-        };
-        for value in values {
-            let DynamicValue::Object(nested) = value else {
-                return Err(dynamic_object_schema_error(
-                    object,
-                    format!(
-                        "field `{}` element type does not match registered STL object schema type `{}`",
-                        field.name(),
-                        element.type_name()
-                    ),
-                ));
-            };
-            if nested.class_name() != *item_class_name {
-                return Err(dynamic_object_schema_error(
-                    object,
-                    format!(
-                        "field `{}` element class `{}` does not match registered STL object schema `{}`",
-                        field.name(),
-                        nested.class_name(),
-                        item_class_name
-                    ),
-                ));
-            }
-        }
-        return Ok(());
-    }
-    for value in values {
-        if !dynamic_value_matches_stl_item_type(value, c_type) {
-            return Err(dynamic_object_schema_error(
-                object,
-                format!(
-                    "field `{}` element type does not match registered STL schema type `{}`",
-                    field.name(),
-                    element.type_name()
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_stl_map_field_against_schema(
-    field: &DynamicField,
-    c_type: i32,
-    element: &StreamerElementSchema,
-    object: &DynamicObject,
-) -> Result<()> {
-    if c_type != 61 {
-        return Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field `{}` is not compatible with registered STL map schema type",
-                field.name()
-            ),
-        ));
-    }
-    let DynamicValue::Map(values) = field.value() else {
-        return Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field `{}` is not compatible with registered STL map schema",
-                field.name()
-            ),
-        ));
-    };
-    let Some(schema) = parse_container_schema(element.type_name()) else {
-        return Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field `{}` has unsupported registered STL map schema type `{}`",
-                field.name(),
-                element.type_name()
-            ),
-        ));
-    };
-    let Some((key, item_value)) = schema.map_items() else {
-        return Err(dynamic_object_schema_error(
-            object,
-            format!(
-                "field `{}` has unsupported registered STL map schema type `{}`",
-                field.name(),
-                element.type_name()
-            ),
-        ));
-    };
-    for (entry_key, entry_value) in values {
-        if !dynamic_value_matches_container_item(entry_key, key) {
-            return Err(dynamic_object_schema_error(
-                object,
-                format!(
-                    "field `{}` key type does not match registered STL map schema `{}`",
-                    field.name(),
-                    element.type_name()
-                ),
-            ));
-        }
-        if !dynamic_value_matches_container_item(entry_value, item_value) {
-            return Err(dynamic_object_schema_error(
-                object,
-                format!(
-                    "field `{}` value type does not match registered STL map schema `{}`",
-                    field.name(),
-                    element.type_name()
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn dynamic_value_matches_primitive_type(value: &DynamicValue, type_name: &str) -> bool {
-    matches!(
-        (value, type_name),
-        (DynamicValue::Bool(_), "Bool_t" | "bool")
-            | (DynamicValue::Int8(_), "Char_t" | "char")
-            | (DynamicValue::UInt8(_), "UChar_t" | "unsigned char")
-            | (DynamicValue::Int16(_), "Short_t" | "short")
-            | (DynamicValue::UInt16(_), "UShort_t" | "unsigned short")
-            | (DynamicValue::Int32(_), "Int_t" | "int")
-            | (DynamicValue::UInt32(_), "UInt_t" | "unsigned int")
-            | (DynamicValue::Int64(_), "Long64_t" | "long long")
-            | (DynamicValue::UInt64(_), "ULong64_t" | "unsigned long long")
-            | (DynamicValue::Float32(_), "Float_t" | "float")
-            | (DynamicValue::Float64(_), "Double_t" | "double")
-    )
-}
-
-fn dynamic_value_matches_stl_item_type(value: &DynamicValue, c_type: i32) -> bool {
-    matches!(
-        (value, c_type),
-        (DynamicValue::Object(_), 61)
-            | (DynamicValue::String(_), 65)
-            | (DynamicValue::Bool(_), 18)
-            | (DynamicValue::Int8(_), 1)
-            | (DynamicValue::UInt8(_), 11)
-            | (DynamicValue::Int16(_), 2)
-            | (DynamicValue::UInt16(_), 12)
-            | (DynamicValue::Int32(_), 3)
-            | (DynamicValue::UInt32(_), 13)
-            | (DynamicValue::Int64(_), 16)
-            | (DynamicValue::UInt64(_), 17)
-            | (DynamicValue::Float32(_), 5)
-            | (DynamicValue::Float64(_), 8)
-    )
-}
-
-fn dynamic_value_matches_named_stl_item_type(value: &DynamicValue, type_name: &str) -> bool {
-    dynamic_value_matches_primitive_type(value, type_name)
-        || matches!((value, type_name), (DynamicValue::String(_), "TString"))
-}
-
-fn dynamic_value_matches_container_item(
-    value: &DynamicValue,
-    item: &ContainerItemSchema<'_>,
-) -> bool {
-    match item {
-        ContainerItemSchema::Primitive(primitive) => {
-            dynamic_value_matches_named_stl_item_type(value, primitive.type_name())
-        }
-        ContainerItemSchema::String => dynamic_value_matches_named_stl_item_type(value, "TString"),
-        ContainerItemSchema::Object(class_name) => matches!(
-            value,
-            DynamicValue::Object(object) if object.class_name() == *class_name
-        ),
-        ContainerItemSchema::Container(collection) => collection.codec().matches_dynamic_value(
-            value,
-            collection.args(),
-            &mut dynamic_value_matches_container_item,
-        ),
-    }
-}
-
-fn dynamic_object_schema_error(object: &DynamicObject, message: String) -> Error {
-    Error::Unsupported {
-        kind: UnsupportedKind::BranchShape {
-            description: message,
-        },
-        context: Box::new(
-            ErrorContext::default()
-                .with_class_name(object.class_name().to_owned())
-                .with_object_path(object.name().to_owned()),
-        ),
     }
 }
 
