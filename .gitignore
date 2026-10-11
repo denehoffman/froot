@@ -1,2 +1,7 @@
 /target
 /.direnv/
+
+# Track this project's agent instructions and the docs they reference.
+!/AGENTS.md
+!/docs/agents/
+!/docs/agents/**
