@@ -18,6 +18,10 @@ _Avoid_: Basket, when referring to the group presented to a caller rather than a
 **TTree**:
 ROOT's tree-based dataset format, storing entries across branches.
 
+**TClonesArray**:
+A ROOT collection with indexed slots containing objects of one `TObject`-derived
+class. Slots may be empty.
+
 **RNTuple**:
 ROOT's newer columnar dataset format, with its own schema and storage layout.
 _Avoid_: RDataFrame, when naming a stored dataset format.

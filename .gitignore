@@ -5,3 +5,7 @@
 !/AGENTS.md
 !/docs/agents/
 !/docs/agents/**
+
+# Track the research evidence referenced by the design documents.
+!/docs/research/
+!/docs/research/**
