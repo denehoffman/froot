@@ -9,3 +9,9 @@
 # Track the research evidence referenced by the design documents.
 !/docs/research/
 !/docs/research/**
+
+# Preserve only the TTree feasibility evidence on this throwaway branch.
+!/docs/prototypes/
+/docs/prototypes/*
+!/docs/prototypes/ttree-pipeline-feasibility/
+!/docs/prototypes/ttree-pipeline-feasibility/**

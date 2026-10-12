@@ -1,0 +1,111 @@
+Observed 2026-10-12; Rust 1.98.1; ROOT 6.40.04; exact recorded output.
+Path-dependent fixture offsets/sizes are not production defaults.
+
+THROWAWAY: synthetic reader, modeled scheduling, actual fixed-profile Rust basket/index output; no generic ROOT encoder or performance claim
+
+SYNTHETIC reader: n/X/values baskets have unequal boundaries; n is a hidden dependency
+batch 0..4 x=[0.5, 1.5, 2.5, 3.5] offsets=[0, 1, 3, 6, 7] child_values=[0.0, 100.0, 101.0, 200.0, 201.0, 202.0, 300.0]
+first retained: accounted live=320 peak=504 limit=950
+clone has no second payload charge: accounted live=320 peak=504 limit=950
+batch 4..8 x=[4.5, 5.5, 6.5, 7.5] offsets=[0, 2, 5, 6, 8] child_values=[400.0, 401.0, 500.0, 501.0, 502.0, 600.0, 700.0, 701.0]
+second retained: accounted live=608 peak=864 limit=950
+next with pinned output: Some("pressure(decoded whole unit): live=928 request=112 limit=950"); unpublished next=8
+dropping one clone keeps shared storage charged: accounted live=608 peak=936 limit=950
+last owner releases first batch: accounted live=328 peak=936 limit=950
+batch 8..12 x=[8.5, 9.5, 10.5, 11.5] offsets=[0, 3, 4, 6, 9] child_values=[800.0, 801.0, 802.0, 900.0, 1000.0, 1001.0, 1100.0, 1101.0, 1102.0]
+batch 4..8 x=[4.5, 5.5, 6.5, 7.5] offsets=[0, 2, 5, 6, 8] child_values=[400.0, 401.0, 500.0, 501.0, 502.0, 600.0, 700.0, 701.0]
+batch 8..12 x=[8.5, 9.5, 10.5, 11.5] offsets=[0, 3, 4, 6, 9] child_values=[800.0, 801.0, 802.0, 900.0, 1000.0, 1001.0, 1100.0, 1101.0, 1102.0]
+batches survive reader drop: accounted live=624 peak=936 limit=950
+all batch payload released: accounted live=40 peak=936 limit=950
+oversized required physical unit rejected before allocation: Some("pressure(oversized unit): live=40 request=4096 limit=256")
+oversized unchanged budget: accounted live=40 peak=40 limit=256
+caller explicitly raises budget; same unit admitted: accounted live=4136 peak=4136 limit=4200
+lowering below live storage refused: Err("cannot revoke live reservations")
+growth reserves old+new, rejects known excess: Some("pressure(new growth): live=104 request=128 limit=192")
+old data intact: [7]
+growth rejection: accounted live=104 peak=104 limit=192
+
+COMPACT versus shared byte view: owning 8 bytes can pin a 256-byte unit
+small view retains whole allocation: accounted live=368 peak=368 limit=1000
+second view does not double charge: accounted live=368 peak=368 limit=1000
+compact copy coexists with source: accounted live=376 peak=376 limit=1000
+one view dropped; source still pinned: accounted live=376 peak=376 limit=1000
+remaining view=[7, 7, 7, 7, 7, 7, 7, 7]; compact=[7, 7, 7, 7, 7, 7, 7, 7]
+last view dropped; only compact copy retained: accounted live=48 peak=376 limit=1000
+all byte storage released: accounted live=40 peak=376 limit=1000
+
+DETERMINISTIC scheduling model: no actual worker threads
+third speculative job refused: Some("pressure(job scratch): live=360 request=64 limit=400")
+earliest reservation protected: accounted live=360 peak=360 limit=400
+job 1 completed first; publication waits for entry-order job0
+later result queued: accounted live=296 peak=360 limit=400
+publish modeled jobs in order [0,1]
+earliest completion makes progress: accounted live=168 peak=360 limit=400
+ordered outputs released: accounted live=40 peak=360 limit=400
+cancellation: already-running modeled job can finish; result discarded, zero new publications
+cancelled work released: accounted live=40 peak=360 limit=400
+
+ACTUAL narrow Rust wire writer: fresh x/D,y/I baskets and in-place fixed metadata replay
+writer opened; finish workspace reserved: accounted live=7574 peak=8086 limit=20000
+finish image replaces its reservation; indexes coexist: accounted live=8406 peak=8598 limit=20000
+RUST_FINISH entries=61 x_baskets=16 y_baskets=13 bytes=24094 accounted_peak=8598 limit=20000 [fixed schema replay, not generic metadata serialization]
+writer dropped all accounted allocations: accounted live=40 peak=8598 limit=20000
+KNOWN_GROWTH_REJECT before=32 after=32 error=pressure(basket index growth): live=8022 request=384 limit=8214; remains Open, can finish accepted prefix
+finish image replaces its reservation; indexes coexist: accounted live=8022 peak=8118 limit=8214
+RUST_FINISH entries=32 x_baskets=8 y_baskets=7 bytes=22766 accounted_peak=8118 limit=8214 [fixed schema replay, not generic metadata serialization]
+prefix_accepted=32
+tight writer released: accounted live=40 peak=8118 limit=8214
+late mutation error: Err("injected after output mutation")
+further append: Err("writer Failed")
+failed terminal finish: Err("writer Failed; finish cannot repair")
+failed writer released: accounted live=40 peak=8086 limit=20000
+
+Processing /home/dene/research/froot/docs/prototypes/ttree-pipeline-feasibility/froot_finish_readback.C("/tmp/froot-pipeline-PROTOTYPE.ir1eyj/PROTOTYPE-fits.root",61)...
+x basket=0 seek=21332 bytes=102 entries=4 first=0
+x basket=1 seek=21524 bytes=102 entries=4 first=4
+x basket=2 seek=21716 bytes=102 entries=4 first=8
+x basket=3 seek=21908 bytes=102 entries=4 first=12
+x basket=4 seek=22010 bytes=102 entries=4 first=16
+x basket=5 seek=22202 bytes=102 entries=4 first=20
+x basket=6 seek=22394 bytes=102 entries=4 first=24
+x basket=7 seek=22586 bytes=102 entries=4 first=28
+x basket=8 seek=22778 bytes=102 entries=4 first=32
+x basket=9 seek=22880 bytes=102 entries=4 first=36
+x basket=10 seek=23072 bytes=102 entries=4 first=40
+x basket=11 seek=23264 bytes=102 entries=4 first=44
+x basket=12 seek=23456 bytes=102 entries=4 first=48
+x basket=13 seek=23648 bytes=102 entries=4 first=52
+x basket=14 seek=23750 bytes=102 entries=4 first=56
+x basket=15 seek=23942 bytes=78 entries=1 first=60
+y basket=0 seek=21434 bytes=90 entries=5 first=0
+y basket=1 seek=21626 bytes=90 entries=5 first=5
+y basket=2 seek=21818 bytes=90 entries=5 first=10
+y basket=3 seek=22112 bytes=90 entries=5 first=15
+y basket=4 seek=22304 bytes=90 entries=5 first=20
+y basket=5 seek=22496 bytes=90 entries=5 first=25
+y basket=6 seek=22688 bytes=90 entries=5 first=30
+y basket=7 seek=22982 bytes=90 entries=5 first=35
+y basket=8 seek=23174 bytes=90 entries=5 first=40
+y basket=9 seek=23366 bytes=90 entries=5 first=45
+y basket=10 seek=23558 bytes=90 entries=5 first=50
+y basket=11 seek=23852 bytes=90 entries=5 first=55
+y basket=12 seek=24020 bytes=74 entries=1 first=60
+READBACK_OK ROOT=6.40.04 entries=61 tree_bytes=2762 END=24094 SIZE=24094
+
+Processing /home/dene/research/froot/docs/prototypes/ttree-pipeline-feasibility/froot_finish_readback.C("/tmp/froot-pipeline-PROTOTYPE.ir1eyj/PROTOTYPE-prefix.root",32)...
+x basket=0 seek=21332 bytes=102 entries=4 first=0
+x basket=1 seek=21524 bytes=102 entries=4 first=4
+x basket=2 seek=21716 bytes=102 entries=4 first=8
+x basket=3 seek=21908 bytes=102 entries=4 first=12
+x basket=4 seek=22010 bytes=102 entries=4 first=16
+x basket=5 seek=22202 bytes=102 entries=4 first=20
+x basket=6 seek=22394 bytes=102 entries=4 first=24
+x basket=7 seek=22586 bytes=102 entries=4 first=28
+y basket=0 seek=21434 bytes=90 entries=5 first=0
+y basket=1 seek=21626 bytes=90 entries=5 first=5
+y basket=2 seek=21818 bytes=90 entries=5 first=10
+y basket=3 seek=22112 bytes=90 entries=5 first=15
+y basket=4 seek=22304 bytes=90 entries=5 first=20
+y basket=5 seek=22496 bytes=90 entries=5 first=25
+y basket=6 seek=22688 bytes=78 entries=2 first=30
+READBACK_OK ROOT=6.40.04 entries=32 tree_bytes=1434 END=22766 SIZE=22766

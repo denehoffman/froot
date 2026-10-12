@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Throwaway TTree memory and progress demo</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;max-width:960px;margin:40px auto;padding:0 20px;color:#20303c;background:#f7f9fa}h1{font-size:28px}h2{font-size:20px}section{background:white;border:1px solid #d6dfe4;border-radius:8px;padding:20px;margin:20px 0}button{font:inherit;cursor:pointer;padding:8px 12px;margin:4px;border:1px solid #b9c8d1;border-radius:4px;background:white;color:#20303c}button[aria-selected=true],button.next{background:#126080;color:white}dl{display:grid;grid-template-columns:220px 1fr;gap:8px}dt{font-weight:600}dd{margin:0}small{color:#506573}#notice{border-left:4px solid #126080;padding:12px;background:#eff7fa}#steps{padding-left:24px}.done{color:#506573}button:disabled{cursor:default;opacity:.5}
+</style>
+<h1>Can retained batches and growing indexes stay within a budget?</h1>
+<p><strong>Throwaway logic illustration.</strong> Explore storage ownership, ordered progress, and finish reservations. These simplified numbers illustrate the policy; the Rust runner supplies the measured evidence. No file I/O, compression, actual worker threads, or automatic batch shortening happens here.</p>
+<section><h2>Current state</h2><dl id="state"></dl><p id="notice" role="status"></p></section>
+<section><h2>Free play</h2><p>Choose a reader, scheduler, or writer, then try its actions in any order. Invalid actions explain what stopped them.</p><div id="actions"></div></section>
+<section><h2>Guided walkthroughs</h2><div id="tabs" role="tablist" aria-label="Walkthrough"></div><p id="description"></p><ol id="steps"></ol></section>
+<script id="model">
+// Pure, portable illustration. No DOM access; reservations are simplified.
+const PipelineDemo=(()=>{
+const initial=(mode='reader')=>({mode,limit:mode==='reader'?950:mode==='scheduler'?400:7000,live:mode==='writer'?6100:40,next:0,batches:[],jobs:[],published:[],indexCapacity:0,entries:0,status:'Open',notice:'Choose an action. All amounts are illustrative accounted bytes.'});
+const transition=(previous,action)=>{
+ if(['reader','scheduler','writer'].includes(action))return initial(action);
+ const s={...previous,batches:previous.batches.map(x=>({...x})),jobs:previous.jobs.map(x=>({...x})),published:[...previous.published]};
+ const say=message=>(s.notice=message,s);
+ if(action==='next'){
+  if(s.mode!=='reader')return say('Choose the reader first.');
+  if(s.next===12)return say('All events were published.');
+  const bytes=[280,288,296][s.next/4];
+  if(s.live+bytes+256>s.limit)return say(`Pressure: output ${bytes} plus required workspace 256 cannot fit. Next event stays ${s.next}; release a retained batch and retry.`);
+  s.batches.push({start:s.next,bytes,owners:1});s.live+=bytes;s.next+=4;return say('Published four complete events. Temporary input/workspace released.');
+ }
+ if(action==='clone'||action==='drop'){
+  const batch=s.batches[0];if(s.mode!=='reader'||!batch)return say('No retained reader batch.');
+  if(action==='clone'){batch.owners++;return say('Another view shares the same storage; no second payload charge.');}
+  batch.owners--;if(!batch.owners){s.live-=batch.bytes;s.batches.shift();return say('Last owner released the oldest allocation.');}return say('One owner released; remaining owners still pin the entire allocation.');
+ }
+ if(['launch0','launch1','launch2','complete0','complete1','publish','cancel'].includes(action)){
+  if(s.mode!=='scheduler')return say('Choose the scheduler first.');
+  if(action==='cancel'){s.status='Cancelled';s.live=40;s.jobs=[];return say('Model discards running/completed work and publishes nothing further. Rust models cleanup after an already-running job completes.');}
+  if(s.status!=='Open')return say('Cancelled scheduling admits no new work or publication.');
+  if(action.startsWith('launch')){
+   const id=Number(action.slice(-1)),scratch=id===0?128:64,bytes=scratch+64;
+   if(s.jobs.some(j=>j.id===id)||s.published.includes(id))return say('That job was already admitted.');
+   if(id>0&&!s.jobs.some(j=>j.id===0)&&!s.published.includes(0))return say('Reserve the earliest job first.');
+   if(s.live+bytes>s.limit)return say('Later speculation cannot consume the earliest job’s reserved workspace. Admission refused.');
+   s.jobs.push({id,scratch,bytes,done:false});s.live+=bytes;return say(`Job ${id} admitted with scratch and result reservation.`);
+  }
+  if(action.startsWith('complete')){
+   const job=s.jobs.find(j=>j.id===Number(action.slice(-1)));if(!job||job.done)return say('No unfinished admitted job with that number.');
+   job.done=true;s.live-=job.scratch;job.bytes=64;return say(`Job ${job.id} completed. Its result remains charged while queued.`);
+  }
+  const id=s.published.length,job=s.jobs.find(j=>j.id===id);
+  if(!job?.done)return say(`Publication waits for earliest unfinished job ${id}.`);
+  s.live-=job.bytes;s.jobs=s.jobs.filter(j=>j.id!==id);s.published.push(id);return say(`Published job ${id} in order; caller consumes/releases this modeled result.`);
+ }
+ if(['append','finish','fail'].includes(action)){
+  if(s.mode!=='writer')return say('Choose the writer first.');
+  if(s.status!=='Open')return say(`Writer is ${s.status}; no further format output is admitted.`);
+  if(action==='fail'){s.status='Failed';return say('Injected failure after output mutation. Whole-append retry and successful finish are unavailable.');}
+  if(action==='finish'){s.status='Finished';return say('Finish uses its already charged fixed image beside live indexes. This diagram does not serialize a ROOT file.');}
+  const desired=(s.entries+1)*64;
+  if(desired>s.indexCapacity){const replacement=Math.max(64,s.indexCapacity*2);
+   if(s.live+replacement>s.limit)return say(`Known index growth refused before mutation: old capacity ${s.indexCapacity} and replacement ${replacement} must coexist. Entries stay ${s.entries}; the prefix can finish.`);
+   s.live+=replacement-s.indexCapacity;s.indexCapacity=replacement;
+  }
+  s.entries++;return say('Accepted one modeled basket index. Payload is flushed; indexes remain in RAM.');
+ }
+ return say('Unknown action.');
+};return {initial,transition};})();
+</script>
+<script>
+const actions=[['reader','Reset reader'],['scheduler','Reset scheduler'],['writer','Reset writer'],['next','Read next batch'],['clone','Clone oldest batch view'],['drop','Drop oldest batch owner'],['launch0','Reserve earliest job'],['launch1','Reserve later job'],['launch2','Try another later job'],['complete1','Complete later job'],['publish','Publish earliest ready job'],['complete0','Complete earliest job'],['cancel','Cancel work'],['append','Append modeled basket'],['finish','Finish accepted prefix'],['fail','Inject late write failure']];
+const scenarios=[
+ {name:'Retained batches',description:'A clone pins storage. Pressure preserves the next event; dropping the final owner permits retry.',mode:'reader',steps:['next','clone','next','next','drop','next','drop','next']},
+ {name:'Ordered progress',description:'Later work finishes first. Its result stays charged, while reserved space lets the earliest work finish.',mode:'scheduler',steps:['launch0','launch1','launch2','complete1','publish','complete0','publish','publish']},
+ {name:'Cancellation',description:'Cancellation discards unpublished work and stops later publication.',mode:'scheduler',steps:['launch0','launch1','complete1','cancel','publish']},
+ {name:'Index growth',description:'No disk spilling. An old index and its replacement must coexist. Known refusal leaves an accepted prefix that can finish.',mode:'writer',steps:[...Array(9).fill('append'),'finish']},
+ {name:'Late failure',description:'Failure after mutation makes the writer Failed; neither retry nor finish repairs it.',mode:'writer',steps:['append','fail','append','finish']}
+];
+let state=PipelineDemo.initial(),scenarioIndex=0,step=0;
+const el=id=>document.getElementById(id),label=action=>actions.find(x=>x[0]===action)[1];
+function act(action){state=PipelineDemo.transition(state,action);render();}
+function field(name,value){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=name;dd.textContent=value;el('state').append(dt,dd);}
+function render(){
+ el('state').replaceChildren();field('Mode / lifecycle',`${state.mode} / ${state.status}`);field('Accounted live / limit',`${state.live} / ${state.limit} bytes`);
+ if(state.mode==='reader'){field('Next unpublished event',state.next);field('Retained batches',state.batches.map(b=>`${b.start}..${b.start+4}: ${b.bytes} bytes, ${b.owners} owner(s)`).join('; ')||'None');field('Required transient workspace','256 bytes per attempted interval (illustration)');}
+ if(state.mode==='scheduler'){field('Admitted work',state.jobs.map(j=>`job ${j.id}: ${j.done?'queued':'running'}, ${j.bytes} bytes`).join('; ')||'None');field('Published order',state.published.join(', ')||'None');}
+ if(state.mode==='writer'){field('Accepted modeled indexes',state.entries);field('Live index capacity',`${state.indexCapacity} bytes`);field('Fixed finish reservation','Included in the 6,100-byte baseline; not an additional finish allocation');}
+ el('notice').textContent=state.notice;el('tabs').querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-selected',String(i===scenarioIndex)));
+ const scenario=scenarios[scenarioIndex];el('description').textContent=scenario.description;el('steps').replaceChildren();
+ scenario.steps.forEach((action,i)=>{const li=document.createElement('li'),b=document.createElement('button');b.textContent=label(action);b.disabled=i!==step;b.className=i===step?'next':'';li.className=i<step?'done':'';b.onclick=()=>{step++;act(action);};li.append(b);el('steps').append(li);});
+}
+actions.forEach(([action,text])=>{const b=document.createElement('button');b.textContent=text;b.onclick=()=>act(action);el('actions').append(b);});
+scenarios.forEach((scenario,i)=>{const b=document.createElement('button');b.textContent=scenario.name;b.setAttribute('role','tab');b.onclick=()=>{scenarioIndex=i;step=0;state=PipelineDemo.initial(scenario.mode);render();};el('tabs').append(b);});
+render();
+</script></html>
