@@ -31,6 +31,10 @@ class. Slots may be empty.
 ROOT's newer columnar dataset format, with its own schema and storage layout.
 _Avoid_: RDataFrame, when naming a stored dataset format.
 
+**Attribute set**:
+A named collection of user data associated with ranges of RNTuple entries,
+with its own schema.
+
 **RDataFrame**:
 ROOT's high-level data-analysis interface, which can process datasets and write
 TTree or RNTuple output.
@@ -62,6 +66,10 @@ _Avoid_: File metadata, when referring specifically to this tree-owned list.
 **Named object**:
 An object stored under a name in a ROOT file or directory, such as a dataset
 or an object containing associated metadata.
+
+**Key cycle**:
+A ROOT key's cycle number, distinguishing stored occurrences of the same key
+name within a directory. It is distinct from the payload class version.
 
 **Finalization**:
 Completion of a ROOT file's data and indexing/type metadata for ordinary readback.
