@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Throwaway froot ownership walkthrough</title>
+<style>
+:root{font:16px system-ui;color:#172a38;background:#f5f7f9}body{max-width:1050px;margin:40px auto;padding:0 24px}h1{font-size:2rem}h2{font-size:1.15rem}p{line-height:1.5}.notice{border-left:4px solid #236c91;padding:12px 18px;background:#eaf2f7}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.panel{background:white;border:1px solid #d6e0e7;border-radius:8px;padding:20px}dl{display:grid;grid-template-columns:150px 1fr;gap:10px}dt{color:#496174}dd{margin:0}button{padding:9px 13px;margin:4px;border:1px solid #9eb5c4;border-radius:5px;background:white;color:#174963;cursor:pointer}button:hover,button[aria-selected=true]{background:#dcebf4}button:focus-visible{outline:3px solid #236c91}.message{padding:14px;background:#eaf2f7;min-height:26px}.batch{padding:9px 0;border-bottom:1px solid #e0e7ec}pre{white-space:pre-wrap;background:#edf2f5;padding:15px}footer{margin:28px 0;color:#496174}@media(max-width:700px){.grid{grid-template-columns:1fr}dl{grid-template-columns:120px 1fr}}
+</style>
+<h1>Throwaway froot ownership walkthrough</h1>
+<p>Explore keeping projected event batches, recovering from memory pressure, and writing a complete four-vector target. Does the ownership and error behavior feel usable?</p>
+<p class="notice"><strong>Illustration only.</strong> This independent JavaScript model reads no ROOT files and runs no Rust. Its byte counts omit real metadata and decoding workspace. The separate Rust client demonstrates compiler/trait behavior; the pipeline probe must establish actual memory bounds.</p>
+<div class="grid">
+<section class="panel"><h2>Reader and retained batches</h2><dl id="reader-state"></dl><div id="batches"></div></section>
+<section class="panel"><h2>Writer and output</h2><dl id="writer-state"></dl><p id="writer-note"></p></section>
+</div>
+<p id="message" class="message" aria-live="polite"></p>
+<section class="panel"><h2>Free play</h2><div id="actions"></div></section>
+<section class="panel" style="margin-top:18px"><h2>Guided walkthroughs</h2><div id="tabs" role="tablist"></div><p id="scenario-description"></p><div id="steps"></div></section>
+<section class="panel" style="margin-top:18px"><h2>Rust workflow to review</h2><pre>let binding = FourVector::bind(&amp;schema, &amp;mut projection)?;
+let plan = projection.prepare();
+let batch = plan.synthetic_batch(/* demonstration columns */)?;
+let mut rows = batch.typed::&lt;FourVector&gt;(&amp;binding)?;
+let row = rows.next().ok_or(Error::Bounds)?;
+let owned = row.to_owned(); // explicit allocation/conversion
+writer.append(&amp;batch)?;     // requires every target input
+writer.append_rows::&lt;FourVector&gt;(&amp;owned_rows, 1)?; // checked mapping, toy chunk cap
+let finished = writer.finish()?; // destination returned</pre>
+<p>The runnable client uses complete arguments and a separate external crate. Synthetic data and the toy destination are explicitly marked; this sketch does not open a ROOT file.</p></section>
+<footer>No persistence, background requests, or disk spilling. Resetting starts a fresh illustration.</footer>
+<script>
+// Portable, DOM-independent illustration. It is not the Rust implementation.
+const Demo = (() => {
+  const initial = (full=false) => ({full, reader:true, next:100, retained:[], budget:full?128:32, writer:'Open', accepted:0, partial:false, message:'Ready. Read a batch to inspect it.'});
+  const transition = (prior, action) => {
+    if(action==='reset') return initial();
+    if(action==='full') return {...initial(true),message:'Fresh reader: complete four-vector projection selected.'};
+    const s={...prior,retained:prior.retained.map(b=>({...b}))};
+    const used=s.retained.reduce((sum,b)=>sum+b.bytes,0);
+    const latest=s.retained.at(-1);
+    switch(action){
+      case 'read':
+        if(!s.reader){s.message='Reader was dropped. Retained batches remain inspectable.';break;}
+        if(s.next===106){s.message='End of the synthetic dataset.';break;}
+        const bytes=s.full?64:16;
+        if(used+bytes>s.budget){s.message='Recoverable pressure. Next entry remains '+s.next+'. Release a retained batch and retry.';break;}
+        s.retained.push({start:s.next,end:s.next+2,bytes,full:s.full,energy:[s.next-90,s.next-80]});
+        s.next+=2;s.message='Batch published with decoded values ready. Keeping it pins its illustrated storage.';break;
+      case 'release':
+        if(!s.retained.length){s.message='No retained batch to release.';break;}
+        s.retained.shift();s.message='Oldest batch released. Its illustrated allocation is no longer pinned.';break;
+      case 'inspect':
+        s.message=latest?'Retained batch '+latest.start+'..'+latest.end+' has energies '+latest.energy.join(', ')+'. No source access occurs.':'Read a batch first.';break;
+      case 'drop':s.reader=false;s.message='Reader dropped. Retained values still belong to their batches.';break;
+      case 'foreign':s.message='Foreign-plan binding rejected. A matching name does not make a handle interchangeable.';break;
+      case 'append':
+        if(s.writer!=='Open'){s.message='Append rejected: writer is '+s.writer+'.';break;}
+        if(!latest){s.message='No batch supplied. Writer remains Open.';break;}
+        if(!latest.full){s.message='Missing momentum fields. Preflight rejection leaves writer Open; no default values supplied.';break;}
+        s.accepted+=latest.end-latest.start;s.message='Events accepted in order. Input can be released; output is not finalized.';break;
+      case 'fail':
+        if(s.writer!=='Open'){s.message='Failure action cannot emit more data in '+s.writer+' state.';break;}
+        s.writer='Failed';s.partial=true;s.message='Encoding failure after output mutation. No further append or successful finish.';break;
+      case 'finish':
+        if(s.writer==='Failed'){s.writer='Finished with error';s.message='Terminal finish returns the partial destination and failure. It does not repair output.';break;}
+        if(s.writer!=='Open'){s.message='Writer already terminal: '+s.writer+'.';break;}
+        s.writer='Finished';s.message='Explicit finish returns the toy destination. Actual ROOT finalization and durability are not modeled.';break;
+      case 'abort':
+        if(s.writer!=='Open'&&s.writer!=='Failed'){s.message='Writer already terminal: '+s.writer+'.';break;}
+        s.writer='Aborted';s.message='Abort returns the supplied destination. Existing partial bytes are not erased.';break;
+    }
+    return s;
+  };
+  return {initial,transition};
+})();
+const actions={read:'Read next batch',release:'Release oldest batch',inspect:'Inspect retained values',drop:'Drop reader',foreign:'Use foreign binding',append:'Append latest batch',fail:'Fail after output mutation',finish:'Finish writer',abort:'Abort writer',full:'Restart with full projection',reset:'Reset'};
+const scenarios=[
+ {name:'Projected input',full:false,description:'Energy-only access is useful for reading but cannot supply a complete four-vector writer target. A rejected append leaves the writer usable.',steps:['read','inspect','append','full','read','append','finish']},
+ {name:'Retain and retry',full:false,description:'Two retained batches fill this simplified budget. The failed third read preserves the entry position; releasing one allows retry.',steps:['read','read','read','release','read','drop','inspect']},
+ {name:'Incremental writing',full:true,description:'Append complete input, release it, append another batch, then finish explicitly. Acceptance and finalization are separate.',steps:['read','append','release','read','append','finish']},
+ {name:'Failure after mutation',full:true,description:'Output can contain a prefix when encoding fails. Later append is rejected and terminal finish returns failure with the partial destination.',steps:['read','append','fail','append','finish']}
+];
+let state=Demo.initial(),scenario=0,step=0;
+function button(label,handler){const b=document.createElement('button');b.textContent=label;b.onclick=handler;return b;}
+function dispatch(action){state=Demo.transition(state,action);render();}
+function start(index){scenario=index;step=0;state=Demo.initial(scenarios[index].full);render();}
+function fields(element,entries){element.replaceChildren();for(const [label,value] of entries){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;element.append(dt,dd);}}
+function render(){
+ const used=state.retained.reduce((sum,b)=>sum+b.bytes,0);
+ fields(document.getElementById('reader-state'),[['Reader',state.reader?'Prepared':'Dropped'],['Selected values',state.full?'Momentum and energy':'Energy only'],['Next entry',state.next],['Illustrated bytes',used+' / '+state.budget],['Retained batches',state.retained.length]]);
+ fields(document.getElementById('writer-state'),[['Lifecycle',state.writer],['Target inputs','Momentum and energy'],['Accepted events',state.accepted],['Failure prefix',state.partial?'Present':'None'],['Finalized',state.writer==='Finished'?'Toy completion only':'No']]);
+ document.getElementById('writer-note').textContent='Supplied destination illustration: partial bytes remain after abort/failure. No path publication is modeled.';
+ const batches=document.getElementById('batches');batches.replaceChildren();
+ for(const batch of state.retained){const row=document.createElement('div');row.className='batch';row.textContent='Entries '+batch.start+'..'+batch.end+' · '+batch.bytes+' illustrated bytes · energy ['+batch.energy.join(', ')+']'+(batch.full?' · momentum selected':' · momentum unavailable');batches.append(row);}
+ document.getElementById('message').textContent=state.message;
+ const controls=document.getElementById('actions');controls.replaceChildren();for(const [key,label] of Object.entries(actions))controls.append(button(label,()=>dispatch(key)));
+ const tabs=document.getElementById('tabs');tabs.replaceChildren();scenarios.forEach((entry,i)=>{const tab=button(entry.name,()=>start(i));tab.setAttribute('role','tab');tab.setAttribute('aria-selected',i===scenario);tabs.append(tab);});
+ const selected=scenarios[scenario];document.getElementById('scenario-description').textContent=selected.description;
+ const steps=document.getElementById('steps');steps.replaceChildren();steps.append(button('Restart walkthrough',()=>start(scenario)));
+ if(step<selected.steps.length){const action=selected.steps[step];steps.append(button((step+1)+'. '+actions[action],()=>{step++;dispatch(action);}));}
+ else{const done=document.createElement('span');done.textContent='Walkthrough complete. Free play remains available.';steps.append(done);}
+}
+render();
+</script>
+</html>

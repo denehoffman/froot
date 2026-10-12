@@ -9,3 +9,9 @@
 # Track the research evidence referenced by the design documents.
 !/docs/research/
 !/docs/research/**
+
+# Capture only this throwaway experiment on its prototype branch.
+!/docs/prototypes/
+/docs/prototypes/*
+!/docs/prototypes/batch-streamer-ergonomics/
+!/docs/prototypes/batch-streamer-ergonomics/**
