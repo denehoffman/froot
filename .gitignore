@@ -9,3 +9,7 @@
 # Track the research evidence referenced by the design documents.
 !/docs/research/
 !/docs/research/**
+
+# Track this project's architecture decision alongside its design contracts.
+!/docs/adr/
+!/docs/adr/0001-shared-model-and-extension-seams.md

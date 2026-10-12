@@ -80,6 +80,13 @@ after the reader is dropped. Cloning a shared buffer does not double-charge its
 payload; the allocation is released from accounting only when its last owner
 releases it. Descriptor, queue, map, and scratch capacities are also charged.
 
+The [module/interface architecture](module-interfaces.md) makes that owner scope
+explicit: one opened file reader shares its controller across its metadata,
+dataset plans/readers, caches, loaded objects, and retained batches. Dataset
+handles do not implicitly create additional budgets. Independently opened file
+readers have separate explicit budgets. One file writer similarly shares its
+controller across all datasets, named objects, and finalization work.
+
 Reserve before allocation, capacity growth, decompression, or launching work.
 Reservations and live allocations together must fit the limit, without counting
 the same bytes twice when a reservation becomes an allocation. Growth can need
