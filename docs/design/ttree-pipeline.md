@@ -287,6 +287,12 @@ evidence. Explicitly identify stubs and unproven generalizations. Failure to sta
 within the budget, progress without deadlock, or finalize admitted representative
 output should revise this design rather than be hidden by relaxed limits.
 
+The [pipeline feasibility review](ttree-pipeline-feasibility.md) records the
+current probe and its human-review status. Its reader transport and scheduling
+are modeled; the fixed-schema Rust basket/index output and accepted-prefix
+finalization are independently checked by ROOT. General metadata serialization
+and actual codec workspace bounds remain outside that proof.
+
 Performance hypotheses are that branch/basket reuse avoids repeated necessary
 decoding, compact projections avoid excessive retained storage, and optional
 parallelism helps only when its added workspace and ordering queues fit. Measure
