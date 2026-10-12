@@ -23,6 +23,15 @@ _Avoid_: Branch filter, when referring to selection of logical object members.
 **TTree**:
 ROOT's tree-based dataset format, storing entries across branches.
 
+**Basket**:
+A TTree storage unit containing a branch's serialized entry data and the
+information needed to locate its entries.
+_Avoid_: Event batch, when referring to the physical storage unit.
+
+**TTree cluster**:
+A contiguous range of TTree entries used to group branch storage for I/O.
+It does not imply exactly one basket per branch.
+
 **TClonesArray**:
 A ROOT collection with indexed slots containing objects of one `TObject`-derived
 class. Slots may be empty.
