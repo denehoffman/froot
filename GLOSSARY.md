@@ -47,6 +47,14 @@ describe the bytes handled by a custom streamer.
 The ROOT version identifier for a class's persistent representation.
 _Avoid_: ROOT release, when referring to the version of an individual class.
 
+**Source schema**:
+A description of the persistent members and bases of a stored ROOT class,
+with its class identity and available version/checksum information.
+
+**Schema checksum**:
+A ROOT identifier computed from a class's persistent schema. It is distinct
+from the class version and from a checksum of the serialized payload.
+
 **UserInfo**:
 The list of user objects associated with a TTree.
 _Avoid_: File metadata, when referring specifically to this tree-owned list.
