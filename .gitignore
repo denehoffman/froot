@@ -9,3 +9,9 @@
 # Track the research evidence referenced by the design documents.
 !/docs/research/
 !/docs/research/**
+
+# Preserve only the RNTuple boundary evidence on this throwaway branch.
+!/docs/prototypes/
+/docs/prototypes/*
+!/docs/prototypes/rntuple-boundaries/
+!/docs/prototypes/rntuple-boundaries/**

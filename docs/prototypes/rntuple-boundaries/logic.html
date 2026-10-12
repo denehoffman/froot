@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Throwaway RNTuple boundary walkthrough</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;color:#243744;background:#f7f9fa;max-width:1040px;margin:40px auto;padding:0 20px}h1{font-size:28px}h2{font-size:20px}section{background:white;border:1px solid #d9e1e6;border-radius:8px;margin:20px 0;padding:20px}button{font:inherit;padding:8px 12px;margin:4px;border:1px solid #b9cad4;border-radius:4px;background:white;cursor:pointer;color:#243744}button[aria-selected=true],button.next{background:#126080;color:white}button:disabled{opacity:.5;cursor:default}dl{display:grid;grid-template-columns:230px 1fr;gap:10px}dt{font-weight:600}dd{margin:0}#notice{background:#eef7fb;border-left:4px solid #126080;padding:12px}small{color:#526775}
+</style>
+<h1>Do the shared shapes preserve RNTuple's boundaries?</h1>
+<p><strong>Throwaway illustration based on the pinned ROOT observations.</strong> Explore distinct event/child coordinates, absent optionals versus valueless variants, streamed value intervals spanning pages, and owner-linked attribute ranges. This page is an independent logic model; the Rust runner supplies the adapter and byte-decoding evidence.</p>
+<section><h2>Current state</h2><dl id="state"></dl><p id="notice" role="status"></p></section>
+<section><h2>Free play</h2><div id="actions"></div><small>All actions remain available. Choose a native, streamed, or attribute view, then explore it.</small></section>
+<section><h2>Guided walkthroughs</h2><div id="tabs" role="tablist" aria-label="Boundary walkthrough"></div><p id="description"></p><ol id="steps"></ol></section>
+<script id="model">
+const BoundaryDemo=(()=>{
+const ranges=[{id:0,start:0,length:0},{id:1,start:3,length:3},{id:2,start:0,length:6},{id:3,start:3,length:3},{id:4,start:6,length:6},{id:5,start:12,length:0}];
+const nested=[[],[[],[1.25,1.5]],[[2.25],[],[2.5,2.75,3]],[[],[],[]],[],[[],[5.25,5.5]],[[6.25],[],[6.5,6.75,7]],[[],[],[]],[],[[],[9.25,9.5]],[[10.25],[],[10.5,10.75,11]],[[],[],[]]];
+const initial=(mode='native')=>({mode,event:0,stream:'p4',view:'all',rows:ranges.map(r=>({...r})),notice:'Choose an action; source values and ranges come from the observed examples.'});
+const coordinate=e=>{const first=e<4?0:e<7?4:7,id=e<4?0:e<7?1:2;return {cluster:id,first,local:e-first,childStart:nested.slice(first,e).reduce((n,v)=>n+v.length,0),values:nested[e]};};
+const selected=s=>s.view==='all'?s.rows:s.rows.filter(r=>r.length>0&&(s.view==='cover'?r.start<=3&&3<r.start+r.length:s.view==='contains'?r.start<=3&&6<=r.start+r.length:3<=r.start&&r.start+r.length<=6));
+const transition=(previous,action)=>{
+ if(['native','stream','attributes'].includes(action))return initial(action);
+ const s={...previous,rows:previous.rows.map(r=>({...r}))};const say=text=>(s.notice=text,s);
+ if(['event0','event1','event4','event7','next'].includes(action)){
+  if(s.mode!=='native')return say('Choose native fields first.');
+  s.event=action==='next'?Math.min(11,s.event+1):Number(action.slice(5));return say('Coordinate changes follow actual cluster ranges. Empty collections, absent Optional, and valueless Variant remain distinct.');
+ }
+ if(['p4','v3','sparse','streamNext'].includes(action)){
+  if(s.mode!=='stream')return say('Choose streamed values first.');
+  if(action==='streamNext'){s.event=(s.event+1)%4;}else{s.stream=action;s.event=0;}return say('The RNTuple index bounds one complete class body. A fresh context starts for each value; physical page boundaries do not redefine it.');
+ }
+ if(['all','cover','contains','inside'].includes(action)){
+  if(s.mode!=='attributes')return say('Choose owner-linked attributes first.');s.view=action;return say(action==='all'?'Complete enumeration includes empty ranges in persisted insertion order.':'Filtered membership matches ROOT; original row IDs/order remain visible and empty stored ranges are omitted.');
+ }
+ if(['addRetro','addEmpty','addPast','addOverflow'].includes(action)){
+  if(s.mode!=='attributes')return say('Choose owner-linked attributes first.');
+  const [start,length]=action==='addRetro'?[1n,3n]:action==='addEmpty'?[12n,0n]:action==='addPast'?[13n,0n]:[(1n<<64n)-1n,1n];
+  const end=start+length;
+  if(end>(1n<<64n)-1n)return say('Overflow refused before accepting the attribute row. Existing rows remain unchanged.');
+  if(start>12n||end>12n)return say('Range exceeds the 12 already accepted owner events. Refused before mutation.');
+  s.rows.push({id:s.rows.length,start:Number(start),length:Number(length)});return say('Explicit checked retrospective/empty range admitted by the Rust writer-admission model; this page does not serialize linked attribute datasets.');
+ }return say('Unknown action.');
+};return {initial,transition,coordinate,selected};})();
+</script>
+<script>
+const actions=[['native','Reset native fields'],['stream','Reset streamed values'],['attributes','Reset owner attributes'],['event0','View event 0'],['event1','View event 1'],['event4','Cross into cluster 1'],['event7','Cross into cluster 2'],['next','Next native event'],['p4','Select TLorentzVector'],['v3','Select TVector3'],['sparse','Select sparse TClonesArray'],['streamNext','Next streamed value'],['all','Enumerate all attributes'],['cover','Cover event 3'],['contains','Contain query [3,6)'],['inside','Inside query [3,6)'],['addRetro','Accept explicit range [1,4)'],['addEmpty','Accept empty EOF range'],['addPast','Try range beyond EOF'],['addOverflow','Try overflowing range']];
+const scenarios=[
+ {name:'Coordinates and value state',mode:'native',description:'Source fields and physical columns are distinct. Collections reset child coordinates at clusters; source tag zero stays valueless even beside an absent/present Optional.',steps:['event0','event1','event4','event7']},
+ {name:'Streamed intervals',mode:'stream',description:'A TLorentzVector is a direct known-class body. Sparse TClonesArray keeps extent four and holes; its value interval crosses pages. Cluster-local byte indexes restart.',steps:['p4','streamNext','streamNext','sparse','streamNext','streamNext']},
+ {name:'Attribute identity and range',mode:'attributes',description:'Complete persisted enumeration preserves empty and overlapping rows. Filtering changes membership without coalescing or renumbering. Explicit range admission rejects before mutation.',steps:['all','cover','contains','inside','all','addRetro','addEmpty','addPast','addOverflow']}
+];
+let state=BoundaryDemo.initial(),scenarioIndex=0,step=0;const el=id=>document.getElementById(id),label=a=>actions.find(x=>x[0]===a)[1];
+function field(name,value){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=name;dd.textContent=value;el('state').append(dt,dd);}
+function act(action){state=BoundaryDemo.transition(state,action);render();}
+function render(){
+ el('state').replaceChildren();field('Mode',state.mode);
+ if(state.mode==='native'){
+  const c=BoundaryDemo.coordinate(state.event);field('Global event / cluster-local',`${state.event} / cluster ${c.cluster}, local event ${c.local}`);field('Cluster-local inner start',c.childStart);field('Nested values',JSON.stringify(c.values));
+  field('Source identity',`nested field 0 → child field 1 → double field 2, using actual parent IDs`);field('Projection dependencies','Physical columns 0, 1, 2: both collection indexes plus values');
+  field('Optional',state.event%3===0?'Absent':`Present: ${100+state.event}`);field('Deferred variant',state.event<4?'Valueless: source tag 0, no active alternative':`Active source tag ${state.event%2===0?1:2}, actual alternative value retained`);field('Public batches','Observed adapter partitions: 0..2, 2..9, 9..12; independent of clusters/pages');
+ }
+ if(state.mode==='stream'){
+  const size=state.stream==='p4'?64:state.stream==='v3'?40:189,local=state.event%2,start=local*size,end=start+size,source=state.stream==='p4'?0:state.stream==='v3'?1:3;
+  const split=Math.floor(start/128+1)*128;field('Source field / physical columns',`${source} / index ${source*2}, bytes ${source*2+1}`);field('Global event / cluster',`${state.event} / ${Math.floor(state.event/2)}`);field('Local value byte interval',`[${start},${end}), ${size} bytes`);
+  field('Page fragments',state.stream==='sparse'?`[${start},${split}) and [${split},${end})`:`One page covers this interval`);field('Class body',state.stream==='p4'?'TLorentzVector v4: TObject + TVector3 v3 + energy':state.stream==='v3'?'TVector3 v3: TObject + xyz':'TClonesArray v4 objectwise: extent 4, occupied slots 0 and 3, holes 1 and 2');field('Context','Fresh per value; repeated source bodies are byte-identical across contexts/clusters');field('Projection cost','Requesting one streamed member still needs its complete bounded body and parsing');
+ }
+ if(state.mode==='attributes'){
+  field('Owner / linked sets','12 events / calibration and monitor, attribute schema 1.0');field('Ordinary directory keys','events (ROOT::RNTuple); attribute anchors are hidden');field('View',state.view==='all'?'Complete persisted enumeration':state.view==='cover'?'Cover event 3':state.view==='contains'?'Attribute fully contains [3,6)':'Attribute wholly inside [3,6)');field('Rows: original ID / range',BoundaryDemo.selected(state).map(r=>`${r.id}: [${r.start},${r.start+r.length})`).join('; ')||'None');field('ROOT convenience order','Original calibration IDs sorted by start: 0,2,1,3,4,5; persisted order is 0,1,2,3,4,5');field('Empty ranges','Retained by complete enumeration; never interpreted as global defaults');
+ }
+ el('notice').textContent=state.notice;el('tabs').querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-selected',String(i===scenarioIndex)));
+ const scenario=scenarios[scenarioIndex];el('description').textContent=scenario.description;el('steps').replaceChildren();scenario.steps.forEach((action,i)=>{const li=document.createElement('li'),b=document.createElement('button');b.textContent=label(action);b.disabled=i!==step;b.className=i===step?'next':'';b.onclick=()=>{step++;act(action);};li.append(b);el('steps').append(li);});
+}
+actions.forEach(([action,text])=>{const b=document.createElement('button');b.textContent=text;b.onclick=()=>act(action);el('actions').append(b);});
+scenarios.forEach((scenario,i)=>{const b=document.createElement('button');b.textContent=scenario.name;b.setAttribute('role','tab');b.onclick=()=>{scenarioIndex=i;step=0;state=BoundaryDemo.initial(scenario.mode);render();};el('tabs').append(b);});render();
+</script></html>

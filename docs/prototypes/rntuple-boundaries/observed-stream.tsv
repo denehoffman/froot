@@ -1,0 +1,94 @@
+ORIGIN	ROOT	6.40.04	actual-unpacked-stored-byte-columns
+EXTRA	PROTOTYPE-stream-info-0.bin	1		0	970
+INFO	TLorentzVector	4	3823026593
+INFO	TVector3	3	2880880158
+SOURCEFIELD	0	18446744073709551614	p4	TLorentzVector	streamer
+COLUMN	0	0	0	Index64
+COLUMN	1	0	1	Byte
+FIELD	p4	TLorentzVector	4	3823026593	Index64	Byte
+INTERVAL	p4	0	0	0	64	0	64	0
+BODY	p4	0	4	known-class-body
+PAGE_PART	p4	0	0	0	64
+VALUE	p4	0	1.25	-2.5	3.75	10
+INTERVAL	p4	1	0	64	128	64	64	1
+BODY	p4	1	4	known-class-body
+PAGE_PART	p4	1	0	64	128
+VALUE	p4	1	1.25	-2.5	3.75	10
+INTERVAL	p4	2	1	0	64	128	64	2
+BODY	p4	2	4	known-class-body
+PAGE_PART	p4	2	1	0	64
+VALUE	p4	2	1.25	-2.5	3.75	10
+INTERVAL	p4	3	1	64	128	192	64	3
+BODY	p4	3	4	known-class-body
+PAGE_PART	p4	3	1	64	128
+VALUE	p4	3	1.25	-2.5	3.75	10
+SOURCEFIELD	1	18446744073709551614	v3	TVector3	streamer
+COLUMN	2	1	0	Index64
+COLUMN	3	1	1	Byte
+FIELD	v3	TVector3	3	2880880158	Index64	Byte
+INTERVAL	v3	0	0	0	40	256	40	4
+BODY	v3	0	3	known-class-body
+PAGE_PART	v3	0	0	0	40
+VALUE	v3	0	5.25	-6.5	7.75
+INTERVAL	v3	1	0	40	80	296	40	5
+BODY	v3	1	3	known-class-body
+PAGE_PART	v3	1	0	40	80
+VALUE	v3	1	5.25	-6.5	7.75
+INTERVAL	v3	2	1	0	40	336	40	6
+BODY	v3	2	3	known-class-body
+PAGE_PART	v3	2	1	0	40
+VALUE	v3	2	5.25	-6.5	7.75
+INTERVAL	v3	3	1	40	80	376	40	7
+BODY	v3	3	3	known-class-body
+PAGE_PART	v3	3	1	40	80
+VALUE	v3	3	5.25	-6.5	7.75
+SOURCEFIELD	2	18446744073709551614	dense	TClonesArray	streamer
+COLUMN	4	2	0	Index64
+COLUMN	5	2	1	Byte
+FIELD	dense	TClonesArray	4	3066088035	Index64	Byte
+INTERVAL	dense	0	0	0	187	416	187	8
+BODY	dense	0	4	known-class-body
+PAGE_PART	dense	0	0	0	128
+PAGE_PART	dense	0	0	128	187
+CLONES	dense	0	2	0,1	4	objectwise
+INTERVAL	dense	1	0	187	374	603	187	9
+BODY	dense	1	4	known-class-body
+PAGE_PART	dense	1	0	187	256
+PAGE_PART	dense	1	0	256	374
+CLONES	dense	1	2	0,1	4	objectwise
+INTERVAL	dense	2	1	0	187	790	187	10
+BODY	dense	2	4	known-class-body
+PAGE_PART	dense	2	1	0	128
+PAGE_PART	dense	2	1	128	187
+CLONES	dense	2	2	0,1	4	objectwise
+INTERVAL	dense	3	1	187	374	977	187	11
+BODY	dense	3	4	known-class-body
+PAGE_PART	dense	3	1	187	256
+PAGE_PART	dense	3	1	256	374
+CLONES	dense	3	2	0,1	4	objectwise
+SOURCEFIELD	3	18446744073709551614	sparse	TClonesArray	streamer
+COLUMN	6	3	0	Index64
+COLUMN	7	3	1	Byte
+FIELD	sparse	TClonesArray	4	3066088035	Index64	Byte
+INTERVAL	sparse	0	0	0	189	1164	189	12
+BODY	sparse	0	4	known-class-body
+PAGE_PART	sparse	0	0	0	128
+PAGE_PART	sparse	0	0	128	189
+CLONES	sparse	0	4	0,3	4	objectwise
+INTERVAL	sparse	1	0	189	378	1353	189	13
+BODY	sparse	1	4	known-class-body
+PAGE_PART	sparse	1	0	189	256
+PAGE_PART	sparse	1	0	256	378
+CLONES	sparse	1	4	0,3	4	objectwise
+INTERVAL	sparse	2	1	0	189	1542	189	14
+BODY	sparse	2	4	known-class-body
+PAGE_PART	sparse	2	1	0	128
+PAGE_PART	sparse	2	1	128	189
+CLONES	sparse	2	4	0,3	4	objectwise
+INTERVAL	sparse	3	1	189	378	1731	189	15
+BODY	sparse	3	4	known-class-body
+PAGE_PART	sparse	3	1	189	256
+PAGE_PART	sparse	3	1	256	378
+CLONES	sparse	3	4	0,3	4	objectwise
+CLUSTER	1	2	2
+CLUSTER	0	0	2

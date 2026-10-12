@@ -1,0 +1,62 @@
+OWNER	12
+SET	calibration	1	0
+FIELD	calibration	0	18446744073709551614	_rangeStart	std::uint64_t
+FIELD	calibration	1	18446744073709551614	_rangeLen	std::uint64_t
+FIELD	calibration	2	18446744073709551614	_userData	
+FIELD	calibration	3	2	code	std::int32_t
+FIELD	calibration	4	2	label	std::string
+ATTR	calibration	0	0	0	10	empty_zero
+ATTR	calibration	1	3	3	11	inner
+ATTR	calibration	2	0	6	12	wide
+ATTR	calibration	3	3	3	13	same_start
+ATTR	calibration	4	6	6	14	tail
+ATTR	calibration	5	12	0	15	empty_eof
+ALL	calibration	0,2,1,3,4,5
+QUERY	calibration	cover	0	0	2
+QUERY	calibration	cover	2	0	2
+QUERY	calibration	cover	3	0	2,1,3
+QUERY	calibration	cover	5	0	2,1,3
+QUERY	calibration	cover	6	0	4
+QUERY	calibration	cover	11	0	4
+QUERY	calibration	cover	12	0	-
+QUERY	calibration	contains	0	0	-
+QUERY	calibration	inside	0	0	-
+QUERY	calibration	contains	0	12	-
+QUERY	calibration	inside	0	12	2,1,3,4
+QUERY	calibration	contains	2	5	-
+QUERY	calibration	inside	2	5	1,3
+QUERY	calibration	contains	3	3	2,1,3
+QUERY	calibration	inside	3	3	1,3
+QUERY	calibration	contains	6	6	4
+QUERY	calibration	inside	6	6	4
+QUERY	calibration	contains	12	0	-
+QUERY	calibration	inside	12	0	-
+SET	monitor	1	0
+FIELD	monitor	0	18446744073709551614	_rangeStart	std::uint64_t
+FIELD	monitor	1	18446744073709551614	_rangeLen	std::uint64_t
+FIELD	monitor	2	18446744073709551614	_userData	
+FIELD	monitor	3	2	code	std::int32_t
+FIELD	monitor	4	2	label	std::string
+ATTR	monitor	0	0	0	100	monitor_empty
+ATTR	monitor	1	0	12	101	monitor_all
+ALL	monitor	0,1
+QUERY	monitor	cover	0	0	1
+QUERY	monitor	cover	2	0	1
+QUERY	monitor	cover	3	0	1
+QUERY	monitor	cover	5	0	1
+QUERY	monitor	cover	6	0	1
+QUERY	monitor	cover	11	0	1
+QUERY	monitor	cover	12	0	-
+QUERY	monitor	contains	0	0	-
+QUERY	monitor	inside	0	0	-
+QUERY	monitor	contains	0	12	1
+QUERY	monitor	inside	0	12	1
+QUERY	monitor	contains	2	5	1
+QUERY	monitor	inside	2	5	-
+QUERY	monitor	contains	3	3	1
+QUERY	monitor	inside	3	3	-
+QUERY	monitor	contains	6	6	1
+QUERY	monitor	inside	6	6	-
+QUERY	monitor	contains	12	0	-
+QUERY	monitor	inside	12	0	-
+KEY	events	ROOT::RNTuple
