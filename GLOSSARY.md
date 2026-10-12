@@ -40,6 +40,14 @@ class. Slots may be empty.
 ROOT's newer columnar dataset format, with its own schema and storage layout.
 _Avoid_: RDataFrame, when naming a stored dataset format.
 
+**RNTuple page**:
+A storage unit containing values from one physical RNTuple column.
+_Avoid_: Event batch, when referring to the physical storage unit.
+
+**RNTuple cluster**:
+A group of RNTuple column data covering a contiguous range of dataset entries.
+Child collections have their own element counts within the cluster.
+
 **Attribute set**:
 A named collection of user data associated with ranges of RNTuple entries,
 with its own schema.

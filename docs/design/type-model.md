@@ -57,6 +57,20 @@ physical encoding remains unsupported.
 The full vocabulary belongs in the design now. Individual producer features
 and encodings enter the compatibility roadmap separately.
 
+### Variant state
+
+Variant values retain their declared alternative identities and can explicitly
+have no active alternative when the source representation permits a valueless
+state. Such a state is distinct from an absent Optional, unsupported content,
+and an invalid or out-of-range case selector. Do not fabricate an active case.
+Typed mappings must represent this state or explicitly reject it rather than
+silently constructing a default Rust enum variant.
+
+This clarification was accepted during [Define the RNTuple milestone and format-specific design boundaries](https://github.com/denehoffman/froot/issues/14#issuecomment-6128772643).
+RNTuple's switch tag zero, including format-prescribed deferred zero data,
+motivates it. This extends value-state semantics within the existing Variant
+shape; it does not add a class-specific structural category.
+
 ## Composition examples
 
 ### TLorentzVector
