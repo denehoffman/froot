@@ -15,6 +15,11 @@ _Avoid_: Particle collision, when referring to a stored record rather than its p
 A group of events exposed together for processing.
 _Avoid_: Basket, when referring to the group presented to a caller rather than a storage unit.
 
+**Projection**:
+The logical dataset fields selected for a read. Their stored representations
+may require additional structural data to interpret.
+_Avoid_: Branch filter, when referring to selection of logical object members.
+
 **TTree**:
 ROOT's tree-based dataset format, storing entries across branches.
 
