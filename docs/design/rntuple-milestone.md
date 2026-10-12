@@ -339,6 +339,12 @@ Its evidence precedes the module-boundary decision; it does not build a complete
 RNTuple reader/writer or prove calibrated performance. Revise the design when
 evidence contradicts it rather than guessing producer behavior.
 
+The [boundary feasibility review](rntuple-boundary-feasibility.md) records the
+current representative producer/adapter evidence and human-review status.
+Native arrays and attributes cross a ROOT-decoded export boundary; actual stored
+streamed-body bytes are interpreted by narrow Rust codecs. Those distinct proof
+boundaries accompany the shared-model findings.
+
 TTree remains the first implementation milestone. The pipeline feasibility probe
 and RNTuple boundary probe inform coherent module/public-contract choices before
 the map becomes an implementation-ready specification. Full RNTuple read/write
