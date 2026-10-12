@@ -62,3 +62,6 @@ _Avoid_: File metadata, when referring specifically to this tree-owned list.
 **Named object**:
 An object stored under a name in a ROOT file or directory, such as a dataset
 or an object containing associated metadata.
+
+**Finalization**:
+Completion of a ROOT file's data and indexing/type metadata for ordinary readback.
