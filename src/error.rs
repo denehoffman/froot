@@ -9,6 +9,8 @@ pub enum ErrorKind {
     Unsupported,
     ResourceLimit,
     Allocation,
+    InvalidRequest,
+    InvalidHandle,
 }
 
 /// Context for a failed source range or ROOT structure. Failed reads are never

@@ -1,5 +1,5 @@
 use crate::io::{ByteSource, FileSource, check_range};
-use crate::resources::{admit, zeroed_bytes};
+use crate::resources::{Charge, Scope, admit, zeroed_bytes};
 use crate::{Accounting, Error, ErrorKind, ReadOptions};
 use std::path::Path;
 
@@ -8,15 +8,24 @@ const OPEN_BYTES: u64 = 64 + 60;
 
 /// An opened file owner. This initial slice inspects root key descriptors from
 /// finalized ROOT 6.40.04 small files (32-bit positions, directory 5, key 4).
-/// Payload interpretation and nested-directory navigation are later slices.
+/// Directory navigation and lookup are explicit; object payload interpretation
+/// belongs to subsequent slices.
 pub struct RootFile<S> {
     source: S,
     version: u32,
+    root_offset: u64,
+    end: u64,
+    identity: OwnerIdentity,
     key_data: Box<[u8]>,
     list_start: usize,
     list_offset: u64,
     key_count: usize,
-    accounting: Accounting,
+    accounting: Scope,
+}
+
+#[derive(Debug)]
+struct OwnerIdentity {
+    _private: u8,
 }
 
 impl RootFile<FileSource> {
@@ -132,54 +141,22 @@ impl<S: ByteSource> RootFile<S> {
         )?;
         let mut key_data = zeroed_bytes(list_bytes, list_offset)?;
         read(&source, list_offset, &mut key_data, "root key list")?;
-        let mut list = Wire::new(&key_data, list_offset, "root key list");
-        let list_key = parse_key(&mut list)?;
-        if list_key.offset != list_offset
-            || list_key.parent_offset != begin
-            || list_key.record_bytes as usize != list_bytes
-        {
-            return Err(list.bad("inconsistent key list record"));
-        }
-        if list_key.object_bytes != list_key.record_bytes - u32::from(list_key.key_bytes) {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "compressed root key list",
-                list_offset,
-                list_bytes as u64,
-            ));
-        }
-        let count = list.u32()? as usize;
-        if count > list.remaining() / 26 {
-            return Err(list.bad("key count exceeds key list"));
-        }
-        let list_start = list.position;
-        for _ in 0..count {
-            let key = parse_key(&mut list)?;
-            if key.offset < begin
-                || key
-                    .offset
-                    .checked_add(u64::from(key.record_bytes))
-                    .is_none_or(|stop| stop > end)
-                || key.parent_offset != begin
-            {
-                return Err(list.bad("key record outside root directory or file extent"));
-            }
-        }
-        if list.remaining() != 0 {
-            return Err(list.bad("trailing key list bytes"));
-        }
+        let (list_start, count) = validate_key_list(&key_data, list_offset, begin, begin, end)?;
         Ok(Self {
             source,
             version,
+            root_offset: begin,
+            end,
+            identity: OwnerIdentity { _private: 0 },
             key_data,
             list_start,
             list_offset,
             key_count: count,
-            accounting: Accounting {
+            accounting: Scope::new(Accounting {
                 limit_bytes: limit,
                 retained_bytes: retained,
                 peak_bytes: peak,
-            },
+            }),
         })
     }
 
@@ -190,7 +167,16 @@ impl<S: ByteSource> RootFile<S> {
         &self.source
     }
     pub fn accounting(&self) -> Accounting {
-        self.accounting
+        self.accounting.snapshot()
+    }
+
+    /// Borrow the root directory and perform literal-name cycle lookup.
+    pub fn root_directory(&self) -> Directory<'_, S> {
+        Directory {
+            file: self,
+            offset: self.root_offset,
+            index: None,
+        }
     }
 
     /// Every descriptor was checked at opening. Names/titles/classes preserve
@@ -204,7 +190,241 @@ impl<S: ByteSource> RootFile<S> {
                 context: "root key descriptor",
             },
             remaining: self.key_count,
+            owner: &self.identity,
         }
+    }
+}
+
+/// A directory view owned by an opened file. Names are literal bytes; lookup
+/// never infers a hierarchy or cycle from punctuation in a name.
+pub struct Directory<'a, S> {
+    file: &'a RootFile<S>,
+    offset: u64,
+    index: Option<DirectoryIndex<'a>>,
+}
+
+struct DirectoryIndex<'a> {
+    // Release bytes before their admission charge.
+    bytes: Box<[u8]>,
+    start: usize,
+    offset: u64,
+    count: usize,
+    _charge: Charge<'a>,
+}
+
+impl<'a, S: ByteSource> Directory<'a, S> {
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub fn keys(&self) -> Keys<'_> {
+        match &self.index {
+            None => self.file.keys(),
+            Some(index) => Keys {
+                wire: Wire {
+                    bytes: &index.bytes,
+                    position: index.start,
+                    origin: index.offset,
+                    context: "directory key descriptor",
+                },
+                remaining: index.count,
+                owner: &self.file.identity,
+            },
+        }
+    }
+
+    /// Open only a supported directory key from this owner and this directory.
+    /// The returned view borrows the file, not its parent view; dropping either
+    /// directory releases its own charged index without invalidating the other.
+    pub fn open_directory(&self, key: &KeyDescriptor<'_>) -> Result<Directory<'a, S>, Error> {
+        if !key
+            .owner
+            .is_some_and(|owner| std::ptr::eq(owner, &self.file.identity))
+            || key.parent_offset != self.offset
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidHandle,
+                "key belongs to another file or directory",
+                key.offset,
+                u64::from(key.key_bytes),
+            ));
+        }
+        if key.class_name != b"TDirectory" {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "key has no supported directory interpretation",
+                key.offset,
+                u64::from(key.record_bytes),
+            ));
+        }
+        if key.object_bytes != 60 || key.record_bytes - u32::from(key.key_bytes) != 60 {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "directory header layout or compression",
+                key.offset,
+                u64::from(key.record_bytes),
+            ));
+        }
+        let scope = &self.file.accounting;
+        let _workspace = scope.reserve(60, "directory opening workspace", key.offset)?;
+        {
+            let _header_charge = scope.reserve(
+                u64::from(key.key_bytes),
+                "directory key verification workspace",
+                key.offset,
+            )?;
+            let mut header = zeroed_bytes(usize::from(key.key_bytes), key.offset)?;
+            read(
+                &self.file.source,
+                key.offset,
+                &mut header,
+                "directory physical key",
+            )?;
+            // KEEP is an index property: ROOT can negate the index cycle
+            // without patching the physical key. All other header bytes and
+            // the positive cycle identity must still match exactly.
+            let physical_cycle = i16::from_be_bytes([header[16], header[17]]).checked_abs();
+            if header[..16] != key.serialized[..16]
+                || header[18..] != key.serialized[18..]
+                || physical_cycle != Some(key.cycle)
+            {
+                return Err(Error::new(
+                    ErrorKind::Malformed,
+                    "directory key differs from its index descriptor",
+                    key.offset,
+                    u64::from(key.key_bytes),
+                ));
+            }
+        }
+        let body_offset = key
+            .offset
+            .checked_add(u64::from(key.key_bytes))
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Malformed,
+                    "directory header offset overflow",
+                    key.offset,
+                    60,
+                )
+            })?;
+        let mut body = [0; 60];
+        read(
+            &self.file.source,
+            body_offset,
+            &mut body,
+            "directory header",
+        )?;
+        let mut wire = Wire::new(&body, body_offset, "directory header");
+        if wire.u16()? != 5 {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "directory header version",
+                body_offset,
+                2,
+            ));
+        }
+        wire.take(8)?;
+        let list_bytes = usize::try_from(wire.u32()?)
+            .map_err(|_| wire.bad("directory index length exceeds usize"))?;
+        if wire.u32()? != u32::from(key.key_bytes)
+            || u64::from(wire.u32()?) != key.offset
+            || u64::from(wire.u32()?) != self.offset
+        {
+            return Err(wire.bad("inconsistent directory identity"));
+        }
+        let list_offset = u64::from(wire.u32()?);
+        if (list_offset == 0) != (list_bytes == 0)
+            || (list_offset != 0
+                && (list_bytes < 30
+                    || list_offset < self.file.root_offset
+                    || list_offset
+                        .checked_add(list_bytes as u64)
+                        .is_none_or(|end| end > self.file.end)))
+        {
+            return Err(wire.bad("invalid directory key list extent"));
+        }
+        let retained = (list_bytes as u64)
+            .checked_add(std::mem::size_of::<DirectoryIndex<'_>>() as u64)
+            .ok_or_else(|| wire.bad("directory index metadata size overflow"))?;
+        let charge = scope.reserve(retained, "directory key list", list_offset)?;
+        let mut bytes = zeroed_bytes(list_bytes, list_offset)?;
+        let (start, count) = if list_bytes == 0 {
+            (0, 0)
+        } else {
+            read(
+                &self.file.source,
+                list_offset,
+                &mut bytes,
+                "directory key list",
+            )?;
+            validate_key_list(
+                &bytes,
+                list_offset,
+                key.offset,
+                self.file.root_offset,
+                self.file.end,
+            )?
+        };
+        Ok(Directory {
+            file: self.file,
+            offset: key.offset,
+            index: Some(DirectoryIndex {
+                bytes,
+                start,
+                offset: list_offset,
+                count,
+                _charge: charge,
+            }),
+        })
+    }
+
+    /// Select the greatest stored cycle, without decoding a payload.
+    pub fn key_latest(&self, name: &[u8]) -> Result<Option<KeyDescriptor<'_>>, Error> {
+        self.lookup(name, None)
+    }
+
+    /// Select only the exact positive cycle; an absent cycle never falls back.
+    pub fn key_exact(&self, name: &[u8], cycle: i16) -> Result<Option<KeyDescriptor<'_>>, Error> {
+        if cycle <= 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "key cycle must be positive",
+                self.offset,
+                0,
+            ));
+        }
+        self.lookup(name, Some(cycle))
+    }
+
+    fn lookup(&self, name: &[u8], cycle: Option<i16>) -> Result<Option<KeyDescriptor<'_>>, Error> {
+        let mut selected: Option<KeyDescriptor<'_>> = None;
+        let mut ambiguous = false;
+        for key in self.keys() {
+            let key = key?;
+            if key.name() != name || cycle.is_some_and(|cycle| key.cycle() != cycle) {
+                continue;
+            }
+            if let Some(previous) = selected {
+                if key.cycle() == previous.cycle() {
+                    ambiguous = true;
+                    continue;
+                }
+                if key.cycle() < previous.cycle() {
+                    continue;
+                }
+            }
+            selected = Some(key);
+            ambiguous = false;
+        }
+        if let Some(key) = selected.filter(|_| ambiguous) {
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                "ambiguous duplicate key cycle",
+                key.offset(),
+                u64::from(key.key_bytes()),
+            ));
+        }
+        Ok(selected)
     }
 }
 
@@ -225,6 +445,8 @@ fn read(
 /// are independent. No payload is fetched to produce this descriptor.
 #[derive(Debug, Clone, Copy)]
 pub struct KeyDescriptor<'a> {
+    owner: Option<&'a OwnerIdentity>,
+    serialized: &'a [u8],
     name: &'a [u8],
     title: &'a [u8],
     class_name: &'a [u8],
@@ -266,12 +488,36 @@ impl<'a> KeyDescriptor<'a> {
     pub fn key_bytes(self) -> u16 {
         self.key_bytes
     }
+    /// Exact serialized directory-index key header, without a payload or source read.
+    pub fn raw_header(self) -> &'a [u8] {
+        self.serialized
+    }
+    pub fn parent_offset(self) -> u64 {
+        self.parent_offset
+    }
+    pub fn key_version(self) -> u16 {
+        u16::from_be_bytes([self.serialized[4], self.serialized[5]])
+    }
+    /// ROOT's packed timestamp, without timezone or display transformation.
+    pub fn timestamp_raw(self) -> u32 {
+        u32::from_be_bytes([
+            self.serialized[10],
+            self.serialized[11],
+            self.serialized[12],
+            self.serialized[13],
+        ])
+    }
+    /// Signed on-file cycle. Negative values carry ROOT's KEEP flag.
+    pub fn stored_cycle(self) -> i16 {
+        i16::from_be_bytes([self.serialized[16], self.serialized[17]])
+    }
 }
 
 /// Descriptor iteration borrows the owner's charged metadata, without copies.
 pub struct Keys<'a> {
     wire: Wire<'a>,
     remaining: usize,
+    owner: &'a OwnerIdentity,
 }
 impl<'a> Iterator for Keys<'a> {
     type Item = Result<KeyDescriptor<'a>, Error>;
@@ -280,7 +526,10 @@ impl<'a> Iterator for Keys<'a> {
             return None;
         }
         self.remaining -= 1;
-        Some(parse_key(&mut self.wire))
+        Some(parse_key(&mut self.wire).map(|mut key| {
+            key.owner = Some(self.owner);
+            key
+        }))
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
         (self.remaining, Some(self.remaining))
@@ -320,6 +569,8 @@ fn parse_key<'a>(wire: &mut Wire<'a>) -> Result<KeyDescriptor<'a>, Error> {
     }
     wire.position = stop;
     Ok(KeyDescriptor {
+        owner: None,
+        serialized: &wire.bytes[start..stop],
         name,
         title,
         class_name,
@@ -331,6 +582,52 @@ fn parse_key<'a>(wire: &mut Wire<'a>) -> Result<KeyDescriptor<'a>, Error> {
         object_bytes,
         key_bytes,
     })
+}
+
+fn validate_key_list(
+    bytes: &[u8],
+    offset: u64,
+    parent: u64,
+    begin: u64,
+    end: u64,
+) -> Result<(usize, usize), Error> {
+    let mut list = Wire::new(bytes, offset, "directory key list");
+    let list_key = parse_key(&mut list)?;
+    if list_key.offset != offset
+        || list_key.parent_offset != parent
+        || list_key.record_bytes as usize != bytes.len()
+    {
+        return Err(list.bad("inconsistent key list record"));
+    }
+    if list_key.object_bytes != list_key.record_bytes - u32::from(list_key.key_bytes) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "compressed directory key list",
+            offset,
+            bytes.len() as u64,
+        ));
+    }
+    let count = list.u32()? as usize;
+    if count > list.remaining() / 26 {
+        return Err(list.bad("key count exceeds key list"));
+    }
+    let start = list.position;
+    for _ in 0..count {
+        let key = parse_key(&mut list)?;
+        if key.offset < begin
+            || key
+                .offset
+                .checked_add(u64::from(key.record_bytes))
+                .is_none_or(|stop| stop > end)
+            || key.parent_offset != parent
+        {
+            return Err(list.bad("key record outside directory or file extent"));
+        }
+    }
+    if list.remaining() != 0 {
+        return Err(list.bad("trailing key list bytes"));
+    }
+    Ok((start, count))
 }
 
 struct KeyNumbers {

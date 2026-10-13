@@ -5,6 +5,6 @@ mod error;
 pub mod io;
 mod resources;
 
-pub use container::{KeyDescriptor, Keys, RootFile};
+pub use container::{Directory, KeyDescriptor, Keys, RootFile};
 pub use error::{Error, ErrorKind};
 pub use resources::{Accounting, ReadOptions};

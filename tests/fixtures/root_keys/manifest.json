@@ -23,7 +23,6 @@
   "oracle": "producer.cxx reopens every file without recovery and reads each payload",
   "exclusions": [
     "payload decoding in froot",
-    "nested directory navigation",
     "large file positions",
     "compression decoding"
   ],
@@ -90,6 +89,209 @@
       "size_bytes": 483,
       "file_version": 64004,
       "keys": []
+    },
+    {
+      "path": "directories.root",
+      "sha256": "53b97d24371fb126b1cb142e874a78d8e7fba12cc0086e8e447f78684d014a47",
+      "size_bytes": 12167,
+      "file_version": 64004,
+      "directories": [
+        {
+          "offset": 100,
+          "parent_offset": 0,
+          "key_list_offset": 11313,
+          "key_list_bytes": 426,
+          "key_count": 6,
+          "keys": [
+            {
+              "directory_offset": 100,
+              "name_hex": "73616d65",
+              "title_hex": "726f6f74207365636f6e64",
+              "class_hex": "544e616d6564",
+              "cycle": 2,
+              "key_version": 4,
+              "offset": 378,
+              "parent_offset": 100,
+              "record_bytes": 100,
+              "key_bytes": 50,
+              "object_bytes": 50,
+              "kept": 1,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "544e616d6564"
+            },
+            {
+              "directory_offset": 100,
+              "name_hex": "73616d65",
+              "title_hex": "726f6f74206669727374",
+              "class_hex": "544e616d6564",
+              "cycle": 1,
+              "key_version": 4,
+              "offset": 280,
+              "parent_offset": 100,
+              "record_bytes": 98,
+              "key_bytes": 49,
+              "object_bytes": 49,
+              "kept": 0,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "544e616d6564"
+            },
+            {
+              "directory_offset": 100,
+              "name_hex": "6c69746572616c2f736c6173683b37",
+              "title_hex": "6c69746572616c20726177207469746c65",
+              "class_hex": "544e616d6564",
+              "cycle": 1,
+              "key_version": 4,
+              "offset": 478,
+              "parent_offset": 100,
+              "record_bytes": 123,
+              "key_bytes": 67,
+              "object_bytes": 56,
+              "kept": 0,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "544e616d6564"
+            },
+            {
+              "directory_offset": 100,
+              "name_hex": "62797465735fff",
+              "title_hex": "6e6f6e2d5554462d38206e616d65",
+              "class_hex": "544e616d6564",
+              "cycle": 1,
+              "key_version": 4,
+              "offset": 601,
+              "parent_offset": 100,
+              "record_bytes": 109,
+              "key_bytes": 56,
+              "object_bytes": 53,
+              "kept": 0,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "544e616d6564"
+            },
+            {
+              "directory_offset": 100,
+              "name_hex": "756e617661696c61626c65",
+              "title_hex": "756e737570706f72746564207061796c6f6164",
+              "class_hex": "54483144",
+              "cycle": 1,
+              "key_version": 4,
+              "offset": 710,
+              "parent_offset": 100,
+              "record_bytes": 649,
+              "key_bytes": 63,
+              "object_bytes": 586,
+              "kept": 0,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "54483144"
+            },
+            {
+              "directory_offset": 100,
+              "name_hex": "6e6573746564",
+              "title_hex": "6e657374656420726177207469746c65",
+              "class_hex": "544469726563746f7279",
+              "cycle": 1,
+              "key_version": 4,
+              "offset": 1359,
+              "parent_offset": 100,
+              "record_bytes": 121,
+              "key_bytes": 61,
+              "object_bytes": 60,
+              "kept": 1,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "544469726563746f727946696c65"
+            }
+          ]
+        },
+        {
+          "offset": 1359,
+          "parent_offset": 100,
+          "key_list_offset": 11739,
+          "key_list_bytes": 232,
+          "key_count": 3,
+          "keys": [
+            {
+              "directory_offset": 1359,
+              "name_hex": "73616d65",
+              "title_hex": "6e65737465642076616c7565",
+              "class_hex": "544e616d6564",
+              "cycle": 1,
+              "key_version": 4,
+              "offset": 1480,
+              "parent_offset": 1359,
+              "record_bytes": 102,
+              "key_bytes": 51,
+              "object_bytes": 51,
+              "kept": 0,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "544e616d6564"
+            },
+            {
+              "directory_offset": 1359,
+              "name_hex": "64656570",
+              "title_hex": "6465657020726177207469746c65",
+              "class_hex": "544469726563746f7279",
+              "cycle": 1,
+              "key_version": 4,
+              "offset": 1582,
+              "parent_offset": 1359,
+              "record_bytes": 117,
+              "key_bytes": 57,
+              "object_bytes": 60,
+              "kept": 0,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "544469726563746f727946696c65"
+            },
+            {
+              "directory_offset": 1359,
+              "name_hex": "656d707479",
+              "title_hex": "656d70747920726177207469746c65",
+              "class_hex": "544469726563746f7279",
+              "cycle": 1,
+              "key_version": 4,
+              "offset": 1797,
+              "parent_offset": 1359,
+              "record_bytes": 119,
+              "key_bytes": 59,
+              "object_bytes": 60,
+              "kept": 0,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "544469726563746f727946696c65"
+            }
+          ]
+        },
+        {
+          "offset": 1582,
+          "parent_offset": 1359,
+          "key_list_offset": 11971,
+          "key_list_bytes": 110,
+          "key_count": 1,
+          "keys": [
+            {
+              "directory_offset": 1582,
+              "name_hex": "6c656166",
+              "title_hex": "646565702076616c7565",
+              "class_hex": "544e616d6564",
+              "cycle": 1,
+              "key_version": 4,
+              "offset": 1699,
+              "parent_offset": 1582,
+              "record_bytes": 98,
+              "key_bytes": 49,
+              "object_bytes": 49,
+              "kept": 0,
+              "timestamp_raw": 2124074730,
+              "root_class_hex": "544e616d6564"
+            }
+          ]
+        },
+        {
+          "offset": 1797,
+          "parent_offset": 1359,
+          "key_list_offset": 0,
+          "key_list_bytes": 0,
+          "key_count": 0,
+          "keys": []
+        }
+      ]
     }
   ]
 }
