@@ -1,0 +1,59 @@
+froot-compression-prototype v0.0.0 (/home/dene/research/froot/docs/prototypes/compression-workspace)
+├── flate2 feature "miniz_oxide"
+│   ├── flate2 v1.1.10
+│   │   ├── crc32fast v1.5.2
+│   │   │   └── cfg-if feature "default"
+│   │   │       └── cfg-if v1.0.5
+│   │   ├── miniz_oxide feature "default"
+│   │   │   ├── miniz_oxide v0.9.1
+│   │   │   │   ├── adler2 v2.0.1
+│   │   │   │   └── simd-adler32 v0.3.10
+│   │   │   └── miniz_oxide feature "with-alloc"
+│   │   │       └── miniz_oxide v0.9.1 (*)
+│   │   └── miniz_oxide feature "simd"
+│   │       ├── miniz_oxide v0.9.1 (*)
+│   │       └── miniz_oxide feature "simd-adler32"
+│   │           └── miniz_oxide v0.9.1 (*)
+│   └── flate2 feature "any_impl"
+│       └── flate2 v1.1.10 (*)
+├── miniz_oxide feature "default" (*)
+├── liblzma-sys feature "static"
+│   └── liblzma-sys v0.4.9
+│       └── libc feature "default"
+│           ├── libc v0.2.190
+│           └── libc feature "std"
+│               └── libc v0.2.190
+│       [build-dependencies]
+│       ├── cc feature "default"
+│       │   └── cc v1.8.0
+│       │       ├── jobserver v0.1.35
+│       │       │   └── libc feature "default" (*)
+│       │       ├── libc v0.2.190
+│       │       ├── find-msvc-tools feature "default"
+│       │       │   └── find-msvc-tools v0.1.14
+│       │       └── shlex feature "default"
+│       │           ├── shlex v2.0.1
+│       │           └── shlex feature "std"
+│       │               └── shlex v2.0.1
+│       ├── cc feature "parallel"
+│       │   └── cc v1.8.0 (*)
+│       └── pkg-config feature "default"
+│           └── pkg-config v0.3.34
+├── lz4_flex feature "checked-decode"
+│   └── lz4_flex v0.14.0
+├── lz4_flex feature "safe-decode"
+│   └── lz4_flex v0.14.0
+├── xxhash-rust feature "default"
+│   └── xxhash-rust v0.8.19
+├── xxhash-rust feature "xxh3"
+│   └── xxhash-rust v0.8.19
+├── xxhash-rust feature "xxh64"
+│   └── xxhash-rust v0.8.19
+├── zstd-sys feature "experimental"
+│   └── zstd-sys v2.1.1+zstd.1.5.7
+│       [build-dependencies]
+│       ├── cc feature "default" (*)
+│       ├── cc feature "parallel" (*)
+│       └── pkg-config feature "default" (*)
+└── zstd-sys feature "std"
+    └── zstd-sys v2.1.1+zstd.1.5.7 (*)

@@ -1,0 +1,97 @@
+[
+  {
+    "file": "checksummed.zstd",
+    "bytes": 56,
+    "sha256": "291d761f9ca77e759ee86efe250cc903c34d5e3ba25f11b6373c88d8f3bc25ac"
+  },
+  {
+    "file": "large-dictionary.xz",
+    "bytes": 660,
+    "sha256": "f5ac997a70e2f28c3db40697ef547c1ad821ef731f8421d8145bf17232ec1596"
+  },
+  {
+    "file": "large-window.zstd",
+    "bytes": 56,
+    "sha256": "06b27c7ea85d6d297398123cf9e25f27d8f11844c0e8565fc5dd0bc948585967"
+  },
+  {
+    "file": "mixed.lz4",
+    "bytes": 43140,
+    "sha256": "f236e92241f6f11ea9a4f955bc66e2ca04759a70217968914a5f0d2ec343e357"
+  },
+  {
+    "file": "mixed.raw",
+    "bytes": 131072,
+    "sha256": "bea556bc11b9cbd18b89d4b01aa2f10a621f63909f918a46d105e5d6c1660168"
+  },
+  {
+    "file": "mixed.xz",
+    "bytes": 35340,
+    "sha256": "d42d6869de43d4e92a7246ff11ef0c5101f6872dea946245ee702341cf3cad6b"
+  },
+  {
+    "file": "mixed.zlib",
+    "bytes": 37851,
+    "sha256": "3dd38a31411e1323661cfe110d57c8a064bbb1e8dd2ae020a756d70bbb1a3aaa"
+  },
+  {
+    "file": "mixed.zstd",
+    "bytes": 34096,
+    "sha256": "e2820476971944b6f061f1edf59df8fadf84b959af430023a492bb8768fc87c3"
+  },
+  {
+    "file": "noise.lz4",
+    "bytes": 131660,
+    "sha256": "c08805fe683bba1a35e43ef5580a54397056a0f1fe8490b20cdc9f3b5c1b721e"
+  },
+  {
+    "file": "noise.raw",
+    "bytes": 131072,
+    "sha256": "8bccc501fa1fc63e9a598a75bffc179a1da36a212b43dacca5cdc67d1a43cad8"
+  },
+  {
+    "file": "noise.xz",
+    "bytes": 131332,
+    "sha256": "37b8cd0addc5e569951d1db0ca4fd76f5260bba3e7b9e3bebb33996b8b71582d"
+  },
+  {
+    "file": "noise.zlib",
+    "bytes": 131172,
+    "sha256": "e6c0a39842321002153d46b6c0ea3a001ae6b979d18c73f06e94adf6f5789e67"
+  },
+  {
+    "file": "noise.zstd",
+    "bytes": 131148,
+    "sha256": "1cc80a41bd16ee2e7b6a861ad625f86a06c1d434a5f9a59733193336fe87b4d2"
+  },
+  {
+    "file": "repeated.lz4",
+    "bytes": 728,
+    "sha256": "a0d16fbb1e4e0fb4ce49bbc535c59caf0130be5d992789cf2476f510fa574ec2"
+  },
+  {
+    "file": "repeated.raw",
+    "bytes": 131072,
+    "sha256": "01a2d30e5d3cd37a4d1c6a97d34ce7d50c0daa79ad1275ae33a666a21cc8198d"
+  },
+  {
+    "file": "repeated.xz",
+    "bytes": 660,
+    "sha256": "b4e3039aaafd7226d432fe03dfe81c91ed64faf7be192da27fe7d82b0a3b1511"
+  },
+  {
+    "file": "repeated.zlib",
+    "bytes": 557,
+    "sha256": "5b4cbadb45c2021e4fa073b9382ac199ec8421cf851a83b960ebdaf018a14fcb"
+  },
+  {
+    "file": "repeated.zstd",
+    "bytes": 212,
+    "sha256": "c85884da2b221f7e7a3ac5d160f7f23b9a4e1cf6ea891825da06c07d18398cf1"
+  },
+  {
+    "file": "rust.zlib",
+    "bytes": 555,
+    "sha256": "08b00138c27c61735734011954875ae0f9ddf84d888842a2d31a9183a21d77a4"
+  }
+]

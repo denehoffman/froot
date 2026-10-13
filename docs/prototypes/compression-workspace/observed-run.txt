@@ -1,0 +1,171 @@
+$ root-config --cflags
+-pthread -std=c++20 -m64 -fsized-deallocation -I/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/include
+$ root-config --libs
+-L/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/lib -lCore -lImt -lRIO -lNet -lHist -lGraf -lGraf3d -lGpad -lROOTVecOps -lTree -lTreePlayer -lRint -lPostscript -lMatrix -lPhysics -lMathCore -lThread -lROOTNTuple -lROOTNTupleUtil -lMultiProc -lROOTDataFrame -Wl,-rpath,/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/lib -pthread -lm -ldl -rdynamic
+$ c++ -pthread -std=c++20 -m64 -fsized-deallocation -I/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/include /home/dene/research/froot/docs/prototypes/compression-workspace/root_codec_oracle.cxx -o /home/dene/research/froot/docs/prototypes/compression-workspace/generated/root-codec-oracle -L/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/lib -lCore -lImt -lRIO -lNet -lHist -lGraf -lGraf3d -lGpad -lROOTVecOps -lTree -lTreePlayer -lRint -lPostscript -lMatrix -lPhysics -lMathCore -lThread -lROOTNTuple -lROOTNTupleUtil -lMultiProc -lROOTDataFrame -Wl,-rpath,/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/lib -pthread -lm -ldl -rdynamic
+$ /home/dene/research/froot/docs/prototypes/compression-workspace/generated/root-codec-oracle produce /home/dene/research/froot/docs/prototypes/compression-workspace/fixtures
+ROOT=6.40.04
+repeated/zlib blocks=4 bytes=557
+repeated/lz4 blocks=4 bytes=728
+repeated/zstd blocks=4 bytes=212
+repeated/xz blocks=4 bytes=660
+mixed/zlib blocks=4 bytes=37851
+mixed/lz4 blocks=4 bytes=43140
+mixed/zstd blocks=4 bytes=34096
+mixed/xz blocks=4 bytes=35340
+noise/zlib blocks=4 bytes=131172
+noise/lz4 blocks=4 bytes=131660
+noise/zstd blocks=4 bytes=131148
+noise/xz blocks=4 bytes=131332
+$ rustc -Vv
+rustc 1.98.1 (48a229cea 2026-09-01) (built from a source tarball)
+binary: rustc
+commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985
+commit-date: 2026-09-01
+host: x86_64-unknown-linux-gnu
+release: 1.98.1
+LLVM version: 21.1.8
+$ cargo -V
+cargo 1.98.0 (797e8a9bc 2026-08-05)
+$ cargo run --locked --manifest-path /home/dene/research/froot/docs/prototypes/compression-workspace/Cargo.toml -- /home/dene/research/froot/docs/prototypes/compression-workspace/fixtures
+   Compiling froot-compression-prototype v0.0.0 (/home/dene/research/froot/docs/prototypes/compression-workspace)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running `target/debug/froot-compression-prototype /home/dene/research/froot/docs/prototypes/compression-workspace/fixtures`
+THROWAWAY compression/workspace probe; no runtime crate implementation
+libzstd=10507 liblzma=50080042
+decoded repeated/raw: blocks=1 exact=131072
+repeated/raw: accounted_peak=262144 native_peak=0 native_calls=0 denied=0 miniz_peak=0 live=0
+decoded repeated/zlib: blocks=4 exact=131072
+repeated/zlib: accounted_peak=393773 native_peak=0 native_calls=0 denied=0 miniz_peak=43296 live=0
+decoded repeated/lz4: blocks=4 exact=131072
+repeated/lz4: accounted_peak=131800 native_peak=0 native_calls=0 denied=0 miniz_peak=0 live=0
+decoded repeated/zstd: blocks=4 exact=131072
+repeated/zstd: accounted_peak=292844 native_peak=161544 native_calls=2 denied=0 miniz_peak=0 live=0
+decoded repeated/xz: blocks=4 exact=131072
+repeated/xz: accounted_peak=175828 native_peak=43936 native_calls=36 denied=0 miniz_peak=0 live=0
+decoded mixed/raw: blocks=1 exact=131072
+mixed/raw: accounted_peak=262144 native_peak=0 native_calls=0 denied=0 miniz_peak=0 live=0
+decoded mixed/zlib: blocks=4 exact=131072
+mixed/zlib: accounted_peak=431067 native_peak=0 native_calls=0 denied=0 miniz_peak=43296 live=0
+decoded mixed/lz4: blocks=4 exact=131072
+mixed/lz4: accounted_peak=174212 native_peak=0 native_calls=0 denied=0 miniz_peak=0 live=0
+decoded mixed/zstd: blocks=4 exact=131072
+mixed/zstd: accounted_peak=326728 native_peak=161544 native_calls=2 denied=0 miniz_peak=0 live=0
+decoded mixed/xz: blocks=4 exact=131072
+mixed/xz: accounted_peak=210508 native_peak=43936 native_calls=36 denied=0 miniz_peak=0 live=0
+decoded noise/raw: blocks=1 exact=131072
+noise/raw: accounted_peak=262144 native_peak=0 native_calls=0 denied=0 miniz_peak=0 live=0
+decoded noise/zlib: blocks=4 exact=131072
+noise/zlib: accounted_peak=524388 native_peak=0 native_calls=0 denied=0 miniz_peak=43296 live=0
+decoded noise/lz4: blocks=4 exact=131072
+noise/lz4: accounted_peak=262732 native_peak=0 native_calls=0 denied=0 miniz_peak=0 live=0
+decoded noise/zstd: blocks=4 exact=131072
+noise/zstd: accounted_peak=423780 native_peak=161544 native_calls=2 denied=0 miniz_peak=0 live=0
+decoded noise/xz: blocks=4 exact=131072
+noise/xz: accounted_peak=306500 native_peak=43936 native_calls=36 denied=0 miniz_peak=0 live=0
+rejected zlib/truncated; cleanup=0
+rejected zlib/wrong-output-length; cleanup=0
+rejected zlib/wrong-method; cleanup=0
+rejected zlib/corrupted-tail/checksum; cleanup=0
+rejected zlib/trailing-body-byte; cleanup=0
+tight/zlib: accounted_peak=131629 native_peak=0 native_calls=0 denied=0 miniz_peak=0 live=0
+rejected lz4/truncated; cleanup=0
+rejected lz4/wrong-output-length; cleanup=0
+rejected lz4/wrong-method; cleanup=0
+rejected lz4/corrupted-tail/checksum; cleanup=0
+rejected lz4/trailing-body-byte; cleanup=0
+rejected lz4/malformed-tail-with-valid-checksum; cleanup=0
+tight/lz4: accounted_peak=131800 native_peak=0 native_calls=0 denied=0 miniz_peak=0 live=0
+rejected zstd/truncated; cleanup=0
+rejected zstd/wrong-output-length; cleanup=0
+rejected zstd/wrong-method; cleanup=0
+rejected zstd/corrupted-tail/checksum; cleanup=0
+rejected zstd/trailing-body-byte; cleanup=0
+tight/zstd: accounted_peak=131300 native_peak=0 native_calls=0 denied=1 miniz_peak=0 live=0
+rejected xz/truncated; cleanup=0
+rejected xz/wrong-output-length; cleanup=0
+rejected xz/wrong-method; cleanup=0
+rejected xz/corrupted-tail/checksum; cleanup=0
+rejected xz/trailing-body-byte; cleanup=0
+tight/xz: accounted_peak=138676 native_peak=6784 native_calls=7 denied=1 miniz_peak=0 live=0
+Rust-zlib-writer: accounted_peak=1458176 native_peak=0 native_calls=0 denied=0 miniz_peak=319326 live=0
+retained pressure: refusal, independent scope, drop, retry all observed
+retained storage outlives original owner; last release drops controller
+hash vectors: XXH64 and XXH3-64 exact
+checksummed.zstd: accounted_peak=751504 native_peak=620360 native_calls=2 denied=0 miniz_peak=0 live=0
+large-window.zstd: accounted_peak=134838160 native_peak=134707016 native_calls=2 denied=0 miniz_peak=0 live=0
+large-dictionary.xz: accounted_peak=67276500 native_peak=67144608 native_calls=36 denied=0 miniz_peak=0 live=0
+refused/large-window.zstd: accounted_peak=227136 native_peak=95992 native_calls=1 denied=0 miniz_peak=0 live=0
+refused/large-dictionary.xz: accounted_peak=133908 native_peak=2016 native_calls=4 denied=0 miniz_peak=0 live=0
+Zstd-growth-error-reset-reuse: accounted_peak=134838484 native_peak=134707016 native_calls=3 denied=0 miniz_peak=0 live=0
+Zstd explicit frame-checksum corruption rejected; cleanup=0
+$ /home/dene/research/froot/docs/prototypes/compression-workspace/generated/root-codec-oracle verify /home/dene/research/froot/docs/prototypes/compression-workspace/fixtures rust.zlib
+ROOT readback rust.zlib: exact 131072 bytes
+$ /home/dene/research/froot/docs/prototypes/compression-workspace/generated/root-codec-oracle verify /home/dene/research/froot/docs/prototypes/compression-workspace/fixtures checksummed.zstd
+ROOT readback checksummed.zstd: exact 131072 bytes
+$ /home/dene/research/froot/docs/prototypes/compression-workspace/generated/root-codec-oracle verify /home/dene/research/froot/docs/prototypes/compression-workspace/fixtures large-window.zstd
+ROOT readback large-window.zstd: exact 131072 bytes
+$ /home/dene/research/froot/docs/prototypes/compression-workspace/generated/root-codec-oracle verify /home/dene/research/froot/docs/prototypes/compression-workspace/fixtures large-dictionary.xz
+ROOT readback large-dictionary.xz: exact 131072 bytes
+$ cargo tree --locked -e features --manifest-path /home/dene/research/froot/docs/prototypes/compression-workspace/Cargo.toml
+froot-compression-prototype v0.0.0 (/home/dene/research/froot/docs/prototypes/compression-workspace)
+├── flate2 feature "miniz_oxide"
+│   ├── flate2 v1.1.10
+│   │   ├── crc32fast v1.5.2
+│   │   │   └── cfg-if feature "default"
+│   │   │       └── cfg-if v1.0.5
+│   │   ├── miniz_oxide feature "default"
+│   │   │   ├── miniz_oxide v0.9.1
+│   │   │   │   ├── adler2 v2.0.1
+│   │   │   │   └── simd-adler32 v0.3.10
+│   │   │   └── miniz_oxide feature "with-alloc"
+│   │   │       └── miniz_oxide v0.9.1 (*)
+│   │   └── miniz_oxide feature "simd"
+│   │       ├── miniz_oxide v0.9.1 (*)
+│   │       └── miniz_oxide feature "simd-adler32"
+│   │           └── miniz_oxide v0.9.1 (*)
+│   └── flate2 feature "any_impl"
+│       └── flate2 v1.1.10 (*)
+├── miniz_oxide feature "default" (*)
+├── liblzma-sys feature "static"
+│   └── liblzma-sys v0.4.9
+│       └── libc feature "default"
+│           ├── libc v0.2.190
+│           └── libc feature "std"
+│               └── libc v0.2.190
+│       [build-dependencies]
+│       ├── cc feature "default"
+│       │   └── cc v1.8.0
+│       │       ├── jobserver v0.1.35
+│       │       │   └── libc feature "default" (*)
+│       │       ├── libc v0.2.190
+│       │       ├── find-msvc-tools feature "default"
+│       │       │   └── find-msvc-tools v0.1.14
+│       │       └── shlex feature "default"
+│       │           ├── shlex v2.0.1
+│       │           └── shlex feature "std"
+│       │               └── shlex v2.0.1
+│       ├── cc feature "parallel"
+│       │   └── cc v1.8.0 (*)
+│       └── pkg-config feature "default"
+│           └── pkg-config v0.3.34
+├── lz4_flex feature "checked-decode"
+│   └── lz4_flex v0.14.0
+├── lz4_flex feature "safe-decode"
+│   └── lz4_flex v0.14.0
+├── xxhash-rust feature "default"
+│   └── xxhash-rust v0.8.19
+├── xxhash-rust feature "xxh3"
+│   └── xxhash-rust v0.8.19
+├── xxhash-rust feature "xxh64"
+│   └── xxhash-rust v0.8.19
+├── zstd-sys feature "experimental"
+│   └── zstd-sys v2.1.1+zstd.1.5.7
+│       [build-dependencies]
+│       ├── cc feature "default" (*)
+│       ├── cc feature "parallel" (*)
+│       └── pkg-config feature "default" (*)
+└── zstd-sys feature "std"
+    └── zstd-sys v2.1.1+zstd.1.5.7 (*)
+$ cargo metadata --locked --format-version 1 --manifest-path /home/dene/research/froot/docs/prototypes/compression-workspace/Cargo.toml
+Structured output saved to dependency-provenance.json

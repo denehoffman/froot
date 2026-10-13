@@ -13,3 +13,8 @@
 # Track this project's architecture decision alongside its design contracts.
 !/docs/adr/
 !/docs/adr/0001-shared-model-and-extension-seams.md
+
+# Capture only this throwaway prototype on its dedicated branch.
+!/docs/prototypes/
+!/docs/prototypes/compression-workspace/
+!/docs/prototypes/compression-workspace/**

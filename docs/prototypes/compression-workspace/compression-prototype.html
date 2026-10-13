@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>froot compression budget walkthrough — throwaway prototype</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#dce7ed;background:#101820;font-size:16px}body{max-width:960px;margin:40px auto;padding:0 24px}h1{font-size:2rem;line-height:1.15}h2{font-size:1.1rem;margin-top:0}p{line-height:1.6;color:#b9cbd5}.tag{color:#86ded1;font-size:.8rem;letter-spacing:.12em}.panel{background:#1a2833;border:1px solid #344651;border-radius:12px;padding:22px;margin:20px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:18px}.label{font-size:.8rem;color:#9bb4c3}.value{font-size:1.35rem;margin-top:5px}button{background:#253e4d;color:#e8f3f7;border:1px solid #577481;border-radius:7px;padding:10px 13px;margin:4px 4px 4px 0;cursor:pointer}button:hover,button[aria-selected=true]{background:#355c64;border-color:#86ded1}button:focus-visible{outline:3px solid #86ded1}button:disabled{opacity:.45;cursor:default}.status{color:#86ded1;min-height:2.8rem;line-height:1.5}input{background:#101820;border:1px solid #577481;border-radius:5px;color:#e8f3f7;padding:9px;width:140px}ol{padding-left:24px;line-height:1.8}small{color:#9bb4c3}a{color:#86ded1}.warning{color:#f4c98b}
+</style>
+<body><span class="tag">THROWAWAY · ACCOUNTING MODEL</span><h1>What stays charged after a decode?</h1>
+<p>Explore retained batches, codec workspace, pressure and checksum failures. This page models the accounting decisions using sizes observed by the Rust/ROOT probe. It does not decompress bytes; the separately runnable Rust probe supplies that evidence.</p>
+<div class="panel"><h2>Current file-owner scope</h2><div id="state" class="grid"></div><p id="status" class="status" aria-live="polite"></p></div>
+<div class="panel"><h2>Free play</h2><div>
+<button data-action="decode">Decode and keep batch</button><button data-action="release">Release one batch</button><button data-action="close">Release reader</button><button data-action="corrupt">Corrupt checksum</button><button data-action="repair">Restore input</button>
+</div><label>Budget in bytes <input id="limit" type="number" min="1" value="410000"></label><button id="apply">Set explicit budget</button><button id="reset">Reset current scenario</button>
+<p><small>Lowering a budget never revokes retained storage. A limit is an admission ceiling, not memory allocated upfront or a process-RSS limit.</small></p></div>
+<div class="panel"><h2>Guided walkthroughs</h2><div id="tabs" role="tablist"></div><p id="description"></p><div id="steps"></div></div>
+<p class="warning">Demonstrated scope: individual compressed units and codec ownership. This is not a complete file reader, performance benchmark, or browser validation of the Rust implementation.</p>
+<script id="model">
+const CompressionModel=(()=>{
+const profiles={zlib:{input:557,output:131072,workspace:262144,control:0},zstd:{input:212,output:131072,workspace:161544,control:16},xz:{input:660,output:131072,workspace:67144608,control:160}};
+function initial(kind='zlib',limit=410000){return{kind,limit,open:true,kept:0,corrupt:false,peak:profiles[kind].input,result:'Ready. The admitted source remains charged.'};}
+function live(s){return(s.open?profiles[s.kind].input:0)+s.kept*profiles[s.kind].output;}
+function next(previous,a){let s={...previous},p=profiles[s.kind];
+ if(a.type==='limit'){if(!Number.isSafeInteger(a.bytes)||a.bytes<=0){s.result='A positive finite integer byte budget is required.';return s;}s.limit=a.bytes;s.result='Explicit budget changed; retained storage remains valid.';return s;}
+ if(a.type==='release'){if(s.kept){s.kept--;s.result='One batch released; its allocation charge is gone.';}else{s.result='There are no retained batches.';}return s;}
+ if(a.type==='close'){s.open=false;s.result='Reader released. Retained batches keep their charges and contents.';return s;}
+ if(a.type==='corrupt'||a.type==='repair'){s.corrupt=a.type==='corrupt';s.result=s.corrupt?'Input checksum is now corrupt in this model.':'Input restored.';return s;}
+ if(a.type==='decode'){
+  if(!s.open){s.result='The reader has been released; no new decode is available.';return s;}
+  const need=live(s)+p.output+p.workspace+p.control;
+  if(need>s.limit){s.result='Resource pressure: required output/workspace cannot be admitted. No batch published.';return s;}
+  s.peak=Math.max(s.peak,need);
+  if(s.corrupt){s.result='Integrity failure: unpublished output and codec workspace released. Earlier batches remain valid.';return s;}
+  s.kept++;s.result='Batch published. Temporary codec workspace released; batch storage remains charged.';return s;
+ }return s;
+}
+return{profiles,initial,live,next};
+})();
+if(typeof module!=='undefined')module.exports=CompressionModel;
+</script>
+<script>
+const scenarios=[
+ {name:'Retain, refuse, retry',kind:'zlib',limit:410000,description:'The first zlib batch fits. Keeping it prevents a second decode from admitting workspace. Release it, retry, then release the reader while retaining a batch.',steps:[['Decode first batch',{type:'decode'}],['Try another decode',{type:'decode'}],['Release first batch',{type:'release'}],['Retry decode',{type:'decode'}],['Release reader',{type:'close'}],['Release retained batch',{type:'release'}]]},
+ {name:'Native workspace',kind:'zstd',limit:160000,description:'A small output fits, but native decoder workspace does not. Raise the explicit budget and try again. The actual Rust probe denies native allocation before calling its backing allocator.',steps:[['Try small-budget decode',{type:'decode'}],['Raise budget to 1 MiB',{type:'limit',bytes:1048576}],['Retry decode',{type:'decode'}],['Release batch',{type:'release'}]]},
+ {name:'Large dictionary',kind:'xz',limit:33554432,description:'The valid XZ fixture declares a 64 MiB dictionary. A 32 MiB budget refuses it; 96 MiB allows its measured workspace. Later reducing the budget cannot destroy the retained batch.',steps:[['Try large dictionary',{type:'decode'}],['Raise budget to 96 MiB',{type:'limit',bytes:100663296}],['Decode large dictionary',{type:'decode'}],['Reduce budget',{type:'limit',bytes:100000}],['Release retained batch',{type:'release'}]]},
+ {name:'Integrity before publish',kind:'zlib',limit:1048576,description:'An earlier good batch survives a later checksum failure. The failed operation publishes no new batch and releases its temporary allocations.',steps:[['Keep a good batch',{type:'decode'}],['Corrupt input',{type:'corrupt'}],['Try corrupt decode',{type:'decode'}],['Restore input',{type:'repair'}],['Retry valid decode',{type:'decode'}]]}
+];let selected=0,step=0,state;
+const fmt=n=>n.toLocaleString('en-US')+' B';
+function render(){const p=CompressionModel.profiles[state.kind];document.getElementById('state').innerHTML=[['Codec',state.kind],['Reader',state.open?'Open':'Released'],['Budget',fmt(state.limit)],['Live charged storage',fmt(CompressionModel.live(state))],['Model admitted peak',fmt(state.peak)],['Retained batches',state.kept],['Workspace admission',fmt(p.workspace)],['Input integrity',state.corrupt?'Corrupt':'Intact']].map(([a,b])=>'<div><div class="label">'+a+'</div><div class="value">'+b+'</div></div>').join('');document.getElementById('status').textContent=state.result;document.getElementById('limit').value=state.limit;
+document.getElementById('steps').innerHTML='';scenarios[selected].steps.forEach(([label,action],i)=>{const button=document.createElement('button');button.textContent=(i+1)+'. '+label;button.disabled=i!==step;button.onclick=()=>{state=CompressionModel.next(state,action);step++;render();};document.getElementById('steps').append(button);});}
+function start(i){selected=i;step=0;const scenario=scenarios[i];state=CompressionModel.initial(scenario.kind,scenario.limit);document.getElementById('description').textContent=scenario.description;document.querySelectorAll('[role=tab]').forEach((b,j)=>b.setAttribute('aria-selected',j===i));render();}
+scenarios.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.name;b.setAttribute('role','tab');b.onclick=()=>start(i);document.getElementById('tabs').append(b);});
+document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>{state=CompressionModel.next(state,{type:b.dataset.action});render();});document.getElementById('apply').onclick=()=>{state=CompressionModel.next(state,{type:'limit',bytes:Number(document.getElementById('limit').value)});render();};document.getElementById('reset').onclick=()=>start(selected);start(0);
+</script></body></html>

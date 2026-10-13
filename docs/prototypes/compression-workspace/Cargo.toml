@@ -1,0 +1,15 @@
+[package]
+name = "froot-compression-prototype"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+flate2 = { version = "=1.1.10", default-features = false, features = ["miniz_oxide"] }
+miniz_oxide = "=0.9.1"
+lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-decode", "checked-decode"] }
+zstd-sys = { version = "=2.1.1", default-features = false, features = ["std", "experimental"] }
+lzma_sys = { package = "liblzma-sys", version = "=0.4.9", default-features = false, features = ["static"] }
+xxhash-rust = { version = "=0.8.19", features = ["xxh64", "xxh3"] }
