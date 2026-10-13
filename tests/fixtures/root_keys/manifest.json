@@ -1,0 +1,95 @@
+{
+  "producer": {
+    "root_version": "6.40.04",
+    "prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+    "features": "cxx20 asimage asimage_tiff builtin_cling builtin_civetweb builtin_openui5 check_connection clad curl dataframe davix fftw3 gdml geom http imt mathmore opengl pyroot roofit root7 runtime_cxxmodules shared spectrum ssl thisroot_scripts tmva tmva-cpu tmva-cudnn tpython webgui x11 xml xrootd",
+    "cflags": "-pthread -std=c++20 -m64 -fsized-deallocation -I/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/include",
+    "compiler": "g++ (GCC) 16.2.0",
+    "platform": "x86_64-unknown-linux-gnu",
+    "environment": "repository flake.lock"
+  },
+  "compression_setting": 0,
+  "layouts": {
+    "file_positions": "32-bit",
+    "directory_version": 5,
+    "key_version": 4
+  },
+  "expected_payloads": {
+    "same;1": "first title",
+    "same;2": "second title",
+    "histogram_bin_2": 3.5,
+    "long_title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  "oracle": "producer.cxx reopens every file without recovery and reads each payload",
+  "exclusions": [
+    "payload decoding in froot",
+    "nested directory navigation",
+    "large file positions",
+    "compression decoding"
+  ],
+  "fixtures": [
+    {
+      "path": "keys.root",
+      "sha256": "ee60ca34c2721f2b9dcd0c02c100ecd58b78eda707e28180ab2ec1bea0a78d77",
+      "size_bytes": 11867,
+      "file_version": 64004,
+      "keys": [
+        {
+          "name": "same",
+          "title": "second title",
+          "class": "TNamed",
+          "cycle": 2,
+          "key_version": 4,
+          "offset": 333,
+          "record_bytes": 85,
+          "key_bytes": 51,
+          "object_bytes": 34,
+          "kept": 1
+        },
+        {
+          "name": "same",
+          "title": "first title",
+          "class": "TNamed",
+          "cycle": 1,
+          "key_version": 4,
+          "offset": 250,
+          "record_bytes": 83,
+          "key_bytes": 50,
+          "object_bytes": 33,
+          "kept": 0
+        },
+        {
+          "name": "histogram",
+          "title": "unsupported payload remains discoverable",
+          "class": "TH1D",
+          "cycle": 1,
+          "key_version": 4,
+          "offset": 418,
+          "record_bytes": 703,
+          "key_bytes": 82,
+          "object_bytes": 621,
+          "kept": 0
+        },
+        {
+          "name": "long_title",
+          "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "class": "TNamed",
+          "cycle": 1,
+          "key_version": 4,
+          "offset": 1121,
+          "record_bytes": 681,
+          "key_bytes": 349,
+          "object_bytes": 332,
+          "kept": 0
+        }
+      ]
+    },
+    {
+      "path": "empty.root",
+      "sha256": "565eaffd73f0ab11e1ba46e2ec66e54205990ed882c573e1b3ea82184477c207",
+      "size_bytes": 483,
+      "file_version": 64004,
+      "keys": []
+    }
+  ]
+}
