@@ -40,6 +40,7 @@
           default = pkgs.mkShell {
             packages = with pkgs; [
               cargo
+              cargo-msrv
               clippy
               rustc
               rustfmt
