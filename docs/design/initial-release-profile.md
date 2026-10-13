@@ -210,10 +210,17 @@ for a library's decoder dictionary or private scratch allocations.
 - [Toolchain and platform facts](../research/initial-toolchain-platform-support.md).
 - [Compression dependency and workspace facts](../research/initial-compression-dependencies.md).
 
-## Next decision
+## Compression qualification
+
+The [compression feasibility findings](compression-workspace-feasibility.md)
+record the approved concrete profiles, including private allocator-aware native
+adapters and maintained liblzma-sys rather than xz2. The prototype is captured
+separately; the original shortlist above records the policy session's starting
+point, not a requirement to retain a wrapper that cannot expose the needed seam.
 
 [Validate compression backends and bounded workspace with a throwaway prototype](https://github.com/denehoffman/froot/issues/19)
-qualifies concrete backend versions and closes the remaining compression execution
-and workspace evidence gap. This document settles the build/support policy; the
-probe is still required before locking the dependency selection. Implementation
-planning and numeric calibration follow the design decisions.
+resolved the concrete backend/workspace question with its
+[canonical verdict](https://github.com/denehoffman/froot/issues/19#issuecomment-6139692647).
+This document settles build/support policy; the qualified pins and their proof
+boundaries live in the probe findings. Production implementation and full
+verification, including numeric calibration, follow the design decisions.
