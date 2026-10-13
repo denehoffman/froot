@@ -52,15 +52,53 @@ use the public `ByteSource` trait without mandatory `Send`/`Sync` bounds;
 The source must have a captured length and stable contents. Failed reads have
 unspecified buffer contents and never produce a partial file inventory.
 
-These slices require an explicit nonzero owner budget. `accounting()` reports
-retained framework metadata and opening workspace against that limit. Caller
-source storage, allocator overhead, bounded diagnostics and process/runtime
-stacks are excluded; this is not an RSS limit. Automatic capacity detection and
-shared retained-batch accounting follow in #23. Open directory indexes share
-the file's existing limit. Their views borrow the file and release index charges
-on drop; a child view remains usable after its parent view is dropped. Lookup
-and raw key getters use already loaded metadata and perform no hidden I/O.
-Foreign-file and wrong-directory key descriptors are rejected before I/O.
+`ReadOptions::default()` samples an automatic finite Linux budget when the file
+opens: `min(8_000_000_000, floor(4 * capacity / 5))`, where capacity is usable
+physical RAM capped by detectable applicable cgroup ceilings and ancestors.
+It uses total capacity, rather than current available/free memory, and records
+the sampled numbers/controller kind in `budget_basis()`. Missing or unreliable
+capacity information produces `Configuration` with an explicit-limit remedy.
+`ReadOptions::with_budget(bytes)` bypasses detection and may exceed the automatic
+cap. `budget_bytes()` on options now returns `Some(bytes)` for an explicit choice
+or `None` for automatic selection; the resolved limit is in `accounting()`.
+
+Detection maps process membership to cgroup v1/v2 mounts, follows visible
+ancestors, decodes mount escapes, recognizes unlimited controls and distinguishes
+expected root/inactive interfaces from unexpectedly missing controls. Kernel
+interfaces follow the [cgroup v2 documentation](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html),
+[v1 memory documentation](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v1/memory.html)
+and [MemTotal definition](https://www.kernel.org/doc/html/latest/filesystems/proc.html).
+Namespaces can hide constraints and administrators can change limits after
+sampling; the recorded basis is an opening-time observation.
+
+Automatic detection uses the same owner controller under the policy's 8 GB
+ceiling while sampling, with its input, path and fixed byte workspace charged.
+It refuses opening if the resolved limit cannot cover the observed probe peak;
+it never raises that limit to make a probe pass. Explicit opens skip this work.
+
+`memory_budget()` returns the shared controller; `accounting()` reports live
+allocations and active reservations, including controller/catalog metadata,
+buffers and fixed byte workspace. Caller source storage, allocator overhead and
+rounding, bounded diagnostics, ordinary runtime stacks and OS caches are excluded;
+this is not an RSS limit. Independently opened files retain independent scopes.
+`MemoryBudget::allocate_buffer` and `reserve` let cooperating code admit storage
+and workspace. Buffer replacement admits old and new storage together; refusal
+preserves the old data. Dropping storage/reservations releases their charges.
+
+`set_limit` changes the owner's limit explicitly. Reducing it below live usage
+preserves immutable data and blocks further admission until enough storage is
+released or the caller raises the limit. Historical peaks and the opening-time
+basis remain available. Budgets, buffers, catalogs and file owners are currently
+sequential and cannot be transferred/shared between threads; qualified parallel
+execution remains a later slice.
+
+Directory views borrow the file. `key_catalog()` returns owned immutable
+metadata: cloning a catalog shares one charged allocation, and its descriptors
+remain inspectable after directory views and the file reader are dropped. The
+last catalog owner releases that storage. Dataset/batch retained ownership will
+reuse this accounting route when those workflows are implemented. Lookup/raw
+getters perform no hidden source I/O; foreign-file/wrong-directory descriptors
+are rejected before navigation I/O.
 
 Delivered format scope is 32-bit file positions, ROOT file version 64004,
 directory header version 5 and key version 4, with uncompressed key lists and

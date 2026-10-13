@@ -1,7 +1,7 @@
 use crate::io::{ByteSource, FileSource, check_range};
-use crate::resources::{Charge, Scope, admit, zeroed_bytes};
+use crate::resources::{BudgetBuffer, MemoryBudget, OwnerIdentity, Reservation};
 use crate::{Accounting, Error, ErrorKind, ReadOptions};
-use std::path::Path;
+use std::{path::Path, rc::Rc};
 
 // Fixed byte arrays used while opening. Parsing uses borrowed metadata slices.
 const OPEN_BYTES: u64 = 64 + 60;
@@ -15,17 +15,9 @@ pub struct RootFile<S> {
     version: u32,
     root_offset: u64,
     end: u64,
-    identity: OwnerIdentity,
-    key_data: Box<[u8]>,
-    list_start: usize,
-    list_offset: u64,
-    key_count: usize,
-    accounting: Scope,
-}
-
-#[derive(Debug)]
-struct OwnerIdentity {
-    _private: u8,
+    catalog: KeyCatalog,
+    accounting: MemoryBudget,
+    _owner_charge: Reservation,
 }
 
 impl RootFile<FileSource> {
@@ -39,8 +31,9 @@ impl RootFile<FileSource> {
 impl<S: ByteSource> RootFile<S> {
     pub fn from_source(source: S, options: ReadOptions) -> Result<Self, Error> {
         let base = (std::mem::size_of::<Self>() - std::mem::size_of::<S>()) as u64;
-        let limit = options.budget_bytes();
-        admit(limit, base + OPEN_BYTES, "file opening workspace", 0)?;
+        let accounting = crate::capacity::resolve(options)?;
+        let owner_charge = accounting.reserve_at(base, "file owner metadata", 0)?;
+        let _workspace = accounting.reserve_at(OPEN_BYTES, "file opening workspace", 0)?;
         let mut header = [0; 64];
         read(&source, 0, &mut header, "ROOT file header")?;
         let mut wire = Wire::new(&header, 0, "ROOT file header");
@@ -127,36 +120,29 @@ impl<S: ByteSource> RootFile<S> {
         {
             return Err(wire.bad("missing or invalid finalized key list"));
         }
-        let retained = base
-            .checked_add(list_bytes as u64)
-            .ok_or_else(|| wire.bad("metadata size overflow"))?;
-        let peak = retained
-            .checked_add(OPEN_BYTES)
-            .ok_or_else(|| wire.bad("workspace size overflow"))?;
-        admit(
-            limit,
-            peak,
+        accounting.check_at(
+            list_bytes as u64 + index_control_bytes(),
             "root key list and opening workspace",
             list_offset,
         )?;
-        let mut key_data = zeroed_bytes(list_bytes, list_offset)?;
-        read(&source, list_offset, &mut key_data, "root key list")?;
-        let (list_start, count) = validate_key_list(&key_data, list_offset, begin, begin, end)?;
+        let mut key_data = accounting.allocate_at(list_bytes, "root key list", list_offset)?;
+        read(
+            &source,
+            list_offset,
+            key_data.as_mut_slice(),
+            "root key list",
+        )?;
+        let (list_start, count) =
+            validate_key_list(key_data.as_slice(), list_offset, begin, begin, end)?;
+        let catalog = KeyCatalog::new(key_data, list_start, list_offset, count, begin)?;
         Ok(Self {
             source,
             version,
             root_offset: begin,
             end,
-            identity: OwnerIdentity { _private: 0 },
-            key_data,
-            list_start,
-            list_offset,
-            key_count: count,
-            accounting: Scope::new(Accounting {
-                limit_bytes: limit,
-                retained_bytes: retained,
-                peak_bytes: peak,
-            }),
+            catalog,
+            accounting,
+            _owner_charge: owner_charge,
         })
     }
 
@@ -170,28 +156,26 @@ impl<S: ByteSource> RootFile<S> {
         self.accounting.snapshot()
     }
 
+    pub fn memory_budget(&self) -> MemoryBudget {
+        self.accounting.clone()
+    }
+    pub fn budget_basis(&self) -> crate::BudgetBasis {
+        self.accounting.basis()
+    }
+    pub fn key_catalog(&self) -> KeyCatalog {
+        self.catalog.clone()
+    }
+
     /// Borrow the root directory and perform literal-name cycle lookup.
     pub fn root_directory(&self) -> Directory<'_, S> {
         Directory {
             file: self,
             offset: self.root_offset,
-            index: None,
+            catalog: self.catalog.clone(),
         }
     }
-
-    /// Every descriptor was checked at opening. Names/titles/classes preserve
-    /// their serialized bytes; callers choose whether to require UTF-8.
     pub fn keys(&self) -> Keys<'_> {
-        Keys {
-            wire: Wire {
-                bytes: &self.key_data,
-                position: self.list_start,
-                origin: self.list_offset,
-                context: "root key descriptor",
-            },
-            remaining: self.key_count,
-            owner: &self.identity,
-        }
+        self.catalog.keys()
     }
 }
 
@@ -200,16 +184,7 @@ impl<S: ByteSource> RootFile<S> {
 pub struct Directory<'a, S> {
     file: &'a RootFile<S>,
     offset: u64,
-    index: Option<DirectoryIndex<'a>>,
-}
-
-struct DirectoryIndex<'a> {
-    // Release bytes before their admission charge.
-    bytes: Box<[u8]>,
-    start: usize,
-    offset: u64,
-    count: usize,
-    _charge: Charge<'a>,
+    catalog: KeyCatalog,
 }
 
 impl<'a, S: ByteSource> Directory<'a, S> {
@@ -218,19 +193,10 @@ impl<'a, S: ByteSource> Directory<'a, S> {
     }
 
     pub fn keys(&self) -> Keys<'_> {
-        match &self.index {
-            None => self.file.keys(),
-            Some(index) => Keys {
-                wire: Wire {
-                    bytes: &index.bytes,
-                    position: index.start,
-                    origin: index.offset,
-                    context: "directory key descriptor",
-                },
-                remaining: index.count,
-                owner: &self.file.identity,
-            },
-        }
+        self.catalog.keys()
+    }
+    pub fn key_catalog(&self) -> KeyCatalog {
+        self.catalog.clone()
     }
 
     /// Open only a supported directory key from this owner and this directory.
@@ -239,7 +205,7 @@ impl<'a, S: ByteSource> Directory<'a, S> {
     pub fn open_directory(&self, key: &KeyDescriptor<'_>) -> Result<Directory<'a, S>, Error> {
         if !key
             .owner
-            .is_some_and(|owner| std::ptr::eq(owner, &self.file.identity))
+            .is_some_and(|owner| std::ptr::eq(owner, self.file.accounting.identity()))
             || key.parent_offset != self.offset
         {
             return Err(Error::new(
@@ -266,26 +232,26 @@ impl<'a, S: ByteSource> Directory<'a, S> {
             ));
         }
         let scope = &self.file.accounting;
-        let _workspace = scope.reserve(60, "directory opening workspace", key.offset)?;
+        let _workspace = scope.reserve_at(60, "directory opening workspace", key.offset)?;
         {
-            let _header_charge = scope.reserve(
-                u64::from(key.key_bytes),
-                "directory key verification workspace",
+            let mut header = scope.allocate_at(
+                usize::from(key.key_bytes),
+                "directory physical key",
                 key.offset,
             )?;
-            let mut header = zeroed_bytes(usize::from(key.key_bytes), key.offset)?;
             read(
                 &self.file.source,
                 key.offset,
-                &mut header,
+                header.as_mut_slice(),
                 "directory physical key",
             )?;
             // KEEP is an index property: ROOT can negate the index cycle
             // without patching the physical key. All other header bytes and
             // the positive cycle identity must still match exactly.
-            let physical_cycle = i16::from_be_bytes([header[16], header[17]]).checked_abs();
-            if header[..16] != key.serialized[..16]
-                || header[18..] != key.serialized[18..]
+            let physical_cycle =
+                i16::from_be_bytes([header.as_slice()[16], header.as_slice()[17]]).checked_abs();
+            if header.as_slice()[..16] != key.serialized[..16]
+                || header.as_slice()[18..] != key.serialized[18..]
                 || physical_cycle != Some(key.cycle)
             {
                 return Err(Error::new(
@@ -343,59 +309,117 @@ impl<'a, S: ByteSource> Directory<'a, S> {
         {
             return Err(wire.bad("invalid directory key list extent"));
         }
-        let retained = (list_bytes as u64)
-            .checked_add(std::mem::size_of::<DirectoryIndex<'_>>() as u64)
-            .ok_or_else(|| wire.bad("directory index metadata size overflow"))?;
-        let charge = scope.reserve(retained, "directory key list", list_offset)?;
-        let mut bytes = zeroed_bytes(list_bytes, list_offset)?;
+        scope.check_at(
+            list_bytes as u64 + index_control_bytes(),
+            "directory key list",
+            list_offset,
+        )?;
+        let mut bytes = scope.allocate_at(list_bytes, "directory key list", list_offset)?;
         let (start, count) = if list_bytes == 0 {
             (0, 0)
         } else {
             read(
                 &self.file.source,
                 list_offset,
-                &mut bytes,
+                bytes.as_mut_slice(),
                 "directory key list",
             )?;
             validate_key_list(
-                &bytes,
+                bytes.as_slice(),
                 list_offset,
                 key.offset,
                 self.file.root_offset,
                 self.file.end,
             )?
         };
+        let catalog = KeyCatalog::new(bytes, start, list_offset, count, key.offset)?;
         Ok(Directory {
             file: self.file,
             offset: key.offset,
-            index: Some(DirectoryIndex {
-                bytes,
-                start,
-                offset: list_offset,
-                count,
-                _charge: charge,
-            }),
+            catalog,
         })
     }
 
-    /// Select the greatest stored cycle, without decoding a payload.
+    pub fn key_latest(&self, name: &[u8]) -> Result<Option<KeyDescriptor<'_>>, Error> {
+        self.catalog.key_latest(name)
+    }
+    pub fn key_exact(&self, name: &[u8], cycle: i16) -> Result<Option<KeyDescriptor<'_>>, Error> {
+        self.catalog.key_exact(name, cycle)
+    }
+}
+
+/// Immutable, shared directory metadata. Clones retain the same allocation
+/// and controller after the reader is dropped; getters perform no source I/O.
+#[derive(Clone)]
+pub struct KeyCatalog {
+    index: Rc<KeyIndex>,
+}
+
+struct KeyIndex {
+    bytes: BudgetBuffer,
+    start: usize,
+    offset: u64,
+    count: usize,
+    parent: u64,
+    _control_charge: Reservation,
+}
+
+fn index_control_bytes() -> u64 {
+    (std::mem::size_of::<KeyIndex>() + 2 * std::mem::size_of::<usize>()) as u64
+}
+
+impl KeyCatalog {
+    fn new(
+        bytes: BudgetBuffer,
+        start: usize,
+        offset: u64,
+        count: usize,
+        parent: u64,
+    ) -> Result<Self, Error> {
+        let charge =
+            bytes
+                .budget()
+                .reserve_at(index_control_bytes(), "key catalog metadata", offset)?;
+        Ok(Self {
+            index: Rc::new(KeyIndex {
+                bytes,
+                start,
+                offset,
+                count,
+                parent,
+                _control_charge: charge,
+            }),
+        })
+    }
+    pub fn keys(&self) -> Keys<'_> {
+        Keys {
+            wire: Wire {
+                bytes: self.index.bytes.as_slice(),
+                position: self.index.start,
+                origin: self.index.offset,
+                context: "directory key descriptor",
+            },
+            remaining: self.index.count,
+            owner: self.index.bytes.budget().identity(),
+        }
+    }
+    pub fn directory_offset(&self) -> u64 {
+        self.index.parent
+    }
     pub fn key_latest(&self, name: &[u8]) -> Result<Option<KeyDescriptor<'_>>, Error> {
         self.lookup(name, None)
     }
-
-    /// Select only the exact positive cycle; an absent cycle never falls back.
     pub fn key_exact(&self, name: &[u8], cycle: i16) -> Result<Option<KeyDescriptor<'_>>, Error> {
         if cycle <= 0 {
             return Err(Error::new(
                 ErrorKind::InvalidRequest,
                 "key cycle must be positive",
-                self.offset,
+                self.index.parent,
                 0,
             ));
         }
         self.lookup(name, Some(cycle))
     }
-
     fn lookup(&self, name: &[u8], cycle: Option<i16>) -> Result<Option<KeyDescriptor<'_>>, Error> {
         let mut selected: Option<KeyDescriptor<'_>> = None;
         let mut ambiguous = false;

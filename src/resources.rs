@@ -1,12 +1,212 @@
 use crate::{Error, ErrorKind};
 use std::cell::Cell;
 use std::num::NonZeroU64;
+use std::rc::Rc;
 
-/// Explicit finite owner limit. Automatic capacity detection belongs to the
-/// subsequent budgeting slice; this slice has no implicit budget.
-#[derive(Debug, Clone, Copy)]
+/// The sampled capacity used to resolve an automatic file-owner budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapacityBasis {
+    pub physical_bytes: u64,
+    pub container_ceiling_bytes: Option<u64>,
+    pub usable_capacity_bytes: u64,
+    pub cgroup_kind: Option<CgroupKind>,
+    pub checked_controls: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CgroupKind {
+    V1,
+    V2,
+}
+
+/// Opening-time provenance; later explicit limit changes do not rewrite it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetBasis {
+    Explicit { initial_limit_bytes: u64 },
+    Automatic(CapacityBasis),
+}
+
+#[derive(Debug)]
+pub(crate) struct OwnerIdentity {
+    _private: u8,
+}
+
+struct BudgetState {
+    limit: Cell<u64>,
+    retained: Cell<u64>,
+    peak: Cell<u64>,
+    basis: Cell<BudgetBasis>,
+    identity: OwnerIdentity,
+}
+
+/// A shared sequential accounting controller. Cloning it does not duplicate
+/// charges or establish another limit. Reservations and buffers retain it.
+#[derive(Clone)]
+pub struct MemoryBudget {
+    inner: Rc<BudgetState>,
+}
+
+impl MemoryBudget {
+    pub fn new(limit: u64) -> Result<Self, Error> {
+        if limit == 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "memory limit must be nonzero",
+                0,
+                0,
+            ));
+        }
+        let control =
+            (std::mem::size_of::<BudgetState>() + 2 * std::mem::size_of::<usize>()) as u64;
+        admit(limit, control, "memory accounting controller", 0)?;
+        Ok(Self {
+            inner: Rc::new(BudgetState {
+                limit: Cell::new(limit),
+                retained: Cell::new(control),
+                peak: Cell::new(control),
+                basis: Cell::new(BudgetBasis::Explicit {
+                    initial_limit_bytes: limit,
+                }),
+                identity: OwnerIdentity { _private: 0 },
+            }),
+        })
+    }
+    pub fn snapshot(&self) -> Accounting {
+        Accounting {
+            limit_bytes: self.inner.limit.get(),
+            retained_bytes: self.inner.retained.get(),
+            peak_bytes: self.inner.peak.get(),
+        }
+    }
+    pub fn basis(&self) -> BudgetBasis {
+        self.inner.basis.get()
+    }
+    /// Existing ownership survives reduction below live usage. Further
+    /// admission fails until storage is released or the caller raises the limit.
+    pub fn set_limit(&self, bytes: u64) -> Result<(), Error> {
+        if bytes == 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "memory limit must be nonzero",
+                0,
+                0,
+            ));
+        }
+        self.inner.limit.set(bytes);
+        Ok(())
+    }
+    pub fn reserve(&self, bytes: u64) -> Result<Reservation, Error> {
+        self.reserve_at(bytes, "memory reservation", 0)
+    }
+    pub(crate) fn reserve_at(
+        &self,
+        bytes: u64,
+        context: &'static str,
+        offset: u64,
+    ) -> Result<Reservation, Error> {
+        self.check_at(bytes, context, offset)?;
+        let next = self.inner.retained.get() + bytes;
+        self.inner.retained.set(next);
+        self.inner.peak.set(self.inner.peak.get().max(next));
+        Ok(Reservation {
+            budget: self.clone(),
+            bytes,
+        })
+    }
+    pub(crate) fn check_at(
+        &self,
+        bytes: u64,
+        context: &'static str,
+        offset: u64,
+    ) -> Result<(), Error> {
+        let next = self
+            .inner
+            .retained
+            .get()
+            .checked_add(bytes)
+            .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, context, offset, bytes))?;
+        admit(self.inner.limit.get(), next, context, offset)
+    }
+    pub fn allocate_buffer(&self, bytes: usize) -> Result<BudgetBuffer, Error> {
+        self.allocate_at(bytes, "buffer allocation", 0)
+    }
+    pub(crate) fn allocate_at(
+        &self,
+        bytes: usize,
+        context: &'static str,
+        offset: u64,
+    ) -> Result<BudgetBuffer, Error> {
+        let charge = self.reserve_at(bytes as u64, context, offset)?;
+        let data = zeroed_bytes(bytes, offset)?;
+        Ok(BudgetBuffer { data, charge })
+    }
+    pub(crate) fn identity(&self) -> &OwnerIdentity {
+        &self.inner.identity
+    }
+    pub(crate) fn set_basis(&self, basis: BudgetBasis) {
+        self.inner.basis.set(basis);
+    }
+}
+
+/// Admission for cooperating external workspace. Drop releases the charge;
+/// moving it with an allocation transfers ownership without charging twice.
+pub struct Reservation {
+    budget: MemoryBudget,
+    bytes: u64,
+}
+impl Reservation {
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.budget
+            .inner
+            .retained
+            .set(self.budget.inner.retained.get() - self.bytes);
+    }
+}
+
+/// Initialized storage charged to one owner. Replacement growth admits both
+/// allocations; failure preserves the old buffer and its contents.
+pub struct BudgetBuffer {
+    data: Box<[u8]>,
+    charge: Reservation,
+}
+impl BudgetBuffer {
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        &self.data
+    }
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+    pub fn resize(&mut self, bytes: usize) -> Result<(), Error> {
+        if bytes == self.len() {
+            return Ok(());
+        }
+        let mut replacement = self.charge.budget.allocate_buffer(bytes)?;
+        let keep = self.len().min(bytes);
+        replacement.data[..keep].copy_from_slice(&self.data[..keep]);
+        *self = replacement;
+        Ok(())
+    }
+    pub(crate) fn budget(&self) -> &MemoryBudget {
+        &self.charge.budget
+    }
+}
+
+/// Opening-time budget selection. Defaults sample capacity once per file;
+/// explicit limits bypass capacity detection completely.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ReadOptions {
-    pub(crate) budget: NonZeroU64,
+    pub(crate) budget: Option<NonZeroU64>,
 }
 
 impl ReadOptions {
@@ -19,73 +219,25 @@ impl ReadOptions {
                 bytes,
             )
         })?;
-        Ok(Self { budget })
+        Ok(Self {
+            budget: Some(budget),
+        })
     }
-    pub fn budget_bytes(self) -> u64 {
-        self.budget.get()
+    pub fn budget_bytes(self) -> Option<u64> {
+        self.budget.map(NonZeroU64::get)
     }
 }
 
-/// Framework metadata storage and fixed opening workspace. Excludes caller
-/// source storage, allocator overhead, diagnostics and process/runtime stacks.
-/// This accounting limit is distinct from process RSS.
+/// Live allocations plus active reservations under one owner. Peak is
+/// historical and can exceed a subsequently reduced limit. Includes controller,
+/// catalog/control storage, buffers and fixed opening/probe byte workspace.
+/// Excludes caller source storage, allocator overhead/rounding, bounded
+/// diagnostics, ordinary runtime stacks and OS caches; this is not process RSS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Accounting {
     pub limit_bytes: u64,
     pub retained_bytes: u64,
     pub peak_bytes: u64,
-}
-
-/// Sequential file-owner admission, shared by every borrowed directory view.
-pub(crate) struct Scope {
-    limit: u64,
-    retained: Cell<u64>,
-    peak: Cell<u64>,
-}
-
-impl Scope {
-    pub(crate) fn new(accounting: Accounting) -> Self {
-        Self {
-            limit: accounting.limit_bytes,
-            retained: Cell::new(accounting.retained_bytes),
-            peak: Cell::new(accounting.peak_bytes),
-        }
-    }
-    pub(crate) fn snapshot(&self) -> Accounting {
-        Accounting {
-            limit_bytes: self.limit,
-            retained_bytes: self.retained.get(),
-            peak_bytes: self.peak.get(),
-        }
-    }
-    pub(crate) fn reserve(
-        &self,
-        bytes: u64,
-        context: &'static str,
-        offset: u64,
-    ) -> Result<Charge<'_>, Error> {
-        let next = self
-            .retained
-            .get()
-            .checked_add(bytes)
-            .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, context, offset, bytes))?;
-        admit(self.limit, next, context, offset)?;
-        self.retained.set(next);
-        self.peak.set(self.peak.get().max(next));
-        Ok(Charge { scope: self, bytes })
-    }
-}
-
-pub(crate) struct Charge<'a> {
-    scope: &'a Scope,
-    bytes: u64,
-}
-impl Drop for Charge<'_> {
-    fn drop(&mut self) {
-        self.scope
-            .retained
-            .set(self.scope.retained.get() - self.bytes);
-    }
 }
 
 pub(crate) fn admit(

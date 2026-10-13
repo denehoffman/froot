@@ -11,6 +11,7 @@ pub enum ErrorKind {
     Allocation,
     InvalidRequest,
     InvalidHandle,
+    Configuration,
 }
 
 /// Context for a failed source range or ROOT structure. Failed reads are never
