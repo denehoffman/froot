@@ -92,7 +92,8 @@ impl Error {
     pub(crate) fn set_cause(&mut self, cause: io::Error) {
         self.details.get_or_insert_with(Default::default).cause = Some(cause);
     }
-    /// A custom codec error; the framework adds source/interpretation context.
+    /// A custom codec or mapping error; the framework adds available operation
+    /// context during preparation and decoding.
     pub fn codec(kind: ErrorKind, context: &'static str) -> Self {
         Self::new(kind, context, 0, 0)
     }

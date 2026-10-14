@@ -522,6 +522,22 @@ pub struct ReadExplanation<'a> {
     pub reads_complete_baskets: bool,
 }
 impl<'a, S: ByteSource> PreparedRead<'a, S> {
+    /// Resolve an application's borrowed mapping against this selection's
+    /// logical output. This does not change the selected ROOT representation.
+    pub fn prepare_mapping<M: crate::EventMapping>(
+        &self,
+    ) -> Result<crate::PreparedMapping<M>, Error> {
+        crate::PreparedMapping::new(
+            self.field(),
+            crate::ReadContext {
+                dataset_key_offset: self.metadata.key_offset,
+                field_index: Some(self.physical.index),
+                entries: None,
+                accounting: self.file.accounting(),
+            },
+            self.file.memory_budget(),
+        )
+    }
     pub fn field(&self) -> &FieldHandle {
         &self.field
     }

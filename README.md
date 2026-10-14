@@ -80,6 +80,75 @@ for result in reader.batches() {
 # }
 ```
 
+Applications implement `EventMapping` to bind a typed view of a prepared logical
+field. Preparation resolves names and shapes once; batch binding validates the
+required columns and any value constraints before row iteration. Both typed
+rows and bulk views borrow the same storage used by dynamic access:
+
+```rust
+use froot::{Error, ErrorKind, EventBatch, EventMapping, FieldHandle,
+    PrimitiveType, ReadOptions, RootFile, Shape};
+use froot::io::MemorySource;
+
+struct Integers;
+impl EventMapping for Integers {
+    type Binding = FieldHandle;
+    type Columns<'a> = &'a [i32];
+    type View<'a> = &'a i32;
+
+    fn bind(field: &FieldHandle) -> Result<Self::Binding, Error> {
+        if field.shape() != Some(Shape::Primitive(PrimitiveType::I32)) {
+            return Err(Error::codec(ErrorKind::InvalidRequest, "expected i32"));
+        }
+        Ok(field.clone())
+    }
+    fn bind_batch<'a>(field: &FieldHandle, batch: &'a EventBatch)
+        -> Result<Self::Columns<'a>, Error>
+    {
+        batch.column(field)?.as_i32()
+    }
+    fn view<'a>(columns: &Self::Columns<'a>, row: usize) -> Self::View<'a> {
+        &columns[row]
+    }
+}
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ttree_i32/events.root"));
+# let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(32_768)?)?;
+# let keys = file.key_catalog();
+# let tree = file.open_tree(&keys.key_latest(b"events")?.unwrap())?;
+# let field = tree.schema().field_named(b"value.I")?.unwrap();
+let plan = tree.prepare(&field)?;
+let mapping = plan.prepare_mapping::<Integers>()?;
+let mut reader = plan.reader(0..tree.entries(), 6, 24)?;
+let batch = reader.try_next_batch()?.unwrap();
+let first = {
+    let typed = batch.view_as(&mapping)?;
+    assert_eq!(*typed.columns(), &[0, -1, 1, i32::MIN, i32::MAX, 42]);
+    typed.rows().next().unwrap()
+}; // The temporary typed wrapper does not own the returned row.
+drop(mapping);
+drop(plan);
+assert_eq!(*first, 0); // Borrows batch, which is still alive.
+# Ok(())
+# }
+```
+
+Mappings can gather nested record members through checked `FieldHandle` children
+and `RecordColumns`, exposing native primitive slices or custom borrowed rows.
+Neither mappings nor their bindings require `Send`/`Sync`. A prepared mapping
+rejects a batch from another schema or selection before calling application
+binding code; a failed value check leaves the dynamic batch usable. Random typed
+row access checks bounds. Batch validation errors retain the known dataset key,
+physical field, entry range and current accounting. Row views may outlive mappings, readers and temporary
+iterators, but cannot outlive their batch. Caller mapping code is responsible for
+its declared validation and any allocations it makes.
+
+This slice still selects one top-level primitive or physics field per read plan.
+Mapping a physics record uses the plan's logical output field, preserving the
+separate source-class identity and ROOT decoder selection. It adds no implicit
+numeric conversion, owned row construction or native application-struct slice.
+
 Preparation resolves one exact field and validates its required index/layout.
 `explain()` describes the physical branch, basket count/index capacity, and
 complete-basket requirement. A schema may discover fields without a delivered
