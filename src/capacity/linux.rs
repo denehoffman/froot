@@ -98,10 +98,9 @@ pub(super) fn resolve_automatic(system: &impl System) -> Result<MemoryBudget, Er
         converted.offset = error.offset;
         converted.requested_bytes = error.requested_bytes;
         let kind = error
-            .cause
-            .as_ref()
+            .io_cause()
             .map_or(io::ErrorKind::Other, io::Error::kind);
-        converted.cause = Some(io::Error::new(kind, error));
+        converted.set_cause(io::Error::new(kind, error));
         converted
     })?;
     let capacity = basis.usable_capacity_bytes;
@@ -387,15 +386,13 @@ fn scan_v2(
             }
             Err(error)
                 if error
-                    .cause
-                    .as_ref()
+                    .io_cause()
                     .is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound)
                     && current == mount
                     && root == Path::new("/") => {}
             Err(error)
                 if error
-                    .cause
-                    .as_ref()
+                    .io_cause()
                     .is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound)
                     && current != mount =>
             {
@@ -697,7 +694,7 @@ mod tests {
         let error = resolve_automatic(&Denied).err().unwrap();
         assert_eq!(error.kind, ErrorKind::Configuration);
         assert_eq!(
-            error.cause.as_ref().unwrap().kind(),
+            error.io_cause().unwrap().kind(),
             io::ErrorKind::PermissionDenied
         );
         assert!(error.to_string().contains("/proc/meminfo"));

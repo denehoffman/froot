@@ -7,10 +7,23 @@ use std::rc::Rc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Primitive(PrimitiveType),
+    Record,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimitiveType {
     I32,
+    U32,
+    F64,
+}
+
+/// Logical construction input, independent of ROOT class identity or encoding.
+pub enum FieldType<'a> {
+    Primitive(PrimitiveType),
+    Record(&'a Schema),
+}
+pub struct RecordField<'a> {
+    pub name: &'a [u8],
+    pub value: FieldType<'a>,
 }
 
 /// Class evidence from the source's metadata encoding, distinct from a
@@ -41,6 +54,7 @@ struct Field {
     len: usize,
     shape: Option<Shape>,
     classes: Span,
+    child: Option<usize>,
 }
 struct SchemaData {
     names: BudgetBuffer,
@@ -48,6 +62,7 @@ struct SchemaData {
     dataset_name_len: usize,
     classes: BudgetArray<ClassEvidence>,
     dataset_classes: Span,
+    records: BudgetArray<Span>,
     _charge: Reservation,
 }
 
@@ -109,6 +124,7 @@ impl Schema {
                 len: 0,
                 shape: None,
                 classes: Span::default(),
+                child: None,
             },
             0,
         )?;
@@ -120,6 +136,7 @@ impl Schema {
                 len: name.len(),
                 shape,
                 classes,
+                child: None,
             };
         }
         Ok(Self {
@@ -129,12 +146,159 @@ impl Schema {
                 dataset_name_len: dataset_name.len(),
                 classes: arena.classes,
                 dataset_classes: dataset_class_span,
+                records: BudgetArray::filled(
+                    budget,
+                    1,
+                    Span {
+                        start: 0,
+                        len: count,
+                    },
+                    0,
+                )?,
                 _charge: charge,
             }),
         })
     }
-    pub fn len(&self) -> usize {
+    /// Construct a validated record graph from primitive fields and existing
+    /// immutable records. No source class or schema evolution is inferred.
+    pub fn record(
+        budget: &MemoryBudget,
+        name: &[u8],
+        fields: &[RecordField<'_>],
+    ) -> Result<Self, Error> {
+        let bad = || {
+            Error::new(
+                ErrorKind::InvalidRequest,
+                "record schema capacity or duplicate field",
+                0,
+                0,
+            )
+        };
+        let mut field_count = fields.len();
+        let mut node_count = 1usize;
+        let mut byte_count = name.len();
+        for (i, field) in fields.iter().enumerate() {
+            if fields[..i].iter().any(|other| other.name == field.name) {
+                return Err(bad());
+            }
+            byte_count = byte_count.checked_add(field.name.len()).ok_or_else(bad)?;
+            if let FieldType::Record(child) = field.value {
+                field_count = field_count
+                    .checked_add(child.data.fields.as_slice().len())
+                    .ok_or_else(bad)?;
+                node_count = node_count
+                    .checked_add(child.data.records.as_slice().len())
+                    .ok_or_else(bad)?;
+                byte_count = byte_count
+                    .checked_add(child.data.names.len())
+                    .ok_or_else(bad)?;
+            }
+        }
+        let charge = budget.reserve(
+            (std::mem::size_of::<SchemaData>() + 2 * std::mem::size_of::<usize>()) as u64,
+        )?;
+        let mut names = budget.allocate_buffer(byte_count)?;
+        names.as_mut_slice()[..name.len()].copy_from_slice(name);
+        let mut descriptors = BudgetArray::filled(
+            budget,
+            field_count,
+            Field {
+                start: 0,
+                len: 0,
+                shape: None,
+                classes: Span::default(),
+                child: None,
+            },
+            0,
+        )?;
+        let mut records = BudgetArray::filled(budget, node_count, Span::default(), 0)?;
+        records.as_mut_slice()[0] = Span {
+            start: 0,
+            len: fields.len(),
+        };
+        let mut name_at = name.len();
+        let mut field_at = fields.len();
+        let mut node_at = 1;
+        for (i, field) in fields.iter().enumerate() {
+            names.as_mut_slice()[name_at..name_at + field.name.len()].copy_from_slice(field.name);
+            let mut descriptor = Field {
+                start: name_at,
+                len: field.name.len(),
+                shape: None,
+                classes: Span::default(),
+                child: None,
+            };
+            name_at += field.name.len();
+            match field.value {
+                FieldType::Primitive(p) => descriptor.shape = Some(Shape::Primitive(p)),
+                FieldType::Record(child) => {
+                    descriptor.shape = Some(Shape::Record);
+                    descriptor.child = Some(node_at);
+                    let source = &child.data;
+                    names.as_mut_slice()[name_at..name_at + source.names.len()]
+                        .copy_from_slice(source.names.as_slice());
+                    for (j, old) in source.fields.as_slice().iter().enumerate() {
+                        descriptors.as_mut_slice()[field_at + j] = Field {
+                            start: name_at + old.start,
+                            len: old.len,
+                            shape: old.shape,
+                            classes: Span::default(),
+                            child: old.child.map(|n| n + node_at),
+                        };
+                    }
+                    for (j, old) in source.records.as_slice().iter().enumerate() {
+                        records.as_mut_slice()[node_at + j] = Span {
+                            start: field_at + old.start,
+                            len: old.len,
+                        };
+                    }
+                    name_at += source.names.len();
+                    field_at += source.fields.as_slice().len();
+                    node_at += source.records.as_slice().len();
+                }
+            }
+            descriptors.as_mut_slice()[i] = descriptor;
+        }
+        Ok(Self {
+            data: Rc::new(SchemaData {
+                names,
+                fields: descriptors,
+                records,
+                dataset_name_len: name.len(),
+                classes: BudgetArray::filled(budget, 0, ClassEvidence::default(), 0)?,
+                dataset_classes: Span::default(),
+                _charge: charge,
+            }),
+        })
+    }
+    pub fn fields(&self) -> Fields {
+        self.fields_for(0)
+    }
+    pub(crate) fn fields_for(&self, node: usize) -> Fields {
+        Fields {
+            schema: self.clone(),
+            span: self.data.records.as_slice()[node],
+            at: 0,
+        }
+    }
+    pub(crate) fn field_count(&self) -> usize {
         self.data.fields.as_slice().len()
+    }
+    pub(crate) fn primitive_at(&self, index: usize) -> Option<PrimitiveType> {
+        match self.data.fields.as_slice()[index].shape {
+            Some(Shape::Primitive(p)) => Some(p),
+            _ => None,
+        }
+    }
+    pub(crate) fn child(&self, index: usize) -> Option<usize> {
+        self.data.fields.as_slice()[index].child
+    }
+    pub(crate) fn contains(&self, node: usize, field: &FieldHandle) -> bool {
+        let span = self.data.records.as_slice()[node];
+        self.owns(field) && (span.start..span.start + span.len).contains(&field.index)
+    }
+    pub fn len(&self) -> usize {
+        self.data.records.as_slice()[0].len
     }
     pub fn dataset_name(&self) -> &[u8] {
         &self.data.names.as_slice()[..self.data.dataset_name_len]
@@ -177,6 +341,9 @@ impl Schema {
     pub(crate) fn owns(&self, field: &FieldHandle) -> bool {
         Rc::ptr_eq(&self.data, &field.schema.data)
     }
+    pub(crate) fn has_budget(&self, budget: &MemoryBudget) -> bool {
+        std::ptr::eq(self.data.names.budget().identity(), budget.identity())
+    }
 }
 
 /// Opaque identity checked against its schema and selected batch field.
@@ -199,6 +366,11 @@ impl FieldHandle {
     pub fn metadata_classes(&self) -> impl ExactSizeIterator<Item = MetadataClass<'_>> {
         let field = self.schema.data.fields.as_slice()[self.index];
         self.schema.data.class_evidence(field.classes)
+    }
+    pub fn children(&self) -> Option<Fields> {
+        self.schema
+            .child(self.index)
+            .map(|node| self.schema.fields_for(node))
     }
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.index == other.index && self.schema.owns(other)
@@ -249,3 +421,29 @@ impl EvidenceArena {
         }
     }
 }
+
+/// Fields of one record node; handles remain scoped to the owning schema.
+pub struct Fields {
+    schema: Schema,
+    span: Span,
+    at: usize,
+}
+impl Iterator for Fields {
+    type Item = FieldHandle;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.at == self.span.len {
+            return None;
+        }
+        let field = FieldHandle {
+            schema: self.schema.clone(),
+            index: self.span.start + self.at,
+        };
+        self.at += 1;
+        Some(field)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.span.len - self.at;
+        (n, Some(n))
+    }
+}
+impl ExactSizeIterator for Fields {}

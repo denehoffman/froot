@@ -45,7 +45,7 @@ Check out that capture or use the retained local copies, then run from the
 repository root:
 
 ```sh
-rtk proxy direnv exec . python3 docs/prototypes/compression-workspace/run.py
+direnv exec . python3 docs/prototypes/compression-workspace/run.py
 ```
 
 The driver creates ROOT blocks, runs the Rust probe with locked dependencies,

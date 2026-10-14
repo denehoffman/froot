@@ -8,9 +8,9 @@ reader consumes the committed `.root` files themselves.
 From the repository root:
 
 ```sh
-rtk proxy direnv exec . python3 tests/fixtures/ttree_i32/generate.py
-rtk proxy direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
-rtk proxy python3 tests/fixtures/ttree_i32/generate.py --check
+direnv exec . python3 tests/fixtures/ttree_i32/generate.py
+direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
+python3 tests/fixtures/ttree_i32/generate.py --check
 ```
 
 Generation replaces fixtures and the manifest. Verification reopens the existing

@@ -1,7 +1,7 @@
 use crate::{BudgetBuffer, Error, ErrorKind};
 
 #[derive(Clone)]
-pub(super) struct Wire<'a> {
+pub(crate) struct Wire<'a> {
     pub bytes: &'a [u8],
     pub at: usize,
     end: usize,
@@ -39,7 +39,7 @@ impl<'a> Wire<'a> {
             .at
             .checked_add(size)
             .filter(|&end| end <= self.end)
-            .ok_or_else(|| self.bad("truncated TTree structure"))?;
+            .ok_or_else(|| self.bad("truncated serialized structure"))?;
         let bytes = &self.bytes[self.at..end];
         self.at = end;
         Ok(bytes)
@@ -101,6 +101,15 @@ impl<'a> Wire<'a> {
             end: self.at,
             origin: self.origin,
         })
+    }
+    pub fn frame_any(&mut self) -> Result<(u16, Self), Error> {
+        let count = self.u32()?;
+        let mut inner = self.counted(count)?;
+        let version = inner.u16()?;
+        Ok((version, inner))
+    }
+    pub fn origin(&self) -> u64 {
+        self.origin
     }
     pub fn frame(&mut self, version: u16) -> Result<Self, Error> {
         let count = self.u32()?;
@@ -197,12 +206,12 @@ impl<'a> Wire<'a> {
         Ok(Pointer::Object { class, body })
     }
 }
-pub(super) enum Pointer<'a> {
+pub(crate) enum Pointer<'a> {
     Null,
     Reference,
     Object { class: &'a [u8], body: Wire<'a> },
 }
-pub(super) struct ObjectMap {
+pub(crate) struct ObjectMap {
     pub marks: BudgetBuffer,
     pub base: usize,
 }

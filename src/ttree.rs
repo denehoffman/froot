@@ -1,12 +1,11 @@
-mod wire;
 use crate::io::ByteSource;
 use crate::resources::BudgetArray;
+use crate::wire::{ObjectMap, Pointer, Wire};
 use crate::{
     BudgetBuffer, Error, ErrorKind, EventBatch, FieldHandle, KeyDescriptor, PrimitiveType,
     Reservation, RootFile, Schema, Shape,
 };
 use std::{ops::Range, rc::Rc};
-use wire::{ObjectMap, Pointer, Wire};
 
 #[derive(Clone, Copy, Default)]
 struct Branch {

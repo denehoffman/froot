@@ -172,6 +172,79 @@ compression, embedded baskets, offset/displacement maps, external branch files,
 other value types and nested-directory TTree opening remain subsequent work.
 This is not the complete TTree release milestone.
 
+Standalone root-directory `TLorentzVector` version 4 and `TVector3` version 3
+objects now load as retained shared Record values, using an explicit decoder
+registry. This is a separate operation from event-batch reading:
+
+```rust
+use froot::{DecoderRegistry, ReadOptions, RootFile};
+use froot::io::MemorySource;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics/physics.root"));
+let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(100_000)?)?;
+let keys = file.key_catalog();
+let plan = file.prepare_object(&keys.key_latest(b"p4")?.unwrap(), &DecoderRegistry::standard())?;
+assert_eq!(plan.source_class().version(), 4);
+assert_eq!(plan.source_class().checksum(), Some(0xe3dec1a1));
+let energy = plan.schema().field_named(b"fE")?.unwrap();
+let momentum = plan.schema().field_named(b"fP")?.unwrap();
+let value = file.load_object(&plan)?;
+drop(plan);
+drop(file);
+let record = value.record();
+assert_eq!(record.f64(&energy)?, 10.5);
+let p = record.record(&momentum)?;
+assert_eq!(p.f64(&p.field_named(b"fX")?.unwrap())?, 1.25);
+# Ok(())
+# }
+```
+
+`SourceCatalog` retains actual class versions/checksums and qualified member/base
+declarations separately from logical `Schema` and Rust `ValueMapping` views.
+Missing catalog records are not fabricated. The known TObject base uses its own
+version and available base-checksum evidence, with its provenance inspectable.
+The logical record retains explicit TObject subrecords (`fUniqueID`, `fBits`),
+nested `fP` and exact f64 values. `FieldHandle::children()` exposes record graph
+relationships; handles are checked against the schema and enclosing record.
+Loaded records retain storage/catalog charges and perform no later source I/O.
+A manual `ValueMapping` can return borrowed views independent of its binding's
+lifetime. Explicit source/interpretation changes remain a codec responsibility.
+
+`DecoderRegistry::standard()` supplies only the admitted physics/base versions.
+`register` rejects exact class/version conflicts unless `RegistrationPolicy::Replace`
+is explicit. Unsupported versions/checksums never select a nearest/newest codec
+or metadata fallback. Preparation freezes concrete child plans and their owned
+catalog; dropping or changing the registry cannot change an existing plan.
+Only objectwise transport is delivered here. Known dependencies resolve before
+loading; each encountered nested/base version is independently checked.
+
+External `DecoderFactory` implementations return `PreparedDecoder` via the
+public `DecodeRequest::finish` helper. It admits the concrete plan allocation
+and rejects foreign output-schema owners; factories cannot substitute a plan
+for another source representation. `prepare_child`, bounded `DecodeContext`
+reads/nested dispatch/workspace helpers, `Schema::record` and `RecordBuilder`
+provide the complete support surface without file traversal or private storage.
+Builders reject wrong/missing/duplicate fields and scalar types. Declared frames
+must be fully consumed before immutable output is published. Failed work is
+discarded; previously loaded values remain valid. Resource refusal permits
+explicit retry after releasing storage or raising the owner's limit.
+
+Catalogs, logical schemas, plan/control storage, working buffers, loaded values
+and cooperating codec workspace share the file's budget. Caller-owned registry
+configuration and arbitrary hidden allocations in custom code are excluded;
+cooperating extensions reserve additional plan storage through the request's
+budget and execution scratch through the context. Errors preserve original
+causes and expose `object_context()` with class/version/checksum, key, stage,
+observed mismatching version and accounting. Diagnostic class names are bounded
+to 256 bytes with an explicit truncation flag; source catalog names remain exact.
+
+The physics profile is the uncompressed producer-backed bootstrap catalog and
+counted object framing documented in the [physics corpus](tests/fixtures/physics/README.md).
+Historical versions, arbitrary metadata-driven codecs, event/memberwise/split
+physics, references, nested-directory object loading and encoding remain later
+slices. An unrelated key remains discoverable even when its object is unsupported.
+
 The initial writer creates one fixed-schema uncompressed i32 TTree in an owned
 or exclusively borrowed, initially empty `Write + Seek` destination:
 
@@ -278,6 +351,7 @@ cargo check --locked
 cargo test --locked
 python3 tests/fixtures/root_keys/generate.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
+python3 tests/fixtures/physics/generate.py --check
 python3 tests/fixtures/ttree_write/metadata.py --check
 ```
 
@@ -286,6 +360,7 @@ Pinned producer/readback checks run separately:
 ```sh
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
+direnv exec . python3 tests/fixtures/physics/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/metadata.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/verify.py --verify
 ```

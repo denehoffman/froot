@@ -34,7 +34,13 @@ pub struct Error {
     pub offset: u64,
     pub requested_bytes: u64,
     pub read_context: Option<ReadContext>,
-    pub(crate) cause: Option<io::Error>,
+    details: Option<Box<ErrorDetails>>,
+}
+
+#[derive(Debug, Default)]
+struct ErrorDetails {
+    cause: Option<io::Error>,
+    object: Option<crate::ObjectContext>,
 }
 
 impl Error {
@@ -50,7 +56,7 @@ impl Error {
             offset,
             requested_bytes,
             read_context: None,
-            cause: None,
+            details: None,
         }
     }
     pub(crate) fn io(
@@ -65,8 +71,30 @@ impl Error {
             offset,
             requested_bytes,
             read_context: None,
-            cause: Some(cause),
+            details: Some(Box::new(ErrorDetails {
+                cause: Some(cause),
+                object: None,
+            })),
         }
+    }
+    pub fn object_context(&self) -> Option<&crate::ObjectContext> {
+        self.details.as_ref().and_then(|d| d.object.as_ref())
+    }
+    pub(crate) fn object_context_mut(&mut self) -> Option<&mut crate::ObjectContext> {
+        self.details.as_mut().and_then(|d| d.object.as_mut())
+    }
+    pub(crate) fn set_object_context(&mut self, context: crate::ObjectContext) {
+        self.details.get_or_insert_with(Default::default).object = Some(context);
+    }
+    pub(crate) fn io_cause(&self) -> Option<&io::Error> {
+        self.details.as_ref().and_then(|d| d.cause.as_ref())
+    }
+    pub(crate) fn set_cause(&mut self, cause: io::Error) {
+        self.details.get_or_insert_with(Default::default).cause = Some(cause);
+    }
+    /// A custom codec error; the framework adds source/interpretation context.
+    pub fn codec(kind: ErrorKind, context: &'static str) -> Self {
+        Self::new(kind, context, 0, 0)
     }
 }
 
@@ -88,7 +116,19 @@ impl fmt::Display for Error {
                 context.accounting.limit_bytes
             )?;
         }
-        if let Some(cause) = &self.cause {
+        if let Some(context) = self.object_context() {
+            write!(
+                f,
+                " [object {:?}, class {}, prepared version {:?}, observed {:?}, checksum {:?}, stage {}]",
+                context.key_offset,
+                String::from_utf8_lossy(context.source.name()),
+                context.source.version,
+                context.observed_version,
+                context.source.checksum,
+                context.stage
+            )?;
+        }
+        if let Some(cause) = self.io_cause() {
             write!(f, ": {cause}")?;
         }
         Ok(())
@@ -97,6 +137,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.cause.as_ref().map(|cause| cause as _)
+        self.io_cause().map(|cause| cause as _)
     }
 }

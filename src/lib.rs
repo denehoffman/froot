@@ -23,3 +23,10 @@ pub use writer::{
     Aborted, FileWriter, Finished, WriteError, WriteFailure, WriteOptions, WriteProgress,
     WriteStage, WriterState,
 };
+
+mod decoder;
+mod value;
+mod wire;
+pub use decoder::*;
+pub use schema::{FieldType, Fields, RecordField};
+pub use value::{LoadedObject, RecordBuilder, RecordView, ScalarValue, ValueMapping};

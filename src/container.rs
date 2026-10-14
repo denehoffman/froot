@@ -158,6 +158,59 @@ impl<S: ByteSource> RootFile<S> {
     pub(crate) fn source_begin(&self) -> u64 {
         self.root_offset
     }
+    /// Bootstrap class metadata through the physical StreamerInfo key, which
+    /// is not a user directory entry. Returned bytes keep the owner's charge.
+    pub(crate) fn streamer_info(&self) -> Result<(BudgetBuffer, usize, u64), Error> {
+        let _workspace = self
+            .accounting
+            .reserve_at(8, "StreamerInfo header workspace", 37)?;
+        let mut location = [0; 8];
+        read(&self.source, 37, &mut location, "StreamerInfo location")?;
+        let offset = u32::from_be_bytes(location[..4].try_into().unwrap()) as u64;
+        let len = u32::from_be_bytes(location[4..].try_into().unwrap()) as usize;
+        if offset < self.root_offset
+            || len < 26
+            || offset
+                .checked_add(len as u64)
+                .is_none_or(|end| end > self.end)
+        {
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                "StreamerInfo extent",
+                offset,
+                len as u64,
+            ));
+        }
+        let mut data = self
+            .accounting
+            .allocate_at(len, "StreamerInfo record", offset)?;
+        read(
+            &self.source,
+            offset,
+            data.as_mut_slice(),
+            "StreamerInfo record",
+        )?;
+        let mut wire = Wire::new(data.as_slice(), offset, "StreamerInfo key");
+        let key = parse_key(&mut wire)?;
+        if key.offset != offset
+            || key.parent_offset != self.root_offset
+            || key.record_bytes as usize != len
+            || key.class_name != b"TList"
+            || key.name != b"StreamerInfo"
+        {
+            return Err(wire.bad("StreamerInfo key identity"));
+        }
+        if key.object_bytes != key.record_bytes - key.key_bytes as u32 {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "compressed StreamerInfo",
+                offset,
+                len as u64,
+            ));
+        }
+        let key_bytes = key.key_bytes as usize;
+        Ok((data, key_bytes, offset))
+    }
     /// Load a checked root-directory key's uncompressed payload. Engines do
     /// not bypass key provenance or trust a stale index over physical bytes.
     pub(crate) fn payload(

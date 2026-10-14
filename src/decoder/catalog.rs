@@ -1,0 +1,402 @@
+use crate::resources::BudgetArray;
+use crate::wire::{ObjectMap, Pointer, Wire};
+use crate::{BudgetBuffer, Error, ErrorKind, Reservation};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Default)]
+struct Span {
+    at: usize,
+    len: usize,
+}
+#[derive(Clone, Copy, Default)]
+struct Class {
+    name: Span,
+    version: u16,
+    checksum: u32,
+    members: Span,
+}
+#[derive(Clone, Copy, Default)]
+struct Member {
+    name: Span,
+    title: Span,
+    kind: Span,
+    type_name: Span,
+    type_code: u32,
+    size: u32,
+    array_len: u32,
+    array_dim: u32,
+    max_index: [u32; 5],
+    base_version: Option<u16>,
+}
+struct CatalogData {
+    bytes: BudgetBuffer,
+    classes: BudgetArray<Class>,
+    members: BudgetArray<Member>,
+    origin: u64,
+    key_bytes: usize,
+    _charge: Reservation,
+}
+/// Owned validated source declarations. Retaining a class retains its catalog
+/// and owner accounting; no descriptor performs I/O.
+#[derive(Clone)]
+pub struct SourceCatalog {
+    data: Rc<CatalogData>,
+}
+#[derive(Clone)]
+pub struct SourceClass {
+    catalog: SourceCatalog,
+    index: Option<usize>,
+    base_checksum: Option<u32>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceBasis {
+    StreamerInfo,
+    KnownBase,
+}
+#[derive(PartialEq, Eq)]
+pub struct SourceMember<'a> {
+    pub declaring_class: &'a [u8],
+    pub name: &'a [u8],
+    pub title: &'a [u8],
+    pub streamer_kind: &'a [u8],
+    pub type_name: &'a [u8],
+    pub type_code: u32,
+    pub size: u32,
+    pub array_len: u32,
+    pub array_dim: u32,
+    pub max_index: [u32; 5],
+    pub base_version: Option<u16>,
+    pub base_checksum: Option<u32>,
+}
+impl SourceCatalog {
+    pub(crate) fn parse(bytes: BudgetBuffer, key_bytes: usize, origin: u64) -> Result<Self, Error> {
+        let budget = bytes.budget().clone();
+        let charge = budget.reserve(
+            (std::mem::size_of::<CatalogData>() + 2 * std::mem::size_of::<usize>()) as u64,
+        )?;
+        let mut map = ObjectMap {
+            marks: budget.allocate_at(
+                bytes.len() - key_bytes,
+                "StreamerInfo object tags",
+                origin,
+            )?,
+            base: key_bytes,
+        };
+        let payload = &bytes.as_slice()[key_bytes..];
+        let (nc, nm) = scan(
+            payload,
+            origin + key_bytes as u64,
+            &mut map,
+            |_, _| {},
+            |_, _| {},
+        )?;
+        let mut classes = BudgetArray::filled(&budget, nc, Class::default(), origin)?;
+        let mut members = BudgetArray::filled(&budget, nm, Member::default(), origin)?;
+        map.marks.as_mut_slice().fill(0);
+        scan(
+            payload,
+            origin + key_bytes as u64,
+            &mut map,
+            |i, c| classes.as_mut_slice()[i] = c,
+            |i, m| members.as_mut_slice()[i] = m,
+        )?;
+        Ok(Self {
+            data: Rc::new(CatalogData {
+                bytes,
+                classes,
+                members,
+                origin,
+                key_bytes,
+                _charge: charge,
+            }),
+        })
+    }
+    fn text(&self, span: Span) -> &[u8] {
+        &self.data.bytes.as_slice()
+            [self.data.key_bytes + span.at..self.data.key_bytes + span.at + span.len]
+    }
+    pub fn classes(&self) -> impl ExactSizeIterator<Item = SourceClass> + '_ {
+        (0..self.data.classes.as_slice().len()).map(|index| SourceClass {
+            catalog: self.clone(),
+            index: Some(index),
+            base_checksum: None,
+        })
+    }
+    /// Exact version selection; missing version information is not a latest-version request.
+    pub fn resolve(&self, name: &[u8], version: Option<u16>) -> Result<SourceClass, Error> {
+        let mut chosen: Option<SourceClass> = None;
+        for class in self
+            .classes()
+            .filter(|c| c.name() == name && version.is_none_or(|v| v == c.version()))
+        {
+            if let Some(previous) = &chosen {
+                if previous.version() != class.version()
+                    || previous.checksum() != class.checksum()
+                    || !previous.members().eq(class.members())
+                {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        "ambiguous source class definitions",
+                        self.data.origin,
+                        0,
+                    ));
+                }
+            } else {
+                chosen = Some(class);
+            }
+        }
+        if let Some(class) = chosen {
+            return Ok(class);
+        }
+        // TObject is an uncounted standard base in this admitted profile. A
+        // known base version is required; no absent catalog checksum is invented.
+        if name == b"TObject" && version == Some(1) {
+            let mut checksum = None;
+            let mut found = false;
+            for member in self
+                .data
+                .members
+                .as_slice()
+                .iter()
+                .filter(|m| self.text(m.name) == name && m.base_version == version)
+            {
+                let observed = (member.max_index[1] != 0).then_some(member.max_index[1]);
+                if found && checksum != observed {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        "conflicting base checksum evidence",
+                        self.data.origin,
+                        0,
+                    ));
+                }
+                found = true;
+                checksum = observed;
+            }
+            if !found {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "missing base representation evidence",
+                    self.data.origin,
+                    0,
+                ));
+            }
+            return Ok(SourceClass {
+                catalog: self.clone(),
+                index: None,
+                base_checksum: checksum,
+            });
+        }
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "source class/version is absent from catalog",
+            self.data.origin,
+            0,
+        ))
+    }
+}
+impl SourceClass {
+    pub(crate) fn same_definition(&self, other: &Self) -> bool {
+        self.name() == other.name()
+            && self.version() == other.version()
+            && self.checksum() == other.checksum()
+            && self.basis() == other.basis()
+            && self.members().eq(other.members())
+    }
+    pub fn name(&self) -> &[u8] {
+        self.index
+            .map(|i| {
+                self.catalog
+                    .text(self.catalog.data.classes.as_slice()[i].name)
+            })
+            .unwrap_or(b"TObject")
+    }
+    pub fn version(&self) -> u16 {
+        self.index
+            .map(|i| self.catalog.data.classes.as_slice()[i].version)
+            .unwrap_or(1)
+    }
+    pub fn checksum(&self) -> Option<u32> {
+        self.index
+            .map(|i| self.catalog.data.classes.as_slice()[i].checksum)
+            .or(self.base_checksum)
+    }
+    pub fn basis(&self) -> SourceBasis {
+        if self.index.is_some() {
+            SourceBasis::StreamerInfo
+        } else {
+            SourceBasis::KnownBase
+        }
+    }
+    pub fn catalog(&self) -> &SourceCatalog {
+        &self.catalog
+    }
+    pub fn members(&self) -> impl ExactSizeIterator<Item = SourceMember<'_>> {
+        let span = self
+            .index
+            .map(|i| self.catalog.data.classes.as_slice()[i].members)
+            .unwrap_or_default();
+        self.catalog.data.members.as_slice()[span.at..span.at + span.len]
+            .iter()
+            .map(|m| SourceMember {
+                declaring_class: self.name(),
+                name: self.catalog.text(m.name),
+                title: self.catalog.text(m.title),
+                streamer_kind: self.catalog.text(m.kind),
+                type_name: self.catalog.text(m.type_name),
+                type_code: m.type_code,
+                size: m.size,
+                array_len: m.array_len,
+                array_dim: m.array_dim,
+                max_index: m.max_index,
+                base_version: m.base_version,
+                base_checksum: m
+                    .base_version
+                    .and_then(|_| (m.max_index[1] != 0).then_some(m.max_index[1])),
+            })
+    }
+}
+impl std::fmt::Debug for SourceClass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceClass")
+            .field("name", &String::from_utf8_lossy(self.name()))
+            .field("version", &self.version())
+            .field("checksum", &self.checksum())
+            .field("basis", &self.basis())
+            .finish()
+    }
+}
+fn span(text: &[u8], bytes: &[u8]) -> Span {
+    Span {
+        at: text.as_ptr() as usize - bytes.as_ptr() as usize,
+        len: text.len(),
+    }
+}
+fn scan(
+    bytes: &[u8],
+    origin: u64,
+    map: &mut ObjectMap,
+    mut class_out: impl FnMut(usize, Class),
+    mut member_out: impl FnMut(usize, Member),
+) -> Result<(usize, usize), Error> {
+    let mut outer = Wire::new(bytes, origin);
+    let mut list = outer.frame(5)?;
+    list.tobject()?;
+    list.string()?;
+    let count = list.count()?;
+    if count > list.remaining() / 4 {
+        return Err(list.bad("StreamerInfo list count"));
+    }
+    let mut member_at = 0;
+    for i in 0..count {
+        let Pointer::Object { class, mut body } = list.pointer(map)? else {
+            return Err(list.unsupported("referenced StreamerInfo definition"));
+        };
+        if class != b"TStreamerInfo" {
+            return Err(body.unsupported("StreamerInfo list element class"));
+        }
+        let mut info = body.frame(10)?;
+        let name = info.named()?;
+        let checksum = info.u32()?;
+        let version = info.u32()?;
+        if version > u16::MAX as u32 {
+            return Err(info.unsupported("source class version width"));
+        }
+        let Pointer::Object {
+            class,
+            body: mut elements_body,
+        } = info.pointer(map)?
+        else {
+            return Err(info.unsupported("referenced streamer elements"));
+        };
+        if class != b"TObjArray" {
+            return Err(info.unsupported("streamer element array class"));
+        }
+        let (mut array, n) = elements_body.array()?;
+        let start = member_at;
+        for _ in 0..n {
+            let Pointer::Object {
+                class: kind,
+                mut body,
+            } = array.pointer(map)?
+            else {
+                return Err(array.unsupported("referenced streamer element"));
+            };
+            let mut derived = body.frame(match kind {
+                b"TStreamerBase" => 3,
+                b"TStreamerBasicType" => 2,
+                b"TStreamerObject" => 2,
+                _ => {
+                    return Err(body
+                        .unsupported("streamer element kind outside standalone physics profile"));
+                }
+            })?;
+            let mut element = derived.frame(4)?;
+            let mut named = element.frame(1)?;
+            named.tobject()?;
+            let member_name = named.string()?;
+            let title = named.string()?;
+            named.finish()?;
+            let type_code = element.u32()?;
+            let size = element.u32()?;
+            let array_len = element.u32()?;
+            let array_dim = element.u32()?;
+            if array_dim > 5 {
+                return Err(element.bad("streamer array dimensions"));
+            }
+            let mut max_index = [0; 5];
+            for index in &mut max_index {
+                *index = element.u32()?;
+            }
+            let type_name = element.string()?;
+            element.finish()?;
+            let base_version = if kind == b"TStreamerBase" {
+                Some(
+                    u16::try_from(derived.u32()?)
+                        .map_err(|_| derived.unsupported("base version width"))?,
+                )
+            } else {
+                None
+            };
+            derived.finish()?;
+            body.finish()?;
+            member_out(
+                member_at,
+                Member {
+                    name: span(member_name, bytes),
+                    title: span(title, bytes),
+                    kind: span(kind, bytes),
+                    type_name: span(type_name, bytes),
+                    type_code,
+                    size,
+                    array_len,
+                    array_dim,
+                    max_index,
+                    base_version,
+                },
+            );
+            member_at = member_at
+                .checked_add(1)
+                .ok_or_else(|| array.bad("streamer member count overflow"))?;
+        }
+        array.finish()?;
+        elements_body.finish()?;
+        info.finish()?;
+        body.finish()?;
+        // Standard short option is empty for this metadata bootstrap profile.
+        if list.u8()? != 0 {
+            return Err(list.unsupported("StreamerInfo list option"));
+        }
+        class_out(
+            i,
+            Class {
+                name: span(name, bytes),
+                version: version as u16,
+                checksum,
+                members: Span { at: start, len: n },
+            },
+        );
+    }
+    list.finish()?;
+    outer.finish()?;
+    Ok((count, member_at))
+}

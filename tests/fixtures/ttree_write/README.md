@@ -20,9 +20,9 @@ reference binary hash, declaration-table hash and source revision. Updating the
 declarations requires regeneration and independent review of this evidence.
 
 ```sh
-rtk proxy direnv exec . python3 tests/fixtures/ttree_write/metadata.py
-rtk proxy direnv exec . python3 tests/fixtures/ttree_write/metadata.py --verify
-rtk proxy python3 tests/fixtures/ttree_write/metadata.py --check
+direnv exec . python3 tests/fixtures/ttree_write/metadata.py
+direnv exec . python3 tests/fixtures/ttree_write/metadata.py --verify
+python3 tests/fixtures/ttree_write/metadata.py --check
 ```
 
 Only generation replaces source/manifest files. `--verify` compares newly
@@ -48,8 +48,8 @@ templates. `output-manifest.json` records exact output hashes/configurations and
 the verifier/toolchain environment. No throughput or MSRV claim follows.
 
 ```sh
-rtk proxy direnv exec . python3 tests/fixtures/ttree_write/verify.py
-rtk proxy direnv exec . python3 tests/fixtures/ttree_write/verify.py --verify
+direnv exec . python3 tests/fixtures/ttree_write/verify.py
+direnv exec . python3 tests/fixtures/ttree_write/verify.py --verify
 ```
 
 The first command refreshes the output manifest only after all ROOT checks pass.

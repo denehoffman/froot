@@ -9,7 +9,7 @@ pub(crate) fn configuration(reason: &'static str) -> Error {
         0,
         0,
     );
-    error.cause = Some(std::io::Error::new(std::io::ErrorKind::InvalidData, reason));
+    error.set_cause(std::io::Error::new(std::io::ErrorKind::InvalidData, reason));
     error
 }
 
