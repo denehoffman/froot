@@ -24,7 +24,8 @@ pub enum ErrorKind {
     Configuration,
 }
 
-/// Context for a failed source range or ROOT structure. Failed reads are never
+/// Context for a failed I/O range or ROOT structure. The operation identifies
+/// whether byte offsets refer to source or destination. Failed reads are never
 /// interpreted. The underlying I/O cause is preserved through `source()`.
 #[derive(Debug)]
 pub struct Error {
@@ -73,7 +74,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{:?}: {} at source offset {} ({} bytes)",
+            "{:?}: {} at byte offset {} ({} bytes)",
             self.kind, self.context, self.offset, self.requested_bytes
         )?;
         if let Some(context) = &self.read_context {

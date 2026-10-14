@@ -1,0 +1,373 @@
+use std::io::{self, Seek, SeekFrom, Write};
+
+pub(super) const FILE_NAME: &[u8] = b"froot.root";
+pub(super) const BEGIN: u64 = 100;
+pub(super) const NAME_BYTES: u32 = 56;
+pub(super) const PREFIX_END: u64 = BEGIN + NAME_BYTES as u64 + 60;
+pub(super) const SMALL_FILE_LIMIT: u64 = 2_000_000_000;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct BasketIndex {
+    pub seek: u64,
+    pub bytes: u32,
+    pub first: u64,
+}
+pub(super) struct Names<'a> {
+    pub tree: &'a [u8],
+    pub field: &'a [u8],
+    pub leaf_title: &'a [u8],
+}
+pub(super) fn string_bytes(s: &[u8]) -> usize {
+    s.len() + if s.len() >= 255 { 5 } else { 1 }
+}
+pub(super) fn key_bytes(class: &[u8], name: &[u8], title: &[u8], large: bool) -> usize {
+    (if large { 34 } else { 26 }) + string_bytes(class) + string_bytes(name) + string_bytes(title)
+}
+pub(super) struct Encoder<'a, W> {
+    pub sink: &'a mut W,
+    pub pos: u64,
+    pub base: u64,
+}
+impl<W: Write + Seek> Encoder<'_, W> {
+    pub fn bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.sink.write_all(bytes)?;
+        self.pos += bytes.len() as u64;
+        Ok(())
+    }
+    pub fn u8(&mut self, n: u8) -> io::Result<()> {
+        self.bytes(&[n])
+    }
+    pub fn u16(&mut self, n: u16) -> io::Result<()> {
+        self.bytes(&n.to_be_bytes())
+    }
+    pub fn u32(&mut self, n: u32) -> io::Result<()> {
+        self.bytes(&n.to_be_bytes())
+    }
+    pub fn u64(&mut self, n: u64) -> io::Result<()> {
+        self.bytes(&n.to_be_bytes())
+    }
+    pub fn seek(&mut self, offset: u64) -> io::Result<()> {
+        self.sink.seek(SeekFrom::Start(offset))?;
+        self.pos = offset;
+        Ok(())
+    }
+    pub fn string(&mut self, s: &[u8]) -> io::Result<()> {
+        if s.len() >= 255 {
+            self.u8(255)?;
+            self.u32(s.len() as u32)?;
+        } else {
+            self.u8(s.len() as u8)?;
+        }
+        self.bytes(s)
+    }
+    pub fn begin_frame(&mut self, version: u16) -> io::Result<u64> {
+        let start = self.pos;
+        self.u32(0)?;
+        self.u16(version)?;
+        Ok(start)
+    }
+    pub fn end_frame(&mut self, start: u64) -> io::Result<()> {
+        let end = self.pos;
+        let size = end - start - 4;
+        if size >= 0x40000000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ROOT frame exceeds 30-bit count",
+            ));
+        }
+        self.seek(start)?;
+        self.u32(size as u32 | 0x40000000)?;
+        self.seek(end)
+    }
+    pub fn object(&mut self, class: &[u8]) -> io::Result<(u64, u32)> {
+        let at = self.pos;
+        self.u32(0)?;
+        self.u32(u32::MAX)?;
+        self.bytes(class)?;
+        self.u8(0)?;
+        Ok((at, (at - self.base + 2) as u32))
+    }
+    pub fn tobject(&mut self) -> io::Result<()> {
+        self.u16(1)?;
+        self.u32(0)?;
+        self.u32(0)
+    }
+    pub fn named(&mut self, name: &[u8], title: &[u8]) -> io::Result<()> {
+        let frame = self.begin_frame(1)?;
+        self.tobject()?;
+        self.string(name)?;
+        self.string(title)?;
+        self.end_frame(frame)
+    }
+    pub fn array(&mut self, count: usize) -> io::Result<u64> {
+        let frame = self.begin_frame(3)?;
+        self.tobject()?;
+        self.string(b"")?;
+        self.u32(count as u32)?;
+        self.u32(0)?;
+        Ok(frame)
+    }
+    pub fn features(&mut self) -> io::Result<()> {
+        let frame = self.begin_frame(0)?;
+        self.u32(0x1aa12f10)?;
+        self.u8(0)?;
+        self.end_frame(frame)
+    }
+    pub fn key(
+        &mut self,
+        class: &[u8],
+        name: &[u8],
+        title: &[u8],
+        seek: u64,
+        parent: u64,
+        body: usize,
+    ) -> io::Result<()> {
+        let key = key_bytes(class, name, title, false);
+        self.u32((key + body) as u32)?;
+        self.u16(4)?;
+        self.u32(body as u32)?;
+        self.u32(0x7c420000)?;
+        self.u16(key as u16)?;
+        self.u16(1)?;
+        self.u32(seek as u32)?;
+        self.u32(parent as u32)?;
+        self.string(class)?;
+        self.string(name)?;
+        self.string(title)
+    }
+    pub fn header(
+        &mut self,
+        end: u64,
+        free: u64,
+        free_bytes: u32,
+        info: u64,
+        info_bytes: u32,
+    ) -> io::Result<()> {
+        self.seek(0)?;
+        self.bytes(b"root")?;
+        self.u32(64004)?;
+        self.u32(BEGIN as u32)?;
+        self.u32(end as u32)?;
+        self.u32(free as u32)?;
+        self.u32(free_bytes)?;
+        self.u32(u32::from(free != 0))?;
+        self.u32(NAME_BYTES)?;
+        self.u8(4)?;
+        self.u32(0)?;
+        self.u32(info as u32)?;
+        self.u32(info_bytes)?;
+        self.u16(1)?;
+        self.bytes(&[0; 16])?;
+        self.bytes(&[0; 37])
+    }
+    pub fn directory(&mut self, list: u64, list_bytes: u32) -> io::Result<()> {
+        self.u16(5)?;
+        self.u32(0x7c420000)?;
+        self.u32(0x7c420000)?;
+        self.u32(list_bytes)?;
+        self.u32(NAME_BYTES)?;
+        self.u32(BEGIN as u32)?;
+        self.u32(0)?;
+        self.u32(list as u32)?;
+        self.u16(1)?;
+        self.bytes(&[0; 16])?;
+        self.bytes(&[0; 12])
+    }
+    pub fn prefix(&mut self) -> io::Result<()> {
+        self.header(0, 0, 0, 0, 0)?;
+        self.key(b"TFile", FILE_NAME, b"", BEGIN, 0, 72)?;
+        self.string(FILE_NAME)?;
+        self.string(b"")?;
+        self.directory(0, 0)
+    }
+    pub fn basket(&mut self, names: &Names<'_>, data: &[u8]) -> io::Result<BasketIndex> {
+        let start = self.pos;
+        let ordinary = key_bytes(b"TBasket", names.field, names.tree, true);
+        let total = ordinary + 19 + data.len();
+        // The TBasket extension is part of fKeylen, not fObjlen.
+        self.u32(total as u32)?;
+        self.u16(1004)?;
+        self.u32(data.len() as u32)?;
+        self.u32(0x7c420000)?;
+        self.u16((ordinary + 19) as u16)?;
+        self.u16(0)?;
+        self.u64(start)?;
+        self.u64(BEGIN)?;
+        self.string(b"TBasket")?;
+        self.string(names.field)?;
+        self.string(names.tree)?;
+        self.u16(3)?;
+        self.u32(total as u32)?;
+        self.u32(4)?;
+        self.u32((data.len() / 4) as u32)?;
+        self.u32(total as u32)?;
+        self.u8(0)?;
+        self.bytes(data)?;
+        Ok(BasketIndex {
+            seek: start,
+            bytes: total as u32,
+            first: 0,
+        })
+    }
+    pub fn tree(
+        &mut self,
+        names: &Names<'_>,
+        index: &[BasketIndex],
+        entries: u64,
+    ) -> io::Result<()> {
+        let total: u64 = index.iter().map(|b| b.bytes as u64).sum();
+        let capacity = (index.len() + 1).max(10);
+        let tree = self.begin_frame(20)?;
+        self.named(names.tree, b"")?;
+        let line = self.begin_frame(2)?;
+        self.u16(602)?;
+        self.u16(1)?;
+        self.u16(1)?;
+        self.end_frame(line)?;
+        self.fill()?;
+        let marker = self.begin_frame(3)?;
+        self.u16(1)?;
+        self.u16(1)?;
+        self.u32(1f32.to_bits())?;
+        self.end_frame(marker)?;
+        self.u64(entries)?;
+        self.u64(total)?;
+        self.u64(total)?;
+        self.u64(0)?;
+        self.u64(0)?;
+        self.u64(1f64.to_bits())?;
+        self.u32(0)?;
+        self.u32(25)?;
+        self.u32(0)?;
+        self.u32(1000)?;
+        self.u32(0)?;
+        self.u64(i64::MAX as u64)?;
+        self.u64(i64::MAX as u64)?;
+        self.u64(0)?;
+        self.u64(0)?;
+        self.u64(0)?;
+        self.u64(1_000_000)?;
+        self.u8(0)?;
+        self.u8(0)?;
+        self.features()?;
+        let branches = self.array(1)?;
+        let (object, _) = self.object(b"TBranch")?;
+        let branch = self.begin_frame(13)?;
+        self.named(names.field, names.leaf_title)?;
+        self.fill()?;
+        self.u32(0)?;
+        self.u32(32_000)?;
+        self.u32(0)?;
+        self.u32(index.len() as u32)?;
+        self.u64(entries)?;
+        self.features()?;
+        self.u32(0)?;
+        self.u32(capacity as u32)?;
+        self.u32(0)?;
+        self.u64(entries)?;
+        self.u64(0)?;
+        self.u64(total)?;
+        self.u64(total)?;
+        let children = self.array(0)?;
+        self.end_frame(children)?;
+        let leaves = self.array(1)?;
+        let (leaf_object, leaf_reference) = self.object(b"TLeafI")?;
+        let leaf_i = self.begin_frame(1)?;
+        let leaf = self.begin_frame(2)?;
+        self.named(names.field, names.field)?;
+        self.u32(1)?;
+        self.u32(4)?;
+        self.u32(0)?;
+        self.u8(0)?;
+        self.u8(0)?;
+        self.u32(0)?;
+        self.end_frame(leaf)?;
+        self.u32(0)?;
+        self.u32(0)?;
+        self.end_frame(leaf_i)?;
+        self.end_frame(leaf_object)?;
+        self.end_frame(leaves)?;
+        let resident = self.array(0)?;
+        self.end_frame(resident)?;
+        self.u8(1)?;
+        for i in 0..capacity {
+            self.u32(index.get(i).map_or(0, |b| b.bytes))?;
+        }
+        self.u8(1)?;
+        for i in 0..capacity {
+            self.u64(if i == index.len() {
+                entries
+            } else {
+                index.get(i).map_or(0, |b| b.first)
+            })?;
+        }
+        self.u8(1)?;
+        for i in 0..capacity {
+            self.u64(index.get(i).map_or(0, |b| b.seek))?;
+        }
+        self.string(b"")?;
+        self.end_frame(branch)?;
+        self.end_frame(object)?;
+        self.end_frame(branches)?;
+        let leaves = self.array(1)?;
+        self.u32(leaf_reference)?;
+        self.end_frame(leaves)?;
+        for _ in 0..7 {
+            self.u32(0)?;
+        }
+        self.end_frame(tree)
+    }
+    fn fill(&mut self) -> io::Result<()> {
+        let f = self.begin_frame(2)?;
+        self.u16(0)?;
+        self.u16(1001)?;
+        self.end_frame(f)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Counter {
+    pos: u64,
+    end: u64,
+}
+impl Write for Counter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.pos = self
+            .pos
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "output count overflow"))?;
+        self.end = self.end.max(self.pos);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Seek for Counter {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let value = match from {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::End(n) => self.end as i128 + n as i128,
+            SeekFrom::Current(n) => self.pos as i128 + n as i128,
+        };
+        self.pos = u64::try_from(value)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid count position"))?;
+        Ok(self.pos)
+    }
+}
+pub(super) fn tree_size(
+    names: &Names<'_>,
+    index: &[BasketIndex],
+    entries: u64,
+) -> io::Result<usize> {
+    let key = key_bytes(b"TTree", names.tree, b"", false) as u64;
+    let mut counter = Counter::default();
+    counter.seek(SeekFrom::Start(key))?;
+    let mut e = Encoder {
+        sink: &mut counter,
+        pos: key,
+        base: 0,
+    };
+    e.tree(names, index, entries)?;
+    Ok((e.pos - key) as usize)
+}

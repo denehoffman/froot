@@ -169,8 +169,73 @@ TKey 1004 seek fields inside small files. It admits local fixed-width i32 leaves
 ordinary zero-feature metadata, zero-based entries and fully persisted baskets.
 Other branch classes/versions, nested branch layouts, tree auxiliary objects,
 compression, embedded baskets, offset/displacement maps, external branch files,
-other value types, nested-directory TTree opening, and writing remain subsequent
-work. This is not the complete TTree release milestone.
+other value types and nested-directory TTree opening remain subsequent work.
+This is not the complete TTree release milestone.
+
+The initial writer creates one fixed-schema uncompressed i32 TTree in an owned
+or exclusively borrowed, initially empty `Write + Seek` destination:
+
+```rust
+use froot::{FileWriter, WriteOptions};
+use std::io::Cursor;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let destination = Cursor::new(Vec::<u8>::new());
+let mut writer = FileWriter::new(destination, b"events", b"value.I",
+    WriteOptions::new(100_000, 7)?)
+    .map_err(|failure| failure.error)?;
+writer.append(&[1, 2, 3])?; // Borrow ends on return; copied storage is charged.
+writer.flush()?; // Data flush only; the file remains incomplete and Open.
+writer.append(&[4, 5])?;
+let finished = writer.finish().map_err(|failure| failure.error)?;
+assert_eq!(finished.entries, 5);
+assert_eq!(finished.schema.dataset_name(), b"events");
+let bytes = finished.destination.into_inner();
+assert_eq!(finished.extent, bytes.len() as u64);
+# Ok(())
+# }
+```
+
+Declare literal tree/field names and the scalar target before appending, including
+for an empty tree. Names preserve bytes; empty/NUL names and format-incompatible
+key widths are rejected. The row count per basket is explicit and independent
+of the owner limit. `WriteOptions::automatic(rows)` uses the reader's automatic
+capacity policy; `new(bytes, rows)` bypasses detection with an explicit limit.
+`schema()`, `accounting()` and `memory_budget()` expose the fixed target and its
+one file-owner scope. No calibrated default basket target is implied.
+
+Preflight checks admit pending payload, replacement indexes with old/new storage
+coexisting, and known final output extents before changing append/output state.
+Resource rejection here preserves `Open`. Once encoding or output mutation has
+begun, I/O failure makes the writer terminal `Failed`; further append/flush/finish
+cannot repair it or emit more format bytes. Errors retain the original cause,
+known entry progress and the charged target schema. Do not retry a failed append.
+
+Finish streams tree/branch/leaf metadata, built-in StreamerInfo declarations,
+directory keys and free-tail bookkeeping, patches the header, then flushes. The
+writer reserves bounded finish framing workspace and conservatively accounts
+the shared immutable built-in declarations per owner. Growing indexes remain
+charged; this makes no constant-memory claim for unlimited basket counts.
+Metadata serialization uses seek patches without a whole-file/tree buffer,
+spill file, runtime ROOT call, or replayed producer file template. The checked
+declaration table contains class names/versions/members/checksums; Rust encodes
+all strings, object framing, references, indexes and file bookkeeping.
+
+Finish and abort consume the writer and return the supplied destination on both
+success and failure. `WriteFailure` exposes `destination`, `error` and `progress`.
+Successful `Finished` also includes the target schema, file version, entries and
+extent. `Incomplete`, `Finalized` and `Flushed` progress distinguish incomplete
+direct output from fully emitted metadata whose final flush failed. No supplied
+bytes are deleted/truncated by abort. Drop performs no I/O or finalization.
+Caller input, destination storage, allocator overhead and bounded diagnostics
+are excluded from the working-memory limit. Retained schemas keep their charges.
+
+This writer profile uses small-file positions below ROOT's 2,000,000,000-byte
+boundary, cycle 1, ordinary uncompressed scalar baskets and the pinned built-in
+class declarations. It writes a deterministic timestamp and nil file UUID;
+reference graphs and process-ID transport are outside this profile. Multiple
+datasets/directories, other values/codecs, append/update, path publication and
+durability requests remain later tickets. `Write::flush` is the achieved guarantee.
 
 ## Development
 
@@ -213,6 +278,7 @@ cargo check --locked
 cargo test --locked
 python3 tests/fixtures/root_keys/generate.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
+python3 tests/fixtures/ttree_write/metadata.py --check
 ```
 
 Pinned producer/readback checks run separately:
@@ -220,6 +286,8 @@ Pinned producer/readback checks run separately:
 ```sh
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
+direnv exec . python3 tests/fixtures/ttree_write/metadata.py --verify
+direnv exec . python3 tests/fixtures/ttree_write/verify.py --verify
 ```
 
 See [the fixture corpus](tests/fixtures/root_keys/README.md) for regeneration,
@@ -229,5 +297,7 @@ provenance and traceable malformed variants. Container framing follows ROOT's
 with the admitted layout checked against the pinned producer bytes.
 The [i32 TTree corpus](tests/fixtures/ttree_i32/README.md) records its pinned
 producer, expected values, framing evidence, basket inventories and exclusions.
+The [writer qualification](tests/fixtures/ttree_write/README.md) verifies fresh
+Rust outputs independently with ROOT and records reproducible output hashes.
 
 Build the Rust library with `nix build` and format the flake with `nix fmt`.

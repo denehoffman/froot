@@ -1,0 +1,658 @@
+mod builtin_metadata;
+mod encode;
+mod metadata;
+use crate::resources::BudgetArray;
+use crate::{Accounting, BudgetBuffer, Error, ErrorKind, MemoryBudget, Reservation};
+use encode::{BasketIndex, Encoder, Names};
+use std::{
+    fmt,
+    io::{self, Seek, SeekFrom, Write},
+    ops::Deref,
+    rc::Rc,
+};
+
+/// Explicit finite owner budget and physical basket target. No calibrated
+/// default basket target is claimed by this initial writer slice.
+pub struct WriteOptions {
+    memory: crate::ReadOptions,
+    basket_entries: usize,
+}
+impl WriteOptions {
+    pub fn new(budget: u64, basket_entries: usize) -> Result<Self, Error> {
+        if budget == 0 || basket_entries == 0 || basket_entries > i32::MAX as usize / 4 {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "invalid writer budget or basket target",
+                0,
+                0,
+            ));
+        }
+        Ok(Self {
+            memory: crate::ReadOptions::with_budget(budget)?,
+            basket_entries,
+        })
+    }
+    /// Use the same opening-time automatic capacity policy as file readers.
+    /// Basket sizing remains an explicit independent target.
+    pub fn automatic(basket_entries: usize) -> Result<Self, Error> {
+        let mut options = Self::new(1, basket_entries)?;
+        options.memory = crate::ReadOptions::default();
+        Ok(options)
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriterState {
+    Open,
+    Failed,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteStage {
+    Untouched,
+    Incomplete,
+    Finalized,
+    Flushed,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteProgress {
+    pub stage: WriteStage,
+    pub accepted_entries: u64,
+    pub extent: Option<u64>,
+}
+/// Shared original failure; terminal operations preserve its underlying cause.
+#[derive(Clone)]
+pub struct WriteError {
+    error: Rc<Error>,
+    schema: Option<crate::Schema>,
+    progress: Option<WriteProgress>,
+}
+impl WriteError {
+    pub fn schema(&self) -> Option<&crate::Schema> {
+        self.schema.as_ref()
+    }
+    pub fn progress(&self) -> Option<WriteProgress> {
+        self.progress
+    }
+}
+impl fmt::Debug for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WriteError")
+            .field("error", &self.error)
+            .field("progress", &self.progress)
+            .finish_non_exhaustive()
+    }
+}
+impl Deref for WriteError {
+    type Target = Error;
+    fn deref(&self) -> &Error {
+        &self.error
+    }
+}
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+impl std::error::Error for WriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.error)
+    }
+}
+impl From<Error> for WriteError {
+    fn from(error: Error) -> Self {
+        Self {
+            error: Rc::new(error),
+            schema: None,
+            progress: None,
+        }
+    }
+}
+pub struct WriteFailure<W> {
+    pub destination: W,
+    pub error: WriteError,
+    pub progress: WriteProgress,
+}
+impl<W> fmt::Debug for WriteFailure<W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WriteFailure")
+            .field("error", &self.error)
+            .field("progress", &self.progress)
+            .finish_non_exhaustive()
+    }
+}
+pub struct Finished<W> {
+    pub destination: W,
+    pub entries: u64,
+    pub extent: u64,
+    pub progress: WriteProgress,
+    pub schema: crate::Schema,
+    pub file_version: u32,
+}
+pub struct Aborted<W> {
+    pub destination: W,
+    pub progress: WriteProgress,
+}
+
+/// A single fixed-schema i32 TTree in a new, exclusively coordinated supplied
+/// destination. Drop releases resources and performs no I/O or finalization.
+pub struct FileWriter<W> {
+    destination: Option<W>,
+    budget: MemoryBudget,
+    tree: BudgetBuffer,
+    field: BudgetBuffer,
+    title: BudgetBuffer,
+    schema: crate::Schema,
+    pending: BudgetBuffer,
+    used: usize,
+    index: BudgetArray<BasketIndex>,
+    baskets: usize,
+    entries: u64,
+    target: usize,
+    extent: u64,
+    progress: WriteStage,
+    failure: Option<WriteError>,
+    _owner: Reservation,
+    _finish: Reservation,
+    _declarations: Reservation,
+}
+impl<W: Write + Seek> FileWriter<W> {
+    pub fn new(
+        mut destination: W,
+        tree: &[u8],
+        field: &[u8],
+        options: WriteOptions,
+    ) -> Result<Self, WriteFailure<W>> {
+        let untouched = WriteProgress {
+            stage: WriteStage::Untouched,
+            accepted_entries: 0,
+            extent: None,
+        };
+        let prepare = (|| -> Result<_, Error> {
+            let original = destination
+                .stream_position()
+                .map_err(|e| Error::io("initial destination cursor", 0, 0, e))?;
+            let len = destination
+                .seek(SeekFrom::End(0))
+                .map_err(|e| Error::io("initial destination length", 0, 0, e))?;
+            destination
+                .seek(SeekFrom::Start(original))
+                .map_err(|e| Error::io("restoring destination cursor", original, 0, e))?;
+            if len != 0 {
+                return Err(Error::new(
+                    ErrorKind::InvalidRequest,
+                    "writer requires an initially empty destination",
+                    0,
+                    len,
+                ));
+            }
+            for name in [tree, field] {
+                if name.is_empty() || name.contains(&0) {
+                    return Err(Error::new(
+                        ErrorKind::InvalidRequest,
+                        "invalid literal writer name",
+                        0,
+                        name.len() as u64,
+                    ));
+                }
+            }
+            if encode::key_bytes(b"TBasket", field, tree, true) + 19 > i16::MAX as usize {
+                return Err(Error::new(
+                    ErrorKind::InvalidRequest,
+                    "basket key header exceeds admitted width",
+                    0,
+                    0,
+                ));
+            }
+            let budget = crate::capacity::resolve(options.memory)?;
+            let owner = budget
+                .reserve((std::mem::size_of::<Self>() - std::mem::size_of::<Option<W>>()) as u64)?;
+            // Primitive framing buffers are bounded independently of index
+            // growth. Metadata is measured then streamed with seek patches;
+            // there is no hidden whole-file/tree serialization allocation.
+            let finish = budget.reserve(256)?;
+            // Reserve a conservative per-owner bound for shared read-only
+            // built-in declaration tables as well as dynamic schema storage.
+            let declarations = budget.reserve(metadata::resident_bytes())?;
+            let mut tree_owned = budget.allocate_buffer(tree.len())?;
+            tree_owned.as_mut_slice().copy_from_slice(tree);
+            let mut field_owned = budget.allocate_buffer(field.len())?;
+            field_owned.as_mut_slice().copy_from_slice(field);
+            let mut title = budget.allocate_buffer(field.len() + 2)?;
+            title.as_mut_slice()[..field.len()].copy_from_slice(field);
+            title.as_mut_slice()[field.len()..].copy_from_slice(b"/I");
+            let pending = budget.allocate_buffer(0)?;
+            let index = BudgetArray::filled(&budget, 0, BasketIndex::default(), 0)?;
+            let schema = metadata::target_schema(&budget, tree, field)?;
+            Ok((
+                budget,
+                owner,
+                finish,
+                declarations,
+                tree_owned,
+                field_owned,
+                title,
+                pending,
+                index,
+                schema,
+            ))
+        })();
+        let (budget, owner, finish, declarations, tree, field, title, pending, index, schema) =
+            match prepare {
+                Ok(data) => data,
+                Err(error) => {
+                    return Err(WriteFailure {
+                        destination,
+                        error: error.into(),
+                        progress: untouched,
+                    });
+                }
+            };
+        let mut writer = Self {
+            destination: Some(destination),
+            budget,
+            tree,
+            field,
+            title,
+            schema,
+            pending,
+            used: 0,
+            index,
+            baskets: 0,
+            entries: 0,
+            target: options.basket_entries,
+            extent: 0,
+            progress: WriteStage::Incomplete,
+            failure: None,
+            _owner: owner,
+            _finish: finish,
+            _declarations: declarations,
+        };
+        let result = (|| {
+            let sink = writer.destination.as_mut().unwrap();
+            sink.seek(SeekFrom::Start(0))?;
+            let mut e = Encoder {
+                sink,
+                pos: 0,
+                base: 0,
+            };
+            e.prefix()?;
+            Ok::<_, io::Error>(e.pos)
+        })();
+        match result {
+            Ok(end) => {
+                debug_assert_eq!(end, encode::PREFIX_END);
+                writer.extent = end;
+                Ok(writer)
+            }
+            Err(cause) => {
+                let error = writer.failed(Error::io("writing file bootstrap", 0, 0, cause));
+                Err(WriteFailure {
+                    destination: writer.destination.take().unwrap(),
+                    error,
+                    progress: WriteProgress {
+                        stage: WriteStage::Incomplete,
+                        accepted_entries: 0,
+                        extent: None,
+                    },
+                })
+            }
+        }
+    }
+    pub fn state(&self) -> WriterState {
+        if self.failure.is_some() {
+            WriterState::Failed
+        } else {
+            WriterState::Open
+        }
+    }
+    pub fn accounting(&self) -> Accounting {
+        self.budget.snapshot()
+    }
+    pub fn finish_workspace_bytes(&self) -> u64 {
+        self._finish.bytes()
+    }
+    pub fn memory_budget(&self) -> MemoryBudget {
+        self.budget.clone()
+    }
+    pub fn entries(&self) -> u64 {
+        self.entries
+    }
+    pub fn schema(&self) -> &crate::Schema {
+        &self.schema
+    }
+    fn preflight_error(&self, error: Error) -> WriteError {
+        WriteError {
+            error: Rc::new(error),
+            schema: Some(self.schema.clone()),
+            progress: Some(self.write_progress()),
+        }
+    }
+    fn check_open(&self) -> Result<(), WriteError> {
+        if let Some(error) = &self.failure {
+            Err(error.clone())
+        } else {
+            Ok(())
+        }
+    }
+    fn names(&self) -> Names<'_> {
+        Names {
+            tree: self.tree.as_slice(),
+            field: self.field.as_slice(),
+            leaf_title: self.title.as_slice(),
+        }
+    }
+    fn failed(&mut self, error: Error) -> WriteError {
+        let error = WriteError {
+            error: Rc::new(error),
+            schema: Some(self.schema.clone()),
+            progress: Some(WriteProgress {
+                stage: self.progress,
+                accepted_entries: self.entries,
+                extent: if self.progress == WriteStage::Incomplete {
+                    None
+                } else {
+                    Some(self.extent)
+                },
+            }),
+        };
+        self.failure = Some(error.clone());
+        error
+    }
+    fn preflight(&mut self, rows: usize) -> Result<(), Error> {
+        let rows = (self.used / 4).checked_add(rows).ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidRequest,
+                "append size overflow",
+                self.extent,
+                0,
+            )
+        })?;
+        let baskets = rows
+            .div_ceil(self.target)
+            .checked_add(self.baskets)
+            .ok_or_else(|| Error::new(ErrorKind::InvalidRequest, "basket count overflow", 0, 0))?;
+        let entries = self
+            .entries
+            .checked_add(rows as u64 - self.used as u64 / 4)
+            .ok_or_else(|| Error::new(ErrorKind::InvalidRequest, "entry count overflow", 0, 0))?;
+        let header = encode::key_bytes(
+            b"TBasket",
+            self.field.as_slice(),
+            self.tree.as_slice(),
+            true,
+        ) + 19;
+        if entries > i64::MAX as u64 || baskets > 0x3fffffff / 20 - 1 {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "small-file writer format limit",
+                self.extent,
+                0,
+            ));
+        }
+        let mut new_index = if baskets > self.index.as_slice().len() {
+            Some(BudgetArray::filled(
+                &self.budget,
+                baskets,
+                BasketIndex::default(),
+                self.extent,
+            )?)
+        } else {
+            None
+        };
+        let prospective = new_index
+            .as_ref()
+            .map_or(self.index.as_slice(), |index| index.as_slice());
+        let tree_body = encode::tree_size(&self.names(), &prospective[..baskets], entries)
+            .map_err(|cause| Error::io("measuring final tree metadata", self.extent, 0, cause))?;
+        let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
+        let info = metadata::size()
+            .map_err(|cause| Error::io("measuring class metadata", self.extent, 0, cause))?;
+        let finish = (tree_key
+            + tree_body
+            + encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
+            + info
+            + encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
+            + 4
+            + tree_key
+            + encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
+            + 10) as u64;
+        let end = self
+            .extent
+            .checked_add((rows as u64).saturating_mul(4))
+            .and_then(|n| {
+                n.checked_add(((baskets - self.baskets) as u64).saturating_mul(header as u64))
+            })
+            .and_then(|n| n.checked_add(finish));
+        if end.is_none_or(|n| n >= encode::SMALL_FILE_LIMIT) {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "small-file writer format limit",
+                self.extent,
+                0,
+            ));
+        }
+        let needed = rows.min(self.target) * 4;
+        let mut new_payload = if needed > self.pending.len() {
+            Some(self.budget.allocate_buffer(needed)?)
+        } else {
+            None
+        };
+        if let Some(index) = &mut new_index {
+            index.as_mut_slice()[..self.baskets]
+                .copy_from_slice(&self.index.as_slice()[..self.baskets]);
+        }
+        if let Some(payload) = &mut new_payload {
+            payload.as_mut_slice()[..self.used]
+                .copy_from_slice(&self.pending.as_slice()[..self.used]);
+        }
+        if let Some(index) = new_index {
+            self.index = index;
+        }
+        if let Some(payload) = new_payload {
+            self.pending = payload;
+        }
+        Ok(())
+    }
+    pub fn append(&mut self, values: &[i32]) -> Result<(), WriteError> {
+        self.check_open()?;
+        if values.is_empty() {
+            return Ok(());
+        }
+        self.preflight(values.len())
+            .map_err(|error| self.preflight_error(error))?;
+        for &value in values {
+            self.pending.as_mut_slice()[self.used..self.used + 4]
+                .copy_from_slice(&value.to_be_bytes());
+            self.used += 4;
+            self.entries += 1;
+            if self.used / 4 == self.target {
+                self.flush_basket()?;
+            }
+        }
+        Ok(())
+    }
+    fn flush_basket(&mut self) -> Result<(), WriteError> {
+        if self.used == 0 {
+            return Ok(());
+        }
+        let start = self.extent;
+        let names = Names {
+            tree: self.tree.as_slice(),
+            field: self.field.as_slice(),
+            leaf_title: self.title.as_slice(),
+        };
+        let result = {
+            let sink = self.destination.as_mut().unwrap();
+            let mut e = Encoder {
+                sink,
+                pos: start,
+                base: start,
+            };
+            e.basket(&names, &self.pending.as_slice()[..self.used])
+        };
+        match result {
+            Ok(mut index) => {
+                index.first = self.entries - self.used as u64 / 4;
+                self.extent += index.bytes as u64;
+                self.index.as_mut_slice()[self.baskets] = index;
+                self.baskets += 1;
+                self.used = 0;
+                Ok(())
+            }
+            Err(cause) => Err(self.failed(Error::io(
+                "writing TTree basket",
+                start,
+                self.used as u64,
+                cause,
+            ))),
+        }
+    }
+    pub fn flush(&mut self) -> Result<(), WriteError> {
+        self.check_open()?;
+        self.flush_basket()?;
+        if let Err(cause) = self.destination.as_mut().unwrap().flush() {
+            return Err(self.failed(Error::io(
+                "flushing incomplete destination",
+                self.extent,
+                0,
+                cause,
+            )));
+        }
+        Ok(())
+    }
+    fn finish_inner(&mut self) -> Result<(), WriteError> {
+        self.check_open()?;
+        self.flush_basket()?;
+        let names = self.names();
+        let index = &self.index.as_slice()[..self.baskets];
+        let body = encode::tree_size(&names, index, self.entries).map_err(|cause| {
+            WriteError::from(Error::io(
+                "measuring final tree metadata",
+                self.extent,
+                0,
+                cause,
+            ))
+        })?;
+        let tree_offset = self.extent;
+        let tree_key = encode::key_bytes(b"TTree", names.tree, b"", false);
+        let names = Names {
+            tree: self.tree.as_slice(),
+            field: self.field.as_slice(),
+            leaf_title: self.title.as_slice(),
+        };
+        let result = (|| {
+            let sink = self.destination.as_mut().unwrap();
+            let mut e = Encoder {
+                sink,
+                pos: tree_offset,
+                base: tree_offset,
+            };
+            e.key(b"TTree", names.tree, b"", tree_offset, encode::BEGIN, body)?;
+            e.tree(&names, index, self.entries)?;
+            let info = e.pos;
+            let info_body = metadata::size()?;
+            let info_bytes =
+                encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
+                    + info_body;
+            e.base = info;
+            e.key(
+                b"TList",
+                b"StreamerInfo",
+                b"Doubly linked list",
+                info,
+                encode::BEGIN,
+                info_body,
+            )?;
+            metadata::emit(&mut e)?;
+            let list = e.pos;
+            let list_body = 4 + tree_key;
+            let list_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + list_body;
+            e.key(
+                b"TFile",
+                encode::FILE_NAME,
+                b"",
+                list,
+                encode::BEGIN,
+                list_body,
+            )?;
+            e.u32(1)?;
+            e.key(b"TTree", names.tree, b"", tree_offset, encode::BEGIN, body)?;
+            let free = e.pos;
+            let free_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 10;
+            let end = free + free_bytes as u64;
+            e.key(b"TFile", encode::FILE_NAME, b"", free, encode::BEGIN, 10)?;
+            e.u16(1)?;
+            e.u32(end as u32)?;
+            e.u32(encode::SMALL_FILE_LIMIT as u32)?;
+            e.seek(encode::BEGIN + encode::NAME_BYTES as u64)?;
+            e.directory(list, list_bytes as u32)?;
+            e.header(end, free, free_bytes as u32, info, info_bytes as u32)?;
+            e.seek(end)?;
+            Ok::<_, io::Error>(end)
+        })();
+        match result {
+            Ok(end) => {
+                self.extent = end;
+                self.progress = WriteStage::Finalized;
+            }
+            Err(cause) => {
+                return Err(self.failed(Error::io("finalizing ROOT file", tree_offset, 0, cause)));
+            }
+        }
+        if let Err(cause) = self.destination.as_mut().unwrap().flush() {
+            return Err(self.failed(Error::io(
+                "flushing finalized destination",
+                self.extent,
+                0,
+                cause,
+            )));
+        }
+        self.progress = WriteStage::Flushed;
+        Ok(())
+    }
+    pub fn finish(mut self) -> Result<Finished<W>, WriteFailure<W>> {
+        let result = self.finish_inner();
+        let progress = self.write_progress();
+        let destination = self.destination.take().unwrap();
+        match result {
+            Ok(()) => Ok(Finished {
+                destination,
+                entries: self.entries,
+                extent: self.extent,
+                progress,
+                schema: self.schema.clone(),
+                file_version: 64004,
+            }),
+            Err(error) => Err(WriteFailure {
+                destination,
+                error,
+                progress,
+            }),
+        }
+    }
+    fn write_progress(&self) -> WriteProgress {
+        WriteProgress {
+            stage: self.progress,
+            accepted_entries: self.entries,
+            extent: if self.failure.is_some() && self.progress == WriteStage::Incomplete {
+                None
+            } else {
+                Some(self.extent)
+            },
+        }
+    }
+    pub fn abort(mut self) -> Result<Aborted<W>, WriteFailure<W>> {
+        let progress = self.write_progress();
+        let destination = self.destination.take().unwrap();
+        match self.failure.take() {
+            Some(error) => Err(WriteFailure {
+                destination,
+                error,
+                progress,
+            }),
+            None => Ok(Aborted {
+                destination,
+                progress,
+            }),
+        }
+    }
+}

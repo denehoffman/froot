@@ -8,6 +8,7 @@ pub mod io;
 mod resources;
 mod schema;
 mod ttree;
+mod writer;
 
 pub use batch::{Column, EventBatch, EventRow};
 pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile};
@@ -18,3 +19,7 @@ pub use resources::{
 };
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
 pub use ttree::{BatchReader, Batches, PreparedRead, ReadExplanation, TTree};
+pub use writer::{
+    Aborted, FileWriter, Finished, WriteError, WriteFailure, WriteOptions, WriteProgress,
+    WriteStage, WriterState,
+};
