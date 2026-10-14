@@ -283,3 +283,64 @@ pub(crate) fn zeroed_bytes(size: usize, offset: u64) -> Result<Box<[u8]>, Error>
     // Box<[u8]> layout. Box owns and deallocates it, including on read failure.
     Ok(unsafe { Box::from_raw(slice) })
 }
+
+/// Exact, initialized typed storage for native columns and format descriptors.
+/// Copy elements cannot run destructors or allocate while initializing slots.
+pub(crate) struct BudgetArray<T> {
+    data: Box<[T]>,
+    _charge: Reservation,
+}
+impl<T: Copy> BudgetArray<T> {
+    pub(crate) fn filled(
+        budget: &MemoryBudget,
+        len: usize,
+        value: T,
+        offset: u64,
+    ) -> Result<Self, Error> {
+        let layout = std::alloc::Layout::array::<T>(len).map_err(|_| {
+            Error::new(
+                ErrorKind::Allocation,
+                "typed storage layout",
+                offset,
+                len as u64,
+            )
+        })?;
+        let charge = budget.reserve_at(layout.size() as u64, "typed storage", offset)?;
+        let data = if len == 0 {
+            Box::default()
+        } else {
+            assert!(
+                layout.size() != 0,
+                "internal typed storage requires nonzero-sized elements"
+            );
+            // SAFETY: the layout is valid and nonzero. Each slot is initialized
+            // with Copy data before a Box or a reference is created. No element
+            // initialization can panic. Box deallocates with this exact layout.
+            unsafe {
+                let pointer = std::alloc::alloc(layout).cast::<T>();
+                if pointer.is_null() {
+                    return Err(Error::new(
+                        ErrorKind::Allocation,
+                        "typed storage allocation",
+                        offset,
+                        layout.size() as u64,
+                    ));
+                }
+                for index in 0..len {
+                    pointer.add(index).write(value);
+                }
+                Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, len))
+            }
+        };
+        Ok(Self {
+            data,
+            _charge: charge,
+        })
+    }
+    pub(crate) fn as_slice(&self) -> &[T] {
+        &self.data
+    }
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.data
+    }
+}

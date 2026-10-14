@@ -8,8 +8,8 @@ const OPEN_BYTES: u64 = 64 + 60;
 
 /// An opened file owner. This initial slice inspects root key descriptors from
 /// finalized ROOT 6.40.04 small files (32-bit positions, directory 5, key 4).
-/// Directory navigation and lookup are explicit; object payload interpretation
-/// belongs to subsequent slices.
+/// Directory navigation and lookup are explicit. TTree opening adds the
+/// separately documented uncompressed scalar i32 payload profile.
 pub struct RootFile<S> {
     source: S,
     version: u32,
@@ -151,6 +151,77 @@ impl<S: ByteSource> RootFile<S> {
     }
     pub fn source(&self) -> &S {
         &self.source
+    }
+    pub(crate) fn source_end(&self) -> u64 {
+        self.end
+    }
+    pub(crate) fn source_begin(&self) -> u64 {
+        self.root_offset
+    }
+    /// Load a checked root-directory key's uncompressed payload. Engines do
+    /// not bypass key provenance or trust a stale index over physical bytes.
+    pub(crate) fn payload(
+        &self,
+        key: &KeyDescriptor<'_>,
+        class: &[u8],
+    ) -> Result<BudgetBuffer, Error> {
+        if !key
+            .owner
+            .is_some_and(|owner| std::ptr::eq(owner, self.accounting.identity()))
+            || key.parent_offset != self.root_offset
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidHandle,
+                "key belongs to another file or directory",
+                key.offset,
+                key.record_bytes as u64,
+            ));
+        }
+        if key.class_name != class
+            || key.object_bytes != key.record_bytes - u32::from(key.key_bytes)
+        {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "object class or compressed payload",
+                key.offset,
+                key.record_bytes as u64,
+            ));
+        }
+        let mut header = self.accounting.allocate_at(
+            key.key_bytes as usize,
+            "physical object key",
+            key.offset,
+        )?;
+        read(
+            &self.source,
+            key.offset,
+            header.as_mut_slice(),
+            "physical object key",
+        )?;
+        let bytes = header.as_slice();
+        if bytes[..16] != key.serialized[..16]
+            || bytes[18..] != key.serialized[18..]
+            || i16::from_be_bytes([bytes[16], bytes[17]]).checked_abs() != Some(key.cycle)
+        {
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                "object key differs from index descriptor",
+                key.offset,
+                key.key_bytes as u64,
+            ));
+        }
+        drop(header);
+        let offset = key.offset + key.key_bytes as u64;
+        let mut payload =
+            self.accounting
+                .allocate_at(key.object_bytes as usize, "object metadata", offset)?;
+        read(
+            &self.source,
+            offset,
+            payload.as_mut_slice(),
+            "object metadata",
+        )?;
+        Ok(payload)
     }
     pub fn accounting(&self) -> Accounting {
         self.accounting.snapshot()

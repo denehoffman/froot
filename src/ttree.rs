@@ -1,0 +1,643 @@
+mod wire;
+use crate::io::ByteSource;
+use crate::resources::BudgetArray;
+use crate::{
+    BudgetBuffer, Error, ErrorKind, EventBatch, FieldHandle, KeyDescriptor, PrimitiveType,
+    Reservation, RootFile, Schema, Shape,
+};
+use std::{ops::Range, rc::Rc};
+use wire::{ObjectMap, Pointer, Wire};
+
+#[derive(Clone, Copy, Default)]
+struct Branch {
+    name_start: usize,
+    name_len: usize,
+    basket_bytes: usize,
+    basket_entries: usize,
+    basket_seeks: usize,
+    baskets: usize,
+    capacity: usize,
+    readable: bool,
+    leaf_classes: u8,
+}
+
+const fn metadata_class(name: &'static [u8], version: u16) -> crate::MetadataClass<'static> {
+    crate::MetadataClass {
+        name,
+        version,
+        checksum: None,
+    }
+}
+const IO_CLASS: crate::MetadataClass<'static> = crate::MetadataClass {
+    name: b"ROOT::TIOFeatures",
+    version: 0,
+    checksum: Some(0x1aa12f10),
+};
+const TREE_CLASSES: [crate::MetadataClass<'static>; 8] = [
+    metadata_class(b"TTree", 20),
+    metadata_class(b"TNamed", 1),
+    metadata_class(b"TObject", 1),
+    metadata_class(b"TAttLine", 2),
+    metadata_class(b"TAttFill", 2),
+    metadata_class(b"TAttMarker", 3),
+    IO_CLASS,
+    metadata_class(b"TObjArray", 3),
+];
+impl Branch {
+    fn metadata_classes(self) -> impl Iterator<Item = crate::MetadataClass<'static>> + Clone {
+        [
+            metadata_class(b"TBranch", 13),
+            metadata_class(b"TNamed", 1),
+            metadata_class(b"TObject", 1),
+            metadata_class(b"TAttFill", 2),
+            IO_CLASS,
+            metadata_class(b"TObjArray", 3),
+        ]
+        .into_iter()
+        .chain(
+            [
+                (self.leaf_classes != 0).then_some(metadata_class(b"TLeaf", 2)),
+                (self.leaf_classes & 1 != 0).then_some(metadata_class(b"TLeafI", 1)),
+                (self.leaf_classes & 2 != 0).then_some(metadata_class(b"TLeafF", 1)),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+    }
+}
+struct Metadata {
+    bytes: BudgetBuffer,
+    branches: BudgetArray<Branch>,
+    schema: Schema,
+    entries: u64,
+    tree_name_start: usize,
+    tree_name_len: usize,
+    key_offset: u64,
+    _charge: Reservation,
+}
+
+/// Explicit TTree owner with a checked logical schema and private basket index.
+pub struct TTree<'a, S> {
+    file: &'a RootFile<S>,
+    metadata: Rc<Metadata>,
+}
+impl<S: ByteSource> RootFile<S> {
+    pub fn open_tree(&self, key: &KeyDescriptor<'_>) -> Result<TTree<'_, S>, Error> {
+        let bytes = self.payload(key, b"TTree")?;
+        let budget = self.memory_budget();
+        let charge = budget.reserve_at(
+            (std::mem::size_of::<Metadata>() + 2 * std::mem::size_of::<usize>()) as u64,
+            "tree metadata control",
+            key.offset(),
+        )?;
+        let origin = key.offset() + key.key_bytes() as u64;
+        let mut map = ObjectMap {
+            marks: budget.allocate_at(bytes.len(), "metadata object tags", origin)?,
+            base: key.key_bytes() as usize,
+        };
+        let mut outer = Wire::new(bytes.as_slice(), origin);
+        let mut tree = outer.frame(20)?;
+        let name = tree.named()?;
+        let tree_name_start = name.as_ptr() as usize - bytes.as_slice().as_ptr() as usize;
+        let tree_name_len = name.len();
+        let mut line = tree.frame(2)?;
+        line.take(6)?;
+        line.finish()?;
+        let mut fill = tree.frame(2)?;
+        fill.take(4)?;
+        fill.finish()?;
+        let mut marker = tree.frame(3)?;
+        marker.take(8)?;
+        marker.finish()?;
+        let entries = tree.entries()?;
+        tree.take(5 * 8 + 4 * 4)?;
+        let clusters = tree.count()?;
+        tree.take(6 * 8)?;
+        tree.numeric_array(clusters, 8)?;
+        tree.numeric_array(clusters, 8)?;
+        if !tree.io_features()? {
+            return Err(tree.unsupported("TTree I/O feature bits"));
+        }
+        let (mut branch_array, count) = tree.array()?;
+        let mut branches = BudgetArray::filled(&budget, count, Branch::default(), origin)?;
+        for branch in branches.as_mut_slice() {
+            let Pointer::Object { class, mut body } = branch_array.pointer(&mut map)? else {
+                return Err(branch_array.unsupported("null or referenced branch"));
+            };
+            if class != b"TBranch" {
+                return Err(body.unsupported("TTree branch class"));
+            }
+            *branch = parse_branch(&mut body, &mut map, entries)?;
+            body.finish()?;
+        }
+        branch_array.finish()?;
+        // The top-level leaf array is an alias inventory; selected leaf schemas
+        // were read from their owning branches. It must contain valid references.
+        let (mut leaves, n) = tree.array()?;
+        for _ in 0..n {
+            match leaves.pointer(&mut map)? {
+                Pointer::Reference | Pointer::Null => {}
+                Pointer::Object { .. } => {
+                    return Err(leaves.unsupported("nonalias tree leaf inventory"));
+                }
+            }
+        }
+        leaves.finish()?;
+        // Optional aliases, index, friends, UserInfo and reference branches
+        // are outside this scalar slice. A nonempty value is reported explicitly.
+        if tree.u32()? != 0 || tree.u32()? != 0 || tree.u32()? != 0 {
+            return Err(tree.unsupported("tree aliases or entry index"));
+        }
+        for _ in 0..4 {
+            if tree.u32()? != 0 {
+                return Err(tree.unsupported("tree auxiliary object"));
+            }
+        }
+        tree.finish()?;
+        outer.finish()?;
+        let schema = Schema::build(
+            &budget,
+            name,
+            &TREE_CLASSES,
+            branches.as_slice().iter().map(|b| {
+                (
+                    &bytes.as_slice()[b.name_start..b.name_start + b.name_len],
+                    b.readable.then_some(Shape::Primitive(PrimitiveType::I32)),
+                    b.metadata_classes(),
+                )
+            }),
+        )?;
+        Ok(TTree {
+            file: self,
+            metadata: Rc::new(Metadata {
+                bytes,
+                branches,
+                schema,
+                entries,
+                tree_name_start,
+                tree_name_len,
+                key_offset: key.offset(),
+                _charge: charge,
+            }),
+        })
+    }
+}
+
+fn parse_branch(body: &mut Wire<'_>, map: &mut ObjectMap, entries: u64) -> Result<Branch, Error> {
+    let mut b = body.frame(13)?;
+    let name = b.named()?;
+    let name_start = name.as_ptr() as usize - b.bytes.as_ptr() as usize;
+    let mut fill = b.frame(2)?;
+    fill.take(4)?;
+    fill.finish()?;
+    let compression = b.u32()?;
+    b.count()?;
+    let offset_len = b.count()?;
+    let baskets = b.count()?;
+    let entry_number = b.entries()?;
+    let features = b.io_features()?;
+    let offset = b.u32()?;
+    let capacity = b.count()?;
+    let split = b.u32()?;
+    let branch_entries = b.entries()?;
+    let first = b.entries()?;
+    b.take(16)?;
+    let (mut children, child_count) = b.array()?;
+    for _ in 0..child_count {
+        match children.pointer(map)? {
+            Pointer::Null | Pointer::Reference => {}
+            Pointer::Object { .. } => return Err(children.unsupported("nested branch layout")),
+        }
+    }
+    children.finish()?;
+    let (mut leaves, n) = b.array()?;
+    let mut scalar = n == 1;
+    let mut leaf_classes = 0;
+    for _ in 0..n {
+        let Pointer::Object { class, mut body } = leaves.pointer(map)? else {
+            return Err(leaves.unsupported("nonowned branch leaf"));
+        };
+        if class != b"TLeafI" && class != b"TLeafF" {
+            return Err(body.unsupported("primitive leaf class"));
+        }
+        leaf_classes |= if class == b"TLeafI" { 1 } else { 2 };
+        let mut leaf = body.frame(1)?;
+        let mut base = leaf.frame(2)?;
+        base.named()?;
+        let len = base.count()?;
+        let width = base.count()?;
+        let offset = base.u32()?;
+        let is_range = base.u8()?;
+        let unsigned = base.u8()?;
+        if is_range > 1 || unsigned > 1 {
+            return Err(base.bad("invalid leaf boolean"));
+        }
+        let count = base.pointer(map)?;
+        scalar &= class == b"TLeafI"
+            && len == 1
+            && width == 4
+            && offset == 0
+            && unsigned == 0
+            && matches!(count, Pointer::Null);
+        base.finish()?;
+        leaf.take(8)?;
+        leaf.finish()?;
+        body.finish()?;
+    }
+    leaves.finish()?;
+    let (mut resident, resident_count) = b.array()?;
+    let mut persisted = true;
+    for _ in 0..resident_count {
+        if resident.u32()? != 0 {
+            persisted = false;
+            break;
+        }
+    }
+    if persisted {
+        resident.finish()?;
+    }
+    let basket_bytes = b.numeric_array(capacity, 4)?;
+    let basket_entries = b.numeric_array(capacity, 8)?;
+    let basket_seeks = b.numeric_array(capacity, 8)?;
+    let local = b.string()?.is_empty();
+    b.finish()?;
+    if branch_entries != entries || entry_number != entries || first != 0 {
+        return Err(body.unsupported("branch entry coordinates"));
+    }
+    if baskets >= capacity || (entries != 0 && baskets == 0) {
+        return Err(body.bad("missing terminal basket entry slot"));
+    }
+    Ok(Branch {
+        name_start,
+        name_len: name.len(),
+        basket_bytes,
+        basket_entries,
+        basket_seeks,
+        baskets,
+        capacity,
+        leaf_classes,
+        readable: scalar
+            && features
+            && compression == 0
+            && offset_len == 0
+            && offset == 0
+            && split == 0
+            && child_count == 0
+            && local
+            && persisted,
+    })
+}
+
+impl<'a, S: ByteSource> TTree<'a, S> {
+    pub fn entries(&self) -> u64 {
+        self.metadata.entries
+    }
+    pub fn name(&self) -> &[u8] {
+        &self.metadata.bytes.as_slice()[self.metadata.tree_name_start
+            ..self.metadata.tree_name_start + self.metadata.tree_name_len]
+    }
+    pub fn schema(&self) -> &Schema {
+        &self.metadata.schema
+    }
+    pub fn prepare(&self, field: &FieldHandle) -> Result<PreparedRead<'a, S>, Error> {
+        if !self.schema().owns(field) {
+            return Err(Error::new(
+                ErrorKind::InvalidHandle,
+                "field belongs to another schema",
+                self.metadata.key_offset,
+                0,
+            ));
+        }
+        let branch = self.metadata.branches.as_slice()[field.index];
+        if !branch.readable {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "selected branch requires an unsupported layout",
+                self.metadata.key_offset,
+                0,
+            ));
+        }
+        validate_index(
+            &self.metadata,
+            branch,
+            self.file.source_begin(),
+            self.file.source_end(),
+            &self.file.memory_budget(),
+        )?;
+        let charge = self
+            .file
+            .memory_budget()
+            .reserve(std::mem::size_of::<PreparedRead<'a, S>>() as u64)?;
+        Ok(PreparedRead {
+            file: self.file,
+            metadata: self.metadata.clone(),
+            field: field.clone(),
+            _charge: charge,
+        })
+    }
+}
+fn indexed_u64(m: &Metadata, start: usize, index: usize) -> u64 {
+    u64::from_be_bytes(
+        m.bytes.as_slice()[start + index * 8..start + (index + 1) * 8]
+            .try_into()
+            .unwrap(),
+    )
+}
+fn indexed_u32(m: &Metadata, start: usize, index: usize) -> u32 {
+    u32::from_be_bytes(
+        m.bytes.as_slice()[start + index * 4..start + (index + 1) * 4]
+            .try_into()
+            .unwrap(),
+    )
+}
+fn validate_index(
+    m: &Metadata,
+    b: Branch,
+    begin: u64,
+    end: u64,
+    budget: &crate::MemoryBudget,
+) -> Result<(), Error> {
+    let bad = || {
+        Error::new(
+            ErrorKind::Malformed,
+            "invalid basket index",
+            m.key_offset,
+            0,
+        )
+    };
+    if indexed_u64(m, b.basket_entries, 0) != 0
+        || indexed_u64(m, b.basket_entries, b.baskets) != m.entries
+    {
+        return Err(bad());
+    }
+    let mut extents = BudgetArray::filled(budget, b.baskets, (0u64, 0u64), m.key_offset)?;
+    for i in 0..b.baskets {
+        let size = indexed_u32(m, b.basket_bytes, i);
+        let seek = indexed_u64(m, b.basket_seeks, i);
+        let start = indexed_u64(m, b.basket_entries, i);
+        let stop = indexed_u64(m, b.basket_entries, i + 1);
+        if size < 34
+            || size > i32::MAX as u32
+            || seek < begin
+            || seek.checked_add(size as u64).is_none_or(|stop| stop > end)
+            || start >= stop
+            || stop > m.entries
+        {
+            return Err(bad());
+        }
+        extents.as_mut_slice()[i] = (seek, seek + size as u64);
+    }
+    extents
+        .as_mut_slice()
+        .sort_unstable_by_key(|extent| extent.0);
+    if extents
+        .as_slice()
+        .windows(2)
+        .any(|pair| pair[0].1 > pair[1].0)
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+/// Reusable frozen selection. Each reader uses the file owner's existing budget.
+pub struct PreparedRead<'a, S> {
+    file: &'a RootFile<S>,
+    metadata: Rc<Metadata>,
+    field: FieldHandle,
+    _charge: Reservation,
+}
+/// Physical work required by this prepared scalar selection. Event batches
+/// may cross these independently indexed, fully fetched decode units.
+pub struct ReadExplanation<'a> {
+    pub physical_branch: &'a [u8],
+    pub basket_count: usize,
+    pub basket_index_capacity: usize,
+    pub reads_complete_baskets: bool,
+}
+impl<'a, S: ByteSource> PreparedRead<'a, S> {
+    pub fn explain(&self) -> ReadExplanation<'_> {
+        let branch = self.metadata.branches.as_slice()[self.field.index];
+        ReadExplanation {
+            physical_branch: self.field.name(),
+            basket_count: branch.baskets,
+            basket_index_capacity: branch.capacity,
+            reads_complete_baskets: true,
+        }
+    }
+    /// Entry range, event cap, and desired decoded byte target are independent
+    /// controls. Neither target silently increases the hard owner limit.
+    pub fn reader(
+        &self,
+        range: Range<u64>,
+        event_cap: usize,
+        byte_target: usize,
+    ) -> Result<BatchReader<'a, S>, Error> {
+        if range.start > range.end
+            || range.end > self.metadata.entries
+            || event_cap == 0
+            || byte_target < 4
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "invalid entry range or batch targets",
+                self.metadata.key_offset,
+                0,
+            ));
+        }
+        let charge = self
+            .file
+            .memory_budget()
+            .reserve(std::mem::size_of::<BatchReader<'a, S>>() as u64)?;
+        Ok(BatchReader {
+            file: self.file,
+            metadata: self.metadata.clone(),
+            field: self.field.clone(),
+            next: range.start,
+            end: range.end,
+            cap: event_cap.min(byte_target / 4),
+            failed: false,
+            _charge: charge,
+        })
+    }
+}
+pub struct BatchReader<'a, S> {
+    file: &'a RootFile<S>,
+    metadata: Rc<Metadata>,
+    field: FieldHandle,
+    next: u64,
+    end: u64,
+    cap: usize,
+    failed: bool,
+    _charge: Reservation,
+}
+impl<'a, S: ByteSource> BatchReader<'a, S> {
+    pub fn batches(&mut self) -> Batches<'_, 'a, S> {
+        Batches {
+            reader: self,
+            stopped: false,
+        }
+    }
+    pub fn try_next_batch(&mut self) -> Result<Option<EventBatch>, Error> {
+        if self.failed || self.next == self.end {
+            return Ok(None);
+        }
+        let mut count = self
+            .cap
+            .min(usize::try_from(self.end - self.next).unwrap_or(usize::MAX));
+        loop {
+            match self.decode(count) {
+                Ok(batch) => {
+                    self.next += count as u64;
+                    return Ok(Some(batch));
+                }
+                Err(error) if error.kind == ErrorKind::ResourceLimit && count > 1 => {
+                    count /= 2;
+                }
+                Err(error) => {
+                    if error.kind != ErrorKind::ResourceLimit {
+                        self.failed = true;
+                    }
+                    let mut error = error;
+                    error.read_context = Some(crate::ReadContext {
+                        dataset_key_offset: self.metadata.key_offset,
+                        field_index: Some(self.field.index),
+                        entries: Some(self.next..self.next + count as u64),
+                        accounting: self.file.accounting(),
+                    });
+                    return Err(error);
+                }
+            }
+        }
+    }
+    fn decode(&self, count: usize) -> Result<EventBatch, Error> {
+        let budget = self.file.memory_budget();
+        let charge = EventBatch::reserve_control(&budget)?;
+        let mut values = BudgetArray::filled(&budget, count, 0i32, self.metadata.key_offset)?;
+        let branch = self.metadata.branches.as_slice()[self.field.index];
+        let stop = self.next + count as u64;
+        let mut filled = 0;
+        for i in 0..branch.baskets {
+            let start = indexed_u64(&self.metadata, branch.basket_entries, i);
+            let end = indexed_u64(&self.metadata, branch.basket_entries, i + 1);
+            if end <= self.next || start >= stop {
+                continue;
+            }
+            let offset = indexed_u64(&self.metadata, branch.basket_seeks, i);
+            let size = indexed_u32(&self.metadata, branch.basket_bytes, i) as usize;
+            let mut raw = budget.allocate_at(size, "complete uncompressed basket", offset)?;
+            self.file
+                .source()
+                .read_exact_at(offset, raw.as_mut_slice())
+                .map_err(|cause| Error::io("TTree basket fetch", offset, size as u64, cause))?;
+            let data = basket_payload(
+                raw.as_slice(),
+                offset,
+                self.file.source_begin(),
+                end - start,
+                self.field.name(),
+                &self.metadata.bytes.as_slice()[self.metadata.tree_name_start
+                    ..self.metadata.tree_name_start + self.metadata.tree_name_len],
+            )?;
+            for entry in start.max(self.next)..end.min(stop) {
+                let from = (entry - start) as usize * 4;
+                values.as_mut_slice()[(entry - self.next) as usize] =
+                    i32::from_be_bytes(data[from..from + 4].try_into().unwrap());
+                filled += 1;
+            }
+        }
+        if filled != count {
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                "incomplete batch entry coverage",
+                self.metadata.key_offset,
+                count as u64,
+            ));
+        }
+        Ok(EventBatch::new(
+            self.field.clone(),
+            self.next,
+            values,
+            charge,
+        ))
+    }
+}
+/// Fallible iterator adapter. It stops after one error; dropping it permits
+/// explicit retry of resource pressure on the underlying reader.
+pub struct Batches<'r, 'a, S> {
+    reader: &'r mut BatchReader<'a, S>,
+    stopped: bool,
+}
+impl<S: ByteSource> Iterator for Batches<'_, '_, S> {
+    type Item = Result<EventBatch, Error>;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.stopped {
+            return None;
+        }
+        match self.reader.try_next_batch() {
+            Ok(Some(b)) => Some(Ok(b)),
+            Ok(None) => {
+                self.stopped = true;
+                None
+            }
+            Err(e) => {
+                self.stopped = true;
+                Some(Err(e))
+            }
+        }
+    }
+}
+impl<S: ByteSource> std::iter::FusedIterator for Batches<'_, '_, S> {}
+
+fn basket_payload<'a>(
+    raw: &'a [u8],
+    offset: u64,
+    parent: u64,
+    entries: u64,
+    branch: &[u8],
+    tree: &[u8],
+) -> Result<&'a [u8], Error> {
+    let mut b = Wire::new(raw, offset);
+    let record = b.u32()? as usize;
+    let version = b.u16()?;
+    if version != 1004 {
+        return Err(b.unsupported("basket key version"));
+    }
+    let object_bytes = b.u32()? as usize;
+    b.take(4)?;
+    let key_bytes = b.u16()? as usize;
+    b.take(2)?;
+    if b.u64()? != offset {
+        return Err(b.bad("basket key self position"));
+    }
+    if b.u64()? != parent {
+        return Err(b.bad("basket parent directory identity"));
+    }
+    if b.string()? != b"TBasket" || b.string()? != branch || b.string()? != tree {
+        return Err(b.bad("basket class or branch identity"));
+    }
+    if b.u16()? != 3 {
+        return Err(b.unsupported("TBasket version"));
+    }
+    let buffer_size = b.count()?;
+    if b.u32()? != 4 {
+        return Err(b.unsupported("basket offset map or entry width"));
+    }
+    if b.count()? as u64 != entries {
+        return Err(b.bad("basket entry count differs from index"));
+    }
+    let last = b.count()?;
+    if b.u8()? != 0 {
+        return Err(b.unsupported("basket flags or embedded representation"));
+    }
+    if b.at != key_bytes
+        || record != raw.len()
+        || key_bytes.checked_add(object_bytes) != Some(record)
+        || last != record
+        || buffer_size < last
+        || entries.checked_mul(4) != Some(object_bytes as u64)
+    {
+        return Err(b.bad("inconsistent basket framing or payload size"));
+    }
+    Ok(&raw[key_bytes..])
+}

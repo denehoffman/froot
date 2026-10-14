@@ -1,14 +1,20 @@
-//! Rust ROOT-file inspection through exact positional byte sources.
+//! ROOT-file inspection and retained scalar TTree batches through exact byte sources.
 #![doc = include_str!("../README.md")]
+mod batch;
 mod capacity;
 mod container;
 mod error;
 pub mod io;
 mod resources;
+mod schema;
+mod ttree;
 
+pub use batch::{Column, EventBatch, EventRow};
 pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile};
-pub use error::{Error, ErrorKind};
+pub use error::{Error, ErrorKind, ReadContext};
 pub use resources::{
     Accounting, BudgetBasis, BudgetBuffer, CapacityBasis, CgroupKind, MemoryBudget, ReadOptions,
     Reservation,
 };
+pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
+pub use ttree::{BatchReader, Batches, PreparedRead, ReadExplanation, TTree};

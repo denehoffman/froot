@@ -1,5 +1,15 @@
 use std::{fmt, io};
 
+/// Known dataset/field/entry coordinates and the owner's observed accounting
+/// at a failed read attempt. Unknown coordinates remain absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadContext {
+    pub dataset_key_offset: u64,
+    pub field_index: Option<usize>,
+    pub entries: Option<std::ops::Range<u64>>,
+    pub accounting: crate::Accounting,
+}
+
 /// Distinguishes source failures, malformed bytes, unavailable interpretation,
 /// and finite owner-budget refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +32,7 @@ pub struct Error {
     pub context: &'static str,
     pub offset: u64,
     pub requested_bytes: u64,
+    pub read_context: Option<ReadContext>,
     pub(crate) cause: Option<io::Error>,
 }
 
@@ -37,6 +48,7 @@ impl Error {
             context,
             offset,
             requested_bytes,
+            read_context: None,
             cause: None,
         }
     }
@@ -51,6 +63,7 @@ impl Error {
             context,
             offset,
             requested_bytes,
+            read_context: None,
             cause: Some(cause),
         }
     }
@@ -63,6 +76,17 @@ impl fmt::Display for Error {
             "{:?}: {} at source offset {} ({} bytes)",
             self.kind, self.context, self.offset, self.requested_bytes
         )?;
+        if let Some(context) = &self.read_context {
+            write!(
+                f,
+                " [dataset key {}, field {:?}, entries {:?}, accounted {}/{} bytes]",
+                context.dataset_key_offset,
+                context.field_index,
+                context.entries,
+                context.accounting.retained_bytes,
+                context.accounting.limit_bytes
+            )?;
+        }
         if let Some(cause) = &self.cause {
             write!(f, ": {cause}")?;
         }

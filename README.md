@@ -10,6 +10,11 @@ Directory views support explicit nested navigation and literal-name lookup with
 latest or exact cycles. Missing keys return `None`; exact lookup never falls
 back to a lower cycle. `/` and `;` in names do not infer paths or cycles.
 
+The first TTree read slice selects one uncompressed signed i32 scalar field
+from a root-directory tree, prepares its checked schema handle, and returns
+retained dynamic event batches. It reads actual ROOT metadata and complete
+baskets in Rust. Batch boundaries may cross basket boundaries.
+
 ```rust
 use froot::{ReadOptions, RootFile};
 use froot::io::MemorySource;
@@ -51,6 +56,60 @@ use the public `ByteSource` trait without mandatory `Send`/`Sync` bounds;
 `FileSource`, `MemorySource`, and `CursorSource` supply standard adapters.
 The source must have a captured length and stable contents. Failed reads have
 unspecified buffer contents and never produce a partial file inventory.
+
+```rust
+use froot::{ReadOptions, RootFile};
+use froot::io::MemorySource;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ttree_i32/events.root"));
+let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(32_768)?)?;
+let keys = file.key_catalog();
+let tree = file.open_tree(&keys.key_latest(b"events")?.unwrap())?;
+let field = tree.schema().field_named(b"value.I")?.unwrap(); // Exact stored bytes.
+let plan = tree.prepare(&field)?;
+let mut reader = plan.reader(0..tree.entries(), 6, 24)?; // Entry range, row cap, byte target.
+for result in reader.batches() {
+    let batch = result?;
+    let values = batch.column(&field)?.as_i32()?;
+    for (row, value) in values.iter().enumerate() {
+        println!("{}: {value}", batch.entry_at(row)?);
+    }
+}
+# Ok(())
+# }
+```
+
+Preparation resolves one exact field and validates its required index/layout.
+`explain()` describes the physical branch, basket count/index capacity, and
+complete-basket requirement. A schema may discover fields without a delivered
+logical interpretation (`shape() == None`); selecting those fields returns
+`Unsupported`. Unsupported float/fixed-array siblings in the admitted branch
+profile do not prevent the i32 projection. Unselected/foreign handles fail
+explicitly. Reopening a tree creates a distinct checked schema identity.
+
+Batches expose borrowed native i32 slices and checked row views over the same
+storage, their original entry range, and their retained source schema identity.
+They own compact decoded output and perform no later I/O. Clones share one
+charge; batches survive reader/file destruction. They do not retain whole
+basket buffers. Empty trees yield no batches; the final batch can be partial.
+
+`metadata_classes()` on schemas and field handles retains the validated source
+metadata class names/versions and any encountered checksum. It records storage
+evidence separately from logical `Shape`: a scalar i32 does not become a
+TLeafI object value. Unavailable checksums stay `None`; version-zero checksum
+frames retain both their serialized version and checksum. These charged
+descriptors remain inspectable after the file and tree are dropped.
+
+The event cap and decoded-byte target guide sizing. Hard budget pressure reduces
+the candidate batch down to one complete event before returning `ResourceLimit`.
+The whole required basket must still fit alongside retained/output storage.
+`try_next_batch()` preserves the next unpublished entry on resource refusal:
+release retained batches or explicitly raise the file budget, then retry. The
+`batches()` adapter reports one error and stops; dropping it permits explicit
+resource retry. I/O/corruption/allocation errors terminate that reader. No failed
+batch is published. Read errors preserve source causes/ranges and include a
+`read_context` with dataset key, field index, attempted entries and accounting.
 
 `ReadOptions::default()` samples an automatic finite Linux budget when the file
 opens: `min(8_000_000_000, floor(4 * capacity / 5))`, where capacity is usable
@@ -95,8 +154,8 @@ execution remains a later slice.
 Directory views borrow the file. `key_catalog()` returns owned immutable
 metadata: cloning a catalog shares one charged allocation, and its descriptors
 remain inspectable after directory views and the file reader are dropped. The
-last catalog owner releases that storage. Dataset/batch retained ownership will
-reuse this accounting route when those workflows are implemented. Lookup/raw
+last catalog owner releases that storage. Tree metadata, schemas, prepared
+plans, readers, basket input and retained batch output use this same controller. Lookup/raw
 getters perform no hidden source I/O; foreign-file/wrong-directory descriptors
 are rejected before navigation I/O.
 
@@ -104,9 +163,14 @@ Delivered format scope is 32-bit file positions, ROOT file version 64004,
 directory header version 5 and key version 4, with uncompressed key lists and
 directory headers. The admitted stored directory class label is `TDirectory`;
 it is preserved even though ROOT presents that class as `TDirectoryFile`.
-Unsupported structure produces an explicit error. Payload codecs, object and
-dataset reads/writes and large-position profiles
-remain subsequent tickets; this is not the complete TTree release milestone.
+Unsupported structure produces an explicit error. The TTree profile adds TTree
+20, TBranch 13, TLeaf 2/TLeafI 1 and persisted uncompressed TBasket 3 with large
+TKey 1004 seek fields inside small files. It admits local fixed-width i32 leaves,
+ordinary zero-feature metadata, zero-based entries and fully persisted baskets.
+Other branch classes/versions, nested branch layouts, tree auxiliary objects,
+compression, embedded baskets, offset/displacement maps, external branch files,
+other value types, nested-directory TTree opening, and writing remain subsequent
+work. This is not the complete TTree release milestone.
 
 ## Development
 
@@ -148,12 +212,14 @@ Routine checks require no ROOT installation:
 cargo check --locked
 cargo test --locked
 python3 tests/fixtures/root_keys/generate.py --check
+python3 tests/fixtures/ttree_i32/generate.py --check
 ```
 
 Pinned producer/readback checks run separately:
 
 ```sh
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
+direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 ```
 
 See [the fixture corpus](tests/fixtures/root_keys/README.md) for regeneration,
@@ -161,5 +227,7 @@ provenance and traceable malformed variants. Container framing follows ROOT's
 [TFile layout](https://root.cern.ch/doc/v640/TFile_8cxx_source.html) and
 [directory key-list reader](https://root.cern.ch/doc/v640/TDirectoryFile_8cxx_source.html),
 with the admitted layout checked against the pinned producer bytes.
+The [i32 TTree corpus](tests/fixtures/ttree_i32/README.md) records its pinned
+producer, expected values, framing evidence, basket inventories and exclusions.
 
 Build the Rust library with `nix build` and format the flake with `nix fmt`.
