@@ -241,9 +241,80 @@ to 256 bytes with an explicit truncation flag; source catalog names remain exact
 
 The physics profile is the uncompressed producer-backed bootstrap catalog and
 counted object framing documented in the [physics corpus](tests/fixtures/physics/README.md).
-Historical versions, arbitrary metadata-driven codecs, event/memberwise/split
+Historical versions, arbitrary metadata-driven codecs, memberwise/split
 physics, references, nested-directory object loading and encoding remain later
 slices. An unrelated key remains discoverable even when its object is unsupported.
+
+Unsplit physics event fields also use retained `EventBatch` values and the
+same class plans and Record views as standalone loading:
+
+```rust
+use froot::{DecoderRegistry, ReadOptions, RootFile};
+use froot::io::MemorySource;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics_events/events.root"));
+let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(200_000)?)?;
+let keys = file.key_catalog();
+let tree = file.open_tree(&keys.key_latest(b"events")?.unwrap())?;
+let discovered = tree.schema().field_named(b"p4")?.unwrap();
+let plan = tree.prepare_with_registry(&discovered, &DecoderRegistry::standard())?;
+let field = plan.field().clone();
+let mut reader = plan.reader(0..tree.entries(), 6, 10_000)?;
+let batch = reader.try_next_batch()?.unwrap();
+let columns = batch.column(&field)?.as_record()?;
+let energy = columns.field_named(b"fE")?.unwrap();
+assert_eq!(columns.column(&energy)?.as_f64()?, &[10.5, 11.5, 12.5, 13.5, 14.5, 15.5]);
+let value = batch.row(0)?.record(&field)?;
+assert_eq!(value.f64(&energy)?, 10.5);
+# Ok(())
+# }
+```
+
+`prepare` uses the standard registry; `prepare_with_registry` permits explicit
+external configuration and freezes the selected class/child plans. The returned
+`field()` and `schema()` describe the selected logical output. For physics this
+is a new checked Record schema; a discovery handle cannot be used as its output
+handle. `source_field()` retains the original tree-field metadata separately,
+and `source_class()` exposes the actual class/catalog evidence. Preparation does
+not grant support to an unrelated class because it has a known structural shape.
+
+`Column::as_record()` returns `RecordColumns`, which navigate checked child
+handles. Primitive children expose native `as_f64`, `as_u32` or `as_i32` slices;
+row `record()` access and manual `ValueMapping` views borrow those same columns.
+Nested bases and member scopes remain explicit. Retaining a batch keeps compact
+native columns and source metadata, without retaining basket payload buffers.
+There is no per-event owned physics-object allocation. Construction bitmaps are
+admitted temporary workspace and are released before publication. Clones share
+one charge and all view access remains free of source I/O.
+
+The producer-backed event profile is unsplit `TBranchObject` 1 / `TLeafObject` 4
+with virtual-class prefixes and uncompressed TBasket 3 offset tables. Each entry
+is bounded by validated offsets, then its class prefix, outer count and every
+nested/base selector are checked independently. The source buffer map resets
+per entry when used; baskets and requested batches do not establish reference
+identity. This slice admits no object-reference graph, persistent TRef, runtime
+derived-class substitution or null-object sentinel. Unsupported required
+selectors/layouts stop the reader without codec retry or event skipping. A
+failed batch is discarded; previously published batches remain immutable.
+
+Record event/byte targets use decoded native row widths, independently of the
+hard owner budget. Required complete baskets, metadata, columns, temporary
+validation storage and codec workspace must coexist under that same budget.
+Resource pressure can reduce a candidate batch to one complete event. Explicit
+retry preserves the next unpublished entry; other failures terminate that reader.
+Errors include tree-key/physical-field/attempted-entry context and available class
+interpretation; an entry decode failure reports its exact entry range. Incomplete
+custom output is rejected before later entries are decoded.
+
+The TTree class catalog also retains the admitted standard pointer/STL metadata
+declarations and raw ROOT schema-evolution rule strings needed by these files.
+Those declarations do not enable their payload codecs. Schema rules are never
+executed and never silently change the logical output. The
+[physics event corpus](tests/fixtures/physics_events/README.md) records exact
+framing, producer expectations, traceable mutations and exclusions. Multi-field
+projection, other object-branch classes, memberwise/split physics, reference maps,
+compression and physics writing remain later slices.
 
 The initial writer creates one fixed-schema uncompressed i32 TTree in an owned
 or exclusively borrowed, initially empty `Write + Seek` destination:
@@ -352,6 +423,7 @@ cargo test --locked
 python3 tests/fixtures/root_keys/generate.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/physics/generate.py --check
+python3 tests/fixtures/physics_events/generate.py --check
 python3 tests/fixtures/ttree_write/metadata.py --check
 ```
 
@@ -361,6 +433,7 @@ Pinned producer/readback checks run separately:
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/physics/generate.py --verify
+direnv exec . python3 tests/fixtures/physics_events/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/metadata.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/verify.py --verify
 ```

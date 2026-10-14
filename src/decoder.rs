@@ -6,7 +6,7 @@ use crate::{
     MemoryBudget, PrimitiveType, RecordBuilder, RecordField, Reservation, RootFile, ScalarValue,
     Schema,
 };
-pub use catalog::{SourceBasis, SourceCatalog, SourceClass, SourceMember};
+pub use catalog::{SourceBasis, SourceCatalog, SourceClass, SourceCounter, SourceMember};
 use std::rc::Rc;
 
 /// Only objectwise transport is qualified by this slice.
@@ -94,7 +94,7 @@ impl DecoderRegistry {
         }
         Ok(())
     }
-    fn prepare(
+    pub(crate) fn prepare(
         &self,
         source: SourceClass,
         budget: &MemoryBudget,
@@ -238,7 +238,7 @@ impl PreparedDecoder {
     pub fn transport(&self) -> DecodeTransport {
         DecodeTransport::Objectwise
     }
-    fn run(
+    pub(crate) fn run(
         &self,
         input: &mut Wire<'_>,
         output: &mut RecordBuilder<'_>,
@@ -400,7 +400,7 @@ pub struct ObjectContext {
     pub accounting: crate::Accounting,
     pub observed_version: Option<u16>,
 }
-fn annotate(
+pub(crate) fn annotate(
     mut error: Error,
     source: &SourceClass,
     key_offset: Option<u64>,
@@ -526,12 +526,12 @@ impl<S: ByteSource> RootFile<S> {
             let budget = self.memory_budget();
             let charge = budget.reserve(LoadedObject::control_bytes())?;
             let mut slots = crate::value::slots(&budget, plan.schema())?;
-            let mut builder = RecordBuilder::new(plan.schema(), slots.as_mut_slice());
+            let mut builder = RecordBuilder::new(plan.schema(), &mut slots);
             let mut input = Wire::new(bytes.as_slice(), key.offset() + key.key_bytes() as u64);
             plan.decoder
                 .run(&mut input, &mut builder, Some(key.offset()))?;
             input.finish()?;
-            crate::value::validate(&slots)?;
+            crate::value::validate(&mut slots)?;
             Ok(LoadedObject::new(
                 plan.schema().clone(),
                 plan.source_class().clone(),

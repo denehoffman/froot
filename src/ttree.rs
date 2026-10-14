@@ -1,3 +1,4 @@
+mod objects;
 use crate::io::ByteSource;
 use crate::resources::BudgetArray;
 use crate::wire::{ObjectMap, Pointer, Wire};
@@ -18,6 +19,9 @@ struct Branch {
     capacity: usize,
     readable: bool,
     leaf_classes: u8,
+    object: bool,
+    class_start: usize,
+    class_len: usize,
 }
 
 const fn metadata_class(name: &'static [u8], version: u16) -> crate::MetadataClass<'static> {
@@ -58,6 +62,8 @@ impl Branch {
                 (self.leaf_classes != 0).then_some(metadata_class(b"TLeaf", 2)),
                 (self.leaf_classes & 1 != 0).then_some(metadata_class(b"TLeafI", 1)),
                 (self.leaf_classes & 2 != 0).then_some(metadata_class(b"TLeafF", 1)),
+                self.object.then_some(metadata_class(b"TLeafObject", 4)),
+                self.object.then_some(metadata_class(b"TBranchObject", 1)),
             ]
             .into_iter()
             .flatten(),
@@ -123,10 +129,23 @@ impl<S: ByteSource> RootFile<S> {
             let Pointer::Object { class, mut body } = branch_array.pointer(&mut map)? else {
                 return Err(branch_array.unsupported("null or referenced branch"));
             };
-            if class != b"TBranch" {
-                return Err(body.unsupported("TTree branch class"));
-            }
-            *branch = parse_branch(&mut body, &mut map, entries)?;
+            *branch = match class {
+                b"TBranch" => parse_branch(&mut body, &mut map, entries, false)?,
+                b"TBranchObject" => {
+                    let mut object = body.frame(1)?;
+                    let branch = parse_branch(&mut object, &mut map, entries, true)?;
+                    let class_name = object.string()?;
+                    if class_name
+                        != &bytes.as_slice()
+                            [branch.class_start..branch.class_start + branch.class_len]
+                    {
+                        return Err(object.bad("branch and leaf object classes differ"));
+                    }
+                    object.finish()?;
+                    branch
+                }
+                _ => return Err(body.unsupported("TTree branch class")),
+            };
             body.finish()?;
         }
         branch_array.finish()?;
@@ -161,7 +180,7 @@ impl<S: ByteSource> RootFile<S> {
             branches.as_slice().iter().map(|b| {
                 (
                     &bytes.as_slice()[b.name_start..b.name_start + b.name_len],
-                    b.readable.then_some(Shape::Primitive(PrimitiveType::I32)),
+                    (b.readable && !b.object).then_some(Shape::Primitive(PrimitiveType::I32)),
                     b.metadata_classes(),
                 )
             }),
@@ -182,7 +201,12 @@ impl<S: ByteSource> RootFile<S> {
     }
 }
 
-fn parse_branch(body: &mut Wire<'_>, map: &mut ObjectMap, entries: u64) -> Result<Branch, Error> {
+fn parse_branch(
+    body: &mut Wire<'_>,
+    map: &mut ObjectMap,
+    entries: u64,
+    object: bool,
+) -> Result<Branch, Error> {
     let mut b = body.frame(13)?;
     let name = b.named()?;
     let name_start = name.as_ptr() as usize - b.bytes.as_ptr() as usize;
@@ -212,17 +236,33 @@ fn parse_branch(body: &mut Wire<'_>, map: &mut ObjectMap, entries: u64) -> Resul
     let (mut leaves, n) = b.array()?;
     let mut scalar = n == 1;
     let mut leaf_classes = 0;
+    let mut class_start = 0;
+    let mut class_len = 0;
     for _ in 0..n {
         let Pointer::Object { class, mut body } = leaves.pointer(map)? else {
             return Err(leaves.unsupported("nonowned branch leaf"));
         };
-        if class != b"TLeafI" && class != b"TLeafF" {
+        if class != b"TLeafI" && class != b"TLeafF" && !(object && class == b"TLeafObject") {
             return Err(body.unsupported("primitive leaf class"));
         }
-        leaf_classes |= if class == b"TLeafI" { 1 } else { 2 };
-        let mut leaf = body.frame(1)?;
+        leaf_classes |= if class == b"TLeafI" {
+            1
+        } else if class == b"TLeafF" {
+            2
+        } else {
+            4
+        };
+        let mut leaf = body.frame(if class == b"TLeafObject" { 4 } else { 1 })?;
         let mut base = leaf.frame(2)?;
-        base.named()?;
+        let mut named = base.frame(1)?;
+        named.tobject()?;
+        named.string()?;
+        let title = named.string()?;
+        named.finish()?;
+        if class == b"TLeafObject" {
+            class_start = title.as_ptr() as usize - body.bytes.as_ptr() as usize;
+            class_len = title.len();
+        }
         let len = base.count()?;
         let width = base.count()?;
         let offset = base.u32()?;
@@ -232,14 +272,22 @@ fn parse_branch(body: &mut Wire<'_>, map: &mut ObjectMap, entries: u64) -> Resul
             return Err(base.bad("invalid leaf boolean"));
         }
         let count = base.pointer(map)?;
-        scalar &= class == b"TLeafI"
+        scalar &= (class == b"TLeafI" || (object && class == b"TLeafObject"))
             && len == 1
-            && width == 4
+            && (object || width == 4)
             && offset == 0
             && unsigned == 0
             && matches!(count, Pointer::Null);
         base.finish()?;
-        leaf.take(8)?;
+        if object {
+            let virtual_class = leaf.u8()?;
+            if virtual_class > 1 {
+                return Err(leaf.bad("invalid virtual object leaf flag"));
+            }
+            scalar &= virtual_class == 1;
+        } else {
+            leaf.take(8)?;
+        }
         leaf.finish()?;
         body.finish()?;
     }
@@ -275,10 +323,13 @@ fn parse_branch(body: &mut Wire<'_>, map: &mut ObjectMap, entries: u64) -> Resul
         baskets,
         capacity,
         leaf_classes,
+        object,
+        class_start,
+        class_len,
         readable: scalar
             && features
             && compression == 0
-            && offset_len == 0
+            && ((object && offset_len > 0) || (!object && offset_len == 0))
             && offset == 0
             && split == 0
             && child_count == 0
@@ -299,6 +350,32 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         &self.metadata.schema
     }
     pub fn prepare(&self, field: &FieldHandle) -> Result<PreparedRead<'a, S>, Error> {
+        self.prepare_with_registry(field, &crate::DecoderRegistry::standard())
+    }
+    pub fn prepare_with_registry(
+        &self,
+        field: &FieldHandle,
+        registry: &crate::DecoderRegistry,
+    ) -> Result<PreparedRead<'a, S>, Error> {
+        self.prepare_selection(field, registry)
+            .map_err(|mut error| {
+                error.read_context = Some(crate::ReadContext {
+                    dataset_key_offset: self.metadata.key_offset,
+                    field_index: self.schema().owns(field).then_some(field.index),
+                    entries: None,
+                    accounting: self.file.accounting(),
+                });
+                if let Some(context) = error.object_context_mut() {
+                    context.key_offset = Some(self.metadata.key_offset);
+                }
+                error
+            })
+    }
+    fn prepare_selection(
+        &self,
+        field: &FieldHandle,
+        registry: &crate::DecoderRegistry,
+    ) -> Result<PreparedRead<'a, S>, Error> {
         if !self.schema().owns(field) {
             return Err(Error::new(
                 ErrorKind::InvalidHandle,
@@ -323,6 +400,32 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             self.file.source_end(),
             &self.file.memory_budget(),
         )?;
+        let budget = self.file.memory_budget();
+        let decoder = if branch.object {
+            let (bytes, key_bytes, origin) = self.file.streamer_info()?;
+            let catalog = crate::SourceCatalog::parse(bytes, key_bytes, origin)?;
+            let source = catalog.resolve(
+                &self.metadata.bytes.as_slice()
+                    [branch.class_start..branch.class_start + branch.class_len],
+                None,
+            )?;
+            Some(registry.prepare(source, &budget, 0)?)
+        } else {
+            None
+        };
+        let output = if let Some(decoder) = &decoder {
+            let schema = Schema::record(
+                &budget,
+                self.name(),
+                &[crate::RecordField {
+                    name: field.name(),
+                    value: crate::FieldType::Record(decoder.schema()),
+                }],
+            )?;
+            schema.field_at(0).expect("one selected record")
+        } else {
+            field.clone()
+        };
         let charge = self
             .file
             .memory_budget()
@@ -330,7 +433,9 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         Ok(PreparedRead {
             file: self.file,
             metadata: self.metadata.clone(),
-            field: field.clone(),
+            field: output,
+            physical: field.clone(),
+            decoder,
             _charge: charge,
         })
     }
@@ -404,9 +509,11 @@ pub struct PreparedRead<'a, S> {
     file: &'a RootFile<S>,
     metadata: Rc<Metadata>,
     field: FieldHandle,
+    physical: FieldHandle,
+    decoder: Option<crate::PreparedDecoder>,
     _charge: Reservation,
 }
-/// Physical work required by this prepared scalar selection. Event batches
+/// Physical work required by this prepared field selection. Event batches
 /// may cross these independently indexed, fully fetched decode units.
 pub struct ReadExplanation<'a> {
     pub physical_branch: &'a [u8],
@@ -415,10 +522,22 @@ pub struct ReadExplanation<'a> {
     pub reads_complete_baskets: bool,
 }
 impl<'a, S: ByteSource> PreparedRead<'a, S> {
+    pub fn field(&self) -> &FieldHandle {
+        &self.field
+    }
+    pub fn schema(&self) -> &Schema {
+        self.field.schema()
+    }
+    pub fn source_field(&self) -> &FieldHandle {
+        &self.physical
+    }
+    pub fn source_class(&self) -> Option<&crate::SourceClass> {
+        self.decoder.as_ref().map(|d| d.source_class())
+    }
     pub fn explain(&self) -> ReadExplanation<'_> {
-        let branch = self.metadata.branches.as_slice()[self.field.index];
+        let branch = self.metadata.branches.as_slice()[self.physical.index];
         ReadExplanation {
-            physical_branch: self.field.name(),
+            physical_branch: self.physical.name(),
             basket_count: branch.baskets,
             basket_index_capacity: branch.capacity,
             reads_complete_baskets: true,
@@ -432,10 +551,15 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
         event_cap: usize,
         byte_target: usize,
     ) -> Result<BatchReader<'a, S>, Error> {
+        let row_bytes = if self.decoder.is_some() {
+            self.schema().row_bytes()?
+        } else {
+            4
+        };
         if range.start > range.end
             || range.end > self.metadata.entries
             || event_cap == 0
-            || byte_target < 4
+            || byte_target < row_bytes
         {
             return Err(Error::new(
                 ErrorKind::InvalidRequest,
@@ -452,9 +576,11 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
             file: self.file,
             metadata: self.metadata.clone(),
             field: self.field.clone(),
+            physical: self.physical.clone(),
+            decoder: self.decoder.clone(),
             next: range.start,
             end: range.end,
-            cap: event_cap.min(byte_target / 4),
+            cap: event_cap.min(byte_target / row_bytes),
             failed: false,
             _charge: charge,
         })
@@ -464,6 +590,8 @@ pub struct BatchReader<'a, S> {
     file: &'a RootFile<S>,
     metadata: Rc<Metadata>,
     field: FieldHandle,
+    physical: FieldHandle,
+    decoder: Option<crate::PreparedDecoder>,
     next: u64,
     end: u64,
     cap: usize,
@@ -498,18 +626,31 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                         self.failed = true;
                     }
                     let mut error = error;
-                    error.read_context = Some(crate::ReadContext {
-                        dataset_key_offset: self.metadata.key_offset,
-                        field_index: Some(self.field.index),
-                        entries: Some(self.next..self.next + count as u64),
-                        accounting: self.file.accounting(),
-                    });
+                    if error.read_context.is_none() {
+                        error.read_context = Some(crate::ReadContext {
+                            dataset_key_offset: self.metadata.key_offset,
+                            field_index: Some(self.physical.index),
+                            entries: Some(self.next..self.next + count as u64),
+                            accounting: self.file.accounting(),
+                        });
+                    }
                     return Err(error);
                 }
             }
         }
     }
     fn decode(&self, count: usize) -> Result<EventBatch, Error> {
+        if let Some(decoder) = &self.decoder {
+            return self.decode_records(count, decoder).map_err(|error| {
+                crate::decoder::annotate(
+                    error,
+                    decoder.source_class(),
+                    Some(self.metadata.key_offset),
+                    "event batch",
+                    &self.file.memory_budget(),
+                )
+            });
+        }
         let budget = self.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
         let mut values = BudgetArray::filled(&budget, count, 0i32, self.metadata.key_offset)?;
@@ -596,47 +737,118 @@ fn basket_payload<'a>(
     branch: &[u8],
     tree: &[u8],
 ) -> Result<&'a [u8], Error> {
-    let mut b = Wire::new(raw, offset);
-    let record = b.u32()? as usize;
-    let version = b.u16()?;
-    if version != 1004 {
-        return Err(b.unsupported("basket key version"));
+    let view = BasketView::parse(raw, offset, parent, entries, branch, tree, false)?;
+    Ok(&raw[view.key_bytes..view.last])
+}
+struct BasketView<'a> {
+    raw: &'a [u8],
+    key_bytes: usize,
+    last: usize,
+    table: Option<usize>,
+    rows: usize,
+}
+impl<'a> BasketView<'a> {
+    fn parse(
+        raw: &'a [u8],
+        offset: u64,
+        parent: u64,
+        entries: u64,
+        branch: &[u8],
+        tree: &[u8],
+        variable: bool,
+    ) -> Result<Self, Error> {
+        let mut b = Wire::new(raw, offset);
+        let record = b.u32()? as usize;
+        if b.u16()? != 1004 {
+            return Err(b.unsupported("basket key version"));
+        }
+        let object_bytes = b.u32()? as usize;
+        b.take(4)?;
+        let key_bytes = b.u16()? as usize;
+        b.take(2)?;
+        if b.u64()? != offset {
+            return Err(b.bad("basket key self position"));
+        }
+        if b.u64()? != parent {
+            return Err(b.bad("basket parent directory identity"));
+        }
+        if b.string()? != b"TBasket" || b.string()? != branch || b.string()? != tree {
+            return Err(b.bad("basket class or branch identity"));
+        }
+        if b.u16()? != 3 {
+            return Err(b.unsupported("TBasket version"));
+        }
+        let buffer_size = b.count()?;
+        let entry_size = b.count()?;
+        let rows = b.count()?;
+        if rows as u64 != entries {
+            return Err(b.bad("basket entry count differs from index"));
+        }
+        let last = b.count()?;
+        if b.u8()? != 0 {
+            return Err(b.unsupported("basket flags or embedded representation"));
+        }
+        if b.at != key_bytes
+            || record != raw.len()
+            || key_bytes.checked_add(object_bytes) != Some(record)
+            || last < key_bytes
+            || last > record
+            || buffer_size < last
+        {
+            return Err(b.bad("inconsistent basket framing or payload size"));
+        }
+        let table = if variable {
+            if entry_size < rows {
+                return Err(b.bad("basket offset capacity below entry count"));
+            }
+            let mut offsets = Wire::new(&raw[last..], offset + last as u64);
+            if offsets.count()? != rows + 1 || rows == 0 {
+                return Err(offsets.bad("basket offset table length"));
+            }
+            let mut previous = 0;
+            for i in 0..rows {
+                let at = offsets.count()?;
+                if (i == 0 && at != key_bytes) || (i > 0 && at <= previous) || at >= last {
+                    return Err(offsets
+                        .bad("basket entry offsets are outside data or not strictly ordered"));
+                }
+                previous = at;
+            }
+            if offsets.u32()? != 0 {
+                return Err(offsets.unsupported("basket terminal offset slot"));
+            }
+            offsets.finish()?;
+            Some(last + 4)
+        } else {
+            if entry_size != 4 {
+                return Err(b.unsupported("basket offset map or entry width"));
+            }
+            if last != record || entries.checked_mul(4) != Some(object_bytes as u64) {
+                return Err(b.bad("inconsistent basket framing or payload size"));
+            }
+            None
+        };
+        Ok(Self {
+            raw,
+            key_bytes,
+            last,
+            table,
+            rows,
+        })
     }
-    let object_bytes = b.u32()? as usize;
-    b.take(4)?;
-    let key_bytes = b.u16()? as usize;
-    b.take(2)?;
-    if b.u64()? != offset {
-        return Err(b.bad("basket key self position"));
+    fn entry(&self, row: usize) -> std::ops::Range<usize> {
+        let at = |i: usize| -> usize {
+            let table = self.table.expect("object entry table");
+            u32::from_be_bytes(
+                self.raw[table + i * 4..table + (i + 1) * 4]
+                    .try_into()
+                    .unwrap(),
+            ) as usize
+        };
+        at(row)..if row + 1 == self.rows {
+            self.last
+        } else {
+            at(row + 1)
+        }
     }
-    if b.u64()? != parent {
-        return Err(b.bad("basket parent directory identity"));
-    }
-    if b.string()? != b"TBasket" || b.string()? != branch || b.string()? != tree {
-        return Err(b.bad("basket class or branch identity"));
-    }
-    if b.u16()? != 3 {
-        return Err(b.unsupported("TBasket version"));
-    }
-    let buffer_size = b.count()?;
-    if b.u32()? != 4 {
-        return Err(b.unsupported("basket offset map or entry width"));
-    }
-    if b.count()? as u64 != entries {
-        return Err(b.bad("basket entry count differs from index"));
-    }
-    let last = b.count()?;
-    if b.u8()? != 0 {
-        return Err(b.unsupported("basket flags or embedded representation"));
-    }
-    if b.at != key_bytes
-        || record != raw.len()
-        || key_bytes.checked_add(object_bytes) != Some(record)
-        || last != record
-        || buffer_size < last
-        || entries.checked_mul(4) != Some(object_bytes as u64)
-    {
-        return Err(b.bad("inconsistent basket framing or payload size"));
-    }
-    Ok(&raw[key_bytes..])
 }

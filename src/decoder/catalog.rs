@@ -27,11 +27,26 @@ struct Member {
     array_dim: u32,
     max_index: [u32; 5],
     base_version: Option<u16>,
+    counter: Option<Counter>,
+    stl: Option<(u32, u32)>,
+}
+#[derive(Clone, Copy)]
+struct Counter {
+    version: u32,
+    name: Span,
+    class: Span,
+}
+#[derive(PartialEq, Eq)]
+pub struct SourceCounter<'a> {
+    pub version: u32,
+    pub name: &'a [u8],
+    pub class: &'a [u8],
 }
 struct CatalogData {
     bytes: BudgetBuffer,
     classes: BudgetArray<Class>,
     members: BudgetArray<Member>,
+    rules: BudgetArray<Span>,
     origin: u64,
     key_bytes: usize,
     _charge: Reservation,
@@ -67,6 +82,8 @@ pub struct SourceMember<'a> {
     pub max_index: [u32; 5],
     pub base_version: Option<u16>,
     pub base_checksum: Option<u32>,
+    pub counter: Option<SourceCounter<'a>>,
+    pub stl: Option<(u32, u32)>,
 }
 impl SourceCatalog {
     pub(crate) fn parse(bytes: BudgetBuffer, key_bytes: usize, origin: u64) -> Result<Self, Error> {
@@ -83,15 +100,17 @@ impl SourceCatalog {
             base: key_bytes,
         };
         let payload = &bytes.as_slice()[key_bytes..];
-        let (nc, nm) = scan(
+        let (nc, nm, nr) = scan(
             payload,
             origin + key_bytes as u64,
             &mut map,
             |_, _| {},
             |_, _| {},
+            |_, _| {},
         )?;
         let mut classes = BudgetArray::filled(&budget, nc, Class::default(), origin)?;
         let mut members = BudgetArray::filled(&budget, nm, Member::default(), origin)?;
+        let mut rules = BudgetArray::filled(&budget, nr, Span::default(), origin)?;
         map.marks.as_mut_slice().fill(0);
         scan(
             payload,
@@ -99,12 +118,14 @@ impl SourceCatalog {
             &mut map,
             |i, c| classes.as_mut_slice()[i] = c,
             |i, m| members.as_mut_slice()[i] = m,
+            |i, rule| rules.as_mut_slice()[i] = rule,
         )?;
         Ok(Self {
             data: Rc::new(CatalogData {
                 bytes,
                 classes,
                 members,
+                rules,
                 origin,
                 key_bytes,
                 _charge: charge,
@@ -114,6 +135,15 @@ impl SourceCatalog {
     fn text(&self, span: Span) -> &[u8] {
         &self.data.bytes.as_slice()
             [self.data.key_bytes + span.at..self.data.key_bytes + span.at + span.len]
+    }
+    /// Original ROOT schema-evolution declarations, retained as bytes only.
+    /// No C++ rule is executed and no application schema is changed implicitly.
+    pub fn schema_rules(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+        self.data
+            .rules
+            .as_slice()
+            .iter()
+            .map(|&span| self.text(span))
     }
     pub fn classes(&self) -> impl ExactSizeIterator<Item = SourceClass> + '_ {
         (0..self.data.classes.as_slice().len()).map(|index| SourceClass {
@@ -252,6 +282,12 @@ impl SourceClass {
                 base_checksum: m
                     .base_version
                     .and_then(|_| (m.max_index[1] != 0).then_some(m.max_index[1])),
+                counter: m.counter.map(|c| SourceCounter {
+                    version: c.version,
+                    name: self.catalog.text(c.name),
+                    class: self.catalog.text(c.class),
+                }),
+                stl: m.stl,
             })
     }
 }
@@ -277,7 +313,8 @@ fn scan(
     map: &mut ObjectMap,
     mut class_out: impl FnMut(usize, Class),
     mut member_out: impl FnMut(usize, Member),
-) -> Result<(usize, usize), Error> {
+    mut rule_out: impl FnMut(usize, Span),
+) -> Result<(usize, usize, usize), Error> {
     let mut outer = Wire::new(bytes, origin);
     let mut list = outer.frame(5)?;
     list.tobject()?;
@@ -287,10 +324,46 @@ fn scan(
         return Err(list.bad("StreamerInfo list count"));
     }
     let mut member_at = 0;
-    for i in 0..count {
+    let mut class_at = 0;
+    let mut rule_at = 0;
+    for _ in 0..count {
         let Pointer::Object { class, mut body } = list.pointer(map)? else {
             return Err(list.unsupported("referenced StreamerInfo definition"));
         };
+        if class == b"TList" {
+            let mut rules = body.frame(5)?;
+            rules.tobject()?;
+            if rules.string()? != b"listOfRules" {
+                return Err(rules.unsupported("unknown StreamerInfo companion list"));
+            }
+            let n = rules.count()?;
+            if n > rules.remaining() / 4 {
+                return Err(rules.bad("schema rule count"));
+            }
+            for _ in 0..n {
+                let Pointer::Object { class, mut body } = rules.pointer(map)? else {
+                    return Err(rules.unsupported("referenced schema rule"));
+                };
+                if class != b"TObjString" {
+                    return Err(body.unsupported("schema rule representation"));
+                }
+                let mut text = body.frame(1)?;
+                text.tobject()?;
+                rule_out(rule_at, span(text.string()?, bytes));
+                rule_at += 1;
+                text.finish()?;
+                body.finish()?;
+                if rules.u8()? != 0 {
+                    return Err(rules.unsupported("schema rule option"));
+                }
+            }
+            rules.finish()?;
+            body.finish()?;
+            if list.u8()? != 0 {
+                return Err(list.unsupported("schema rule list option"));
+            }
+            continue;
+        }
         if class != b"TStreamerInfo" {
             return Err(body.unsupported("StreamerInfo list element class"));
         }
@@ -323,11 +396,17 @@ fn scan(
             };
             let mut derived = body.frame(match kind {
                 b"TStreamerBase" => 3,
-                b"TStreamerBasicType" => 2,
-                b"TStreamerObject" => 2,
+                b"TStreamerBasicType"
+                | b"TStreamerObject"
+                | b"TStreamerString"
+                | b"TStreamerObjectAny"
+                | b"TStreamerObjectPointer"
+                | b"TStreamerBasicPointer" => 2,
+                b"TStreamerSTL" => 3,
                 _ => {
-                    return Err(body
-                        .unsupported("streamer element kind outside standalone physics profile"));
+                    return Err(
+                        body.unsupported("streamer element kind outside admitted metadata profile")
+                    );
                 }
             })?;
             let mut element = derived.frame(4)?;
@@ -357,6 +436,20 @@ fn scan(
             } else {
                 None
             };
+            let counter = if kind == b"TStreamerBasicPointer" {
+                Some(Counter {
+                    version: derived.u32()?,
+                    name: span(derived.string()?, bytes),
+                    class: span(derived.string()?, bytes),
+                })
+            } else {
+                None
+            };
+            let stl = if kind == b"TStreamerSTL" {
+                Some((derived.u32()?, derived.u32()?))
+            } else {
+                None
+            };
             derived.finish()?;
             body.finish()?;
             member_out(
@@ -372,6 +465,8 @@ fn scan(
                     array_dim,
                     max_index,
                     base_version,
+                    counter,
+                    stl,
                 },
             );
             member_at = member_at
@@ -387,7 +482,7 @@ fn scan(
             return Err(list.unsupported("StreamerInfo list option"));
         }
         class_out(
-            i,
+            class_at,
             Class {
                 name: span(name, bytes),
                 version: version as u16,
@@ -395,8 +490,9 @@ fn scan(
                 members: Span { at: start, len: n },
             },
         );
+        class_at += 1;
     }
     list.finish()?;
     outer.finish()?;
-    Ok((count, member_at))
+    Ok((class_at, member_at, rule_at))
 }

@@ -1,0 +1,479 @@
+{
+  "producer": {
+    "root_version": "6.40.04",
+    "prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+    "features": "cxx20 asimage asimage_tiff builtin_cling builtin_civetweb builtin_openui5 check_connection clad curl dataframe davix fftw3 gdml geom http imt mathmore opengl pyroot roofit root7 runtime_cxxmodules shared spectrum ssl thisroot_scripts tmva tmva-cpu tmva-cudnn tpython webgui x11 xml xrootd",
+    "cflags": "-pthread -std=c++20 -m64 -fsized-deallocation -I/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/include",
+    "compiler": "g++ (GCC) 16.2.0",
+    "environment": "repository flake.lock",
+    "platform": "x86_64-unknown-linux-gnu"
+  },
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "compression": 0,
+  "split_level": 0,
+  "leaf_class": "TLeafObject",
+  "leaf_version": 4,
+  "class_versions": {
+    "TLorentzVector": 4,
+    "TVector3": 3,
+    "TObject": 1
+  },
+  "expected_rows": [
+    {
+      "p4": [
+        0.25,
+        -0.5,
+        0.75,
+        10.5
+      ],
+      "p4_unique_id": 17,
+      "v3": [
+        -0.25,
+        0.5,
+        -0.75
+      ],
+      "v3_unique_id": 23,
+      "persisted_bits": 0,
+      "number": 0
+    },
+    {
+      "p4": [
+        1.25,
+        -1.5,
+        1.75,
+        11.5
+      ],
+      "p4_unique_id": 18,
+      "v3": [
+        -1.25,
+        1.5,
+        -1.75
+      ],
+      "v3_unique_id": 24,
+      "persisted_bits": 0,
+      "number": 1
+    },
+    {
+      "p4": [
+        2.25,
+        -2.5,
+        2.75,
+        12.5
+      ],
+      "p4_unique_id": 19,
+      "v3": [
+        -2.25,
+        2.5,
+        -2.75
+      ],
+      "v3_unique_id": 25,
+      "persisted_bits": 0,
+      "number": 2
+    },
+    {
+      "p4": [
+        3.25,
+        -3.5,
+        3.75,
+        13.5
+      ],
+      "p4_unique_id": 20,
+      "v3": [
+        -3.25,
+        3.5,
+        -3.75
+      ],
+      "v3_unique_id": 26,
+      "persisted_bits": 0,
+      "number": 3
+    },
+    {
+      "p4": [
+        4.25,
+        -4.5,
+        4.75,
+        14.5
+      ],
+      "p4_unique_id": 21,
+      "v3": [
+        -4.25,
+        4.5,
+        -4.75
+      ],
+      "v3_unique_id": 27,
+      "persisted_bits": 0,
+      "number": 4
+    },
+    {
+      "p4": [
+        5.25,
+        -5.5,
+        5.75,
+        15.5
+      ],
+      "p4_unique_id": 22,
+      "v3": [
+        -5.25,
+        5.5,
+        -5.75
+      ],
+      "v3_unique_id": 28,
+      "persisted_bits": 0,
+      "number": 5
+    },
+    {
+      "p4": [
+        6.25,
+        -6.5,
+        6.75,
+        16.5
+      ],
+      "p4_unique_id": 23,
+      "v3": [
+        -6.25,
+        6.5,
+        -6.75
+      ],
+      "v3_unique_id": 29,
+      "persisted_bits": 0,
+      "number": 6
+    },
+    {
+      "p4": [
+        7.25,
+        -7.5,
+        7.75,
+        17.5
+      ],
+      "p4_unique_id": 24,
+      "v3": [
+        -7.25,
+        7.5,
+        -7.75
+      ],
+      "v3_unique_id": 30,
+      "persisted_bits": 0,
+      "number": 7
+    },
+    {
+      "p4": [
+        8.25,
+        -8.5,
+        8.75,
+        18.5
+      ],
+      "p4_unique_id": 25,
+      "v3": [
+        -8.25,
+        8.5,
+        -8.75
+      ],
+      "v3_unique_id": 31,
+      "persisted_bits": 0,
+      "number": 8
+    },
+    {
+      "p4": [
+        9.25,
+        -9.5,
+        9.75,
+        19.5
+      ],
+      "p4_unique_id": 26,
+      "v3": [
+        -9.25,
+        9.5,
+        -9.75
+      ],
+      "v3_unique_id": 32,
+      "persisted_bits": 0,
+      "number": 9
+    },
+    {
+      "p4": [
+        10.25,
+        -10.5,
+        10.75,
+        20.5
+      ],
+      "p4_unique_id": 27,
+      "v3": [
+        -10.25,
+        10.5,
+        -10.75
+      ],
+      "v3_unique_id": 33,
+      "persisted_bits": 0,
+      "number": 10
+    },
+    {
+      "p4": [
+        11.25,
+        -11.5,
+        11.75,
+        21.5
+      ],
+      "p4_unique_id": 28,
+      "v3": [
+        -11.25,
+        11.5,
+        -11.75
+      ],
+      "v3_unique_id": 34,
+      "persisted_bits": 0,
+      "number": 11
+    },
+    {
+      "p4": [
+        12.25,
+        -12.5,
+        12.75,
+        22.5
+      ],
+      "p4_unique_id": 29,
+      "v3": [
+        -12.25,
+        12.5,
+        -12.75
+      ],
+      "v3_unique_id": 35,
+      "persisted_bits": 0,
+      "number": 12
+    },
+    {
+      "p4": [
+        13.25,
+        -13.5,
+        13.75,
+        23.5
+      ],
+      "p4_unique_id": 30,
+      "v3": [
+        -13.25,
+        13.5,
+        -13.75
+      ],
+      "v3_unique_id": 36,
+      "persisted_bits": 0,
+      "number": 13
+    },
+    {
+      "p4": [
+        14.25,
+        -14.5,
+        14.75,
+        24.5
+      ],
+      "p4_unique_id": 31,
+      "v3": [
+        -14.25,
+        14.5,
+        -14.75
+      ],
+      "v3_unique_id": 37,
+      "persisted_bits": 0,
+      "number": 14
+    },
+    {
+      "p4": [
+        15.25,
+        -15.5,
+        15.75,
+        25.5
+      ],
+      "p4_unique_id": 32,
+      "v3": [
+        -15.25,
+        15.5,
+        -15.75
+      ],
+      "v3_unique_id": 38,
+      "persisted_bits": 0,
+      "number": 15
+    },
+    {
+      "p4": [
+        16.25,
+        -16.5,
+        16.75,
+        26.5
+      ],
+      "p4_unique_id": 33,
+      "v3": [
+        -16.25,
+        16.5,
+        -16.75
+      ],
+      "v3_unique_id": 39,
+      "persisted_bits": 0,
+      "number": 16
+    },
+    {
+      "p4": [
+        17.25,
+        -17.5,
+        17.75,
+        27.5
+      ],
+      "p4_unique_id": 34,
+      "v3": [
+        -17.25,
+        17.5,
+        -17.75
+      ],
+      "v3_unique_id": 40,
+      "persisted_bits": 0,
+      "number": 17
+    },
+    {
+      "p4": [
+        18.25,
+        -18.5,
+        18.75,
+        28.5
+      ],
+      "p4_unique_id": 35,
+      "v3": [
+        -18.25,
+        18.5,
+        -18.75
+      ],
+      "v3_unique_id": 41,
+      "persisted_bits": 0,
+      "number": 18
+    }
+  ],
+  "framing": {
+    "entry": "u8 class-name length, name bytes, NUL, independent counted object frame",
+    "context": "TBranch Fill/GetEntry reset the buffer map per entry when used; no cross-entry graph transport is admitted",
+    "offset_table": "fLast locates u32 (entries+1) followed by absolute buffer offsets and an unused zero slot; last entry ends at fLast"
+  },
+  "oracle": "ROOT independently reopens both finalized files and reads every physics member, unique ID, reference bit and scalar",
+  "fixtures": [
+    {
+      "path": "events.root",
+      "entries": 19,
+      "tree_offset": 3803,
+      "tree_key_bytes": 62,
+      "branches": [
+        {
+          "name": "p4",
+          "class": "TBranchObject",
+          "class_version": 1,
+          "baskets": [
+            {
+              "offset": 248,
+              "bytes": 499,
+              "start": 0,
+              "end": 5
+            },
+            {
+              "offset": 1204,
+              "bytes": 247,
+              "start": 5,
+              "end": 7
+            },
+            {
+              "offset": 1554,
+              "bytes": 499,
+              "start": 7,
+              "end": 12
+            },
+            {
+              "offset": 2510,
+              "bytes": 247,
+              "start": 12,
+              "end": 14
+            },
+            {
+              "offset": 2860,
+              "bytes": 499,
+              "start": 14,
+              "end": 19
+            }
+          ]
+        },
+        {
+          "name": "v3",
+          "class": "TBranchObject",
+          "class_version": 1,
+          "baskets": [
+            {
+              "offset": 747,
+              "bytes": 457,
+              "start": 0,
+              "end": 7
+            },
+            {
+              "offset": 2053,
+              "bytes": 457,
+              "start": 7,
+              "end": 14
+            },
+            {
+              "offset": 3359,
+              "bytes": 349,
+              "start": 14,
+              "end": 19
+            }
+          ]
+        },
+        {
+          "name": "number",
+          "class": "TBranch",
+          "class_version": 13,
+          "baskets": [
+            {
+              "offset": 1451,
+              "bytes": 103,
+              "start": 0,
+              "end": 7
+            },
+            {
+              "offset": 2757,
+              "bytes": 103,
+              "start": 7,
+              "end": 14
+            },
+            {
+              "offset": 3708,
+              "bytes": 95,
+              "start": 14,
+              "end": 19
+            }
+          ]
+        }
+      ],
+      "size_bytes": 21702,
+      "sha256": "4b3d148d963f0b0084c52d7b9b3b94a93d4fcdcdb8d58478efce3d0621f59463"
+    },
+    {
+      "path": "empty.root",
+      "entries": 0,
+      "tree_offset": 246,
+      "tree_key_bytes": 62,
+      "branches": [
+        {
+          "name": "p4",
+          "class": "TBranchObject",
+          "class_version": 1,
+          "baskets": []
+        },
+        {
+          "name": "v3",
+          "class": "TBranchObject",
+          "class_version": 1,
+          "baskets": []
+        },
+        {
+          "name": "number",
+          "class": "TBranch",
+          "class_version": 13,
+          "baskets": []
+        }
+      ],
+      "size_bytes": 18055,
+      "sha256": "8a413bbc8e9c6437a7d7908213b02824aa5c07ba24efca90e7f04a43ea965b46"
+    }
+  ]
+}

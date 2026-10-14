@@ -29,4 +29,6 @@ mod value;
 mod wire;
 pub use decoder::*;
 pub use schema::{FieldType, Fields, RecordField};
-pub use value::{LoadedObject, RecordBuilder, RecordView, ScalarValue, ValueMapping};
+pub use value::{
+    LoadedObject, RecordBuilder, RecordColumns, RecordView, ScalarValue, ValueMapping,
+};

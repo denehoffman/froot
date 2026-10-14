@@ -54,7 +54,9 @@ Rust views, owner pressure/retry and original source failures without hidden I/O
 
 This profile admits uncompressed TList 5 / TStreamerInfo 10 / TObjArray 3 catalog
 metadata with TStreamerElement 4 and Base 3 / Object 2 / BasicType 2 elements.
-Other required bootstrap structures return Unsupported. There is no claim of
+The event slice extends this bootstrap with standard pointer/STL declaration
+and raw schema-rule metadata; it does not add their payload codecs. Other
+required bootstrap structures return Unsupported. There is no claim of
 automatic arbitrary-class interpretation, historical physics versions,
-memberwise/split/event physics, compression, references, object writing, nested
+memberwise/split physics, compression, references, object writing, nested
 directory object loading, parallel execution or the full TTree milestone.

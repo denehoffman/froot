@@ -281,6 +281,23 @@ impl Schema {
             at: 0,
         }
     }
+    pub(crate) fn row_bytes(&self) -> Result<usize, Error> {
+        self.data
+            .fields
+            .as_slice()
+            .iter()
+            .try_fold(0usize, |sum, field| {
+                let width = match field.shape {
+                    Some(Shape::Primitive(PrimitiveType::F64)) => 8,
+                    Some(Shape::Primitive(_)) => 4,
+                    _ => 0,
+                };
+                sum.checked_add(width).ok_or_else(|| {
+                    Error::new(ErrorKind::ResourceLimit, "decoded record row width", 0, 0)
+                })
+            })
+            .map(|bytes| bytes.max(1))
+    }
     pub(crate) fn field_count(&self) -> usize {
         self.data.fields.as_slice().len()
     }

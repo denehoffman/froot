@@ -20,24 +20,142 @@ impl ScalarValue {
         }
     }
 }
-#[derive(Clone, Copy)]
-pub(crate) struct Slot {
-    assigned: bool,
-    value: ScalarValue,
+#[derive(Clone, Copy, Default)]
+struct ColumnOffset {
+    kind: Option<PrimitiveType>,
+    offset: usize,
 }
-
+/// Shared native structural columns, used for standalone records and event rows.
+pub(crate) struct RecordStorage {
+    rows: usize,
+    columns: BudgetArray<ColumnOffset>,
+    i32_values: BudgetArray<i32>,
+    u32_values: BudgetArray<u32>,
+    f64_values: BudgetArray<f64>,
+    assigned: Option<crate::BudgetBuffer>,
+}
+impl RecordStorage {
+    pub(crate) fn validate_row(&self, row: usize) -> Result<(), Error> {
+        let flags = self
+            .assigned
+            .as_ref()
+            .expect("unpublished output")
+            .as_slice();
+        if (0..self.columns.as_slice().len()).any(|field| flags[field * self.rows + row] == 0) {
+            return Err(invalid("missing required record value"));
+        }
+        Ok(())
+    }
+    pub(crate) fn new(budget: &MemoryBudget, schema: &Schema, rows: usize) -> Result<Self, Error> {
+        let overflow = || {
+            Error::new(
+                ErrorKind::ResourceLimit,
+                "record column capacity",
+                0,
+                rows as u64,
+            )
+        };
+        let mut columns =
+            BudgetArray::filled(budget, schema.field_count(), ColumnOffset::default(), 0)?;
+        let (mut ni, mut nu, mut nf) = (0usize, 0usize, 0usize);
+        for (index, column) in columns.as_mut_slice().iter_mut().enumerate() {
+            let kind = schema.primitive_at(index);
+            let offset = match kind {
+                Some(PrimitiveType::I32) => {
+                    let at = ni;
+                    ni = ni.checked_add(rows).ok_or_else(overflow)?;
+                    at
+                }
+                Some(PrimitiveType::U32) => {
+                    let at = nu;
+                    nu = nu.checked_add(rows).ok_or_else(overflow)?;
+                    at
+                }
+                Some(PrimitiveType::F64) => {
+                    let at = nf;
+                    nf = nf.checked_add(rows).ok_or_else(overflow)?;
+                    at
+                }
+                None => 0,
+            };
+            *column = ColumnOffset { kind, offset };
+        }
+        Ok(Self {
+            rows,
+            columns,
+            i32_values: BudgetArray::filled(budget, ni, 0, 0)?,
+            u32_values: BudgetArray::filled(budget, nu, 0, 0)?,
+            f64_values: BudgetArray::filled(budget, nf, 0., 0)?,
+            assigned: Some(
+                budget.allocate_buffer(
+                    schema
+                        .field_count()
+                        .checked_mul(rows)
+                        .ok_or_else(overflow)?,
+                )?,
+            ),
+        })
+    }
+    fn mark(&mut self, field: usize, row: usize) -> Result<(), Error> {
+        let slot = &mut self
+            .assigned
+            .as_mut()
+            .expect("unpublished builder storage")
+            .as_mut_slice()[field * self.rows + row];
+        if *slot != 0 {
+            return Err(invalid("duplicate record field assignment"));
+        }
+        *slot = 1;
+        Ok(())
+    }
+    fn set(&mut self, field: usize, row: usize, value: ScalarValue) -> Result<(), Error> {
+        self.mark(field, row)?;
+        let column = self.columns.as_slice()[field];
+        match value {
+            ScalarValue::I32(v) => self.i32_values.as_mut_slice()[column.offset + row] = v,
+            ScalarValue::U32(v) => self.u32_values.as_mut_slice()[column.offset + row] = v,
+            ScalarValue::F64(v) => self.f64_values.as_mut_slice()[column.offset + row] = v,
+        }
+        Ok(())
+    }
+    fn scalar(&self, field: usize, row: usize) -> ScalarValue {
+        let c = self.columns.as_slice()[field];
+        match c.kind.expect("validated primitive column") {
+            PrimitiveType::I32 => ScalarValue::I32(self.i32_values.as_slice()[c.offset + row]),
+            PrimitiveType::U32 => ScalarValue::U32(self.u32_values.as_slice()[c.offset + row]),
+            PrimitiveType::F64 => ScalarValue::F64(self.f64_values.as_slice()[c.offset + row]),
+        }
+    }
+    pub(crate) fn i32_column(&self, field: usize) -> &[i32] {
+        let c = self.columns.as_slice()[field];
+        &self.i32_values.as_slice()[c.offset..c.offset + self.rows]
+    }
+    pub(crate) fn u32_column(&self, field: usize) -> &[u32] {
+        let c = self.columns.as_slice()[field];
+        &self.u32_values.as_slice()[c.offset..c.offset + self.rows]
+    }
+    pub(crate) fn f64_column(&self, field: usize) -> &[f64] {
+        let c = self.columns.as_slice()[field];
+        &self.f64_values.as_slice()[c.offset..c.offset + self.rows]
+    }
+}
 /// Checked working storage. Partial codec output is never a loaded value.
 pub struct RecordBuilder<'a> {
     schema: &'a Schema,
     node: usize,
-    slots: &'a mut [Slot],
+    storage: &'a mut RecordStorage,
+    row: usize,
 }
 impl<'a> RecordBuilder<'a> {
-    pub(crate) fn new(schema: &'a Schema, slots: &'a mut [Slot]) -> Self {
+    pub(crate) fn new(schema: &'a Schema, storage: &'a mut RecordStorage) -> Self {
+        Self::for_row(schema, storage, 0)
+    }
+    pub(crate) fn for_row(schema: &'a Schema, storage: &'a mut RecordStorage, row: usize) -> Self {
         Self {
             schema,
+            storage,
+            row,
             node: 0,
-            slots,
         }
     }
     pub fn field_named(&self, name: &[u8]) -> Result<FieldHandle, Error> {
@@ -68,13 +186,7 @@ impl<'a> RecordBuilder<'a> {
         if self.schema.primitive_at(field.index) != Some(value.kind()) {
             return Err(invalid("record primitive type mismatch"));
         }
-        let slot = &mut self.slots[field.index];
-        if slot.assigned {
-            return Err(invalid("duplicate record field assignment"));
-        }
-        slot.value = value;
-        slot.assigned = true;
-        Ok(())
+        self.storage.set(field.index, self.row, value)
     }
     pub fn record(&mut self, name: &[u8]) -> Result<RecordBuilder<'_>, Error> {
         let field = self.field_named(name)?;
@@ -82,38 +194,36 @@ impl<'a> RecordBuilder<'a> {
             .schema
             .child(field.index)
             .ok_or_else(|| invalid("record builder requires a record field"))?;
-        if self.slots[field.index].assigned {
-            return Err(invalid("duplicate record assignment"));
-        }
-        self.slots[field.index].assigned = true;
+        self.storage.mark(field.index, self.row)?;
         Ok(RecordBuilder {
             schema: self.schema,
             node,
-            slots: self.slots,
+            storage: self.storage,
+            row: self.row,
         })
     }
 }
-pub(crate) fn slots(budget: &MemoryBudget, schema: &Schema) -> Result<BudgetArray<Slot>, Error> {
-    BudgetArray::filled(
-        budget,
-        schema.field_count(),
-        Slot {
-            assigned: false,
-            value: ScalarValue::I32(0),
-        },
-        0,
-    )
+pub(crate) fn slots(budget: &MemoryBudget, schema: &Schema) -> Result<RecordStorage, Error> {
+    RecordStorage::new(budget, schema, 1)
 }
-pub(crate) fn validate(slots: &BudgetArray<Slot>) -> Result<(), Error> {
-    if slots.as_slice().iter().any(|slot| !slot.assigned) {
+pub(crate) fn validate(storage: &mut RecordStorage) -> Result<(), Error> {
+    if storage
+        .assigned
+        .as_ref()
+        .expect("unpublished output")
+        .as_slice()
+        .contains(&0)
+    {
         return Err(invalid("missing required record value"));
     }
+    storage.assigned = None;
     Ok(())
 }
+
 struct ObjectData {
     schema: Schema,
     source: SourceClass,
-    slots: BudgetArray<Slot>,
+    slots: RecordStorage,
     _charge: Reservation,
 }
 /// An immutable standalone value. It retains its schema, source evidence and
@@ -126,7 +236,7 @@ impl LoadedObject {
     pub(crate) fn new(
         schema: Schema,
         source: SourceClass,
-        slots: BudgetArray<Slot>,
+        slots: RecordStorage,
         charge: Reservation,
     ) -> Self {
         Self {
@@ -150,7 +260,8 @@ impl LoadedObject {
     pub fn record(&self) -> RecordView<'_> {
         RecordView {
             schema: &self.data.schema,
-            slots: self.data.slots.as_slice(),
+            storage: &self.data.slots,
+            row: 0,
             node: 0,
         }
     }
@@ -159,7 +270,8 @@ impl LoadedObject {
 #[derive(Clone, Copy)]
 pub struct RecordView<'a> {
     schema: &'a Schema,
-    slots: &'a [Slot],
+    storage: &'a RecordStorage,
+    row: usize,
     node: usize,
 }
 impl<'a> RecordView<'a> {
@@ -188,7 +300,8 @@ impl<'a> RecordView<'a> {
             .ok_or_else(|| invalid("value is not a record"))?;
         Ok(Self {
             schema: self.schema,
-            slots: self.slots,
+            storage: self.storage,
+            row: self.row,
             node,
         })
     }
@@ -197,7 +310,7 @@ impl<'a> RecordView<'a> {
         if self.schema.primitive_at(field.index).is_none() {
             return Err(invalid("value is not a primitive"));
         }
-        Ok(self.slots[field.index].value)
+        Ok(self.storage.scalar(field.index, self.row))
     }
     pub fn f64(&self, field: &FieldHandle) -> Result<f64, Error> {
         match self.scalar(field)? {
@@ -210,6 +323,50 @@ impl<'a> RecordView<'a> {
             ScalarValue::U32(v) => Ok(v),
             _ => Err(invalid("value is not u32")),
         }
+    }
+}
+/// Borrowed native columns for one structural record node.
+#[derive(Clone, Copy)]
+pub struct RecordColumns<'a> {
+    schema: &'a Schema,
+    storage: &'a RecordStorage,
+    node: usize,
+}
+impl<'a> RecordColumns<'a> {
+    pub(crate) fn new(schema: &'a Schema, storage: &'a RecordStorage, node: usize) -> Self {
+        Self {
+            schema,
+            storage,
+            node,
+        }
+    }
+    pub fn fields(&self) -> crate::Fields {
+        self.schema.fields_for(self.node)
+    }
+    pub fn field_named(&self, name: &[u8]) -> Result<Option<FieldHandle>, Error> {
+        Ok(self.fields().find(|f| f.name() == name))
+    }
+    pub fn column(&self, field: &FieldHandle) -> Result<crate::Column<'a>, Error> {
+        if !self.schema.contains(self.node, field) {
+            return Err(Error::new(
+                ErrorKind::InvalidHandle,
+                "foreign field or wrong record column scope",
+                0,
+                0,
+            ));
+        }
+        crate::Column::from_record(self.schema, self.storage, field)
+    }
+    pub fn row(&self, row: usize) -> Result<RecordView<'a>, Error> {
+        if row >= self.storage.rows {
+            return Err(invalid("record row out of bounds"));
+        }
+        Ok(RecordView {
+            schema: self.schema,
+            storage: self.storage,
+            node: self.node,
+            row,
+        })
     }
 }
 /// Manual Rust view mapping. The returned view borrows loaded storage, not a
