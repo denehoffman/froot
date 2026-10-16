@@ -409,7 +409,16 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                     [branch.class_start..branch.class_start + branch.class_len],
                 None,
             )?;
-            Some(registry.prepare(source, &budget, 0)?)
+            let selector = if registry.needs_collection_header(source.name(), source.version()) {
+                self.collection_selector(branch, source.name())?
+            } else {
+                None
+            };
+            let element = selector
+                .as_ref()
+                .map(|selector| catalog.resolve(selector.name.as_slice(), Some(selector.version)))
+                .transpose()?;
+            Some(registry.prepare_with_element(source, &budget, 0, element)?)
         } else {
             None
         };

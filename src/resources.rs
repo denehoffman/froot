@@ -337,10 +337,49 @@ impl<T: Copy> BudgetArray<T> {
             _charge: charge,
         })
     }
+}
+impl<T> BudgetArray<T> {
+    pub(crate) fn budget(&self) -> &MemoryBudget {
+        &self._charge.budget
+    }
     pub(crate) fn as_slice(&self) -> &[T] {
         &self.data
     }
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
         &mut self.data
+    }
+}
+impl<T> BudgetArray<Option<T>> {
+    pub(crate) fn empty_slots(budget: &MemoryBudget, len: usize) -> Result<Self, Error> {
+        let layout = std::alloc::Layout::array::<Option<T>>(len)
+            .map_err(|_| Error::codec(ErrorKind::Allocation, "optional typed storage layout"))?;
+        let charge = budget.reserve(layout.size() as u64)?;
+        let data = if len == 0 {
+            Box::default()
+        } else {
+            assert!(
+                layout.size() != 0,
+                "optional typed storage requires nonzero sized slots"
+            );
+            // SAFETY: admit the exact nonzero layout before allocation, initialize
+            // every slot to None (infallible), then transfer it to the matching Box.
+            unsafe {
+                let pointer = std::alloc::alloc(layout).cast::<Option<T>>();
+                if pointer.is_null() {
+                    return Err(Error::codec(
+                        ErrorKind::Allocation,
+                        "optional typed storage allocation",
+                    ));
+                }
+                for index in 0..len {
+                    pointer.add(index).write(None);
+                }
+                Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, len))
+            }
+        };
+        Ok(Self {
+            data,
+            _charge: charge,
+        })
     }
 }

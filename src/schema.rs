@@ -8,6 +8,8 @@ use std::rc::Rc;
 pub enum Shape {
     Primitive(PrimitiveType),
     Record,
+    Bytes,
+    Sequence,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimitiveType {
@@ -20,6 +22,8 @@ pub enum PrimitiveType {
 pub enum FieldType<'a> {
     Primitive(PrimitiveType),
     Record(&'a Schema),
+    Bytes,
+    Sequence(&'a Schema),
 }
 pub struct RecordField<'a> {
     pub name: &'a [u8],
@@ -182,7 +186,7 @@ impl Schema {
                 return Err(bad());
             }
             byte_count = byte_count.checked_add(field.name.len()).ok_or_else(bad)?;
-            if let FieldType::Record(child) = field.value {
+            if let FieldType::Record(child) | FieldType::Sequence(child) = field.value {
                 field_count = field_count
                     .checked_add(child.data.fields.as_slice().len())
                     .ok_or_else(bad)?;
@@ -231,8 +235,13 @@ impl Schema {
             name_at += field.name.len();
             match field.value {
                 FieldType::Primitive(p) => descriptor.shape = Some(Shape::Primitive(p)),
-                FieldType::Record(child) => {
-                    descriptor.shape = Some(Shape::Record);
+                FieldType::Bytes => descriptor.shape = Some(Shape::Bytes),
+                FieldType::Record(child) | FieldType::Sequence(child) => {
+                    descriptor.shape = Some(if matches!(field.value, FieldType::Sequence(_)) {
+                        Shape::Sequence
+                    } else {
+                        Shape::Record
+                    });
                     descriptor.child = Some(node_at);
                     let source = &child.data;
                     names.as_mut_slice()[name_at..name_at + source.names.len()]
@@ -312,6 +321,19 @@ impl Schema {
     }
     pub(crate) fn child(&self, index: usize) -> Option<usize> {
         self.data.fields.as_slice()[index].child
+    }
+    pub(crate) fn shape_at(&self, index: usize) -> Option<Shape> {
+        self.data.fields.as_slice()[index].shape
+    }
+    pub(crate) fn active_in(&self, node: usize, index: usize) -> bool {
+        let span = self.data.records.as_slice()[node];
+        if (span.start..span.start + span.len).contains(&index) {
+            return true;
+        }
+        (span.start..span.start + span.len).any(|i| {
+            self.shape_at(i) == Some(Shape::Record)
+                && self.active_in(self.child(i).expect("record child"), index)
+        })
     }
     pub(crate) fn contains(&self, node: usize, field: &FieldHandle) -> bool {
         let span = self.data.records.as_slice()[node];

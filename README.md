@@ -385,6 +385,58 @@ framing, producer expectations, traceable mutations and exclusions. Multi-field
 projection, other object-branch classes, memberwise/split physics, reference maps,
 compression and physics writing remain later slices.
 
+Dense objectwise `TClonesArray` version 4 now loads through the same standalone
+object and unsplit TTree entry points. Its logical record contains a `TObject`
+base, byte-preserving `name`, signed `lower_bound`, and general `elements`
+Sequence of records. Serialized order and extent are preserved; allocation
+capacity is not a logical field. Array status bits and element source
+class/version/checksum remain inspectable independently of the sequence length.
+
+```rust
+use froot::{DecoderRegistry, ReadOptions, RootFile};
+use froot::io::MemorySource;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clones_dense/dense.root"));
+let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(400_000)?)?;
+let keys = file.key_catalog();
+let plan = file.prepare_object(&keys.key_latest(b"p4s")?.unwrap(), &DecoderRegistry::standard())?;
+let object = file.load_object(&plan)?;
+let record = object.record();
+let elements = record.field_named(b"elements")?.unwrap();
+let values = record.sequence(&elements)?;
+assert_eq!(values.len(), 4);
+assert_eq!(values.source_class().unwrap().name(), b"TLorentzVector");
+let item = values.row(2)?;
+assert_eq!(item.f64(&item.field_named(b"fE")?.unwrap())?, 112.25);
+# Ok(())
+# }
+```
+
+For batches, `Column::as_sequence()` exposes offsets, shared flattened element
+`RecordColumns`, and checked per-event `SequenceView` access. `as_bytes()` exposes
+offsets and byte data; UTF-8 conversion is explicit. `FieldType::Sequence` in
+this slice describes record elements, with primitive/record element columns.
+`RecordBuilder::sequence`, `set_bytes`, and `DecodeContext::bind_sequence` let
+external codecs populate those same checked structures. Contained decoding
+uses the existing registry and independently framed child plans. Failed element
+output is rejected before another element runs; `Error::element_index()` is
+local to the collection and separate from dataset entry coordinates.
+
+Preparation resolves the contained class from an actual serialized header,
+including a complete first basket for TTree collections. No element class is
+invented for an empty dataset without header evidence. Every subsequent header
+must agree with the frozen contained class/version. The qualified corpus covers
+TLorentzVector 4 and TVector3 3, dense empty/nonempty collections, changing
+lengths, non-UTF-8 names and lower bound -3. Sparse slots, memberwise bypass,
+split branches, changed contained selectors, nested variable element growth and
+reference graphs fail explicitly. There is no collection-specific value enum
+or automatic owned object per element. Offsets, name arenas, element columns,
+metadata and old/new growth coexist under the file owner's budget, and retained
+batches remain valid after reader destruction. See the
+[dense collection corpus](tests/fixtures/clones_dense/README.md) for provenance,
+independent ROOT readback and traceable failures.
+
 Physics writing uses an independent `EncoderRegistry`, with exact declared
 TLorentzVector 4, TVector3 3 and TObject 1 targets. Decoder registrations confer
 no write capability. Each prepared encoder exposes its logical input schema,
@@ -550,6 +602,7 @@ python3 tests/fixtures/root_keys/generate.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/physics/generate.py --check
 python3 tests/fixtures/physics_events/generate.py --check
+python3 tests/fixtures/clones_dense/generate.py --check
 python3 tests/fixtures/ttree_write/metadata.py --check
 python3 tests/fixtures/physics_write/metadata.py --check
 python3 tests/fixtures/physics_write/verify.py --check
@@ -562,6 +615,7 @@ direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/physics/generate.py --verify
 direnv exec . python3 tests/fixtures/physics_events/generate.py --verify
+direnv exec . python3 tests/fixtures/clones_dense/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/metadata.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/verify.py --verify
 direnv exec . python3 tests/fixtures/physics_write/metadata.py --verify

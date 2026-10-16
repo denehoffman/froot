@@ -1,0 +1,420 @@
+use super::*;
+use crate::{BudgetBuffer, Shape};
+use std::ops::Range;
+
+pub(super) enum VariableColumn {
+    Bytes {
+        offsets: BudgetArray<usize>,
+        bytes: BudgetBuffer,
+    },
+    Sequence {
+        offsets: BudgetArray<usize>,
+        elements: Box<RecordStorage>,
+        node: usize,
+        source: Option<SourceClass>,
+        _control: Reservation,
+    },
+}
+pub(super) struct VariableColumns {
+    columns: BudgetArray<Option<VariableColumn>>,
+    _control: Reservation,
+}
+pub(super) fn columns(
+    budget: &MemoryBudget,
+    schema: &Schema,
+    node: usize,
+    rows: usize,
+) -> Result<Option<Box<VariableColumns>>, Error> {
+    let variable = (0..schema.field_count()).any(|index| {
+        schema.active_in(node, index)
+            && matches!(schema.shape_at(index), Some(Shape::Bytes | Shape::Sequence))
+    });
+    if !variable {
+        return Ok(None);
+    }
+    let control = budget.reserve(std::mem::size_of::<VariableColumns>() as u64)?;
+    let mut result = BudgetArray::empty_slots(budget, schema.field_count())?;
+    let count = rows
+        .checked_add(1)
+        .ok_or_else(|| invalid("variable offsets overflow"))?;
+    for index in 0..schema.field_count() {
+        if !schema.active_in(node, index) {
+            continue;
+        }
+        let value = match schema.shape_at(index) {
+            Some(Shape::Bytes) => VariableColumn::Bytes {
+                offsets: BudgetArray::filled(budget, count, 0usize, 0)?,
+                bytes: budget.allocate_buffer(0)?,
+            },
+            Some(Shape::Sequence) => {
+                let node = schema.child(index).expect("sequence element record");
+                let control = budget.reserve(std::mem::size_of::<RecordStorage>() as u64)?;
+                VariableColumn::Sequence {
+                    offsets: BudgetArray::filled(budget, count, 0usize, 0)?,
+                    elements: Box::new(RecordStorage::new_node(budget, schema, node, 0)?),
+                    node,
+                    source: None,
+                    _control: control,
+                }
+            }
+            _ => continue,
+        };
+        result.as_mut_slice()[index] = Some(value);
+    }
+    Ok(Some(Box::new(VariableColumns {
+        columns: result,
+        _control: control,
+    })))
+}
+impl VariableColumn {
+    pub(super) fn validate_row(&self, row: usize) -> Result<(), Error> {
+        match self {
+            Self::Bytes { offsets, bytes } => {
+                if offsets.as_slice()[row] > offsets.as_slice()[row + 1]
+                    || offsets.as_slice()[row + 1] > bytes.len()
+                {
+                    return Err(invalid("invalid byte offsets"));
+                }
+            }
+            Self::Sequence {
+                offsets, elements, ..
+            } => {
+                let start = offsets.as_slice()[row];
+                let end = offsets.as_slice()[row + 1];
+                if start > end || end > elements.rows {
+                    return Err(invalid("invalid sequence offsets"));
+                }
+                for row in start..end {
+                    elements.validate_row(row)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn finish(&mut self) -> Result<(), Error> {
+        if let Self::Sequence { elements, .. } = self {
+            super::validate(elements)?;
+        }
+        Ok(())
+    }
+}
+impl RecordStorage {
+    pub(super) fn variables(&self) -> &[Option<VariableColumn>] {
+        self.variables
+            .as_ref()
+            .map_or(&[], |values| values.columns.as_slice())
+    }
+    pub(super) fn variables_mut(&mut self) -> &mut [Option<VariableColumn>] {
+        self.variables
+            .as_mut()
+            .map_or(&mut [], |values| values.columns.as_mut_slice())
+    }
+    fn grow_rows(&mut self, schema: &Schema, node: usize, rows: usize) -> Result<(), Error> {
+        if rows == self.rows {
+            return Ok(());
+        }
+        if !self.variables().is_empty() {
+            return Err(Error::codec(
+                ErrorKind::Unsupported,
+                "growing variable element records is not qualified",
+            ));
+        }
+        let mut replacement = Self::new_node(self.columns.budget(), schema, node, rows)?;
+        for (index, column) in self.columns.as_slice().iter().enumerate() {
+            let target = replacement.columns.as_slice()[index];
+            let range = column.offset..column.offset + self.rows;
+            let output = target.offset..target.offset + self.rows;
+            match column.kind {
+                Some(PrimitiveType::I32) => replacement.i32_values.as_mut_slice()[output]
+                    .copy_from_slice(&self.i32_values.as_slice()[range]),
+                Some(PrimitiveType::U32) => replacement.u32_values.as_mut_slice()[output]
+                    .copy_from_slice(&self.u32_values.as_slice()[range]),
+                Some(PrimitiveType::F64) => replacement.f64_values.as_mut_slice()[output]
+                    .copy_from_slice(&self.f64_values.as_slice()[range]),
+                None => (),
+            }
+            replacement.assigned.as_mut().unwrap().as_mut_slice()
+                [index * rows..index * rows + self.rows]
+                .copy_from_slice(
+                    &self
+                        .assigned
+                        .as_ref()
+                        .expect("unpublished element storage")
+                        .as_slice()[index * self.rows..(index + 1) * self.rows],
+                );
+        }
+        *self = replacement;
+        Ok(())
+    }
+    fn variable(&self, index: usize) -> Result<&VariableColumn, Error> {
+        self.variables()
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| invalid("field is not variable storage"))
+    }
+    fn variable_assignment(
+        &mut self,
+        field: usize,
+        row: usize,
+    ) -> Result<(&mut u8, &mut VariableColumn), Error> {
+        let assigned = &mut self
+            .assigned
+            .as_mut()
+            .expect("unpublished builder storage")
+            .as_mut_slice()[field * self.rows + row];
+        if *assigned != 0 {
+            return Err(invalid("duplicate record field assignment"));
+        }
+        let column = self
+            .variables
+            .as_mut()
+            .and_then(|values| {
+                values
+                    .columns
+                    .as_mut_slice()
+                    .get_mut(field)
+                    .and_then(Option::as_mut)
+            })
+            .ok_or_else(|| invalid("field is not variable storage"))?;
+        Ok((assigned, column))
+    }
+}
+impl RecordBuilder<'_> {
+    pub fn set_bytes(&mut self, name: &[u8], value: &[u8]) -> Result<(), Error> {
+        let field = self.field_named(name)?;
+        if field.shape() != Some(Shape::Bytes) {
+            return Err(invalid("byte field required"));
+        }
+        let (assigned, column) = self.storage.variable_assignment(field.index, self.row)?;
+        let VariableColumn::Bytes { offsets, bytes } = column else {
+            unreachable!("validated byte storage")
+        };
+        let start = offsets.as_slice()[self.row];
+        if start != bytes.len() {
+            return Err(invalid("byte rows must be built in order"));
+        }
+        let end = start
+            .checked_add(value.len())
+            .ok_or_else(|| invalid("byte length overflow"))?;
+        bytes.resize(end)?;
+        bytes.as_mut_slice()[start..end].copy_from_slice(value);
+        offsets.as_mut_slice()[self.row + 1] = end;
+        *assigned = 1;
+        Ok(())
+    }
+    pub fn sequence(&mut self, name: &[u8], len: usize) -> Result<SequenceBuilder<'_>, Error> {
+        let field = self.field_named(name)?;
+        if field.shape() != Some(Shape::Sequence) {
+            return Err(invalid("sequence field required"));
+        }
+        let (assigned, column) = self.storage.variable_assignment(field.index, self.row)?;
+        let VariableColumn::Sequence {
+            offsets,
+            elements,
+            node,
+            source,
+            ..
+        } = column
+        else {
+            unreachable!("validated sequence storage")
+        };
+        let start = offsets.as_slice()[self.row];
+        if start != elements.rows {
+            return Err(invalid("sequence rows must be built in order"));
+        }
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| invalid("sequence length overflow"))?;
+        elements.grow_rows(self.schema, *node, end)?;
+        offsets.as_mut_slice()[self.row + 1] = end;
+        *assigned = 1;
+        Ok(SequenceBuilder {
+            schema: self.schema,
+            storage: elements,
+            node: *node,
+            start,
+            len,
+            source,
+        })
+    }
+}
+/// Checked construction of general sequences whose elements are records.
+/// Element storage is contiguous native columns; it is not one box per element.
+pub struct SequenceBuilder<'a> {
+    schema: &'a Schema,
+    storage: &'a mut RecordStorage,
+    node: usize,
+    start: usize,
+    len: usize,
+    source: &'a mut Option<SourceClass>,
+}
+impl SequenceBuilder<'_> {
+    pub(crate) fn compatible(&self, schema: &Schema) -> bool {
+        super::compatible(self.schema.fields_for(self.node), schema.fields(), 0)
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn element(&mut self, index: usize) -> Result<RecordBuilder<'_>, Error> {
+        if index >= self.len {
+            return Err(invalid("sequence element out of bounds"));
+        }
+        Ok(RecordBuilder {
+            schema: self.schema,
+            storage: self.storage,
+            node: self.node,
+            row: self.start + index,
+        })
+    }
+    pub(crate) fn source(&mut self, source: &SourceClass) -> Result<(), Error> {
+        if self.source.as_ref().is_some_and(|old| {
+            old.name() != source.name()
+                || old.version() != source.version()
+                || old.checksum() != source.checksum()
+        }) {
+            return Err(invalid("sequence source class changed"));
+        }
+        *self.source = Some(source.clone());
+        Ok(())
+    }
+    pub(crate) fn validate_element(&self, index: usize) -> Result<(), Error> {
+        self.storage.validate_row(self.start + index)
+    }
+}
+
+/// Byte-preserving bulk offsets and data; text validation remains explicit.
+#[derive(Clone, Copy)]
+pub struct BytesColumns<'a> {
+    offsets: &'a [usize],
+    bytes: &'a [u8],
+}
+impl<'a> BytesColumns<'a> {
+    pub fn offsets(&self) -> &'a [usize] {
+        self.offsets
+    }
+    pub fn data(&self) -> &'a [u8] {
+        self.bytes
+    }
+    pub fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn row(&self, row: usize) -> Result<&'a [u8], Error> {
+        if row >= self.len() {
+            return Err(invalid("byte row out of bounds"));
+        }
+        Ok(&self.bytes[self.offsets[row]..self.offsets[row + 1]])
+    }
+}
+#[derive(Clone, Copy)]
+pub struct SequenceColumns<'a> {
+    offsets: &'a [usize],
+    elements: RecordColumns<'a>,
+    source: Option<&'a SourceClass>,
+}
+impl<'a> SequenceColumns<'a> {
+    pub fn offsets(&self) -> &'a [usize] {
+        self.offsets
+    }
+    pub fn elements(&self) -> RecordColumns<'a> {
+        self.elements
+    }
+    pub fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn source_class(&self) -> Option<&'a SourceClass> {
+        self.source
+    }
+    pub fn row(&self, row: usize) -> Result<SequenceView<'a>, Error> {
+        if row >= self.len() {
+            return Err(invalid("sequence row out of bounds"));
+        }
+        Ok(SequenceView {
+            elements: self.elements,
+            range: self.offsets[row]..self.offsets[row + 1],
+            source: self.source,
+        })
+    }
+}
+#[derive(Clone)]
+pub struct SequenceView<'a> {
+    elements: RecordColumns<'a>,
+    range: Range<usize>,
+    source: Option<&'a SourceClass>,
+}
+impl<'a> SequenceView<'a> {
+    pub fn len(&self) -> usize {
+        self.range.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.range.is_empty()
+    }
+    pub fn source_class(&self) -> Option<&'a SourceClass> {
+        self.source
+    }
+    pub fn row(&self, index: usize) -> Result<RecordView<'a>, Error> {
+        if index >= self.len() {
+            return Err(invalid("sequence element out of bounds"));
+        }
+        self.elements.row(self.range.start + index)
+    }
+}
+pub(crate) fn bytes(storage: &RecordStorage, index: usize) -> Result<BytesColumns<'_>, Error> {
+    let VariableColumn::Bytes { offsets, bytes } = storage.variable(index)? else {
+        return Err(invalid("byte field required"));
+    };
+    Ok(BytesColumns {
+        offsets: offsets.as_slice(),
+        bytes: bytes.as_slice(),
+    })
+}
+pub(crate) fn sequence<'a>(
+    schema: &'a Schema,
+    storage: &'a RecordStorage,
+    field: &FieldHandle,
+    offset: usize,
+) -> Result<SequenceColumns<'a>, Error> {
+    let VariableColumn::Sequence {
+        offsets,
+        elements,
+        source,
+        ..
+    } = storage.variable(field.index + offset)?
+    else {
+        return Err(invalid("sequence field required"));
+    };
+    Ok(SequenceColumns {
+        offsets: offsets.as_slice(),
+        elements: RecordColumns::new_at(
+            schema,
+            elements,
+            schema.child(field.index).expect("sequence element node"),
+            offset,
+        ),
+        source: source.as_ref(),
+    })
+}
+impl<'a> RecordView<'a> {
+    pub fn bytes(&self, field: &FieldHandle) -> Result<&'a [u8], Error> {
+        self.check(field)?;
+        bytes(self.storage, field.index + self.field_offset)?.row(self.row)
+    }
+    pub fn sequence(&self, field: &FieldHandle) -> Result<SequenceView<'a>, Error> {
+        self.check(field)?;
+        sequence(self.schema, self.storage, field, self.field_offset)?.row(self.row)
+    }
+    pub fn i32(&self, field: &FieldHandle) -> Result<i32, Error> {
+        match self.scalar(field)? {
+            ScalarValue::I32(value) => Ok(value),
+            _ => Err(invalid("value is not i32")),
+        }
+    }
+}

@@ -3,6 +3,9 @@ use crate::{
     Error, ErrorKind, FieldHandle, MemoryBudget, PrimitiveType, Reservation, Schema, SourceClass,
 };
 use std::rc::Rc;
+pub(crate) mod variable;
+use variable::VariableColumns;
+pub use variable::{BytesColumns, SequenceBuilder, SequenceColumns, SequenceView};
 
 /// Native logical scalars; ordinary float bits are preserved without conversion.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +36,7 @@ pub(crate) struct RecordStorage {
     u32_values: BudgetArray<u32>,
     f64_values: BudgetArray<f64>,
     assigned: Option<crate::BudgetBuffer>,
+    variables: Option<Box<VariableColumns>>,
 }
 impl RecordStorage {
     pub(crate) fn validate_row(&self, row: usize) -> Result<(), Error> {
@@ -44,9 +48,20 @@ impl RecordStorage {
         if (0..self.columns.as_slice().len()).any(|field| flags[field * self.rows + row] == 0) {
             return Err(invalid("missing required record value"));
         }
+        for variable in self.variables().iter().flatten() {
+            variable.validate_row(row)?;
+        }
         Ok(())
     }
     pub(crate) fn new(budget: &MemoryBudget, schema: &Schema, rows: usize) -> Result<Self, Error> {
+        Self::new_node(budget, schema, 0, rows)
+    }
+    fn new_node(
+        budget: &MemoryBudget,
+        schema: &Schema,
+        node: usize,
+        rows: usize,
+    ) -> Result<Self, Error> {
         let overflow = || {
             Error::new(
                 ErrorKind::ResourceLimit,
@@ -59,6 +74,9 @@ impl RecordStorage {
             BudgetArray::filled(budget, schema.field_count(), ColumnOffset::default(), 0)?;
         let (mut ni, mut nu, mut nf) = (0usize, 0usize, 0usize);
         for (index, column) in columns.as_mut_slice().iter_mut().enumerate() {
+            if !schema.active_in(node, index) {
+                continue;
+            }
             let kind = schema.primitive_at(index);
             let offset = match kind {
                 Some(PrimitiveType::I32) => {
@@ -80,20 +98,26 @@ impl RecordStorage {
             };
             *column = ColumnOffset { kind, offset };
         }
+        let mut assigned = budget.allocate_buffer(
+            schema
+                .field_count()
+                .checked_mul(rows)
+                .ok_or_else(overflow)?,
+        )?;
+        for index in 0..schema.field_count() {
+            if !schema.active_in(node, index) {
+                assigned.as_mut_slice()[index * rows..(index + 1) * rows].fill(1);
+            }
+        }
+        let variables = variable::columns(budget, schema, node, rows)?;
         Ok(Self {
             rows,
             columns,
             i32_values: BudgetArray::filled(budget, ni, 0, 0)?,
             u32_values: BudgetArray::filled(budget, nu, 0, 0)?,
             f64_values: BudgetArray::filled(budget, nf, 0., 0)?,
-            assigned: Some(
-                budget.allocate_buffer(
-                    schema
-                        .field_count()
-                        .checked_mul(rows)
-                        .ok_or_else(overflow)?,
-                )?,
-            ),
+            assigned: Some(assigned),
+            variables,
         })
     }
     fn mark(&mut self, field: usize, row: usize) -> Result<(), Error> {
@@ -176,6 +200,9 @@ impl<'a> RecordBuilder<'a> {
     }
     pub fn record(&mut self, name: &[u8]) -> Result<RecordBuilder<'_>, Error> {
         let field = self.field_named(name)?;
+        if field.shape() != Some(crate::Shape::Record) {
+            return Err(invalid("record builder requires a record field"));
+        }
         let node = self
             .schema
             .child(field.index)
@@ -201,6 +228,9 @@ pub(crate) fn validate(storage: &mut RecordStorage) -> Result<(), Error> {
         .contains(&0)
     {
         return Err(invalid("missing required record value"));
+    }
+    for variable in storage.variables_mut().iter_mut().flatten() {
+        variable.finish()?;
     }
     storage.assigned = None;
     Ok(())
@@ -300,6 +330,9 @@ impl<'a> RecordView<'a> {
     }
     pub fn record(&self, field: &FieldHandle) -> Result<Self, Error> {
         self.check(field)?;
+        if field.shape() != Some(crate::Shape::Record) {
+            return Err(invalid("value is not a record"));
+        }
         let node = self
             .schema
             .child(field.index)
@@ -340,6 +373,7 @@ pub struct RecordColumns<'a> {
     schema: &'a Schema,
     storage: &'a RecordStorage,
     node: usize,
+    field_offset: usize,
 }
 impl<'a> RecordColumns<'a> {
     pub fn len(&self) -> usize {
@@ -351,11 +385,17 @@ impl<'a> RecordColumns<'a> {
     pub(crate) fn compatible(&self, schema: &Schema) -> bool {
         compatible(self.fields(), schema.fields(), 0)
     }
-    pub(crate) fn new(schema: &'a Schema, storage: &'a RecordStorage, node: usize) -> Self {
+    pub(crate) fn new_at(
+        schema: &'a Schema,
+        storage: &'a RecordStorage,
+        node: usize,
+        field_offset: usize,
+    ) -> Self {
         Self {
             schema,
             storage,
             node,
+            field_offset,
         }
     }
     pub fn fields(&self) -> crate::Fields {
@@ -373,7 +413,7 @@ impl<'a> RecordColumns<'a> {
                 0,
             ));
         }
-        crate::Column::from_record(self.schema, self.storage, field)
+        crate::Column::from_record(self.schema, self.storage, field, self.field_offset)
     }
     pub fn row(&self, row: usize) -> Result<RecordView<'a>, Error> {
         if row >= self.storage.rows {
@@ -384,7 +424,7 @@ impl<'a> RecordColumns<'a> {
             storage: self.storage,
             node: self.node,
             row,
-            field_offset: 0,
+            field_offset: self.field_offset,
         })
     }
 }

@@ -83,7 +83,7 @@ impl EventBatch {
                 values: ColumnValues::I32(values.as_slice()),
             }),
             BatchValues::Record { storage, .. } => {
-                Column::from_record(self.schema(), storage, field)
+                Column::from_record(self.schema(), storage, field, 0)
             }
         }
     }
@@ -136,6 +136,8 @@ enum ColumnValues<'a> {
     U32(&'a [u32]),
     F64(&'a [f64]),
     Record(crate::RecordColumns<'a>),
+    Bytes(crate::BytesColumns<'a>),
+    Sequence(crate::SequenceColumns<'a>),
 }
 pub struct Column<'a> {
     values: ColumnValues<'a>,
@@ -145,23 +147,32 @@ impl<'a> Column<'a> {
         schema: &'a crate::Schema,
         storage: &'a crate::value::RecordStorage,
         field: &FieldHandle,
+        offset: usize,
     ) -> Result<Self, Error> {
         use crate::{PrimitiveType, Shape};
         let values = match field.shape() {
             Some(Shape::Primitive(PrimitiveType::I32)) => {
-                ColumnValues::I32(storage.i32_column(field.index))
+                ColumnValues::I32(storage.i32_column(field.index + offset))
             }
             Some(Shape::Primitive(PrimitiveType::U32)) => {
-                ColumnValues::U32(storage.u32_column(field.index))
+                ColumnValues::U32(storage.u32_column(field.index + offset))
             }
             Some(Shape::Primitive(PrimitiveType::F64)) => {
-                ColumnValues::F64(storage.f64_column(field.index))
+                ColumnValues::F64(storage.f64_column(field.index + offset))
             }
-            Some(Shape::Record) => ColumnValues::Record(crate::RecordColumns::new(
+            Some(Shape::Record) => ColumnValues::Record(crate::RecordColumns::new_at(
                 schema,
                 storage,
                 schema.child(field.index).expect("validated record node"),
+                offset,
             )),
+            Some(Shape::Bytes) => ColumnValues::Bytes(crate::value::variable::bytes(
+                storage,
+                field.index + offset,
+            )?),
+            Some(Shape::Sequence) => ColumnValues::Sequence(crate::value::variable::sequence(
+                schema, storage, field, offset,
+            )?),
             None => return Err(column_type()),
         };
         Ok(Self { values })
@@ -187,6 +198,18 @@ impl<'a> Column<'a> {
     pub fn as_record(&self) -> Result<crate::RecordColumns<'a>, Error> {
         match self.values {
             ColumnValues::Record(v) => Ok(v),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_bytes(&self) -> Result<crate::BytesColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::Bytes(value) => Ok(value),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_sequence(&self) -> Result<crate::SequenceColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::Sequence(value) => Ok(value),
             _ => Err(column_type()),
         }
     }

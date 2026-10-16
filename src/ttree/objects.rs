@@ -1,6 +1,44 @@
 use super::*;
 use crate::value::{RecordBuilder, RecordStorage};
 
+impl<S: ByteSource> TTree<'_, S> {
+    pub(super) fn collection_selector(
+        &self,
+        branch: Branch,
+        class: &[u8],
+    ) -> Result<Option<crate::decoder::clones::Selector>, Error> {
+        if class != b"TClonesArray" || branch.baskets == 0 {
+            return Ok(None);
+        }
+        let offset = indexed_u64(&self.metadata, branch.basket_seeks, 0);
+        let size = indexed_u32(&self.metadata, branch.basket_bytes, 0) as usize;
+        let mut raw =
+            self.file
+                .memory_budget()
+                .allocate_at(size, "collection preparation basket", offset)?;
+        self.file
+            .source()
+            .read_exact_at(offset, raw.as_mut_slice())
+            .map_err(|error| Error::io("collection header fetch", offset, size as u64, error))?;
+        let view = BasketView::parse(
+            raw.as_slice(),
+            offset,
+            self.file.source_begin(),
+            indexed_u64(&self.metadata, branch.basket_entries, 1),
+            &self.metadata.bytes.as_slice()[branch.name_start..branch.name_start + branch.name_len],
+            self.name(),
+            true,
+        )?;
+        let range = view.entry(0);
+        let mut wire = Wire::new(&raw.as_slice()[range.clone()], offset + range.start as u64);
+        let len = wire.u8()? as usize;
+        if wire.take(len)? != class || wire.u8()? != 0 {
+            return Err(wire.unsupported("collection runtime class prefix"));
+        }
+        crate::decoder::clones::selector(class, &wire, &self.file.memory_budget())
+    }
+}
+
 impl<S: ByteSource> BatchReader<'_, S> {
     pub(super) fn decode_records(
         &self,

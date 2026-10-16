@@ -42,6 +42,7 @@ struct ErrorDetails {
     cause: Option<io::Error>,
     object: Option<crate::ObjectContext>,
     encode: Option<crate::EncodeErrorContext>,
+    element_index: Option<usize>,
 }
 
 impl Error {
@@ -76,11 +77,25 @@ impl Error {
                 cause: Some(cause),
                 object: None,
                 encode: None,
+                element_index: None,
             })),
         }
     }
     pub fn object_context(&self) -> Option<&crate::ObjectContext> {
         self.details.as_ref().and_then(|d| d.object.as_ref())
+    }
+    /// Zero-based position within a decoded sequence, distinct from the event
+    /// entry or the collection's stored lower bound.
+    pub fn element_index(&self) -> Option<usize> {
+        self.details
+            .as_ref()
+            .and_then(|details| details.element_index)
+    }
+    pub(crate) fn set_element_index(&mut self, index: usize) {
+        self.details
+            .get_or_insert_with(Default::default)
+            .element_index
+            .get_or_insert(index);
     }
     pub fn encode_context(&self) -> Option<&crate::EncodeErrorContext> {
         self.details
@@ -146,6 +161,9 @@ impl fmt::Display for Error {
         }
         if let Some(cause) = self.io_cause() {
             write!(f, ": {cause}")?;
+        }
+        if let Some(index) = self.element_index() {
+            write!(f, " [sequence element {index}]")?;
         }
         if let Some(context) = self.encode_context() {
             write!(

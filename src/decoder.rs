@@ -1,4 +1,5 @@
 mod catalog;
+pub(crate) mod clones;
 use crate::io::ByteSource;
 use crate::wire::Wire;
 use crate::{
@@ -34,6 +35,7 @@ struct Registration {
     name: Vec<u8>,
     version: u16,
     factory: Rc<dyn DecoderFactory>,
+    collection_header: bool,
 }
 impl DecoderRegistry {
     pub fn empty() -> Self {
@@ -52,8 +54,15 @@ impl DecoderRegistry {
                 name: name.to_vec(),
                 version,
                 factory: Rc::new(Standard),
+                collection_header: false,
             });
         }
+        registry.entries.push(Registration {
+            name: b"TClonesArray".to_vec(),
+            version: 4,
+            factory: Rc::new(clones::Clones),
+            collection_header: true,
+        });
         registry
     }
     pub fn register(
@@ -85,14 +94,23 @@ impl DecoderRegistry {
                 ));
             }
             entry.factory = factory;
+            entry.collection_header = false;
         } else {
             self.entries.push(Registration {
                 name: name.to_vec(),
                 version,
                 factory,
+                collection_header: false,
             });
         }
         Ok(())
+    }
+    // Built-in collection evidence belongs to the selected registration.
+    // Replacements choose their own header and preparation requirements.
+    pub(crate) fn needs_collection_header(&self, name: &[u8], version: u16) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.name == name && entry.version == version && entry.collection_header)
     }
     pub(crate) fn prepare(
         &self,
@@ -100,11 +118,21 @@ impl DecoderRegistry {
         budget: &MemoryBudget,
         depth: usize,
     ) -> Result<PreparedDecoder, Error> {
+        self.prepare_with_element(source, budget, depth, None)
+    }
+    pub(crate) fn prepare_with_element(
+        &self,
+        source: SourceClass,
+        budget: &MemoryBudget,
+        depth: usize,
+        element: Option<SourceClass>,
+    ) -> Result<PreparedDecoder, Error> {
         let request = DecodeRequest {
             source,
             registry: self,
             budget,
             depth,
+            element,
         };
         if depth > 64 {
             return Err(request.error(
@@ -160,8 +188,14 @@ pub struct DecodeRequest<'a> {
     registry: &'a DecoderRegistry,
     budget: &'a MemoryBudget,
     depth: usize,
+    element: Option<SourceClass>,
 }
 impl DecodeRequest<'_> {
+    /// Actual contained-class evidence from an available collection header.
+    /// Empty datasets may have no such evidence; no default is invented.
+    pub fn element_class(&self) -> Option<&SourceClass> {
+        self.element.as_ref()
+    }
     pub fn source(&self) -> &SourceClass {
         &self.source
     }
@@ -308,6 +342,29 @@ pub struct DecodeContext<'a> {
     key_offset: Option<u64>,
 }
 impl DecodeContext<'_> {
+    pub fn bind_sequence<'a, 'storage>(
+        &self,
+        child: &'a PreparedDecoder,
+        output: &'a mut crate::SequenceBuilder<'storage>,
+    ) -> Result<SequenceDecoder<'a, 'storage>, Error> {
+        if !std::ptr::eq(
+            self.prepared.data.budget.identity(),
+            child.data.budget.identity(),
+        ) {
+            return Err(self.error(
+                ErrorKind::InvalidHandle,
+                "sequence decoder belongs to another owner",
+            ));
+        }
+        if !output.compatible(child.schema()) {
+            return Err(self.error(
+                ErrorKind::InvalidRequest,
+                "sequence element schema mismatch",
+            ));
+        }
+        output.source(child.source_class())?;
+        Ok(SequenceDecoder { child, output })
+    }
     pub fn source_class(&self) -> &SourceClass {
         self.prepared.source_class()
     }
@@ -360,6 +417,41 @@ impl DecodeContext<'_> {
     }
     pub fn error(&self, kind: ErrorKind, context: &'static str) -> Error {
         self.wire.error(kind, context)
+    }
+}
+/// A contained decoder bound once to checked sequence output. Its child frames
+/// remain independent; no process-global reference or class map is introduced.
+pub struct SequenceDecoder<'a, 'storage> {
+    child: &'a PreparedDecoder,
+    output: &'a mut crate::SequenceBuilder<'storage>,
+}
+impl SequenceDecoder<'_, '_> {
+    pub fn decode(&mut self, input: &mut DecodeContext<'_>, index: usize) -> Result<(), Error> {
+        if !std::ptr::eq(
+            input.prepared.data.budget.identity(),
+            self.child.data.budget.identity(),
+        ) {
+            return Err(input.error(
+                ErrorKind::InvalidHandle,
+                "sequence input belongs to another owner",
+            ));
+        }
+        let mut builder = self.output.element(index)?;
+        let result = self
+            .child
+            .run(&mut input.wire, &mut builder, input.key_offset)
+            .and_then(|()| self.output.validate_element(index));
+        result.map_err(|error| {
+            let mut error = annotate(
+                error,
+                self.child.source_class(),
+                input.key_offset,
+                "sequence element",
+                &self.child.data.budget,
+            );
+            error.set_element_index(index);
+            error
+        })
     }
 }
 
@@ -457,12 +549,25 @@ impl<S: ByteSource> RootFile<S> {
             let mut wire = Wire::new(bytes.as_slice(), origin);
             let (version, _) = wire.frame_any()?;
             observed_version = Some(version);
+            let selector = if registry.needs_collection_header(key.class_name(), version) {
+                clones::selector(
+                    key.class_name(),
+                    &Wire::new(bytes.as_slice(), origin),
+                    &self.memory_budget(),
+                )?
+            } else {
+                None
+            };
             drop(bytes);
             let (catalog_bytes, key_bytes, origin) = self.streamer_info()?;
             let catalog = SourceCatalog::parse(catalog_bytes, key_bytes, origin)?;
             let source = catalog.resolve(key.class_name(), Some(version))?;
             let budget = self.memory_budget();
-            let decoder = registry.prepare(source, &budget, 0)?;
+            let element = selector
+                .as_ref()
+                .map(|selector| catalog.resolve(selector.name.as_slice(), Some(selector.version)))
+                .transpose()?;
+            let decoder = registry.prepare_with_element(source, &budget, 0, element)?;
             let charge = budget.reserve(std::mem::size_of::<ObjectPlan>() as u64)?;
             Ok(ObjectPlan {
                 decoder,

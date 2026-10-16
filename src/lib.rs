@@ -34,5 +34,6 @@ pub use decoder::*;
 pub use encoder::*;
 pub use schema::{FieldType, Fields, RecordField};
 pub use value::{
-    LoadedObject, RecordBuilder, RecordColumns, RecordView, ScalarValue, ValueMapping,
+    BytesColumns, LoadedObject, RecordBuilder, RecordColumns, RecordView, ScalarValue,
+    SequenceBuilder, SequenceColumns, SequenceView, ValueMapping,
 };
