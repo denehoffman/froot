@@ -1,6 +1,7 @@
 mod builtin_metadata;
 mod encode;
-mod metadata;
+pub(crate) mod metadata;
+mod physics_metadata;
 use crate::resources::BudgetArray;
 use crate::{Accounting, BudgetBuffer, Error, ErrorKind, MemoryBudget, Reservation};
 use encode::{BasketIndex, Encoder, Names};
@@ -132,7 +133,7 @@ pub struct Aborted<W> {
     pub progress: WriteProgress,
 }
 
-/// A single fixed-schema i32 TTree in a new, exclusively coordinated supplied
+/// One fixed-schema TTree or declared standalone object in a new supplied
 /// destination. Drop releases resources and performs no I/O or finalization.
 pub struct FileWriter<W> {
     destination: Option<W>,
@@ -143,6 +144,9 @@ pub struct FileWriter<W> {
     schema: crate::Schema,
     pending: BudgetBuffer,
     used: usize,
+    pending_rows: usize,
+    offsets: BudgetArray<u32>,
+    record: Option<RecordTarget>,
     index: BudgetArray<BasketIndex>,
     baskets: usize,
     entries: u64,
@@ -154,12 +158,69 @@ pub struct FileWriter<W> {
     _finish: Reservation,
     _declarations: Reservation,
 }
+struct RecordTarget {
+    encoder: crate::PreparedEncoder,
+    standalone: bool,
+}
+struct RecordRequest<'a> {
+    target: crate::EncodeTarget<'a>,
+    registry: &'a crate::EncoderRegistry,
+    standalone: bool,
+}
 impl<W: Write + Seek> FileWriter<W> {
     pub fn new(
+        destination: W,
+        tree: &[u8],
+        field: &[u8],
+        options: WriteOptions,
+    ) -> Result<Self, WriteFailure<W>> {
+        Self::new_inner(destination, tree, field, options, None)
+    }
+    pub fn new_record_tree(
+        destination: W,
+        tree: &[u8],
+        field: &[u8],
+        target: crate::EncodeTarget<'_>,
+        registry: &crate::EncoderRegistry,
+        options: WriteOptions,
+    ) -> Result<Self, WriteFailure<W>> {
+        Self::new_inner(
+            destination,
+            tree,
+            field,
+            options,
+            Some(RecordRequest {
+                target,
+                registry,
+                standalone: false,
+            }),
+        )
+    }
+    pub fn new_object(
+        destination: W,
+        name: &[u8],
+        target: crate::EncodeTarget<'_>,
+        registry: &crate::EncoderRegistry,
+        options: WriteOptions,
+    ) -> Result<Self, WriteFailure<W>> {
+        Self::new_inner(
+            destination,
+            name,
+            name,
+            options,
+            Some(RecordRequest {
+                target,
+                registry,
+                standalone: true,
+            }),
+        )
+    }
+    fn new_inner(
         mut destination: W,
         tree: &[u8],
         field: &[u8],
         options: WriteOptions,
+        record_request: Option<RecordRequest<'_>>,
     ) -> Result<Self, WriteFailure<W>> {
         let untouched = WriteProgress {
             stage: WriteStage::Untouched,
@@ -203,6 +264,17 @@ impl<W: Write + Seek> FileWriter<W> {
                 ));
             }
             let budget = crate::capacity::resolve(options.memory)?;
+            let record = record_request
+                .map(|request| {
+                    request
+                        .registry
+                        .prepare(request.target, &budget)
+                        .map(|encoder| RecordTarget {
+                            encoder,
+                            standalone: request.standalone,
+                        })
+                })
+                .transpose()?;
             let owner = budget
                 .reserve((std::mem::size_of::<Self>() - std::mem::size_of::<Option<W>>()) as u64)?;
             // Primitive framing buffers are bounded independently of index
@@ -211,17 +283,46 @@ impl<W: Write + Seek> FileWriter<W> {
             let finish = budget.reserve(256)?;
             // Reserve a conservative per-owner bound for shared read-only
             // built-in declaration tables as well as dynamic schema storage.
-            let declarations = budget.reserve(metadata::resident_bytes())?;
+            let declarations = budget.reserve(if record.is_some() {
+                0
+            } else {
+                metadata::resident_bytes()
+            })?;
             let mut tree_owned = budget.allocate_buffer(tree.len())?;
             tree_owned.as_mut_slice().copy_from_slice(tree);
             let mut field_owned = budget.allocate_buffer(field.len())?;
             field_owned.as_mut_slice().copy_from_slice(field);
-            let mut title = budget.allocate_buffer(field.len() + 2)?;
-            title.as_mut_slice()[..field.len()].copy_from_slice(field);
-            title.as_mut_slice()[field.len()..].copy_from_slice(b"/I");
+            let mut title =
+                budget.allocate_buffer(record.as_ref().map_or(field.len() + 2, |record| {
+                    record.encoder.target().name().len()
+                }))?;
+            if let Some(record) = &record {
+                title
+                    .as_mut_slice()
+                    .copy_from_slice(record.encoder.target().name());
+            } else {
+                title.as_mut_slice()[..field.len()].copy_from_slice(field);
+                title.as_mut_slice()[field.len()..].copy_from_slice(b"/I");
+            }
             let pending = budget.allocate_buffer(0)?;
             let index = BudgetArray::filled(&budget, 0, BasketIndex::default(), 0)?;
-            let schema = metadata::target_schema(&budget, tree, field)?;
+            let offsets = BudgetArray::filled(&budget, 0, 0u32, 0)?;
+            let schema = if let Some(record) = &record {
+                if record.standalone {
+                    record.encoder.schema().clone()
+                } else {
+                    crate::Schema::record(
+                        &budget,
+                        tree,
+                        &[crate::RecordField {
+                            name: field,
+                            value: crate::FieldType::Record(record.encoder.schema()),
+                        }],
+                    )?
+                }
+            } else {
+                metadata::target_schema(&budget, tree, field)?
+            };
             Ok((
                 budget,
                 owner,
@@ -233,19 +334,33 @@ impl<W: Write + Seek> FileWriter<W> {
                 pending,
                 index,
                 schema,
+                record,
+                offsets,
             ))
         })();
-        let (budget, owner, finish, declarations, tree, field, title, pending, index, schema) =
-            match prepare {
-                Ok(data) => data,
-                Err(error) => {
-                    return Err(WriteFailure {
-                        destination,
-                        error: error.into(),
-                        progress: untouched,
-                    });
-                }
-            };
+        let (
+            budget,
+            owner,
+            finish,
+            declarations,
+            tree,
+            field,
+            title,
+            pending,
+            index,
+            schema,
+            record,
+            offsets,
+        ) = match prepare {
+            Ok(data) => data,
+            Err(error) => {
+                return Err(WriteFailure {
+                    destination,
+                    error: error.into(),
+                    progress: untouched,
+                });
+            }
+        };
         let mut writer = Self {
             destination: Some(destination),
             budget,
@@ -255,6 +370,9 @@ impl<W: Write + Seek> FileWriter<W> {
             schema,
             pending,
             used: 0,
+            pending_rows: 0,
+            offsets,
+            record,
             index,
             baskets: 0,
             entries: 0,
@@ -338,9 +456,23 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
+            class: self
+                .record
+                .as_ref()
+                .map(|record| record.encoder.target().name()),
         }
     }
-    fn failed(&mut self, error: Error) -> WriteError {
+    fn failed(&mut self, mut error: Error) -> WriteError {
+        if let Some(context) = error.encode_context_mut() {
+            if self
+                .record
+                .as_ref()
+                .is_some_and(|record| !record.standalone)
+            {
+                context.entries = Some(self.entries..self.entries + 1);
+            }
+            context.accounting = self.budget.snapshot();
+        }
         let error = WriteError {
             error: Rc::new(error),
             schema: Some(self.schema.clone()),
@@ -358,7 +490,7 @@ impl<W: Write + Seek> FileWriter<W> {
         error
     }
     fn preflight(&mut self, rows: usize) -> Result<(), Error> {
-        let rows = (self.used / 4).checked_add(rows).ok_or_else(|| {
+        let rows = self.pending_rows.checked_add(rows).ok_or_else(|| {
             Error::new(
                 ErrorKind::InvalidRequest,
                 "append size overflow",
@@ -372,7 +504,7 @@ impl<W: Write + Seek> FileWriter<W> {
             .ok_or_else(|| Error::new(ErrorKind::InvalidRequest, "basket count overflow", 0, 0))?;
         let entries = self
             .entries
-            .checked_add(rows as u64 - self.used as u64 / 4)
+            .checked_add(rows as u64 - self.pending_rows as u64)
             .ok_or_else(|| Error::new(ErrorKind::InvalidRequest, "entry count overflow", 0, 0))?;
         let header = encode::key_bytes(
             b"TBasket",
@@ -404,7 +536,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let tree_body = encode::tree_size(&self.names(), &prospective[..baskets], entries)
             .map_err(|cause| Error::io("measuring final tree metadata", self.extent, 0, cause))?;
         let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
-        let info = metadata::size()
+        let info = metadata::size_profile(self.record.is_some())
             .map_err(|cause| Error::io("measuring class metadata", self.extent, 0, cause))?;
         let finish = (tree_key
             + tree_body
@@ -417,7 +549,9 @@ impl<W: Write + Seek> FileWriter<W> {
             + 10) as u64;
         let end = self
             .extent
-            .checked_add((rows as u64).saturating_mul(4))
+            .checked_add((rows as u64).saturating_mul(
+                self.row_capacity() as u64 + if self.record.is_some() { 12 } else { 0 },
+            ))
             .and_then(|n| {
                 n.checked_add(((baskets - self.baskets) as u64).saturating_mul(header as u64))
             })
@@ -430,7 +564,27 @@ impl<W: Write + Seek> FileWriter<W> {
                 0,
             ));
         }
-        let needed = rows.min(self.target) * 4;
+        let needed_rows = rows.min(self.target);
+        let needed = needed_rows
+            .checked_mul(self.row_capacity())
+            .filter(|&bytes| bytes < i32::MAX as usize)
+            .ok_or_else(|| {
+                Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "basket payload capacity exceeds admitted width",
+                )
+            })?;
+        let mut new_offsets =
+            if self.record.is_some() && needed_rows > self.offsets.as_slice().len() {
+                Some(BudgetArray::filled(
+                    &self.budget,
+                    needed_rows,
+                    0u32,
+                    self.extent,
+                )?)
+            } else {
+                None
+            };
         let mut new_payload = if needed > self.pending.len() {
             Some(self.budget.allocate_buffer(needed)?)
         } else {
@@ -444,16 +598,34 @@ impl<W: Write + Seek> FileWriter<W> {
             payload.as_mut_slice()[..self.used]
                 .copy_from_slice(&self.pending.as_slice()[..self.used]);
         }
+        if let Some(offsets) = &mut new_offsets {
+            offsets.as_mut_slice()[..self.pending_rows]
+                .copy_from_slice(&self.offsets.as_slice()[..self.pending_rows]);
+        }
         if let Some(index) = new_index {
             self.index = index;
         }
         if let Some(payload) = new_payload {
             self.pending = payload;
         }
+        if let Some(offsets) = new_offsets {
+            self.offsets = offsets;
+        }
         Ok(())
+    }
+    fn row_capacity(&self) -> usize {
+        self.record.as_ref().map_or(4, |record| {
+            record.encoder.encoded_capacity() + record.encoder.target().name().len() + 2
+        })
     }
     pub fn append(&mut self, values: &[i32]) -> Result<(), WriteError> {
         self.check_open()?;
+        if self.record.is_some() {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "record writer requires record input",
+            )));
+        }
         if values.is_empty() {
             return Ok(());
         }
@@ -463,14 +635,90 @@ impl<W: Write + Seek> FileWriter<W> {
             self.pending.as_mut_slice()[self.used..self.used + 4]
                 .copy_from_slice(&value.to_be_bytes());
             self.used += 4;
+            self.pending_rows += 1;
             self.entries += 1;
-            if self.used / 4 == self.target {
+            if self.pending_rows == self.target {
                 self.flush_basket()?;
             }
         }
         Ok(())
     }
+    pub fn encoder(&self) -> Option<&crate::PreparedEncoder> {
+        self.record.as_ref().map(|record| &record.encoder)
+    }
+    /// Bind already validated shared record columns; input borrows end on return.
+    pub fn append_records(&mut self, input: crate::RecordColumns<'_>) -> Result<(), WriteError> {
+        self.check_open()?;
+        let Some(record) = &self.record else {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "scalar writer requires scalar input",
+            )));
+        };
+        if record.standalone || !input.compatible(record.encoder.schema()) {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "record writer input schema or mode mismatch",
+            )));
+        }
+        let encoder = record.encoder.clone();
+        self.preflight(input.len())
+            .map_err(|error| self.preflight_error(error))?;
+        let class = encoder.target().name();
+        for row in 0..input.len() {
+            self.offsets.as_mut_slice()[self.pending_rows] = self.used as u32;
+            let prefix = self.used;
+            self.pending.as_mut_slice()[prefix] = class.len() as u8;
+            self.pending.as_mut_slice()[prefix + 1..prefix + 1 + class.len()]
+                .copy_from_slice(class);
+            self.pending.as_mut_slice()[prefix + 1 + class.len()] = 0;
+            let start = prefix + class.len() + 2;
+            let result = encoder.run(
+                input.row(row).expect("validated record row"),
+                &mut self.pending.as_mut_slice()[start..],
+            );
+            let bytes = result.map_err(|error| self.failed(error))?;
+            self.used = start + bytes;
+            self.pending_rows += 1;
+            self.entries += 1;
+            if self.pending_rows == self.target {
+                self.flush_basket()?;
+            }
+        }
+        Ok(())
+    }
+    /// Accept exactly one declared standalone value. Empty object output and
+    /// implicit replacement of an accepted value are rejected.
+    pub fn write_object(&mut self, input: crate::RecordView<'_>) -> Result<(), WriteError> {
+        self.check_open()?;
+        let Some(record) = &self.record else {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "writer has no object target",
+            )));
+        };
+        if !record.standalone || self.entries != 0 || !input.compatible(record.encoder.schema()) {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "standalone object input schema or state mismatch",
+            )));
+        }
+        let encoder = record.encoder.clone();
+        let pending = self
+            .budget
+            .allocate_buffer(encoder.encoded_capacity())
+            .map_err(|error| self.preflight_error(error))?;
+        self.pending = pending;
+        let result = encoder.run(input, self.pending.as_mut_slice());
+        self.used = result.map_err(|error| self.failed(error))?;
+        self.pending_rows = 1;
+        self.entries = 1;
+        Ok(())
+    }
     fn flush_basket(&mut self) -> Result<(), WriteError> {
+        if self.record.as_ref().is_some_and(|record| record.standalone) {
+            return Ok(());
+        }
         if self.used == 0 {
             return Ok(());
         }
@@ -479,6 +727,10 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
+            class: self
+                .record
+                .as_ref()
+                .map(|record| record.encoder.target().name()),
         };
         let result = {
             let sink = self.destination.as_mut().unwrap();
@@ -487,15 +739,24 @@ impl<W: Write + Seek> FileWriter<W> {
                 pos: start,
                 base: start,
             };
-            e.basket(&names, &self.pending.as_slice()[..self.used])
+            if self.record.is_some() {
+                e.basket_profile(
+                    &names,
+                    &self.pending.as_slice()[..self.used],
+                    Some(&self.offsets.as_slice()[..self.pending_rows]),
+                )
+            } else {
+                e.basket(&names, &self.pending.as_slice()[..self.used])
+            }
         };
         match result {
             Ok(mut index) => {
-                index.first = self.entries - self.used as u64 / 4;
+                index.first = self.entries - self.pending_rows as u64;
                 self.extent += index.bytes as u64;
                 self.index.as_mut_slice()[self.baskets] = index;
                 self.baskets += 1;
                 self.used = 0;
+                self.pending_rows = 0;
                 Ok(())
             }
             Err(cause) => Err(self.failed(Error::io(
@@ -521,10 +782,22 @@ impl<W: Write + Seek> FileWriter<W> {
     }
     fn finish_inner(&mut self) -> Result<(), WriteError> {
         self.check_open()?;
+        let standalone = self.record.as_ref().is_some_and(|record| record.standalone);
+        if standalone && self.entries != 1 {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "standalone output requires one accepted object",
+            )));
+        }
         self.flush_basket()?;
         let names = self.names();
         let index = &self.index.as_slice()[..self.baskets];
-        let body = encode::tree_size(&names, index, self.entries).map_err(|cause| {
+        let body = if standalone {
+            Ok(self.used)
+        } else {
+            encode::tree_size(&names, index, self.entries)
+        }
+        .map_err(|cause| {
             WriteError::from(Error::io(
                 "measuring final tree metadata",
                 self.extent,
@@ -533,11 +806,20 @@ impl<W: Write + Seek> FileWriter<W> {
             ))
         })?;
         let tree_offset = self.extent;
-        let tree_key = encode::key_bytes(b"TTree", names.tree, b"", false);
+        let class = if standalone {
+            self.record.as_ref().unwrap().encoder.target().name()
+        } else {
+            b"TTree"
+        };
+        let tree_key = encode::key_bytes(class, names.tree, b"", false);
         let names = Names {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
+            class: self
+                .record
+                .as_ref()
+                .map(|record| record.encoder.target().name()),
         };
         let result = (|| {
             let sink = self.destination.as_mut().unwrap();
@@ -546,10 +828,18 @@ impl<W: Write + Seek> FileWriter<W> {
                 pos: tree_offset,
                 base: tree_offset,
             };
-            e.key(b"TTree", names.tree, b"", tree_offset, encode::BEGIN, body)?;
-            e.tree(&names, index, self.entries)?;
+            e.key(class, names.tree, b"", tree_offset, encode::BEGIN, body)?;
+            if standalone {
+                e.bytes(&self.pending.as_slice()[..self.used])?;
+            } else {
+                e.tree(&names, index, self.entries)?;
+            }
             let info = e.pos;
-            let info_body = metadata::size()?;
+            let info_body = if self.record.is_some() {
+                metadata::size_profile(true)?
+            } else {
+                metadata::size()?
+            };
             let info_bytes =
                 encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
                     + info_body;
@@ -562,7 +852,11 @@ impl<W: Write + Seek> FileWriter<W> {
                 encode::BEGIN,
                 info_body,
             )?;
-            metadata::emit(&mut e)?;
+            if self.record.is_some() {
+                metadata::emit_profile(&mut e, true)?;
+            } else {
+                metadata::emit(&mut e)?;
+            }
             let list = e.pos;
             let list_body = 4 + tree_key;
             let list_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + list_body;
@@ -575,7 +869,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 list_body,
             )?;
             e.u32(1)?;
-            e.key(b"TTree", names.tree, b"", tree_offset, encode::BEGIN, body)?;
+            e.key(class, names.tree, b"", tree_offset, encode::BEGIN, body)?;
             let free = e.pos;
             let free_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 10;
             let end = free + free_bytes as u64;

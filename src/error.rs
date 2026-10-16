@@ -41,6 +41,7 @@ pub struct Error {
 struct ErrorDetails {
     cause: Option<io::Error>,
     object: Option<crate::ObjectContext>,
+    encode: Option<crate::EncodeErrorContext>,
 }
 
 impl Error {
@@ -74,11 +75,25 @@ impl Error {
             details: Some(Box::new(ErrorDetails {
                 cause: Some(cause),
                 object: None,
+                encode: None,
             })),
         }
     }
     pub fn object_context(&self) -> Option<&crate::ObjectContext> {
         self.details.as_ref().and_then(|d| d.object.as_ref())
+    }
+    pub fn encode_context(&self) -> Option<&crate::EncodeErrorContext> {
+        self.details
+            .as_ref()
+            .and_then(|details| details.encode.as_ref())
+    }
+    pub(crate) fn encode_context_mut(&mut self) -> Option<&mut crate::EncodeErrorContext> {
+        self.details
+            .as_mut()
+            .and_then(|details| details.encode.as_mut())
+    }
+    pub(crate) fn set_encode_context(&mut self, context: crate::EncodeErrorContext) {
+        self.details.get_or_insert_with(Default::default).encode = Some(context);
     }
     pub(crate) fn object_context_mut(&mut self) -> Option<&mut crate::ObjectContext> {
         self.details.as_mut().and_then(|d| d.object.as_mut())
@@ -131,6 +146,18 @@ impl fmt::Display for Error {
         }
         if let Some(cause) = self.io_cause() {
             write!(f, ": {cause}")?;
+        }
+        if let Some(context) = self.encode_context() {
+            write!(
+                f,
+                " [target {} version {}, stage {}, entries {:?}, accounted {}/{} bytes]",
+                String::from_utf8_lossy(context.target.name()),
+                context.target.version(),
+                context.stage,
+                context.entries,
+                context.accounting.retained_bytes,
+                context.accounting.limit_bytes
+            )?;
         }
         Ok(())
     }

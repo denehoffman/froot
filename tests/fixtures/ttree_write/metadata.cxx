@@ -23,7 +23,7 @@ std::string literal(const char *text) {
     return out+'"';
 }
 int main(int argc,char **argv) {
-    if(argc!=3 || std::string(gROOT->GetVersion())!="6.40.04") throw std::runtime_error("ROOT 6.40.04 required");
+    if((argc!=3 && argc!=4) || std::string(gROOT->GetVersion())!="6.40.04") throw std::runtime_error("ROOT 6.40.04 required");
     TFile file(argv[1],"READ");
     if(file.IsZombie() || file.TestBit(TFile::kRecovered)) throw std::runtime_error("invalid reference");
     std::ofstream out(argv[2]);
@@ -32,6 +32,7 @@ int main(int argc,char **argv) {
        <<"use super::metadata::{Class, Element, Counter};\n#[rustfmt::skip]\npub(super) const CLASSES: &[Class] = &[\n";
     TIter next(file.GetStreamerInfoList());
     while(auto info=dynamic_cast<TStreamerInfo *>(next())) {
+        if(argc==4 && (","+std::string(argv[3])+",").find(","+std::string(info->GetName())+",")==std::string::npos) continue;
         out<<"Class { name:"<<literal(info->GetName())<<", version:"<<info->GetClassVersion()<<", checksum:"<<info->GetCheckSum()<<", elements:&[\n";
         for(int j=0;j<info->GetElements()->GetEntries();++j) {
             auto el=static_cast<TStreamerElement *>(info->GetElements()->At(j));

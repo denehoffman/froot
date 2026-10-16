@@ -27,9 +27,11 @@ pub use writer::{
 };
 
 mod decoder;
+mod encoder;
 mod value;
 mod wire;
 pub use decoder::*;
+pub use encoder::*;
 pub use schema::{FieldType, Fields, RecordField};
 pub use value::{
     LoadedObject, RecordBuilder, RecordColumns, RecordView, ScalarValue, ValueMapping,

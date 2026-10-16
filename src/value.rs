@@ -165,21 +165,7 @@ impl<'a> RecordBuilder<'a> {
             .ok_or_else(|| invalid("missing record builder field"))
     }
     pub(crate) fn compatible(&self, schema: &Schema) -> bool {
-        fn equal(left: crate::Fields, right: crate::Fields, depth: usize) -> bool {
-            if depth > 64 || left.len() != right.len() {
-                return false;
-            }
-            left.zip(right).all(|(a, b)| {
-                a.name() == b.name()
-                    && a.shape() == b.shape()
-                    && match (a.children(), b.children()) {
-                        (Some(a), Some(b)) => equal(a, b, depth + 1),
-                        (None, None) => true,
-                        _ => false,
-                    }
-            })
-        }
-        equal(self.schema.fields_for(self.node), schema.fields(), 0)
+        compatible(self.schema.fields_for(self.node), schema.fields(), 0)
     }
     pub fn set(&mut self, name: &[u8], value: ScalarValue) -> Result<(), Error> {
         let field = self.field_named(name)?;
@@ -263,6 +249,7 @@ impl LoadedObject {
             storage: &self.data.slots,
             row: 0,
             node: 0,
+            field_offset: 0,
         }
     }
 }
@@ -273,8 +260,27 @@ pub struct RecordView<'a> {
     storage: &'a RecordStorage,
     row: usize,
     node: usize,
+    field_offset: usize,
 }
 impl<'a> RecordView<'a> {
+    // Schema::record copies record descriptors contiguously. Binding checks
+    // logical compatibility and this uniform index translation once, allowing
+    // prepared handles to address existing storage without per-row lookup.
+    pub(crate) fn rebind<'b>(self, schema: &'b Schema) -> RecordView<'b>
+    where
+        'a: 'b,
+    {
+        RecordView {
+            schema,
+            storage: self.storage,
+            row: self.row,
+            node: 0,
+            field_offset: self.field_offset + self.schema.record_start(self.node),
+        }
+    }
+    pub(crate) fn compatible(&self, schema: &Schema) -> bool {
+        compatible(self.fields(), schema.fields(), 0)
+    }
     pub fn fields(&self) -> crate::Fields {
         self.schema.fields_for(self.node)
     }
@@ -303,6 +309,7 @@ impl<'a> RecordView<'a> {
             storage: self.storage,
             row: self.row,
             node,
+            field_offset: self.field_offset,
         })
     }
     pub fn scalar(&self, field: &FieldHandle) -> Result<ScalarValue, Error> {
@@ -310,7 +317,9 @@ impl<'a> RecordView<'a> {
         if self.schema.primitive_at(field.index).is_none() {
             return Err(invalid("value is not a primitive"));
         }
-        Ok(self.storage.scalar(field.index, self.row))
+        Ok(self
+            .storage
+            .scalar(self.field_offset + field.index, self.row))
     }
     pub fn f64(&self, field: &FieldHandle) -> Result<f64, Error> {
         match self.scalar(field)? {
@@ -333,6 +342,15 @@ pub struct RecordColumns<'a> {
     node: usize,
 }
 impl<'a> RecordColumns<'a> {
+    pub fn len(&self) -> usize {
+        self.storage.rows
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub(crate) fn compatible(&self, schema: &Schema) -> bool {
+        compatible(self.fields(), schema.fields(), 0)
+    }
     pub(crate) fn new(schema: &'a Schema, storage: &'a RecordStorage, node: usize) -> Self {
         Self {
             schema,
@@ -366,6 +384,7 @@ impl<'a> RecordColumns<'a> {
             storage: self.storage,
             node: self.node,
             row,
+            field_offset: 0,
         })
     }
 }
@@ -377,4 +396,28 @@ pub trait ValueMapping {
 }
 fn invalid(context: &'static str) -> Error {
     Error::new(ErrorKind::InvalidRequest, context, 0, 0)
+}
+pub(crate) fn compatible(left: crate::Fields, right: crate::Fields, depth: usize) -> bool {
+    compatible_at(left, right, depth, None)
+}
+fn compatible_at(
+    left: crate::Fields,
+    right: crate::Fields,
+    depth: usize,
+    mut offset: Option<i128>,
+) -> bool {
+    depth <= 64
+        && left.len() == right.len()
+        && left.zip(right).all(|(a, b)| {
+            let difference = a.index as i128 - b.index as i128;
+            let expected = *offset.get_or_insert(difference);
+            difference == expected
+                && a.name() == b.name()
+                && a.shape() == b.shape()
+                && match (a.children(), b.children()) {
+                    (Some(a), Some(b)) => compatible_at(a, b, depth + 1, offset),
+                    (None, None) => true,
+                    _ => false,
+                }
+        })
 }

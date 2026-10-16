@@ -281,6 +281,9 @@ impl Schema {
             at: 0,
         }
     }
+    pub(crate) fn record_start(&self, node: usize) -> usize {
+        self.data.records.as_slice()[node].start
+    }
     pub(crate) fn row_bytes(&self) -> Result<usize, Error> {
         self.data
             .fields

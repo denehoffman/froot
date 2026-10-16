@@ -4,18 +4,18 @@ use super::{
 };
 use std::io::{self, Seek, Write};
 
-pub(super) struct Class {
+pub(crate) struct Class {
     pub name: &'static [u8],
     pub version: u32,
     pub checksum: u32,
     pub elements: &'static [Element],
 }
-pub(super) struct Counter {
+pub(crate) struct Counter {
     pub version: u32,
     pub name: &'static [u8],
     pub class: &'static [u8],
 }
-pub(super) struct Element {
+pub(crate) struct Element {
     pub kind: &'static [u8],
     pub version: u16,
     pub name: &'static [u8],
@@ -34,11 +34,27 @@ pub(super) struct Element {
 /// Encode declarations using Rust ROOT framing, rather than copying serialized
 /// producer bytes. Static declarations contain no offsets, references or data.
 pub(super) fn emit<W: Write + Seek>(e: &mut Encoder<'_, W>) -> io::Result<()> {
+    emit_profile(e, false)
+}
+pub(super) fn emit_profile<W: Write + Seek>(
+    e: &mut Encoder<'_, W>,
+    physics: bool,
+) -> io::Result<()> {
     let list = e.begin_frame(5)?;
     e.tobject()?;
     e.string(b"")?;
-    e.u32(CLASSES.len() as u32)?;
-    for class in CLASSES {
+    e.u32(
+        (CLASSES.len()
+            + if physics {
+                super::physics_metadata::CLASSES.len()
+            } else {
+                0
+            }) as u32,
+    )?;
+    for class in CLASSES
+        .iter()
+        .chain(super::physics_metadata::CLASSES.iter().filter(|_| physics))
+    {
         let (object, _) = e.object(b"TStreamerInfo")?;
         let info = e.begin_frame(10)?;
         e.named(class.name, b"")?;
@@ -84,18 +100,32 @@ pub(super) fn emit<W: Write + Seek>(e: &mut Encoder<'_, W>) -> io::Result<()> {
     e.end_frame(list)
 }
 pub(super) fn size() -> io::Result<usize> {
+    size_profile(false)
+}
+pub(super) fn size_profile(physics: bool) -> io::Result<usize> {
     let mut sink = ByteCounter::default();
     let mut e = Encoder {
         sink: &mut sink,
         pos: 0,
         base: 0,
     };
-    emit(&mut e)?;
+    emit_profile(&mut e, physics)?;
     Ok(e.pos as usize)
 }
 pub(super) fn resident_bytes() -> u64 {
-    let mut bytes = std::mem::size_of_val(CLASSES);
-    for class in CLASSES {
+    resident_profile(false)
+}
+pub(crate) fn resident_profile(physics: bool) -> u64 {
+    let mut bytes = std::mem::size_of_val(CLASSES)
+        + if physics {
+            std::mem::size_of_val(super::physics_metadata::CLASSES)
+        } else {
+            0
+        };
+    for class in CLASSES
+        .iter()
+        .chain(super::physics_metadata::CLASSES.iter().filter(|_| physics))
+    {
         bytes += class.name.len() + std::mem::size_of_val(class.elements);
         for element in class.elements {
             bytes += element.kind.len()
@@ -108,6 +138,12 @@ pub(super) fn resident_bytes() -> u64 {
         }
     }
     bytes as u64
+}
+pub(crate) fn declaration(name: &[u8], version: u16) -> Option<&'static Class> {
+    CLASSES
+        .iter()
+        .chain(super::physics_metadata::CLASSES)
+        .find(|class| class.name == name && class.version == version as u32)
 }
 pub(super) fn target_schema(
     budget: &crate::MemoryBudget,

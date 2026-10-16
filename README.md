@@ -385,7 +385,64 @@ framing, producer expectations, traceable mutations and exclusions. Multi-field
 projection, other object-branch classes, memberwise/split physics, reference maps,
 compression and physics writing remain later slices.
 
-The initial writer creates one fixed-schema uncompressed i32 TTree in an owned
+Physics writing uses an independent `EncoderRegistry`, with exact declared
+TLorentzVector 4, TVector3 3 and TObject 1 targets. Decoder registrations confer
+no write capability. Each prepared encoder exposes its logical input schema,
+class/version/checksum, base/member child targets, transport capabilities and
+maximum encoded capacity. The delivered writer transport is objectwise;
+memberwise and split requests fail before output bootstrap.
+
+```rust
+use froot::{DecoderRegistry, EncodeTarget, EncoderRegistry, FileWriter,
+    ReadOptions, RootFile, WriteOptions};
+use froot::io::MemorySource;
+use std::io::Cursor;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let input = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics/physics.root"));
+let source = RootFile::from_source(MemorySource::new(input.as_slice()), ReadOptions::with_budget(200_000)?)?;
+let keys = source.key_catalog();
+let read = source.prepare_object(&keys.key_latest(b"p4")?.unwrap(), &DecoderRegistry::standard())?;
+let value = source.load_object(&read)?;
+let mut writer = FileWriter::new_object(Cursor::new(Vec::new()), b"momentum",
+    EncodeTarget::objectwise(b"TLorentzVector", 4), &EncoderRegistry::standard(),
+    WriteOptions::new(200_000, 7)?).map_err(|failure| failure.error)?;
+writer.write_object(value.record())?;
+let output = writer.finish().map_err(|failure| failure.error)?;
+assert_eq!(output.entries, 1);
+# Ok(())
+# }
+```
+
+`new_record_tree(destination, tree, field, target, registry, options)` declares
+one unsplit physics field. `append_records` takes compatible `RecordColumns`
+from retained batches; it encodes values explicitly rather than treating Rust
+struct memory as a ROOT layout. Input schema mismatch and admission refusal are
+recoverable preflight errors. Once encoding starts, a codec or destination error
+makes the writer terminal `Failed`, preserving accepted-entry progress and
+returning the original destination through finish/abort. A standalone target
+accepts exactly one `write_object` call; an empty declared TTree is valid.
+
+External `EncoderFactory`/`EncoderPlan` implementations can independently
+replace admitted class encoders, including sequential implementations. Factory
+preparation declares framing, required input schema, capacities and exact child
+plans. Missing/conflicting children and foreign owner schemas fail before format
+writes. `EncodeContext` bounds output, encodes declared children and admits
+workspace under the writer's shared budget; retained plans freeze registration
+choices. Encoder errors retain target class/version, stage, current accounting
+and available event coordinates. Custom plans remain responsible for their wire
+contract and any additional allocations. Adding new class declarations and
+custom class families is a subsequent slice.
+
+Physics output uses actual Rust framing, virtual object-leaf prefixes and
+basket entry-offset tables, plus qualified StreamerInfo declarations. It shares
+the existing seekable writer's finalization and flush guarantees. The
+[physics output qualification](tests/fixtures/physics_write/README.md) records
+pinned source fixtures and independent ROOT readback of every emitted member,
+base ID, class version/checksum and signed zero. Multi-field output, other
+transports, compression and path publication remain later slices.
+
+The scalar writer creates one fixed-schema uncompressed i32 TTree in an owned
 or exclusively borrowed, initially empty `Write + Seek` destination:
 
 ```rust
@@ -494,6 +551,8 @@ python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/physics/generate.py --check
 python3 tests/fixtures/physics_events/generate.py --check
 python3 tests/fixtures/ttree_write/metadata.py --check
+python3 tests/fixtures/physics_write/metadata.py --check
+python3 tests/fixtures/physics_write/verify.py --check
 ```
 
 Pinned producer/readback checks run separately:
@@ -505,6 +564,8 @@ direnv exec . python3 tests/fixtures/physics/generate.py --verify
 direnv exec . python3 tests/fixtures/physics_events/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/metadata.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/verify.py --verify
+direnv exec . python3 tests/fixtures/physics_write/metadata.py --verify
+direnv exec . python3 tests/fixtures/physics_write/verify.py --verify
 ```
 
 See [the fixture corpus](tests/fixtures/root_keys/README.md) for regeneration,

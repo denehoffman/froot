@@ -1,0 +1,17 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "reference": {
+    "path": "tests/fixtures/physics_events/events.root",
+    "size_bytes": 21702,
+    "sha256": "4b3d148d963f0b0084c52d7b9b3b94a93d4fcdcdb8d58478efce3d0621f59463"
+  },
+  "declarations": {
+    "path": "src/writer/physics_metadata.rs",
+    "size_bytes": 3189,
+    "sha256": "e395935b1deaba1c33a1cb442ab1f4da3b253a98ca620a1dde9f38ffa1bb4125"
+  },
+  "encoding": "Rust encodes all framing, payloads, references and finalization; table holds only class declarations"
+}

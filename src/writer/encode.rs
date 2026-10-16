@@ -16,6 +16,7 @@ pub(super) struct Names<'a> {
     pub tree: &'a [u8],
     pub field: &'a [u8],
     pub leaf_title: &'a [u8],
+    pub class: Option<&'a [u8]>,
 }
 pub(super) fn string_bytes(s: &[u8]) -> usize {
     s.len() + if s.len() >= 255 { 5 } else { 1 }
@@ -181,13 +182,22 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.directory(0, 0)
     }
     pub fn basket(&mut self, names: &Names<'_>, data: &[u8]) -> io::Result<BasketIndex> {
+        self.basket_profile(names, data, None)
+    }
+    pub fn basket_profile(
+        &mut self,
+        names: &Names<'_>,
+        data: &[u8],
+        offsets: Option<&[u32]>,
+    ) -> io::Result<BasketIndex> {
         let start = self.pos;
         let ordinary = key_bytes(b"TBasket", names.field, names.tree, true);
-        let total = ordinary + 19 + data.len();
+        let key = ordinary + 19;
+        let total = key + data.len() + offsets.map_or(0, |o| (o.len() + 2) * 4);
         // The TBasket extension is part of fKeylen, not fObjlen.
         self.u32(total as u32)?;
         self.u16(1004)?;
-        self.u32(data.len() as u32)?;
+        self.u32((total - key) as u32)?;
         self.u32(0x7c420000)?;
         self.u16((ordinary + 19) as u16)?;
         self.u16(0)?;
@@ -198,11 +208,18 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.string(names.tree)?;
         self.u16(3)?;
         self.u32(total as u32)?;
-        self.u32(4)?;
-        self.u32((data.len() / 4) as u32)?;
-        self.u32(total as u32)?;
+        self.u32(offsets.map_or(4, |o| o.len() as u32 + 1))?;
+        self.u32(offsets.map_or(data.len() / 4, |o| o.len()) as u32)?;
+        self.u32((key + data.len()) as u32)?;
         self.u8(0)?;
         self.bytes(data)?;
+        if let Some(offsets) = offsets {
+            self.u32(offsets.len() as u32 + 1)?;
+            for &offset in offsets {
+                self.u32(key as u32 + offset)?;
+            }
+            self.u32(0)?;
+        }
         Ok(BasketIndex {
             seek: start,
             bytes: total as u32,
@@ -251,13 +268,22 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u8(0)?;
         self.features()?;
         let branches = self.array(1)?;
-        let (object, _) = self.object(b"TBranch")?;
+        let (object, _) = self.object(if names.class.is_some() {
+            b"TBranchObject"
+        } else {
+            b"TBranch"
+        })?;
+        let object_branch = if names.class.is_some() {
+            Some(self.begin_frame(1)?)
+        } else {
+            None
+        };
         let branch = self.begin_frame(13)?;
         self.named(names.field, names.leaf_title)?;
         self.fill()?;
         self.u32(0)?;
         self.u32(32_000)?;
-        self.u32(0)?;
+        self.u32(if names.class.is_some() { 1000 } else { 0 })?;
         self.u32(index.len() as u32)?;
         self.u64(entries)?;
         self.features()?;
@@ -271,19 +297,27 @@ impl<W: Write + Seek> Encoder<'_, W> {
         let children = self.array(0)?;
         self.end_frame(children)?;
         let leaves = self.array(1)?;
-        let (leaf_object, leaf_reference) = self.object(b"TLeafI")?;
-        let leaf_i = self.begin_frame(1)?;
+        let (leaf_object, leaf_reference) = self.object(if names.class.is_some() {
+            b"TLeafObject"
+        } else {
+            b"TLeafI"
+        })?;
+        let leaf_i = self.begin_frame(if names.class.is_some() { 4 } else { 1 })?;
         let leaf = self.begin_frame(2)?;
-        self.named(names.field, names.field)?;
+        self.named(names.field, names.class.unwrap_or(names.field))?;
         self.u32(1)?;
-        self.u32(4)?;
+        self.u32(if names.class.is_some() { 8 } else { 4 })?;
         self.u32(0)?;
         self.u8(0)?;
         self.u8(0)?;
         self.u32(0)?;
         self.end_frame(leaf)?;
-        self.u32(0)?;
-        self.u32(0)?;
+        if names.class.is_some() {
+            self.u8(1)?;
+        } else {
+            self.u32(0)?;
+            self.u32(0)?;
+        }
         self.end_frame(leaf_i)?;
         self.end_frame(leaf_object)?;
         self.end_frame(leaves)?;
@@ -307,6 +341,10 @@ impl<W: Write + Seek> Encoder<'_, W> {
         }
         self.string(b"")?;
         self.end_frame(branch)?;
+        if let Some(frame) = object_branch {
+            self.string(names.class.unwrap())?;
+            self.end_frame(frame)?;
+        }
         self.end_frame(object)?;
         self.end_frame(branches)?;
         let leaves = self.array(1)?;
