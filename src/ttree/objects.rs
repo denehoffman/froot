@@ -27,7 +27,7 @@ impl<S: ByteSource> TTree<'_, S> {
             indexed_u64(&self.metadata, branch.basket_entries, 1),
             &self.metadata.bytes.as_slice()[branch.name_start..branch.name_start + branch.name_len],
             self.name(),
-            true,
+            None,
         )?;
         let range = view.entry(0);
         let mut wire = Wire::new(&raw.as_slice()[range.clone()], offset + range.start as u64);
@@ -75,7 +75,7 @@ impl<S: ByteSource> BatchReader<'_, S> {
                 self.physical.name(),
                 &self.metadata.bytes.as_slice()[self.metadata.tree_name_start
                     ..self.metadata.tree_name_start + self.metadata.tree_name_len],
-                true,
+                None,
             )?;
             for entry in start.max(self.next)..end.min(stop) {
                 let range = view.entry((entry - start) as usize);

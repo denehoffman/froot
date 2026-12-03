@@ -1,0 +1,491 @@
+//! The admitted object-member subset of TBranchElement and TLeafElement.
+use super::*;
+use crate::{MemoryBudget, MetadataClass, SourceCatalog, SourceClass};
+
+pub(super) struct Inventory {
+    storage: BudgetArray<Branch>,
+    len: usize,
+    budget: MemoryBudget,
+    origin: u64,
+}
+impl Inventory {
+    pub(super) fn new(budget: &MemoryBudget, len: usize, origin: u64) -> Result<Self, Error> {
+        Ok(Self {
+            storage: BudgetArray::filled(budget, len, Branch::default(), origin)?,
+            len,
+            budget: budget.clone(),
+            origin,
+        })
+    }
+    pub(super) fn as_slice(&self) -> &[Branch] {
+        &self.storage.as_slice()[..self.len]
+    }
+    pub(super) fn set(&mut self, index: usize, branch: Branch) {
+        self.storage.as_mut_slice()[index] = branch;
+    }
+    pub(super) fn grow(&mut self, additional: usize) -> Result<Span, Error> {
+        let start = self.len;
+        let end = start.checked_add(additional).ok_or_else(|| {
+            Error::new(
+                ErrorKind::ResourceLimit,
+                "split branch inventory",
+                self.origin,
+                0,
+            )
+        })?;
+        if end > self.storage.as_slice().len() {
+            let capacity = end.max(start.saturating_mul(2));
+            let mut new =
+                BudgetArray::filled(&self.budget, capacity, Branch::default(), self.origin)?;
+            new.as_mut_slice()[..start].copy_from_slice(self.as_slice());
+            self.storage = new;
+        }
+        self.len = end;
+        Ok(Span {
+            start,
+            len: additional,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Span {
+    start: usize,
+    len: usize,
+}
+impl Span {
+    fn of(value: &[u8], bytes: &[u8]) -> Self {
+        Self {
+            start: value.as_ptr() as usize - bytes.as_ptr() as usize,
+            len: value.len(),
+        }
+    }
+    pub(super) fn iter(self) -> Range<usize> {
+        self.start..self.start + self.len
+    }
+    fn name(self, bytes: &[u8]) -> &[u8] {
+        &bytes[self.iter()]
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Leaf {
+    name: Span,
+    id: i32,
+    kind: i32,
+    len: usize,
+    width: usize,
+    independent: bool,
+}
+#[derive(Clone, Copy, Default)]
+pub(super) struct Element {
+    pub children: Span,
+    pub leaf: Leaf,
+    pub leaf_count: usize,
+    pub offset_table: bool,
+    pub layout_ok: bool,
+    class: Span,
+    parent: Span,
+    version: u16,
+    checksum: u32,
+    id: i32,
+    kind: i32,
+    streamer_type: i32,
+    qualified: Option<Qualified>,
+}
+#[derive(Clone, Copy)]
+struct Qualified {
+    name: Option<&'static [u8]>,
+    parent: Option<usize>,
+    shape: Shape,
+    declaring_class: Physics,
+    value_class: Physics,
+}
+
+pub(super) fn parse_leaf(body: &mut Wire<'_>, map: &mut ObjectMap) -> Result<Leaf, Error> {
+    let mut leaf = body.frame(1)?;
+    let mut base = leaf.frame(2)?;
+    let name = Span::of(base.named()?, body.bytes);
+    let len = base.count()?;
+    let width = base.count()?;
+    let offset = base.u32()?;
+    let range = base.u8()?;
+    let unsigned = base.u8()?;
+    if range > 1 || unsigned > 1 {
+        return Err(base.bad("invalid split leaf boolean"));
+    }
+    let independent = matches!(base.pointer(map)?, Pointer::Null) && offset == 0 && range == 0;
+    base.finish()?;
+    let id = leaf.u32()? as i32;
+    let kind = leaf.u32()? as i32;
+    leaf.finish()?;
+    Ok(Leaf {
+        name,
+        id,
+        kind,
+        len,
+        width,
+        independent,
+    })
+}
+
+pub(super) fn parse_element(
+    wire: &mut Wire<'_>,
+    map: &mut ObjectMap,
+    branch: &mut Branch,
+) -> Result<(), Error> {
+    let element = branch.element.as_mut().expect("split descriptor");
+    element.class = Span::of(wire.string()?, wire.bytes);
+    element.parent = Span::of(wire.string()?, wire.bytes);
+    let clones_empty = wire.string()?.is_empty();
+    element.checksum = wire.u32()?;
+    element.version = wire.u16()?;
+    element.id = wire.u32()? as i32;
+    element.kind = wire.u32()? as i32;
+    element.streamer_type = wire.u32()? as i32;
+    let maximum = wire.u32()?;
+    let count = wire.pointer(map)?;
+    let count2 = wire.pointer(map)?;
+    element.layout_ok &= clones_empty
+        && maximum == 0
+        && matches!(count, Pointer::Null)
+        && matches!(count2, Pointer::Null);
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Physics {
+    Lorentz,
+    Vector,
+    Object,
+}
+impl Physics {
+    fn name(self) -> &'static [u8] {
+        match self {
+            Self::Lorentz => b"TLorentzVector",
+            Self::Vector => b"TVector3",
+            Self::Object => b"TObject",
+        }
+    }
+    fn evidence(self) -> MetadataClass<'static> {
+        let (version, checksum) = match self {
+            Self::Lorentz => (4, 0xe3dec1a1),
+            Self::Vector => (3, 0xabb6be1e),
+            Self::Object => (1, 0x901bc02d),
+        };
+        MetadataClass {
+            name: self.name(),
+            version,
+            checksum: Some(checksum),
+        }
+    }
+    fn source(self, catalog: &SourceCatalog) -> Option<SourceClass> {
+        let expected = self.evidence();
+        let source = catalog
+            .resolve(expected.name, Some(expected.version))
+            .ok()?;
+        (source.checksum() == expected.checksum).then_some(source)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MemberValue {
+    Base,
+    Momentum,
+    Bits,
+    Scalar(PrimitiveType),
+}
+#[derive(Clone, Copy)]
+struct Member {
+    name: &'static [u8],
+    code: i32,
+    value: MemberValue,
+}
+fn member(class: Physics, id: i32) -> Option<Member> {
+    let (name, code, value) = match (class, id) {
+        (Physics::Lorentz | Physics::Vector, 0) => (b"TObject".as_slice(), 66, MemberValue::Base),
+        (Physics::Lorentz, 1) => (b"fP".as_slice(), 61, MemberValue::Momentum),
+        (Physics::Lorentz, 2) => (b"fE".as_slice(), 8, MemberValue::Scalar(PrimitiveType::F64)),
+        (Physics::Vector, 1) => (b"fX".as_slice(), 8, MemberValue::Scalar(PrimitiveType::F64)),
+        (Physics::Vector, 2) => (b"fY".as_slice(), 8, MemberValue::Scalar(PrimitiveType::F64)),
+        (Physics::Vector, 3) => (b"fZ".as_slice(), 8, MemberValue::Scalar(PrimitiveType::F64)),
+        (Physics::Object, 0) => (
+            b"fUniqueID".as_slice(),
+            13,
+            MemberValue::Scalar(PrimitiveType::U32),
+        ),
+        (Physics::Object, 1) => (b"fBits".as_slice(), 15, MemberValue::Bits),
+        _ => return None,
+    };
+    Some(Member { name, code, value })
+}
+
+fn catalog_agrees(member: Member, id: i32, source: &SourceClass) -> bool {
+    if source.basis() == crate::SourceBasis::KnownBase {
+        return true;
+    }
+    source.members().nth(id as usize).is_some_and(|entry| {
+        entry.name == member.name
+            && entry.type_code == member.code as u32
+            && entry.array_dim == 0
+            && entry.array_len == 0
+            && entry.counter.is_none()
+            && entry.stl.is_none()
+            && match member.value {
+                MemberValue::Base => {
+                    entry.streamer_kind == b"TStreamerBase"
+                        && entry.type_name == b"BASE"
+                        && entry.base_version == Some(1)
+                        && entry.base_checksum == Physics::Object.evidence().checksum
+                }
+                MemberValue::Momentum => {
+                    entry.streamer_kind == b"TStreamerObject" && entry.type_name == b"TVector3"
+                }
+                MemberValue::Scalar(PrimitiveType::F64) => {
+                    entry.streamer_kind == b"TStreamerBasicType"
+                        && entry.type_name == b"double"
+                        && entry.size == 8
+                }
+                _ => entry.streamer_kind == b"TStreamerBasicType" && entry.size == 4,
+            }
+    })
+}
+
+pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) {
+    for index in 0..roots {
+        let branch = inventory.as_slice()[index];
+        let Some(element) = branch.element else {
+            continue;
+        };
+        let class = match element.class.name(bytes) {
+            b"TLorentzVector" => Physics::Lorentz,
+            b"TVector3" => Physics::Vector,
+            _ => continue,
+        };
+        let expected = class.evidence();
+        if element.layout_ok
+            && element.version == expected.version
+            && Some(element.checksum) == expected.checksum
+            && element.id == -2
+            && element.kind == -1
+            && element.streamer_type == -1
+            && element.parent.len == 0
+            && branch.baskets == 0
+            && element.children.len > 0
+            && element.leaf_count == 1
+            && element.leaf.id == -2
+        {
+            mark(
+                inventory,
+                index,
+                Qualified {
+                    name: None,
+                    parent: None,
+                    shape: Shape::Record,
+                    declaring_class: class,
+                    value_class: class,
+                },
+            );
+            qualify_children(inventory, index, element.children, class, bytes);
+        }
+    }
+}
+
+fn mark(inventory: &mut Inventory, index: usize, qualified: Qualified) {
+    let mut branch = inventory.as_slice()[index];
+    branch.readable = matches!(qualified.shape, Shape::Primitive(_));
+    branch
+        .element
+        .as_mut()
+        .expect("qualified split branch")
+        .qualified = Some(qualified);
+    inventory.set(index, branch);
+}
+
+fn qualify_children(
+    inventory: &mut Inventory,
+    parent: usize,
+    children: Span,
+    class: Physics,
+    bytes: &[u8],
+) {
+    let expected = class.evidence();
+    for index in children.iter() {
+        let branch = inventory.as_slice()[index];
+        let Some(element) = branch.element else {
+            continue;
+        };
+        if !element.layout_ok
+            || element.class.name(bytes) != class.name()
+            || element.parent.name(bytes) != class.name()
+            || element.version != expected.version
+            || Some(element.checksum) != expected.checksum
+            || children.iter().any(|other| {
+                other != index
+                    && inventory.as_slice()[other]
+                        .element
+                        .is_some_and(|e| e.id == element.id)
+            })
+        {
+            continue;
+        }
+        let Some(member) = member(class, element.id) else {
+            continue;
+        };
+        if element.streamer_type != member.code {
+            continue;
+        }
+        let (shape, value_class) = match member.value {
+            MemberValue::Base | MemberValue::Momentum => {
+                let (kind, child) = match member.value {
+                    MemberValue::Base => (1, Physics::Object),
+                    _ => (2, Physics::Vector),
+                };
+                if element.kind != kind
+                    || element.children.len == 0
+                    || element.leaf_count != 0
+                    || branch.baskets != 0
+                {
+                    continue;
+                }
+                qualify_children(inventory, index, element.children, child, bytes);
+                (Shape::Record, child)
+            }
+            MemberValue::Scalar(_) | MemberValue::Bits => {
+                let primitive = match member.value {
+                    MemberValue::Scalar(primitive) => primitive,
+                    _ => PrimitiveType::U32,
+                };
+                let width = match member.value {
+                    MemberValue::Bits => 0,
+                    MemberValue::Scalar(PrimitiveType::F64) => 8,
+                    _ => 4,
+                };
+                let leaf = element.leaf;
+                if element.kind != 0
+                    || element.children.len != 0
+                    || element.leaf_count != 1
+                    || leaf.id != element.id
+                    || leaf.kind != member.code
+                    || leaf.len != 1
+                    || leaf.width != width
+                    || !leaf.independent
+                    || leaf.name.name(bytes) != branch.physical_name(bytes)
+                    || element.offset_table != matches!(member.value, MemberValue::Bits)
+                {
+                    continue;
+                }
+                (Shape::Primitive(primitive), class)
+            }
+        };
+        mark(
+            inventory,
+            index,
+            Qualified {
+                name: Some(member.name),
+                parent: Some(parent),
+                shape,
+                declaring_class: class,
+                value_class,
+            },
+        );
+    }
+}
+
+pub(super) fn validate_selection(
+    inventory: &Inventory,
+    mut index: usize,
+    catalog: &SourceCatalog,
+) -> Result<(), Error> {
+    // Only the ancestry actually required by this projection participates in
+    // binding. Branch discovery and ordinary scalar selection need no catalog.
+    loop {
+        let element = inventory.as_slice()[index]
+            .element
+            .expect("selected split branch");
+        let binding = element.qualified.expect("qualified split ancestry");
+        let source = binding.declaring_class.source(catalog).ok_or_else(|| {
+            Error::new(
+                ErrorKind::Unsupported,
+                "split class version or checksum differs from catalog",
+                inventory.origin,
+                0,
+            )
+        })?;
+        let Some(parent) = binding.parent else {
+            return Ok(());
+        };
+        if !member(binding.declaring_class, element.id)
+            .is_some_and(|member| catalog_agrees(member, element.id, &source))
+        {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "split element ID differs from catalog",
+                inventory.origin,
+                0,
+            ));
+        }
+        index = parent;
+    }
+}
+
+impl Branch {
+    pub(super) fn physical_name(self, bytes: &[u8]) -> &[u8] {
+        &bytes[self.name_start..self.name_start + self.name_len]
+    }
+    pub(super) fn split_metadata(self) -> impl Iterator<Item = MetadataClass<'static>> + Clone {
+        let qualified = self.element.and_then(|element| element.qualified);
+        [
+            qualified.map(|q| q.declaring_class.evidence()),
+            qualified
+                .filter(|q| q.value_class != q.declaring_class)
+                .map(|q| q.value_class.evidence()),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+pub(super) fn schema(
+    budget: &MemoryBudget,
+    name: &[u8],
+    bytes: &[u8],
+    inventory: &Inventory,
+    roots: usize,
+) -> Result<Schema, Error> {
+    let branches = inventory.as_slice();
+    Schema::build_graph(
+        budget,
+        name,
+        &TREE_CLASSES,
+        branches.iter().enumerate().map(|(index, branch)| {
+            let qualified = branch.element.and_then(|element| element.qualified);
+            let shape = qualified.map(|q| q.shape).or_else(|| {
+                (branch.readable && !branch.object && branch.element.is_none())
+                    .then_some(Shape::Primitive(PrimitiveType::I32))
+            });
+            let logical_name = qualified
+                .and_then(|q| q.name)
+                .unwrap_or_else(|| branch.physical_name(bytes));
+            let child = branch
+                .element
+                .filter(|element| element.children.len != 0)
+                .map(|_| index + 1);
+            (
+                logical_name,
+                shape,
+                branch.metadata_classes().chain(branch.split_metadata()),
+                child,
+            )
+        }),
+        (0..branches.len() + 1).map(|node| {
+            if node == 0 {
+                (0, roots)
+            } else {
+                branches[node - 1].element.map_or((0, 0), |element| {
+                    (element.children.start, element.children.len)
+                })
+            }
+        }),
+    )
+}

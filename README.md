@@ -535,6 +535,25 @@ finalization. The
 [conventional record fixture](tests/fixtures/conventional_records/README.md)
 qualifies standalone objects and unsplit TTree events with ROOT.
 
+For the qualified split TLorentzVector 4 and TVector3 3 layouts, a tree schema
+exposes the stored top-level field name and logical child names. Navigate
+`FieldHandle::children()` through bases and embedded records, then pass a
+scalar child to `tree.prepare()`. The plan's `explain().physical_branch`
+identifies the single basket-bearing branch. Containing record nodes carry
+schema evidence. Selecting a record node for a combined read is outside this
+profile.
+
+Split projections retain native `f64` components and `u32` base members with
+their original event coordinates. They fetch complete baskets for the selected
+member. Unselected members remain unavailable in that batch, and a supported
+selection can skip unrelated unsupported fields. The class, checksum, element
+IDs and leaf layout identify candidate branches during discovery. Preparing
+a split selection checks its ancestry against StreamerInfo without adding a
+catalog dependency to ordinary scalar preparation. Requested split levels and dotted
+names do not establish the layout. The
+[split physics fixture](tests/fixtures/physics_split/README.md) records the
+actual branch hierarchy and basket indexes verified by ROOT.
+
 Physics output uses actual Rust framing, virtual object-leaf prefixes and
 basket entry-offset tables, plus qualified StreamerInfo declarations. It shares
 the existing seekable writer's finalization and flush guarantees. The

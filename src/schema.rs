@@ -97,6 +97,27 @@ impl Schema {
         C: Iterator<Item = MetadataClass<'c>> + Clone,
     {
         let count = fields.clone().count();
+        Self::build_graph(
+            budget,
+            dataset_name,
+            dataset_classes,
+            fields.map(|(name, shape, evidence)| (name, shape, evidence, None)),
+            std::iter::once((0, count)),
+        )
+    }
+    pub(crate) fn build_graph<'a, 'c, I, C, R>(
+        budget: &MemoryBudget,
+        dataset_name: &[u8],
+        dataset_classes: &[MetadataClass<'c>],
+        fields: I,
+        records: R,
+    ) -> Result<Self, Error>
+    where
+        I: Iterator<Item = (&'a [u8], Option<Shape>, C, Option<usize>)> + Clone,
+        C: Iterator<Item = MetadataClass<'c>> + Clone,
+        R: ExactSizeIterator<Item = (usize, usize)>,
+    {
+        let count = fields.clone().count();
         let dataset_bytes = dataset_classes
             .iter()
             .try_fold(dataset_name.len(), |size, class| {
@@ -106,7 +127,7 @@ impl Schema {
             .and_then(|size| {
                 fields
                     .clone()
-                    .try_fold(size, |size, (name, _, mut classes)| {
+                    .try_fold(size, |size, (name, _, mut classes, _)| {
                         classes.try_fold(size.checked_add(name.len())?, |size, class| {
                             size.checked_add(class.name.len())
                         })
@@ -115,7 +136,7 @@ impl Schema {
             .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, "schema name capacity", 0, 0))?;
         let class_count = fields
             .clone()
-            .try_fold(dataset_classes.len(), |count, (_, _, classes)| {
+            .try_fold(dataset_classes.len(), |count, (_, _, classes, _)| {
                 count.checked_add(classes.count())
             })
             .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, "schema class capacity", 0, 0))?;
@@ -142,7 +163,7 @@ impl Schema {
             },
             0,
         )?;
-        for (index, (name, shape, classes)) in fields.enumerate() {
+        for (index, (name, shape, classes, child)) in fields.enumerate() {
             let span = arena.name(name);
             let classes = arena.classes(classes);
             descriptors.as_mut_slice()[index] = Field {
@@ -150,8 +171,12 @@ impl Schema {
                 len: name.len(),
                 shape,
                 classes,
-                child: None,
+                child,
             };
+        }
+        let mut nodes = BudgetArray::filled(budget, records.len(), RecordNode::default(), 0)?;
+        for (node, (start, len)) in nodes.as_mut_slice().iter_mut().zip(records) {
+            node.fields = Span { start, len };
         }
         Ok(Self {
             data: Rc::new(SchemaData {
@@ -160,18 +185,7 @@ impl Schema {
                 dataset_name_len: dataset_name.len(),
                 classes: arena.classes,
                 dataset_classes: dataset_class_span,
-                records: BudgetArray::filled(
-                    budget,
-                    1,
-                    RecordNode {
-                        fields: Span {
-                            start: 0,
-                            len: count,
-                        },
-                        optional: false,
-                    },
-                    0,
-                )?,
+                records: nodes,
                 _charge: charge,
             }),
         })

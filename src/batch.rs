@@ -3,12 +3,33 @@ use crate::{Error, ErrorKind, FieldHandle, MemoryBudget, Reservation};
 use std::{ops::Range, rc::Rc};
 
 enum BatchValues {
-    I32(BudgetArray<i32>),
+    Scalar(BatchScalar),
     Record {
         storage: crate::value::RecordStorage,
         source: crate::SourceClass,
         discovery: FieldHandle,
     },
+}
+pub(crate) enum BatchScalar {
+    I32(BudgetArray<i32>),
+    U32(BudgetArray<u32>),
+    F64(BudgetArray<f64>),
+}
+impl BatchScalar {
+    fn view(&self) -> ColumnValues<'_> {
+        match self {
+            Self::I32(values) => ColumnValues::I32(values.as_slice()),
+            Self::U32(values) => ColumnValues::U32(values.as_slice()),
+            Self::F64(values) => ColumnValues::F64(values.as_slice()),
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::I32(values) => values.as_slice().len(),
+            Self::U32(values) => values.as_slice().len(),
+            Self::F64(values) => values.as_slice().len(),
+        }
+    }
 }
 struct BatchData {
     field: FieldHandle,
@@ -30,15 +51,15 @@ impl EventBatch {
     pub(crate) fn new(
         field: FieldHandle,
         start: u64,
-        values: BudgetArray<i32>,
+        values: BatchScalar,
         charge: Reservation,
     ) -> Self {
         Self {
             data: Rc::new(BatchData {
                 field,
                 start,
-                rows: values.as_slice().len(),
-                values: BatchValues::I32(values),
+                rows: values.len(),
+                values: BatchValues::Scalar(values),
                 _charge: charge,
             }),
         }
@@ -79,8 +100,8 @@ impl EventBatch {
             ));
         }
         match &self.data.values {
-            BatchValues::I32(values) => Ok(Column {
-                values: ColumnValues::I32(values.as_slice()),
+            BatchValues::Scalar(values) => Ok(Column {
+                values: values.view(),
             }),
             BatchValues::Record { storage, .. } => {
                 Column::from_record(self.schema(), storage, field, 0)
@@ -237,5 +258,11 @@ impl<'a> EventRow<'a> {
     }
     pub fn i32(&self, field: &FieldHandle) -> Result<i32, Error> {
         Ok(self.batch.column(field)?.as_i32()?[self.index])
+    }
+    pub fn u32(&self, field: &FieldHandle) -> Result<u32, Error> {
+        Ok(self.batch.column(field)?.as_u32()?[self.index])
+    }
+    pub fn f64(&self, field: &FieldHandle) -> Result<f64, Error> {
+        Ok(self.batch.column(field)?.as_f64()?[self.index])
     }
 }
