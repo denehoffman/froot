@@ -559,6 +559,11 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
     pub fn source_class(&self) -> Option<&crate::SourceClass> {
         self.decoder.as_ref().map(|d| d.source_class())
     }
+    pub fn interpretation(&self) -> Option<crate::DecoderInterpretation> {
+        self.decoder
+            .as_ref()
+            .map(|decoder| decoder.interpretation())
+    }
     pub fn explain(&self) -> ReadExplanation<'_> {
         let branch = self.metadata.branches.as_slice()[self.physical.index];
         ReadExplanation {

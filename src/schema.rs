@@ -20,6 +20,7 @@ pub enum PrimitiveType {
 }
 
 /// Logical construction input, independent of ROOT class identity or encoding.
+#[derive(Clone, Copy)]
 pub enum FieldType<'a> {
     Primitive(PrimitiveType),
     Record(&'a Schema),
@@ -28,6 +29,7 @@ pub enum FieldType<'a> {
     /// Sequence(Optional(Record)), preserving one indexed slot per source slot.
     SequenceOptional(&'a Schema),
 }
+#[derive(Clone, Copy)]
 pub struct RecordField<'a> {
     pub name: &'a [u8],
     pub value: FieldType<'a>,

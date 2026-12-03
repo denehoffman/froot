@@ -1,5 +1,6 @@
 mod catalog;
 pub(crate) mod clones;
+mod conventional;
 use crate::io::ByteSource;
 use crate::wire::Wire;
 use crate::{
@@ -25,12 +26,26 @@ pub enum RegistrationPolicy {
     RejectConflict,
     Replace,
 }
+/// Whether unfamiliar classes can use admitted ordinary StreamerInfo layouts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetadataPolicy {
+    Automatic,
+    Strict,
+}
+/// The source of an executable decoding plan, distinct from catalog evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecoderInterpretation {
+    Registered,
+    Conventional,
+}
 
 /// Decoder selection configuration is caller-owned. Prepared plans retain
 /// concrete interpretation and never consult this registry during execution.
 pub struct DecoderRegistry {
     entries: Vec<Registration>,
     custom_only: Vec<Vec<u8>>,
+    metadata_policy: MetadataPolicy,
+    approved: Vec<(Vec<u8>, u16, u32)>,
 }
 struct Registration {
     name: Vec<u8>,
@@ -43,10 +58,13 @@ impl DecoderRegistry {
         Self {
             entries: Vec::new(),
             custom_only: Vec::new(),
+            metadata_policy: MetadataPolicy::Strict,
+            approved: Vec::new(),
         }
     }
     pub fn standard() -> Self {
         let mut registry = Self::empty();
+        registry.metadata_policy = MetadataPolicy::Automatic;
         for (name, version) in [
             (b"TLorentzVector".as_slice(), 4),
             (b"TVector3", 3),
@@ -122,7 +140,36 @@ impl DecoderRegistry {
         Ok(())
     }
     pub fn requires_registration(&self, name: &[u8]) -> bool {
-        self.custom_only.iter().any(|class| class == name)
+        matches!(
+            name,
+            b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
+        ) || self.custom_only.iter().any(|class| class == name)
+    }
+    pub fn set_metadata_policy(&mut self, policy: MetadataPolicy) {
+        self.metadata_policy = policy;
+    }
+    /// Approve one exact StreamerInfo representation in strict mode. The
+    /// caller accepts the conventional encoding premise for this class.
+    pub fn approve_conventional(
+        &mut self,
+        name: &[u8],
+        version: u16,
+        checksum: u32,
+    ) -> Result<(), Error> {
+        if name.is_empty() || name.contains(&0) || !(1..0x4000).contains(&version) {
+            return Err(Error::codec(
+                ErrorKind::Configuration,
+                "invalid conventional class approval",
+            ));
+        }
+        if !self
+            .approved
+            .iter()
+            .any(|(n, v, c)| n == name && *v == version && *c == checksum)
+        {
+            self.approved.push((name.to_vec(), version, checksum));
+        }
+        Ok(())
     }
     // Built-in collection evidence belongs to the selected registration.
     // Replacements choose their own header and preparation requirements.
@@ -146,12 +193,21 @@ impl DecoderRegistry {
         depth: usize,
         element: Option<SourceClass>,
     ) -> Result<PreparedDecoder, Error> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.name == source.name() && entry.version == source.version());
         let request = DecodeRequest {
             source,
             registry: self,
             budget,
             depth,
             element,
+            interpretation: if entry.is_some() {
+                DecoderInterpretation::Registered
+            } else {
+                DecoderInterpretation::Conventional
+            },
         };
         if depth > 64 {
             return Err(request.error(
@@ -159,24 +215,34 @@ impl DecoderRegistry {
                 "recursive or too-deep decoder dependency",
             ));
         }
-        let entry = self
-            .entries
-            .iter()
-            .find(|e| e.name == request.source.name() && e.version == request.source.version())
-            .ok_or_else(|| {
-                let reason = if self.requires_registration(request.source.name()) {
-                    "no exact decoder for custom-only class"
-                } else {
-                    "no registered decoder for exact source version"
-                };
-                request.error(ErrorKind::Unsupported, reason)
-            })?;
-        let prepared = entry
-            .factory
-            .prepare(&request)
-            .map_err(|e| annotate(e, &request.source, None, "prepare", budget))?;
+        let prepared = if let Some(entry) = entry {
+            entry.factory.prepare(&request)
+        } else {
+            let class = request.source();
+            if self.requires_registration(class.name()) {
+                return Err(request.error(
+                    ErrorKind::Unsupported,
+                    "no exact decoder for custom-only class",
+                ));
+            }
+            if self.metadata_policy == MetadataPolicy::Strict
+                && !self.approved.iter().any(|(name, version, checksum)| {
+                    name == class.name()
+                        && *version == class.version()
+                        && Some(*checksum) == class.checksum()
+                })
+            {
+                return Err(request.error(
+                    ErrorKind::Unsupported,
+                    "unapproved conventional class in strict mode",
+                ));
+            }
+            conventional::prepare(&request)
+        }
+        .map_err(|e| annotate(e, &request.source, None, "prepare", budget))?;
         if !std::ptr::eq(prepared.data.budget.identity(), budget.identity())
             || !prepared.source_class().same_definition(&request.source)
+            || prepared.interpretation() != request.interpretation
         {
             return Err(request.error(
                 ErrorKind::InvalidHandle,
@@ -210,6 +276,7 @@ pub struct DecodeRequest<'a> {
     budget: &'a MemoryBudget,
     depth: usize,
     element: Option<SourceClass>,
+    interpretation: DecoderInterpretation,
 }
 impl DecodeRequest<'_> {
     /// Actual contained-class evidence from an available collection header.
@@ -255,6 +322,7 @@ impl DecodeRequest<'_> {
                 source: self.source.clone(),
                 schema,
                 framing,
+                interpretation: self.interpretation,
                 body: Box::new(plan),
                 budget: self.budget.clone(),
                 _charge: charge,
@@ -275,6 +343,7 @@ struct PreparedData {
     source: SourceClass,
     schema: Schema,
     framing: DecoderFraming,
+    interpretation: DecoderInterpretation,
     body: Box<dyn DecoderPlan>,
     budget: MemoryBudget,
     _charge: Reservation,
@@ -284,6 +353,9 @@ pub struct PreparedDecoder {
     data: Rc<PreparedData>,
 }
 impl PreparedDecoder {
+    pub fn interpretation(&self) -> DecoderInterpretation {
+        self.data.interpretation
+    }
     pub fn source_class(&self) -> &SourceClass {
         &self.data.source
     }
@@ -550,6 +622,9 @@ pub struct ObjectPlan {
     _charge: Reservation,
 }
 impl ObjectPlan {
+    pub fn interpretation(&self) -> DecoderInterpretation {
+        self.decoder.interpretation()
+    }
     pub fn schema(&self) -> &Schema {
         self.decoder.schema()
     }

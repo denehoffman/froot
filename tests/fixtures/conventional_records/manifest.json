@@ -1,0 +1,43 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "producer_file": {
+    "file": "records.root",
+    "size": 18339,
+    "sha256": "4f9825f7979553f83cd8a434bf2ac9ad047a88283134f40ac9ad1b97f70f9ef3"
+  },
+  "declarations": [
+    [
+      "RunEvent",
+      "1",
+      "1851559961",
+      "64"
+    ],
+    [
+      "RunBase",
+      "2",
+      "109520510",
+      "24"
+    ],
+    [
+      "HitPoint",
+      "3",
+      "1428181341",
+      "32"
+    ]
+  ],
+  "rust_outputs": [
+    {
+      "file": "object.root",
+      "size": 19351,
+      "sha256": "2f3d3e8e38d9f364239ced7499401a48be9780698f45f7c31bdf59cd06ce55ab"
+    },
+    {
+      "file": "tree.root",
+      "size": 20891,
+      "sha256": "1ab9d7ec5a359a8eb9fc7a3744898b74f91c3dac704676b5029a73c2d0bc6e53"
+    }
+  ]
+}

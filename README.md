@@ -512,6 +512,29 @@ handwritten class whose two versions share a checksum but use different field
 orders. Each direction uses checked child dispatch and declares workspace
 through the context. Public codec traits support sequential `Rc` state.
 
+The standard decoder also prepares ordinary counted records from StreamerInfo.
+It supports scalar i32, u32 and f64 members, persisted bases, and embedded
+object records whose catalog version is unambiguous. Runtime frames must
+match the prepared versions. Exact decoder registrations take precedence.
+Known built-in decoder families and custom-only families require exact registrations.
+`MetadataPolicy::Strict` requires `approve_conventional` with the exact class,
+version and checksum for every unfamiliar conventional class in the plan.
+`interpretation()` reports how an object or event field was prepared.
+
+Automatic decoding assumes the payload follows the conventional layout
+described by StreamerInfo. A custom streamer can violate that premise even
+with plausible dictionary metadata. Use strict mode or register the class
+as custom-only when its on-file encoding is uncertain.
+
+For conventional output, `EncoderRegistry::register_conventional` accepts
+the target class declarations and exact embedded child versions. One generic
+plan writes bases and members in declaration order. The admitted writer profile
+allows up to two direct base or embedded child plans per class. The target registry
+resolves all child plans before bootstrap and keeps their declarations for
+finalization. The
+[conventional record fixture](tests/fixtures/conventional_records/README.md)
+qualifies standalone objects and unsplit TTree events with ROOT.
+
 Physics output uses actual Rust framing, virtual object-leaf prefixes and
 basket entry-offset tables, plus qualified StreamerInfo declarations. It shares
 the existing seekable writer's finalization and flush guarantees. The

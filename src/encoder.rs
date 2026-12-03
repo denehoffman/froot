@@ -5,6 +5,7 @@ use crate::{
 };
 use std::rc::Rc;
 mod clones;
+mod conventional;
 pub use metadata::{Class as ClassDeclaration, Element as MemberDeclaration};
 
 /// Exact wire version for an embedded member of an external class.
@@ -653,27 +654,32 @@ impl PreparedEncoder {
             return Ok(());
         }
         let declaration = self.target().declaration;
-        for existing in inventory.iter().flatten() {
-            if existing.name == declaration.name && existing.version == declaration.version {
-                if !std::ptr::eq(*existing, declaration) {
-                    return Err(Error::codec(
-                        ErrorKind::InvalidRequest,
-                        "conflicting output class declarations",
-                    ));
-                }
-                return Ok(());
+        let existing = inventory.iter().flatten().find(|existing| {
+            existing.name == declaration.name && existing.version == declaration.version
+        });
+        match existing {
+            Some(existing) if !std::ptr::eq(*existing, declaration) => {
+                return Err(Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "conflicting output class declarations",
+                ));
+            }
+            Some(_) => (),
+            None => {
+                let slot = inventory
+                    .iter_mut()
+                    .find(|slot| slot.is_none())
+                    .ok_or_else(|| {
+                        Error::codec(
+                            ErrorKind::ResourceLimit,
+                            "external declaration inventory limit",
+                        )
+                    })?;
+                *slot = Some(declaration);
             }
         }
-        let slot = inventory
-            .iter_mut()
-            .find(|slot| slot.is_none())
-            .ok_or_else(|| {
-                Error::codec(
-                    ErrorKind::ResourceLimit,
-                    "external declaration inventory limit",
-                )
-            })?;
-        *slot = Some(declaration);
+        // A shared dictionary does not imply the same frozen child plans.
+        // Visit dependencies for each binding, even when its declaration is present.
         for child in self.data.children.iter().flatten() {
             child.encoder.collect_declarations(inventory)?;
         }
