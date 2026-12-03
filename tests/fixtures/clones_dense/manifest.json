@@ -116,7 +116,7 @@
       "name": "sparse",
       "offset": 385,
       "replacement_hex": "00",
-      "expected": "Unsupported"
+      "expected": "Malformed"
     },
     {
       "name": "bad_presence",
@@ -146,7 +146,7 @@
       "name": "event6_sparse",
       "offset": 3373,
       "replacement_hex": "00",
-      "expected": "Unsupported"
+      "expected": "Malformed"
     },
     {
       "name": "event0_memberwise",

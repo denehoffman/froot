@@ -426,6 +426,12 @@ pub struct SequenceDecoder<'a, 'storage> {
     output: &'a mut crate::SequenceBuilder<'storage>,
 }
 impl SequenceDecoder<'_, '_> {
+    pub fn absent(&mut self, index: usize) -> Result<(), Error> {
+        self.output.absent(index).map_err(|mut error| {
+            error.set_element_index(index);
+            error
+        })
+    }
     pub fn decode(&mut self, input: &mut DecodeContext<'_>, index: usize) -> Result<(), Error> {
         if !std::ptr::eq(
             input.prepared.data.budget.identity(),

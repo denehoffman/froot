@@ -17,6 +17,8 @@ pub(super) enum VariableColumn {
 }
 pub(super) struct VariableColumns {
     columns: BudgetArray<Option<VariableColumn>>,
+    // Working: 0 unassigned, 1 absent, 2 present. Published: 0 absent, 1 present.
+    validity: Option<BudgetBuffer>,
     _control: Reservation,
 }
 pub(super) fn columns(
@@ -29,15 +31,16 @@ pub(super) fn columns(
         schema.active_in(node, index)
             && matches!(schema.shape_at(index), Some(Shape::Bytes | Shape::Sequence))
     });
-    if !variable {
+    if !variable && !schema.optional_node(node) {
         return Ok(None);
     }
     let control = budget.reserve(std::mem::size_of::<VariableColumns>() as u64)?;
-    let mut result = BudgetArray::empty_slots(budget, schema.field_count())?;
+    let mut result =
+        BudgetArray::empty_slots(budget, if variable { schema.field_count() } else { 0 })?;
     let count = rows
         .checked_add(1)
         .ok_or_else(|| invalid("variable offsets overflow"))?;
-    for index in 0..schema.field_count() {
+    for index in 0..result.as_slice().len() {
         if !schema.active_in(node, index) {
             continue;
         }
@@ -63,6 +66,11 @@ pub(super) fn columns(
     }
     Ok(Some(Box::new(VariableColumns {
         columns: result,
+        validity: if schema.optional_node(node) {
+            Some(budget.allocate_buffer(rows)?)
+        } else {
+            None
+        },
         _control: control,
     })))
 }
@@ -99,6 +107,16 @@ impl VariableColumn {
     }
 }
 impl RecordStorage {
+    pub(super) fn validity(&self) -> Option<&BudgetBuffer> {
+        self.variables
+            .as_ref()
+            .and_then(|columns| columns.validity.as_ref())
+    }
+    pub(super) fn validity_mut(&mut self) -> Option<&mut BudgetBuffer> {
+        self.variables
+            .as_mut()
+            .and_then(|columns| columns.validity.as_mut())
+    }
     pub(super) fn variables(&self) -> &[Option<VariableColumn>] {
         self.variables
             .as_ref()
@@ -113,13 +131,16 @@ impl RecordStorage {
         if rows == self.rows {
             return Ok(());
         }
-        if !self.variables().is_empty() {
+        if self.variables().iter().any(Option::is_some) {
             return Err(Error::codec(
                 ErrorKind::Unsupported,
                 "growing variable element records is not qualified",
             ));
         }
         let mut replacement = Self::new_node(self.columns.budget(), schema, node, rows)?;
+        if let (Some(old), Some(new)) = (self.validity(), replacement.validity_mut()) {
+            new.as_mut_slice()[..self.rows].copy_from_slice(old.as_slice());
+        }
         for (index, column) in self.columns.as_slice().iter().enumerate() {
             let target = replacement.columns.as_slice()[index];
             let range = column.offset..column.offset + self.rows;
@@ -262,6 +283,13 @@ impl SequenceBuilder<'_> {
         if index >= self.len {
             return Err(invalid("sequence element out of bounds"));
         }
+        if let Some(validity) = self.storage.validity_mut() {
+            let slot = &mut validity.as_mut_slice()[self.start + index];
+            if *slot != 0 {
+                return Err(invalid("duplicate optional slot disposition"));
+            }
+            *slot = 2;
+        }
         Ok(RecordBuilder {
             schema: self.schema,
             storage: self.storage,
@@ -278,6 +306,22 @@ impl SequenceBuilder<'_> {
             return Err(invalid("sequence source class changed"));
         }
         *self.source = Some(source.clone());
+        Ok(())
+    }
+    /// Mark an Optional slot absent, consuming no element payload or reference.
+    pub fn absent(&mut self, index: usize) -> Result<(), Error> {
+        if index >= self.len {
+            return Err(invalid("sequence element out of bounds"));
+        }
+        let validity = self
+            .storage
+            .validity_mut()
+            .ok_or_else(|| invalid("sequence elements are not optional"))?;
+        let slot = &mut validity.as_mut_slice()[self.start + index];
+        if *slot != 0 {
+            return Err(invalid("duplicate optional slot disposition"));
+        }
+        *slot = 1;
         Ok(())
     }
     pub(crate) fn validate_element(&self, index: usize) -> Result<(), Error> {
@@ -324,6 +368,18 @@ impl<'a> SequenceColumns<'a> {
     pub fn elements(&self) -> RecordColumns<'a> {
         self.elements
     }
+    /// Validity and masked native child values for Optional(Record) elements.
+    pub fn optional_elements(&self) -> Result<OptionalColumns<'a>, Error> {
+        let validity = self
+            .elements
+            .storage
+            .validity()
+            .ok_or_else(|| invalid("sequence elements are not optional"))?;
+        Ok(OptionalColumns {
+            values: self.elements,
+            validity: validity.as_slice(),
+        })
+    }
     pub fn len(&self) -> usize {
         self.offsets.len() - 1
     }
@@ -365,6 +421,55 @@ impl<'a> SequenceView<'a> {
             return Err(invalid("sequence element out of bounds"));
         }
         self.elements.row(self.range.start + index)
+    }
+    pub fn optional_row(&self, index: usize) -> Result<Option<RecordView<'a>>, Error> {
+        if index >= self.len() {
+            return Err(invalid("sequence element out of bounds"));
+        }
+        let validity = self
+            .elements
+            .storage
+            .validity()
+            .ok_or_else(|| invalid("sequence elements are not optional"))?;
+        let row = self.range.start + index;
+        if validity.as_slice()[row] == 0 {
+            Ok(None)
+        } else {
+            self.elements.row(row).map(Some)
+        }
+    }
+}
+
+/// Optional record values and one 0/1 validity byte per serialized slot.
+/// Native child columns include masked slots; values there are unspecified.
+#[derive(Clone, Copy)]
+pub struct OptionalColumns<'a> {
+    values: RecordColumns<'a>,
+    validity: &'a [u8],
+}
+impl<'a> OptionalColumns<'a> {
+    pub fn validity(&self) -> &'a [u8] {
+        self.validity
+    }
+    /// Bulk child storage; pair it with validity. Row access rejects absent values.
+    pub fn values(&self) -> RecordColumns<'a> {
+        self.values
+    }
+    pub fn len(&self) -> usize {
+        self.validity.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.validity.is_empty()
+    }
+    pub fn row(&self, index: usize) -> Result<Option<RecordView<'a>>, Error> {
+        if index >= self.len() {
+            return Err(invalid("optional row out of bounds"));
+        }
+        if self.validity[index] == 0 {
+            Ok(None)
+        } else {
+            self.values.row(index).map(Some)
+        }
     }
 }
 pub(crate) fn bytes(storage: &RecordStorage, index: usize) -> Result<BytesColumns<'_>, Error> {

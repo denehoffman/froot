@@ -43,11 +43,14 @@ Manifest mutations are applied to committed producer bytes: bypass mode, sparse
 presence, invalid presence/count, a missing contained version and an unexpected
 nested physics version. A later event-6 sparse mutation demonstrates that failed
 batch construction preserves earlier published batches and exact event context.
+Changing only a presence byte to zero without removing its payload now fails
+as Malformed, rather than as an unsupported sparse collection. Valid sparse
+values are qualified separately in `../clones_sparse/README.md`.
 Mutation offsets are derived from actual key/basket framing and strings by the
 generator; malformed variants are not required to pass ROOT readback.
 
 This slice qualifies dense objectwise physics elements and general records of
-primitive fields. It does not qualify sparse Optional slots, memberwise/split
+primitive fields. This dense corpus does not itself qualify sparse Optional slots, memberwise/split
 transport, nested variable element growth, arbitrary automatic classes, aliases,
 persistent references, historical versions, compression, collection writing,
 or inference of a contained type when no serialized header is available.

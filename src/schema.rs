@@ -10,6 +10,7 @@ pub enum Shape {
     Record,
     Bytes,
     Sequence,
+    Optional,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimitiveType {
@@ -24,6 +25,8 @@ pub enum FieldType<'a> {
     Record(&'a Schema),
     Bytes,
     Sequence(&'a Schema),
+    /// Sequence(Optional(Record)), preserving one indexed slot per source slot.
+    SequenceOptional(&'a Schema),
 }
 pub struct RecordField<'a> {
     pub name: &'a [u8],
@@ -46,6 +49,11 @@ struct Span {
     len: usize,
 }
 #[derive(Clone, Copy, Default)]
+struct RecordNode {
+    fields: Span,
+    optional: bool,
+}
+#[derive(Clone, Copy, Default)]
 struct ClassEvidence {
     name: Span,
     version: u16,
@@ -66,7 +74,7 @@ struct SchemaData {
     dataset_name_len: usize,
     classes: BudgetArray<ClassEvidence>,
     dataset_classes: Span,
-    records: BudgetArray<Span>,
+    records: BudgetArray<RecordNode>,
     _charge: Reservation,
 }
 
@@ -153,9 +161,12 @@ impl Schema {
                 records: BudgetArray::filled(
                     budget,
                     1,
-                    Span {
-                        start: 0,
-                        len: count,
+                    RecordNode {
+                        fields: Span {
+                            start: 0,
+                            len: count,
+                        },
+                        optional: false,
                     },
                     0,
                 )?,
@@ -186,7 +197,10 @@ impl Schema {
                 return Err(bad());
             }
             byte_count = byte_count.checked_add(field.name.len()).ok_or_else(bad)?;
-            if let FieldType::Record(child) | FieldType::Sequence(child) = field.value {
+            if let FieldType::Record(child)
+            | FieldType::Sequence(child)
+            | FieldType::SequenceOptional(child) = field.value
+            {
                 field_count = field_count
                     .checked_add(child.data.fields.as_slice().len())
                     .ok_or_else(bad)?;
@@ -215,10 +229,13 @@ impl Schema {
             },
             0,
         )?;
-        let mut records = BudgetArray::filled(budget, node_count, Span::default(), 0)?;
-        records.as_mut_slice()[0] = Span {
-            start: 0,
-            len: fields.len(),
+        let mut records = BudgetArray::filled(budget, node_count, RecordNode::default(), 0)?;
+        records.as_mut_slice()[0] = RecordNode {
+            fields: Span {
+                start: 0,
+                len: fields.len(),
+            },
+            optional: false,
         };
         let mut name_at = name.len();
         let mut field_at = fields.len();
@@ -236,11 +253,13 @@ impl Schema {
             match field.value {
                 FieldType::Primitive(p) => descriptor.shape = Some(Shape::Primitive(p)),
                 FieldType::Bytes => descriptor.shape = Some(Shape::Bytes),
-                FieldType::Record(child) | FieldType::Sequence(child) => {
-                    descriptor.shape = Some(if matches!(field.value, FieldType::Sequence(_)) {
-                        Shape::Sequence
-                    } else {
+                FieldType::Record(child)
+                | FieldType::Sequence(child)
+                | FieldType::SequenceOptional(child) => {
+                    descriptor.shape = Some(if matches!(field.value, FieldType::Record(_)) {
                         Shape::Record
+                    } else {
+                        Shape::Sequence
                     });
                     descriptor.child = Some(node_at);
                     let source = &child.data;
@@ -256,9 +275,14 @@ impl Schema {
                         };
                     }
                     for (j, old) in source.records.as_slice().iter().enumerate() {
-                        records.as_mut_slice()[node_at + j] = Span {
-                            start: field_at + old.start,
-                            len: old.len,
+                        records.as_mut_slice()[node_at + j] = RecordNode {
+                            fields: Span {
+                                start: field_at + old.fields.start,
+                                len: old.fields.len,
+                            },
+                            optional: old.optional
+                                || (j == 0
+                                    && matches!(field.value, FieldType::SequenceOptional(_))),
                         };
                     }
                     name_at += source.names.len();
@@ -286,12 +310,15 @@ impl Schema {
     pub(crate) fn fields_for(&self, node: usize) -> Fields {
         Fields {
             schema: self.clone(),
-            span: self.data.records.as_slice()[node],
+            span: self.data.records.as_slice()[node].fields,
             at: 0,
         }
     }
     pub(crate) fn record_start(&self, node: usize) -> usize {
-        self.data.records.as_slice()[node].start
+        self.data.records.as_slice()[node].fields.start
+    }
+    pub(crate) fn optional_node(&self, node: usize) -> bool {
+        self.data.records.as_slice()[node].optional
     }
     pub(crate) fn row_bytes(&self) -> Result<usize, Error> {
         self.data
@@ -326,7 +353,7 @@ impl Schema {
         self.data.fields.as_slice()[index].shape
     }
     pub(crate) fn active_in(&self, node: usize, index: usize) -> bool {
-        let span = self.data.records.as_slice()[node];
+        let span = self.data.records.as_slice()[node].fields;
         if (span.start..span.start + span.len).contains(&index) {
             return true;
         }
@@ -336,11 +363,11 @@ impl Schema {
         })
     }
     pub(crate) fn contains(&self, node: usize, field: &FieldHandle) -> bool {
-        let span = self.data.records.as_slice()[node];
+        let span = self.data.records.as_slice()[node].fields;
         self.owns(field) && (span.start..span.start + span.len).contains(&field.index)
     }
     pub fn len(&self) -> usize {
-        self.data.records.as_slice()[0].len
+        self.data.records.as_slice()[0].fields.len
     }
     pub fn dataset_name(&self) -> &[u8] {
         &self.data.names.as_slice()[..self.data.dataset_name_len]
@@ -404,6 +431,19 @@ impl FieldHandle {
     }
     pub fn shape(&self) -> Option<Shape> {
         self.schema.data.fields.as_slice()[self.index].shape
+    }
+    /// The qualified sequence element is a Record or Optional(Record).
+    pub fn element_shape(&self) -> Option<Shape> {
+        if self.shape() != Some(Shape::Sequence) {
+            return None;
+        }
+        self.schema.child(self.index).map(|node| {
+            if self.schema.optional_node(node) {
+                Shape::Optional
+            } else {
+                Shape::Record
+            }
+        })
     }
     pub fn metadata_classes(&self) -> impl ExactSizeIterator<Item = MetadataClass<'_>> {
         let field = self.schema.data.fields.as_slice()[self.index];

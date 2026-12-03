@@ -96,7 +96,7 @@ impl DecoderFactory for Clones {
                 },
                 RecordField {
                     name: b"elements",
-                    value: FieldType::Sequence(element.schema()),
+                    value: FieldType::SequenceOptional(element.schema()),
                 },
             ],
         )?;
@@ -132,20 +132,16 @@ impl DecoderPlan for Plan {
         let mut sequence = output.sequence(b"elements", len)?;
         let mut decoder = input.bind_sequence(&self.element, &mut sequence)?;
         for index in 0..len {
-            match input.wire.u8()? {
-                1 => decoder.decode(input, index)?,
-                0 => {
-                    return Err(input.error(
-                        ErrorKind::Unsupported,
-                        "sparse TClonesArray requires optional slots",
-                    ));
-                }
-                _ => {
-                    return Err(
-                        input.error(ErrorKind::Malformed, "invalid collection presence flag")
-                    );
-                }
+            match input.wire.u8() {
+                Ok(1) => decoder.decode(input, index),
+                Ok(0) => decoder.absent(index),
+                Ok(_) => Err(input.error(ErrorKind::Malformed, "invalid collection presence flag")),
+                Err(error) => Err(error),
             }
+            .map_err(|mut error| {
+                error.set_element_index(index);
+                error
+            })?;
         }
         Ok(())
     }

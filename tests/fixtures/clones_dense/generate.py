@@ -37,12 +37,12 @@ def event_header(basket):
     entry=basket["offset"]+integer(basket["offset"]+last+4,4)
     return header(entry+data[entry]+2)
 mutations=[{"name":"memberwise","offset":locations["bits"],"replacement_hex":"00001100","expected":"Unsupported"},
-           {"name":"sparse","offset":locations["presence"],"replacement_hex":"00","expected":"Unsupported"},
+           {"name":"sparse","offset":locations["presence"],"replacement_hex":"00","expected":"Malformed"},
            {"name":"bad_presence","offset":locations["presence"],"replacement_hex":"02","expected":"Malformed"},
            {"name":"bad_count","offset":locations["count"],"replacement_hex":"7fffffff","expected":"Malformed"},
            {"name":"element_version","offset":locations["selector_version"],"replacement_hex":"35","expected":"Unsupported"},
            {"name":"nested_version","offset":locations["presence"]+1+20,"replacement_hex":"0002","expected":"Unsupported"},
-           {"name":"event6_sparse","offset":event_header(inventory["branches"][0]["baskets"][2])["presence"],"replacement_hex":"00","expected":"Unsupported"},
+           {"name":"event6_sparse","offset":event_header(inventory["branches"][0]["baskets"][2])["presence"],"replacement_hex":"00","expected":"Malformed"},
            {"name":"event0_memberwise","offset":event_header(inventory["branches"][0]["baskets"][0])["bits"],"replacement_hex":"00001100","expected":"Unsupported"}]
 manifest={"producer":{"root_version":config("--version"),"prefix":config("--prefix"),"environment":"repository flake.lock","platform":"x86_64-unknown-linux-gnu","features":config("--features"),"cflags":config("--cflags"),"compiler":subprocess.check_output(["c++","--version"],text=True).splitlines()[0]},"source_revision":"ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)","fixture":digest(),"inventory":inventory,"format":{"array":4,"TLorentzVector":4,"TVector3":3,"TObject":1,"compression":0,"bypass":False,"lower_bound":-3,"status_bits":256,"original_capacity":100},"lengths":[0,3,1,5,0,2,4,1,0],"expected":"element j of event i has coordinates x=i*100+j+.25, y=-x,z=x+.5,E=x+10; uniqueID=i*1000+j; array ID=50+i; name empty-dense at even i, hex 64656e73652dff2d6e616d65 otherwise","oracle":"ROOT fresh/autodelete readback verifies all dense slots, coordinates, IDs, names, lower bounds, status bits, versions and order"}
 manifest["mutations"]=mutations

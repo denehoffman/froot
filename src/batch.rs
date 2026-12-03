@@ -173,7 +173,7 @@ impl<'a> Column<'a> {
             Some(Shape::Sequence) => ColumnValues::Sequence(crate::value::variable::sequence(
                 schema, storage, field, offset,
             )?),
-            None => return Err(column_type()),
+            Some(Shape::Optional) | None => return Err(column_type()),
         };
         Ok(Self { values })
     }

@@ -5,7 +5,7 @@ use crate::{
 use std::rc::Rc;
 pub(crate) mod variable;
 use variable::VariableColumns;
-pub use variable::{BytesColumns, SequenceBuilder, SequenceColumns, SequenceView};
+pub use variable::{BytesColumns, OptionalColumns, SequenceBuilder, SequenceColumns, SequenceView};
 
 /// Native logical scalars; ordinary float bits are preserved without conversion.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +40,13 @@ pub(crate) struct RecordStorage {
 }
 impl RecordStorage {
     pub(crate) fn validate_row(&self, row: usize) -> Result<(), Error> {
+        if let Some(validity) = self.validity() {
+            match validity.as_slice()[row] {
+                1 => return Ok(()),
+                2 => (),
+                _ => return Err(invalid("missing optional slot disposition")),
+            }
+        }
         let flags = self
             .assigned
             .as_ref()
@@ -220,19 +227,18 @@ pub(crate) fn slots(budget: &MemoryBudget, schema: &Schema) -> Result<RecordStor
     RecordStorage::new(budget, schema, 1)
 }
 pub(crate) fn validate(storage: &mut RecordStorage) -> Result<(), Error> {
-    if storage
-        .assigned
-        .as_ref()
-        .expect("unpublished output")
-        .as_slice()
-        .contains(&0)
-    {
-        return Err(invalid("missing required record value"));
+    for row in 0..storage.rows {
+        storage.validate_row(row)?;
     }
     for variable in storage.variables_mut().iter_mut().flatten() {
         variable.finish()?;
     }
     storage.assigned = None;
+    if let Some(validity) = storage.validity_mut() {
+        for value in validity.as_mut_slice() {
+            *value -= 1;
+        }
+    }
     Ok(())
 }
 
@@ -383,7 +389,7 @@ impl<'a> RecordColumns<'a> {
         self.len() == 0
     }
     pub(crate) fn compatible(&self, schema: &Schema) -> bool {
-        compatible(self.fields(), schema.fields(), 0)
+        self.storage.validity().is_none() && compatible(self.fields(), schema.fields(), 0)
     }
     pub(crate) fn new_at(
         schema: &'a Schema,
@@ -418,6 +424,13 @@ impl<'a> RecordColumns<'a> {
     pub fn row(&self, row: usize) -> Result<RecordView<'a>, Error> {
         if row >= self.storage.rows {
             return Err(invalid("record row out of bounds"));
+        }
+        if self
+            .storage
+            .validity()
+            .is_some_and(|validity| validity.as_slice()[row] == 0)
+        {
+            return Err(invalid("optional record is absent"));
         }
         Ok(RecordView {
             schema: self.schema,
@@ -454,6 +467,7 @@ fn compatible_at(
             difference == expected
                 && a.name() == b.name()
                 && a.shape() == b.shape()
+                && a.element_shape() == b.element_shape()
                 && match (a.children(), b.children()) {
                     (Some(a), Some(b)) => compatible_at(a, b, depth + 1, offset),
                     (None, None) => true,

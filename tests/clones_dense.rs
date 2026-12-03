@@ -215,8 +215,8 @@ fn unsupported_or_malformed_collection_bytes_never_publish_partial_objects() {
     // Exact pinned producer offsets and mutations are recorded in manifest.json.
     for (offset, replacement, kind, element) in [
         (343, vec![0, 0, 0x11, 0], ErrorKind::Unsupported, None),
-        (385, vec![0], ErrorKind::Unsupported, None),
-        (385, vec![2], ErrorKind::Malformed, None),
+        (385, vec![0], ErrorKind::Malformed, Some(1)),
+        (385, vec![2], ErrorKind::Malformed, Some(0)),
         (
             377,
             vec![0x7f, 0xff, 0xff, 0xff],
@@ -275,7 +275,7 @@ fn a_failed_later_sequence_keeps_published_batches_and_reports_the_exact_entry()
     let first = reader.try_next_batch().unwrap().unwrap();
     let second = reader.try_next_batch().unwrap().unwrap();
     let error = reader.try_next_batch().err().unwrap();
-    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert_eq!(error.kind, ErrorKind::Malformed);
     assert_eq!(error.read_context.as_ref().unwrap().entries, Some(6..7));
     assert!(reader.try_next_batch().unwrap().is_none());
     let record = second.column(plan.field()).unwrap().as_record().unwrap();
