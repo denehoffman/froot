@@ -5,6 +5,14 @@ use crate::{
 };
 use std::rc::Rc;
 mod clones;
+pub use metadata::{Class as ClassDeclaration, Element as MemberDeclaration};
+
+/// Exact wire version for an embedded member of an external class.
+/// Persisted bases already carry their version in the class declaration.
+pub struct ObjectMemberVersion {
+    pub member: &'static [u8],
+    pub version: u16,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeTransport {
@@ -54,6 +62,7 @@ impl<'a> EncodeTarget<'a> {
 #[derive(Clone, Copy)]
 pub struct TargetClass {
     declaration: &'static metadata::Class,
+    external_objects: Option<&'static [ObjectMemberVersion]>,
 }
 impl std::fmt::Debug for TargetClass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -88,6 +97,14 @@ fn annotate(
     error
 }
 impl TargetClass {
+    fn same_declaration(self, other: Self) -> bool {
+        std::ptr::eq(self.declaration, other.declaration)
+            && match (self.external_objects, other.external_objects) {
+                (Some(left), Some(right)) => std::ptr::eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
     pub fn name(&self) -> &'static [u8] {
         self.declaration.name
     }
@@ -101,13 +118,17 @@ impl TargetClass {
         self.declaration
             .elements
             .iter()
-            .map(|element| TargetMember { element })
+            .map(|element| TargetMember {
+                element,
+                external_objects: self.external_objects,
+            })
     }
 }
 /// Source-style metadata describes the declared class, not arbitrary custom
 /// codec bytes. The selected encoder remains responsible for that wire body.
 pub struct TargetMember {
     element: &'static metadata::Element,
+    external_objects: Option<&'static [ObjectMemberVersion]>,
 }
 impl TargetMember {
     pub fn name(&self) -> &'static [u8] {
@@ -125,11 +146,15 @@ impl TargetMember {
         } else {
             self.element.type_name
         };
-        let version = self
-            .element
-            .base_version
-            .map(|v| v as u16)
-            .or_else(|| (name == b"TVector3").then_some(3))?;
+        let version = self.element.base_version.map(|v| v as u16).or_else(|| {
+            match self.external_objects {
+                Some(objects) => objects
+                    .iter()
+                    .find(|binding| binding.member == self.element.name)
+                    .map(|binding| binding.version),
+                None => (name == b"TVector3").then_some(3),
+            }
+        })?;
         Some(EncodeTarget::objectwise(name, version))
     }
 }
@@ -155,12 +180,36 @@ struct Registration {
     name: Vec<u8>,
     version: u16,
     factory: Rc<dyn EncoderFactory>,
+    external: Option<TargetClass>,
 }
 /// Caller-owned configuration; frozen plans do not consult it during writes.
 pub struct EncoderRegistry {
     entries: Vec<Registration>,
 }
 impl EncoderRegistry {
+    fn registration(&self, target: EncodeTarget<'_>) -> Option<&Registration> {
+        self.entries
+            .iter()
+            .find(|entry| entry.name == target.name && entry.version == target.version)
+    }
+    fn target_class(
+        target: EncodeTarget<'_>,
+        registration: Option<&Registration>,
+    ) -> Option<TargetClass> {
+        registration.and_then(|entry| entry.external).or_else(|| {
+            metadata::declaration(target.name, target.version)
+                .filter(|class| {
+                    matches!(
+                        class.name,
+                        b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
+                    )
+                })
+                .map(|declaration| TargetClass {
+                    declaration,
+                    external_objects: None,
+                })
+        })
+    }
     pub fn empty() -> Self {
         Self {
             entries: Vec::new(),
@@ -177,6 +226,7 @@ impl EncoderRegistry {
                 name: name.to_vec(),
                 version,
                 factory: Rc::new(Standard),
+                external: None,
             });
         }
         registry
@@ -185,6 +235,80 @@ impl EncoderRegistry {
         &mut self,
         name: &[u8],
         version: u16,
+        factory: Rc<dyn EncoderFactory>,
+        policy: RegistrationPolicy,
+    ) -> Result<(), Error> {
+        self.register_entry(name, version, None, factory, policy)
+    }
+    /// Register a caller-supplied class dictionary and its exact objectwise
+    /// encoder. Supply one version binding for every embedded object member.
+    pub fn register_declared(
+        &mut self,
+        declaration: &'static ClassDeclaration,
+        objects: &'static [ObjectMemberVersion],
+        factory: Rc<dyn EncoderFactory>,
+        policy: RegistrationPolicy,
+    ) -> Result<(), Error> {
+        let valid_name = |name: &[u8]| !name.is_empty() && !name.contains(&0);
+        let members = declaration.elements;
+        let embedded = members
+            .iter()
+            .filter(|member| member.kind == b"TStreamerObject")
+            .count();
+        let bases = members
+            .iter()
+            .filter(|member| member.base_version.is_some())
+            .count();
+        if metadata::has_builtin_name(declaration.name)
+            || declaration.name.len() > 254
+            || !(1..0x4000).contains(&declaration.version)
+            || members.len() > 64
+            || embedded + bases > 2
+            || embedded != objects.len()
+            || members.iter().enumerate().any(|(index, member)| {
+                !valid_name(member.name)
+                    || !valid_name(member.type_name)
+                    || (member.base_version.is_some() && member.name == b"TClonesArray")
+                    || (member.kind == b"TStreamerObject" && member.type_name == b"TClonesArray")
+                    || member.name.len() > i16::MAX as usize
+                    || member.title.len() > i16::MAX as usize
+                    || member.type_name.len() > i16::MAX as usize
+                    || members[..index]
+                        .iter()
+                        .any(|other| other.name == member.name)
+                    || (member.kind == b"TStreamerObject"
+                        && objects
+                            .iter()
+                            .filter(|binding| {
+                                binding.member == member.name
+                                    && (1..0x4000).contains(&binding.version)
+                            })
+                            .count()
+                            != 1)
+            })
+        {
+            return Err(Error::codec(
+                ErrorKind::Configuration,
+                "invalid external class declaration or child bindings",
+            ));
+        }
+        let target = TargetClass {
+            declaration,
+            external_objects: Some(objects),
+        };
+        self.register_entry(
+            target.name(),
+            target.version(),
+            Some(target),
+            factory,
+            policy,
+        )
+    }
+    fn register_entry(
+        &mut self,
+        name: &[u8],
+        version: u16,
+        external: Option<TargetClass>,
         factory: Rc<dyn EncoderFactory>,
         policy: RegistrationPolicy,
     ) -> Result<(), Error> {
@@ -206,11 +330,15 @@ impl EncoderRegistry {
                 ));
             }
             entry.factory = factory;
+            if external.is_some() {
+                entry.external = external;
+            }
         } else {
             self.entries.push(Registration {
                 name: name.to_vec(),
                 version,
                 factory,
+                external,
             });
         }
         Ok(())
@@ -246,42 +374,29 @@ impl EncoderRegistry {
                 "encoder transport is not qualified",
             ));
         }
-        let declaration = metadata::declaration(target.name, target.version)
-            .filter(|class| {
-                [
-                    b"TObject".as_slice(),
-                    b"TVector3",
-                    b"TLorentzVector",
-                    b"TClonesArray",
-                ]
-                .contains(&class.name)
-            })
-            .ok_or_else(|| {
-                Error::codec(
-                    ErrorKind::Unsupported,
-                    "output class/version has no qualified declaration",
-                )
-            })?;
+        let registration = self.registration(target);
+        let resolved = Self::target_class(target, registration).ok_or_else(|| {
+            Error::codec(
+                ErrorKind::Unsupported,
+                "output class/version has no qualified declaration",
+            )
+        })?;
         let request = EncodeRequest {
-            target: TargetClass { declaration },
+            target: resolved,
             registry: self,
             budget,
             scope,
             depth,
         };
-        let registration = self
-            .entries
-            .iter()
-            .find(|e| e.name == target.name && e.version == target.version)
-            .ok_or_else(|| {
-                request.error(ErrorKind::Unsupported, "no exact encoder registration")
-            })?;
+        let registration = registration.ok_or_else(|| {
+            request.error(ErrorKind::Unsupported, "no exact encoder registration")
+        })?;
         let plan = registration
             .factory
             .prepare(&request)
             .map_err(|error| annotate(error, request.target, "prepare", budget))?;
         if !std::ptr::eq(plan.data.budget.identity(), budget.identity())
-            || !std::ptr::eq(plan.data.target.declaration, declaration)
+            || !plan.target().same_declaration(resolved)
         {
             return Err(request.error(
                 ErrorKind::InvalidHandle,
@@ -342,18 +457,28 @@ impl EncodeRequest<'_> {
                 "collection encoding requires a bound element target",
             ));
         }
+        if children.len() > 2 {
+            return Err(self.error(ErrorKind::InvalidRequest, "extra child encoder targets"));
+        }
         let mut required = 0;
+        let mut used = [false; 2];
         // The qualified inventory has at most two direct dependencies.
         let mut bound_children = [None, None];
         for member in self.target.members() {
             let Some(target) = member.child_target() else {
                 continue;
             };
-            let child = children
+            let registration = self.registry.registration(target);
+            let declared =
+                EncoderRegistry::target_class(target, registration).ok_or_else(|| {
+                    self.error(ErrorKind::InvalidRequest, "missing child class declaration")
+                })?;
+            let (index, child) = children
                 .iter()
-                .find(|child| {
-                    child.target().name() == target.name
-                        && child.target().version() == target.version
+                .enumerate()
+                .find(|(index, child)| {
+                    !used[*index]
+                        && child.target().same_declaration(declared)
                         && std::ptr::eq(child.data.budget.identity(), self.budget.identity())
                 })
                 .ok_or_else(|| {
@@ -362,6 +487,15 @@ impl EncodeRequest<'_> {
                         "missing or conflicting child encoder target",
                     )
                 })?;
+            if self.target.external_objects.is_some()
+                && member.element.base_version.is_some()
+                && member.element.max_index[1] != child.target().checksum()
+            {
+                return Err(self.error(
+                    ErrorKind::InvalidRequest,
+                    "base declaration checksum differs from the child target",
+                ));
+            }
             let field = schema.field_named(member.name())?.ok_or_else(|| {
                 self.error(ErrorKind::InvalidRequest, "missing child encoder input")
             })?;
@@ -380,9 +514,10 @@ impl EncodeRequest<'_> {
                 encoder: child.clone(),
                 field,
             });
+            used[index] = true;
             required += 1;
         }
-        if children.len() != required || children.len() > 2 {
+        if children.len() != required {
             return Err(self.error(ErrorKind::InvalidRequest, "extra child encoder targets"));
         }
         self.finish_bound(
@@ -435,6 +570,19 @@ impl EncodeRequest<'_> {
                 + std::mem::size_of::<PreparedData>()
                 + 2 * std::mem::size_of::<usize>()) as u64,
         )?;
+        let declaration_charge =
+            self.budget
+                .reserve(if let Some(objects) = self.target.external_objects {
+                    (self.target.declaration.storage_bytes()
+                        + std::mem::size_of::<ClassDeclaration>()
+                        + std::mem::size_of_val(objects)
+                        + objects
+                            .iter()
+                            .map(|object| object.member.len())
+                            .sum::<usize>()) as u64
+                } else {
+                    0
+                })?;
         Ok(PreparedEncoder {
             data: Rc::new(PreparedData {
                 target: self.target,
@@ -447,6 +595,7 @@ impl EncodeRequest<'_> {
                 budget: self.budget.clone(),
                 _scope: self.scope.clone(),
                 _charge: charge,
+                _declaration: declaration_charge,
             }),
         })
     }
@@ -470,6 +619,7 @@ struct PreparedData {
     budget: MemoryBudget,
     _scope: Rc<Reservation>,
     _charge: Reservation,
+    _declaration: Reservation,
 }
 #[derive(Clone)]
 struct PreparedChild {
@@ -481,6 +631,54 @@ pub struct PreparedEncoder {
     data: Rc<PreparedData>,
 }
 impl PreparedEncoder {
+    pub(crate) fn extra_declarations(
+        &self,
+    ) -> Result<crate::resources::BudgetArray<Option<&'static ClassDeclaration>>, Error> {
+        // Fixed declaration inventory for this qualified profile. Traverse
+        // only external plans; built-in plans have exclusively built-in children.
+        let capacity = if self.target().external_objects.is_some() {
+            32
+        } else {
+            0
+        };
+        let mut list = crate::resources::BudgetArray::filled(&self.data.budget, capacity, None, 0)?;
+        self.collect_declarations(list.as_mut_slice())?;
+        Ok(list)
+    }
+    fn collect_declarations(
+        &self,
+        inventory: &mut [Option<&'static ClassDeclaration>],
+    ) -> Result<(), Error> {
+        if self.target().external_objects.is_none() {
+            return Ok(());
+        }
+        let declaration = self.target().declaration;
+        for existing in inventory.iter().flatten() {
+            if existing.name == declaration.name && existing.version == declaration.version {
+                if !std::ptr::eq(*existing, declaration) {
+                    return Err(Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "conflicting output class declarations",
+                    ));
+                }
+                return Ok(());
+            }
+        }
+        let slot = inventory
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .ok_or_else(|| {
+                Error::codec(
+                    ErrorKind::ResourceLimit,
+                    "external declaration inventory limit",
+                )
+            })?;
+        *slot = Some(declaration);
+        for child in self.data.children.iter().flatten() {
+            child.encoder.collect_declarations(inventory)?;
+        }
+        Ok(())
+    }
     pub fn target(&self) -> TargetClass {
         self.data.target
     }

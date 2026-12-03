@@ -499,8 +499,18 @@ writes. `EncodeContext` bounds output, encodes declared children and admits
 workspace under the writer's shared budget; retained plans freeze registration
 choices. Encoder errors retain target class/version, stage, current accounting
 and available event coordinates. Custom plans remain responsible for their wire
-contract and any additional allocations. Adding new class declarations and
-custom class families is a subsequent slice.
+contract and any additional allocations.
+
+Caller-owned registries can register an external class dictionary with
+`EncoderRegistry::register_declared` and can mark a decoder family as requiring
+exact registrations with `DecoderRegistry::require_registration`. The encoder
+accepts static declarations for scalar members, bases and embedded objects with
+explicit child versions. Prepared plans retain those declarations or the source
+catalog under the file owner's budget. The
+[external consumer](tests/fixtures/custom_streamers/README.md) writes and reads a
+handwritten class whose two versions share a checksum but use different field
+orders. Each direction uses checked child dispatch and declares workspace
+through the context. Public codec traits support sequential `Rc` state.
 
 Physics output uses actual Rust framing, virtual object-leaf prefixes and
 basket entry-offset tables, plus qualified StreamerInfo declarations. It shares

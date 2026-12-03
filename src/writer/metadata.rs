@@ -4,31 +4,115 @@ use super::{
 };
 use std::io::{self, Seek, Write};
 
-pub(crate) struct Class {
-    pub name: &'static [u8],
-    pub version: u32,
-    pub checksum: u32,
-    pub elements: &'static [Element],
+pub struct Class {
+    pub(crate) name: &'static [u8],
+    pub(crate) version: u32,
+    pub(crate) checksum: u32,
+    pub(crate) elements: &'static [Element],
+}
+impl Class {
+    /// Declare StreamerInfo for an external, objectwise encoder.
+    pub const fn new(
+        name: &'static [u8],
+        version: u16,
+        checksum: u32,
+        members: &'static [Element],
+    ) -> Self {
+        Self {
+            name,
+            version: version as u32,
+            checksum,
+            elements: members,
+        }
+    }
 }
 pub(crate) struct Counter {
     pub version: u32,
     pub name: &'static [u8],
     pub class: &'static [u8],
 }
-pub(crate) struct Element {
-    pub kind: &'static [u8],
-    pub version: u16,
-    pub name: &'static [u8],
-    pub title: &'static [u8],
-    pub type_code: u32,
-    pub size: u32,
-    pub array_len: u32,
-    pub array_dim: u32,
-    pub max_index: [u32; 5],
-    pub type_name: &'static [u8],
-    pub base_version: Option<u32>,
-    pub counter: Option<Counter>,
-    pub stl: Option<(u32, u32)>,
+pub struct Element {
+    pub(crate) kind: &'static [u8],
+    pub(crate) version: u16,
+    pub(crate) name: &'static [u8],
+    pub(crate) title: &'static [u8],
+    pub(crate) type_code: u32,
+    pub(crate) size: u32,
+    pub(crate) array_len: u32,
+    pub(crate) array_dim: u32,
+    pub(crate) max_index: [u32; 5],
+    pub(crate) type_name: &'static [u8],
+    pub(crate) base_version: Option<u32>,
+    pub(crate) counter: Option<Counter>,
+    pub(crate) stl: Option<(u32, u32)>,
+}
+impl Element {
+    const fn member(
+        kind: &'static [u8],
+        name: &'static [u8],
+        title: &'static [u8],
+        type_name: &'static [u8],
+        type_code: u32,
+        size: u32,
+    ) -> Self {
+        Self {
+            kind,
+            version: 2,
+            name,
+            title,
+            type_code,
+            size,
+            array_len: 0,
+            array_dim: 0,
+            max_index: [0; 5],
+            type_name,
+            base_version: None,
+            counter: None,
+            stl: None,
+        }
+    }
+    /// Declare an ordinary scalar data member in the class dictionary.
+    pub const fn scalar(
+        name: &'static [u8],
+        title: &'static [u8],
+        primitive: crate::PrimitiveType,
+    ) -> Self {
+        let (type_name, code, size): (&[u8], _, _) = match primitive {
+            crate::PrimitiveType::I32 => (b"int", 3, 4),
+            crate::PrimitiveType::U32 => (b"unsigned int", 13, 4),
+            crate::PrimitiveType::F64 => (b"double", 8, 8),
+        };
+        Self::member(b"TStreamerBasicType", name, title, type_name, code, size)
+    }
+    /// Declare a persisted embedded TObject-derived member.
+    pub const fn object(
+        name: &'static [u8],
+        title: &'static [u8],
+        class: &'static [u8],
+        size: u32,
+    ) -> Self {
+        Self::member(b"TStreamerObject", name, title, class, 61, size)
+    }
+    /// Declare a persisted base and its dictionary checksum.
+    pub const fn base(
+        class: &'static [u8],
+        title: &'static [u8],
+        version: u16,
+        checksum: u32,
+        size: u32,
+    ) -> Self {
+        let mut base = Self::member(b"TStreamerBase", class, title, b"BASE", 0, size);
+        base.version = 3;
+        base.base_version = Some(version as u32);
+        base.max_index[1] = checksum;
+        base
+    }
+    /// Declare ROOT's TObject 1 base.
+    pub const fn tobject_base() -> Self {
+        let mut base = Self::base(b"TObject", b"Basic ROOT object", 1, 0x901bc02d, 16);
+        base.type_code = 66;
+        base
+    }
 }
 
 /// Encode declarations using Rust ROOT framing, rather than copying serialized
@@ -62,7 +146,11 @@ impl Profile {
             },
         ]
     }
-    pub(super) fn emit<W: Write + Seek>(self, e: &mut Encoder<'_, W>) -> io::Result<()> {
+    pub(super) fn emit<W: Write + Seek>(
+        self,
+        e: &mut Encoder<'_, W>,
+        extra: &[Option<&Class>],
+    ) -> io::Result<()> {
         let list = e.begin_frame(5)?;
         e.tobject()?;
         e.string(b"")?;
@@ -70,9 +158,15 @@ impl Profile {
             self.tables()
                 .iter()
                 .map(|classes| classes.len() as u32)
-                .sum(),
+                .sum::<u32>()
+                + extra.iter().flatten().count() as u32,
         )?;
-        for class in self.tables().into_iter().flatten() {
+        for class in self
+            .tables()
+            .into_iter()
+            .flatten()
+            .chain(extra.iter().flatten().copied())
+        {
             let (object, _) = e.object(b"TStreamerInfo")?;
             let info = e.begin_frame(10)?;
             e.named(class.name, b"")?;
@@ -117,14 +211,14 @@ impl Profile {
         }
         e.end_frame(list)
     }
-    pub(super) fn size(self) -> io::Result<usize> {
+    pub(super) fn size(self, extra: &[Option<&Class>]) -> io::Result<usize> {
         let mut sink = ByteCounter::default();
         let mut e = Encoder {
             sink: &mut sink,
             pos: 0,
             base: 0,
         };
-        self.emit(&mut e)?;
+        self.emit(&mut e, extra)?;
         Ok(e.pos as usize)
     }
     pub(crate) fn resident_bytes(self) -> u64 {
@@ -133,20 +227,35 @@ impl Profile {
             .iter()
             .map(|table| std::mem::size_of_val(*table))
             .sum();
-        for class in tables.into_iter().flatten() {
-            bytes += class.name.len() + std::mem::size_of_val(class.elements);
-            for element in class.elements {
-                bytes += element.kind.len()
-                    + element.name.len()
-                    + element.title.len()
-                    + element.type_name.len();
-                if let Some(counter) = &element.counter {
-                    bytes += counter.name.len() + counter.class.len();
-                }
-            }
-        }
+        bytes += tables
+            .into_iter()
+            .flatten()
+            .map(|class| class.storage_bytes())
+            .sum::<usize>();
         bytes as u64
     }
+}
+impl Class {
+    pub(crate) fn storage_bytes(&self) -> usize {
+        let mut bytes = self.name.len() + std::mem::size_of_val(self.elements);
+        for element in self.elements {
+            bytes += element.kind.len()
+                + element.name.len()
+                + element.title.len()
+                + element.type_name.len();
+            if let Some(counter) = &element.counter {
+                bytes += counter.name.len() + counter.class.len();
+            }
+        }
+        bytes
+    }
+}
+pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
+    Profile::Clones
+        .tables()
+        .into_iter()
+        .flatten()
+        .any(|class| class.name == name)
 }
 pub(crate) fn declaration(name: &[u8], version: u16) -> Option<&'static Class> {
     Profile::Clones

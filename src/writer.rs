@@ -162,6 +162,7 @@ pub struct FileWriter<W> {
 struct RecordTarget {
     encoder: crate::PreparedEncoder,
     standalone: bool,
+    declarations: BudgetArray<Option<&'static metadata::Class>>,
 }
 struct RecordRequest<'a> {
     target: crate::EncodeTarget<'a>,
@@ -267,13 +268,13 @@ impl<W: Write + Seek> FileWriter<W> {
             let budget = crate::capacity::resolve(options.memory)?;
             let record = record_request
                 .map(|request| {
-                    request
-                        .registry
-                        .prepare(request.target, &budget)
-                        .map(|encoder| RecordTarget {
-                            encoder,
-                            standalone: request.standalone,
-                        })
+                    let encoder = request.registry.prepare(request.target, &budget)?;
+                    let declarations = encoder.extra_declarations()?;
+                    Ok::<_, Error>(RecordTarget {
+                        encoder,
+                        standalone: request.standalone,
+                        declarations,
+                    })
                 })
                 .transpose()?;
             let owner = budget
@@ -539,7 +540,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
         let info = self
             .metadata_profile()
-            .size()
+            .size(self.extra_declarations())
             .map_err(|cause| Error::io("measuring class metadata", self.extent, 0, cause))?;
         let finish = (tree_key
             + tree_body
@@ -800,6 +801,11 @@ impl<W: Write + Seek> FileWriter<W> {
     fn metadata_profile(&self) -> metadata::Profile {
         metadata::Profile::for_target(self.encoder().map(|encoder| encoder.target().name()))
     }
+    fn extra_declarations(&self) -> &[Option<&'static metadata::Class>] {
+        self.record
+            .as_ref()
+            .map_or(&[], |record| record.declarations.as_slice())
+    }
     fn finish_inner(&mut self) -> Result<(), WriteError> {
         self.check_open()?;
         let standalone = self.record.as_ref().is_some_and(|record| record.standalone);
@@ -827,6 +833,10 @@ impl<W: Write + Seek> FileWriter<W> {
         })?;
         let tree_offset = self.extent;
         let profile = self.metadata_profile();
+        let extra = self
+            .record
+            .as_ref()
+            .map_or(&[][..], |record| record.declarations.as_slice());
         let class = if standalone {
             self.record.as_ref().unwrap().encoder.target().name()
         } else {
@@ -856,7 +866,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 e.tree(&names, index, self.entries)?;
             }
             let info = e.pos;
-            let info_body = profile.size()?;
+            let info_body = profile.size(extra)?;
             let info_bytes =
                 encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
                     + info_body;
@@ -869,7 +879,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 encode::BEGIN,
                 info_body,
             )?;
-            profile.emit(&mut e)?;
+            profile.emit(&mut e, extra)?;
             let list = e.pos;
             let list_body = 4 + tree_key;
             let list_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + list_body;

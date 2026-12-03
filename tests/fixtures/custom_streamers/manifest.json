@@ -1,0 +1,56 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "producer_files": [
+    {
+      "path": "version-1.root",
+      "size": 17839,
+      "sha256": "c233050e67dfe84538b449571e3ff02c8d9197e2bae18409a7c00e30c6bb8669"
+    },
+    {
+      "path": "version-2.root",
+      "size": 17839,
+      "sha256": "806cfc912c903b4855508be4eb3bb99022445a55ce72f568631e31ed136c6f05"
+    }
+  ],
+  "checksums": {
+    "1": 564890707,
+    "2": 564890707
+  },
+  "rust_outputs": [
+    {
+      "source_version": 2,
+      "target_version": 1,
+      "kind": "object",
+      "path": "version-1-object.root",
+      "size": 18619,
+      "sha256": "c9348d0ce5d3b9d00ee813d0fcfc9658b31245ecba11619e20d00730fd2f0b37"
+    },
+    {
+      "source_version": 2,
+      "target_version": 1,
+      "kind": "tree",
+      "path": "version-1-tree.root",
+      "size": 20219,
+      "sha256": "0b4b7e784f365a9cedd29b74a5f69a9fde3f55f840ac9a292d9c4171531f32cb"
+    },
+    {
+      "source_version": 1,
+      "target_version": 2,
+      "kind": "object",
+      "path": "version-2-object.root",
+      "size": 18619,
+      "sha256": "a66b79ed5d3bdf150eef17c4a5df1a66c878f018447bc4fccb29892bb17d38fa"
+    },
+    {
+      "source_version": 1,
+      "target_version": 2,
+      "kind": "tree",
+      "path": "version-2-tree.root",
+      "size": 20219,
+      "sha256": "99f4b41b2d3d2dccbfd27ed1a2e4ef645cbd4973b19a46b498ca9d1355a3ea73"
+    }
+  ]
+}

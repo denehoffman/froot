@@ -32,7 +32,10 @@ impl EncoderRegistry {
             b"TClonesArray",
             4,
             Rc::new(Clones {
-                element: TargetClass { declaration },
+                element: TargetClass {
+                    declaration,
+                    external_objects: None,
+                },
                 max_slots,
                 max_name_bytes,
             }),

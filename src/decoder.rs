@@ -30,6 +30,7 @@ pub enum RegistrationPolicy {
 /// concrete interpretation and never consult this registry during execution.
 pub struct DecoderRegistry {
     entries: Vec<Registration>,
+    custom_only: Vec<Vec<u8>>,
 }
 struct Registration {
     name: Vec<u8>,
@@ -41,6 +42,7 @@ impl DecoderRegistry {
     pub fn empty() -> Self {
         Self {
             entries: Vec::new(),
+            custom_only: Vec::new(),
         }
     }
     pub fn standard() -> Self {
@@ -105,6 +107,23 @@ impl DecoderRegistry {
         }
         Ok(())
     }
+    /// Require exact registered decoding for every representation of this
+    /// class, including versions for which no factory is installed.
+    pub fn require_registration(&mut self, name: &[u8]) -> Result<(), Error> {
+        if name.is_empty() || name.contains(&0) {
+            return Err(Error::codec(
+                ErrorKind::Configuration,
+                "invalid custom-only class name",
+            ));
+        }
+        if !self.requires_registration(name) {
+            self.custom_only.push(name.to_vec());
+        }
+        Ok(())
+    }
+    pub fn requires_registration(&self, name: &[u8]) -> bool {
+        self.custom_only.iter().any(|class| class == name)
+    }
     // Built-in collection evidence belongs to the selected registration.
     // Replacements choose their own header and preparation requirements.
     pub(crate) fn needs_collection_header(&self, name: &[u8], version: u16) -> bool {
@@ -145,10 +164,12 @@ impl DecoderRegistry {
             .iter()
             .find(|e| e.name == request.source.name() && e.version == request.source.version())
             .ok_or_else(|| {
-                request.error(
-                    ErrorKind::Unsupported,
-                    "no registered decoder for exact source version",
-                )
+                let reason = if self.requires_registration(request.source.name()) {
+                    "no exact decoder for custom-only class"
+                } else {
+                    "no registered decoder for exact source version"
+                };
+                request.error(ErrorKind::Unsupported, reason)
             })?;
         let prepared = entry
             .factory
