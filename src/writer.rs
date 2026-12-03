@@ -1,4 +1,5 @@
 mod builtin_metadata;
+mod clones_metadata;
 mod encode;
 pub(crate) mod metadata;
 mod physics_metadata;
@@ -286,7 +287,7 @@ impl<W: Write + Seek> FileWriter<W> {
             let declarations = budget.reserve(if record.is_some() {
                 0
             } else {
-                metadata::resident_bytes()
+                metadata::Profile::Scalar.resident_bytes()
             })?;
             let mut tree_owned = budget.allocate_buffer(tree.len())?;
             tree_owned.as_mut_slice().copy_from_slice(tree);
@@ -536,7 +537,9 @@ impl<W: Write + Seek> FileWriter<W> {
         let tree_body = encode::tree_size(&self.names(), &prospective[..baskets], entries)
             .map_err(|cause| Error::io("measuring final tree metadata", self.extent, 0, cause))?;
         let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
-        let info = metadata::size_profile(self.record.is_some())
+        let info = self
+            .metadata_profile()
+            .size()
             .map_err(|cause| Error::io("measuring class metadata", self.extent, 0, cause))?;
         let finish = (tree_key
             + tree_body
@@ -662,6 +665,17 @@ impl<W: Write + Seek> FileWriter<W> {
             )));
         }
         let encoder = record.encoder.clone();
+        for row in 0..input.len() {
+            encoder
+                .preflight(input.row(row).expect("validated record row"))
+                .map_err(|mut error| {
+                    if let Some(context) = error.encode_context_mut() {
+                        let entry = self.entries.saturating_add(row as u64);
+                        context.entries = Some(entry..entry.saturating_add(1));
+                    }
+                    self.preflight_error(error)
+                })?;
+        }
         self.preflight(input.len())
             .map_err(|error| self.preflight_error(error))?;
         let class = encoder.target().name();
@@ -704,6 +718,9 @@ impl<W: Write + Seek> FileWriter<W> {
             )));
         }
         let encoder = record.encoder.clone();
+        encoder
+            .preflight(input)
+            .map_err(|error| self.preflight_error(error))?;
         let pending = self
             .budget
             .allocate_buffer(encoder.encoded_capacity())
@@ -780,6 +797,9 @@ impl<W: Write + Seek> FileWriter<W> {
         }
         Ok(())
     }
+    fn metadata_profile(&self) -> metadata::Profile {
+        metadata::Profile::for_target(self.encoder().map(|encoder| encoder.target().name()))
+    }
     fn finish_inner(&mut self) -> Result<(), WriteError> {
         self.check_open()?;
         let standalone = self.record.as_ref().is_some_and(|record| record.standalone);
@@ -806,6 +826,7 @@ impl<W: Write + Seek> FileWriter<W> {
             ))
         })?;
         let tree_offset = self.extent;
+        let profile = self.metadata_profile();
         let class = if standalone {
             self.record.as_ref().unwrap().encoder.target().name()
         } else {
@@ -835,11 +856,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 e.tree(&names, index, self.entries)?;
             }
             let info = e.pos;
-            let info_body = if self.record.is_some() {
-                metadata::size_profile(true)?
-            } else {
-                metadata::size()?
-            };
+            let info_body = profile.size()?;
             let info_bytes =
                 encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
                     + info_body;
@@ -852,11 +869,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 encode::BEGIN,
                 info_body,
             )?;
-            if self.record.is_some() {
-                metadata::emit_profile(&mut e, true)?;
-            } else {
-                metadata::emit(&mut e)?;
-            }
+            profile.emit(&mut e)?;
             let list = e.pos;
             let list_body = 4 + tree_key;
             let list_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + list_body;

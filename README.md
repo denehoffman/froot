@@ -483,7 +483,7 @@ assert_eq!(output.entries, 1);
 ```
 
 `new_record_tree(destination, tree, field, target, registry, options)` declares
-one unsplit physics field. `append_records` takes compatible `RecordColumns`
+one unsplit object field. `append_records` takes compatible `RecordColumns`
 from retained batches; it encodes values explicitly rather than treating Rust
 struct memory as a ROOT layout. Input schema mismatch and admission refusal are
 recoverable preflight errors. Once encoding starts, a codec or destination error
@@ -509,6 +509,23 @@ the existing seekable writer's finalization and flush guarantees. The
 pinned source fixtures and independent ROOT readback of every emitted member,
 base ID, class version/checksum and signed zero. Multi-field output, other
 transports, compression and path publication remain later slices.
+
+`EncoderRegistry::register_clones(element, max_slots, max_name_bytes)` qualifies
+an objectwise TClonesArray 4 writer for one contained class, TLorentzVector 4
+or TVector3 3. Use `EncodeTarget::objectwise(b"TClonesArray", 4)` with
+`new_object` or `new_record_tree`. Both take the same collection record
+schema delivered by the readers. The slot bound includes holes and trailing
+empty slots. The name bound counts bytes. `PreparedEncoder::element_target()`
+reports the selected class.
+
+The writer resolves the base and contained encoders before writing the file
+header. It checks collection bounds and supported value properties across
+the whole append before accepting records. The owner budget covers the
+maximum encoded row size, basket offsets and indexes, and class declarations.
+Each occupied slot has its own object frame. A hole consumes only a presence
+byte. Object references, memberwise writing, and split writing fall outside
+this profile. Pinned ROOT readback verifies the bytes independently for
+[standalone collections and unsplit event fields](tests/fixtures/clones_write/README.md).
 
 The scalar writer creates one fixed-schema uncompressed i32 TTree in an owned
 or exclusively borrowed, initially empty `Write + Seek` destination:
@@ -620,6 +637,7 @@ python3 tests/fixtures/physics/generate.py --check
 python3 tests/fixtures/physics_events/generate.py --check
 python3 tests/fixtures/clones_dense/generate.py --check
 python3 tests/fixtures/clones_sparse/generate.py --check
+python3 tests/fixtures/clones_write/verify.py --check
 python3 tests/fixtures/ttree_write/metadata.py --check
 python3 tests/fixtures/physics_write/metadata.py --check
 python3 tests/fixtures/physics_write/verify.py --check
@@ -634,6 +652,7 @@ direnv exec . python3 tests/fixtures/physics/generate.py --verify
 direnv exec . python3 tests/fixtures/physics_events/generate.py --verify
 direnv exec . python3 tests/fixtures/clones_dense/generate.py --verify
 direnv exec . python3 tests/fixtures/clones_sparse/generate.py --verify
+direnv exec . python3 tests/fixtures/clones_write/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/metadata.py --verify
 direnv exec . python3 tests/fixtures/ttree_write/verify.py --verify
 direnv exec . python3 tests/fixtures/physics_write/metadata.py --verify

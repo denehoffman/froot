@@ -4,6 +4,7 @@ use crate::{
     RecordField, RecordView, RegistrationPolicy, Reservation, Schema,
 };
 use std::rc::Rc;
+mod clones;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeTransport {
@@ -142,6 +143,12 @@ pub trait EncoderFactory {
 /// handles resolved from that schema during preparation; no source-name lookup
 /// or recursive schema validation is needed in the event loop.
 pub trait EncoderPlan {
+    /// Check value constraints on bound input before the writer reserves
+    /// output or accepts rows. This may run again after an admission failure.
+    /// Keep encoding state changes in `encode`.
+    fn preflight(&self, _input: RecordView<'_>) -> Result<(), Error> {
+        Ok(())
+    }
     fn encode(&self, input: RecordView<'_>, output: &mut EncodeContext<'_>) -> Result<(), Error>;
 }
 struct Registration {
@@ -215,7 +222,7 @@ impl EncoderRegistry {
     ) -> Result<PreparedEncoder, Error> {
         // One retained static declaration scope shared by every child plan.
         let scope = Rc::new(budget.reserve(
-            metadata::resident_profile(true)
+            metadata::Profile::for_target(Some(target.name)).resident_bytes()
                 + (2 * std::mem::size_of::<usize>() + std::mem::size_of::<Reservation>()) as u64,
         )?);
         self.prepare_at(target, budget, &scope, 0)
@@ -241,7 +248,13 @@ impl EncoderRegistry {
         }
         let declaration = metadata::declaration(target.name, target.version)
             .filter(|class| {
-                [b"TObject".as_slice(), b"TVector3", b"TLorentzVector"].contains(&class.name)
+                [
+                    b"TObject".as_slice(),
+                    b"TVector3",
+                    b"TLorentzVector",
+                    b"TClonesArray",
+                ]
+                .contains(&class.name)
             })
             .ok_or_else(|| {
                 Error::codec(
@@ -305,12 +318,11 @@ impl EncodeRequest<'_> {
                 "child target conflicts with class declaration",
             ));
         }
-        self.registry.prepare_at(
-            EncodeTarget::objectwise(name, version),
-            self.budget,
-            self.scope,
-            self.depth + 1,
-        )
+        self.prepare_target(EncodeTarget::objectwise(name, version))
+    }
+    fn prepare_target(&self, target: EncodeTarget<'_>) -> Result<PreparedEncoder, Error> {
+        self.registry
+            .prepare_at(target, self.budget, self.scope, self.depth + 1)
     }
     /// The maximum body capacity is explicit and enforced by bounded output.
     /// Child targets must cover every declared base/object member. Additional
@@ -324,18 +336,10 @@ impl EncodeRequest<'_> {
         children: &[PreparedEncoder],
         plan: P,
     ) -> Result<PreparedEncoder, Error> {
-        if !schema.has_budget(self.budget) {
-            return Err(self.error(
-                ErrorKind::InvalidHandle,
-                "encoder input schema belongs to another owner",
-            ));
-        }
-        if !capabilities.objectwise
-            || (self.target.name() == b"TObject") != (framing == EncoderFraming::UncountedVersion)
-        {
+        if self.target.name() == b"TClonesArray" {
             return Err(self.error(
                 ErrorKind::Unsupported,
-                "incompatible encoder framing or capabilities",
+                "collection encoding requires a bound element target",
             ));
         }
         let mut required = 0;
@@ -362,6 +366,7 @@ impl EncodeRequest<'_> {
                 self.error(ErrorKind::InvalidRequest, "missing child encoder input")
             })?;
             if required >= bound_children.len()
+                || field.shape() != Some(crate::Shape::Record)
                 || !field.children().is_some_and(|fields| {
                     crate::value::compatible(fields, child.schema().fields(), 0)
                 })
@@ -379,6 +384,38 @@ impl EncodeRequest<'_> {
         }
         if children.len() != required || children.len() > 2 {
             return Err(self.error(ErrorKind::InvalidRequest, "extra child encoder targets"));
+        }
+        self.finish_bound(
+            schema,
+            framing,
+            capabilities,
+            body_capacity,
+            bound_children,
+            plan,
+        )
+    }
+    fn finish_bound<P: EncoderPlan + 'static>(
+        &self,
+        schema: Schema,
+        framing: EncoderFraming,
+        capabilities: EncoderCapabilities,
+        body_capacity: usize,
+        children: [Option<PreparedChild>; 2],
+        plan: P,
+    ) -> Result<PreparedEncoder, Error> {
+        if !schema.has_budget(self.budget) {
+            return Err(self.error(
+                ErrorKind::InvalidHandle,
+                "encoder input schema belongs to another owner",
+            ));
+        }
+        if !capabilities.objectwise
+            || (self.target.name() == b"TObject") != (framing == EncoderFraming::UncountedVersion)
+        {
+            return Err(self.error(
+                ErrorKind::Unsupported,
+                "incompatible encoder framing or capabilities",
+            ));
         }
         let capacity = body_capacity
             .checked_add(if framing == EncoderFraming::Counted {
@@ -406,7 +443,7 @@ impl EncodeRequest<'_> {
                 capabilities,
                 capacity,
                 body: Box::new(plan),
-                children: bound_children,
+                children,
                 budget: self.budget.clone(),
                 _scope: self.scope.clone(),
                 _charge: charge,
@@ -434,6 +471,7 @@ struct PreparedData {
     _scope: Rc<Reservation>,
     _charge: Reservation,
 }
+#[derive(Clone)]
 struct PreparedChild {
     encoder: PreparedEncoder,
     field: FieldHandle,
@@ -457,6 +495,21 @@ impl PreparedEncoder {
     }
     pub fn encoded_capacity(&self) -> usize {
         self.data.capacity
+    }
+    /// The exact bound contained class when this plan writes a collection.
+    pub fn element_target(&self) -> Option<TargetClass> {
+        self.data
+            .children
+            .iter()
+            .flatten()
+            .find(|child| child.field.shape() == Some(crate::Shape::Sequence))
+            .map(|child| child.encoder.target())
+    }
+    pub(crate) fn preflight(&self, input: RecordView<'_>) -> Result<(), Error> {
+        self.data
+            .body
+            .preflight(input.rebind(self.schema()))
+            .map_err(|error| annotate(error, self.target(), "input preflight", &self.data.budget))
     }
     pub(crate) fn run(&self, input: RecordView<'_>, bytes: &mut [u8]) -> Result<usize, Error> {
         self.run_inner(input, bytes)
@@ -534,6 +587,11 @@ impl EncodeContext<'_> {
         field: &FieldHandle,
         input: RecordView<'_>,
     ) -> Result<(), Error> {
+        self.check_child(child, field)?;
+        self.at += child.run(input.record(field)?, &mut self.bytes[self.at..])?;
+        Ok(())
+    }
+    fn check_child(&self, child: &PreparedEncoder, field: &FieldHandle) -> Result<(), Error> {
         let matches = self
             .prepared
             .data
@@ -554,7 +612,6 @@ impl EncodeContext<'_> {
                 "nested encoder target or owner mismatch",
             ));
         }
-        self.at += child.run(input.record(field)?, &mut self.bytes[self.at..])?;
         Ok(())
     }
 }
@@ -698,6 +755,30 @@ impl EncoderFactory for Standard {
     }
 }
 impl EncoderPlan for Physics {
+    fn preflight(&self, input: RecordView<'_>) -> Result<(), Error> {
+        if self.dimensions == 0 {
+            let bits = input.u32(self.scalars[1].as_ref().expect("prepared bits field"))?;
+            if bits & (1 << 4) != 0 {
+                return Err(Error::codec(
+                    ErrorKind::Unsupported,
+                    "persistent TObject reference",
+                ));
+            }
+        }
+        if let Some(base) = &self.base {
+            base.preflight(input.record(self.base_field.as_ref().expect("prepared base field"))?)?;
+        }
+        if let Some(momentum) = &self.momentum {
+            momentum.preflight(
+                input.record(
+                    self.momentum_field
+                        .as_ref()
+                        .expect("prepared momentum field"),
+                )?,
+            )?;
+        }
+        Ok(())
+    }
     fn encode(&self, input: RecordView<'_>, output: &mut EncodeContext<'_>) -> Result<(), Error> {
         if let Some(base) = &self.base {
             output.encode_child(
