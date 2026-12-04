@@ -1,8 +1,10 @@
-//! ROOT's compressed key units and the audited miniz zlib adapter.
+//! ROOT's compressed key units and their block codecs.
 use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget};
 
 const HEADER: usize = 9;
 const ZLIB: &[u8; 3] = b"ZL\x08";
+const LZ4: &[u8; 3] = b"L4\x01";
+const LZ4_CHECKSUM_BYTES: usize = 8;
 
 /// Decompressed fields have no exact on-disk position within this unit.
 #[derive(Clone, Copy)]
@@ -50,7 +52,13 @@ struct Blocks<'a> {
     remaining: &'a [u8],
     offset: u64,
 }
+#[derive(Clone, Copy)]
+enum Algorithm {
+    Zlib,
+    Lz4,
+}
 struct Block<'a> {
+    algorithm: Algorithm,
     body: &'a [u8],
     offset: u64,
     output: usize,
@@ -72,39 +80,75 @@ impl<'a> Blocks<'a> {
             .remaining
             .get(..HEADER)
             .ok_or_else(|| bad("truncated ROOT compression header"))?;
-        if header[..2] != ZLIB[..2] {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "ROOT compression algorithm",
-                self.offset,
-                HEADER as u64,
-            ));
-        }
-        if header[2] != ZLIB[2] {
-            return Err(bad("invalid ROOT zlib compression method"));
-        }
-        require_zlib(self.offset)?;
+        let (algorithm, minimum, invalid_lengths, outside_extent) = match &header[..2] {
+            b"ZL" => {
+                if header[2] != ZLIB[2] {
+                    return Err(bad("invalid ROOT zlib compression method"));
+                }
+                require_zlib(self.offset)?;
+                (
+                    Algorithm::Zlib,
+                    8,
+                    "invalid ROOT zlib block lengths",
+                    "ROOT zlib block exceeds stored extent",
+                )
+            }
+            b"L4" => {
+                if header[2] != LZ4[2] {
+                    return Err(bad("invalid ROOT LZ4 compression method"));
+                }
+                require_lz4(self.offset)?;
+                (
+                    Algorithm::Lz4,
+                    LZ4_CHECKSUM_BYTES + 1,
+                    "invalid ROOT LZ4 block lengths",
+                    "ROOT LZ4 block exceeds stored extent",
+                )
+            }
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "ROOT compression algorithm",
+                    self.offset,
+                    HEADER as u64,
+                ));
+            }
+        };
         let length = |index| {
             u32::from_le_bytes([header[index], header[index + 1], header[index + 2], 0]) as usize
         };
         let stored = length(3);
         let output = length(6);
-        if stored < 8 || output == 0 {
-            return Err(bad("invalid ROOT zlib block lengths"));
+        if stored < minimum || output == 0 {
+            return Err(bad(invalid_lengths));
         }
         let extent = HEADER + stored;
         let (block, rest) = self
             .remaining
             .split_at_checked(extent)
-            .ok_or_else(|| bad("ROOT zlib block exceeds stored extent"))?;
+            .ok_or_else(|| bad(outside_extent))?;
         let offset = self.offset + HEADER as u64;
         self.remaining = rest;
         self.offset += extent as u64;
         Ok(Some(Block {
+            algorithm,
             body: &block[HEADER..],
             offset,
             output,
         }))
+    }
+}
+
+fn require_lz4(offset: u64) -> Result<(), Error> {
+    if cfg!(feature = "lz4") {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "ROOT LZ4 feature is disabled",
+            offset,
+            0,
+        ))
     }
 }
 
@@ -142,7 +186,7 @@ pub(crate) fn expand(
             .ok_or_else(|| {
                 Error::new(
                     ErrorKind::Malformed,
-                    "ROOT zlib block exceeds declared output extent",
+                    "ROOT compression block exceeds declared output extent",
                     block.offset,
                     block.body.len() as u64,
                 )
@@ -150,7 +194,7 @@ pub(crate) fn expand(
     }
     if total != logical_body {
         return Err(bad(
-            "ROOT zlib blocks do not cover the declared output extent",
+            "ROOT compression blocks do not cover the declared output extent",
         ));
     }
     let logical_len = prefix
@@ -158,28 +202,62 @@ pub(crate) fn expand(
         .ok_or_else(|| bad("ROOT record size overflow"))?;
     let mut decoded = budget.allocate_at(logical_len, "decompressed ROOT record", origin)?;
     decoded.as_mut_slice()[..prefix].copy_from_slice(&stored.as_slice()[..prefix]);
-    inflate(blocks, &mut decoded.as_mut_slice()[prefix..], budget)?;
+    decode(blocks, &mut decoded.as_mut_slice()[prefix..], budget)?;
     Ok(decoded)
 }
 
-#[cfg(feature = "zlib")]
-fn inflate(
+fn decode(
     mut blocks: Blocks<'_>,
     mut output: &mut [u8],
-    budget: &MemoryBudget,
+    _budget: &MemoryBudget,
 ) -> Result<(), Error> {
-    use miniz_oxide::{
-        DataFormat, MZFlush, MZStatus,
-        inflate::stream::{InflateState, inflate},
-    };
-
-    // Declare the guard before the state so the state drops first, including
-    // on validation or checksum errors. This is the audited flate2/miniz state.
-    let _workspace = budget.reserve_at(256 * 1024, "ROOT zlib decoder workspace", blocks.offset)?;
-    let mut state = InflateState::new_boxed(DataFormat::Zlib);
+    #[cfg(feature = "zlib")]
+    let mut zlib: Option<ZlibDecoder> = None;
     while let Some(block) = blocks.next()? {
         let (target, rest) = output.split_at_mut(block.output);
-        let result = inflate(&mut state, block.body, target, MZFlush::Finish);
+        match block.algorithm {
+            Algorithm::Zlib => {
+                #[cfg(feature = "zlib")]
+                {
+                    let decoder = match &mut zlib {
+                        Some(decoder) => decoder,
+                        None => {
+                            zlib.insert(ZlibDecoder::new(_budget, block.offset - HEADER as u64)?)
+                        }
+                    };
+                    decoder.decode(block, target)?;
+                }
+                #[cfg(not(feature = "zlib"))]
+                return require_zlib(block.offset);
+            }
+            Algorithm::Lz4 => decode_lz4(block, target)?,
+        }
+        output = rest;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "zlib")]
+struct ZlibDecoder {
+    state: Box<miniz_oxide::inflate::stream::InflateState>,
+    _workspace: crate::Reservation,
+}
+
+#[cfg(feature = "zlib")]
+impl ZlibDecoder {
+    fn new(budget: &MemoryBudget, offset: u64) -> Result<Self, Error> {
+        let workspace = budget.reserve_at(256 * 1024, "ROOT zlib decoder workspace", offset)?;
+        Ok(Self {
+            state: miniz_oxide::inflate::stream::InflateState::new_boxed(
+                miniz_oxide::DataFormat::Zlib,
+            ),
+            _workspace: workspace,
+        })
+    }
+
+    fn decode(&mut self, block: Block<'_>, target: &mut [u8]) -> Result<(), Error> {
+        use miniz_oxide::{DataFormat, MZFlush, MZStatus, inflate::stream::inflate};
+        let result = inflate(&mut self.state, block.body, target, MZFlush::Finish);
         if result.status != Ok(MZStatus::StreamEnd)
             || result.bytes_consumed != block.body.len()
             || result.bytes_written != target.len()
@@ -191,15 +269,39 @@ fn inflate(
                 block.body.len() as u64,
             ));
         }
-        output = rest;
-        state.reset(DataFormat::Zlib);
+        self.state.reset(DataFormat::Zlib);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "lz4")]
+fn decode_lz4(block: Block<'_>, target: &mut [u8]) -> Result<(), Error> {
+    let (checksum, compressed) = block.body.split_at(LZ4_CHECKSUM_BYTES);
+    if checksum != xxhash_rust::xxh64::xxh64(compressed, 0).to_be_bytes() {
+        return Err(Error::new(
+            ErrorKind::Malformed,
+            "ROOT LZ4 XXH64 checksum mismatch",
+            block.offset,
+            block.body.len() as u64,
+        ));
+    }
+    // The pinned safe/checked API exhausts the supplied raw block on success.
+    // Both input and output already belong to the file owner.
+    if !matches!(lz4_flex::block::decompress_into(compressed, target), Ok(bytes) if bytes == target.len())
+    {
+        return Err(Error::new(
+            ErrorKind::Malformed,
+            "incomplete or invalid ROOT LZ4 block",
+            block.offset + LZ4_CHECKSUM_BYTES as u64,
+            compressed.len() as u64,
+        ));
     }
     Ok(())
 }
 
-#[cfg(not(feature = "zlib"))]
-fn inflate(blocks: Blocks<'_>, _output: &mut [u8], _budget: &MemoryBudget) -> Result<(), Error> {
-    require_zlib(blocks.offset)
+#[cfg(not(feature = "lz4"))]
+fn decode_lz4(block: Block<'_>, _target: &mut [u8]) -> Result<(), Error> {
+    require_lz4(block.offset)
 }
 
 pub(crate) struct ZlibEncoder {

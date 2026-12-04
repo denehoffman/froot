@@ -13,8 +13,10 @@ name = "froot"
 version = "0.1.0"
 dependencies = [
  "adler2",
+ "lz4_flex",
  "miniz_oxide",
  "simd-adler32",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -23,6 +25,12 @@ version = "0.0.0"
 dependencies = [
  "froot",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
 
 [[package]]
 name = "miniz_oxide"
@@ -39,3 +47,9 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "550a2b930b62486a393c52d5c3b84bff264b28aa437ed64694d31e93b1757af7"

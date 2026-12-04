@@ -4,14 +4,18 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["zlib"]
+default = ["zlib", "lz4"]
 zlib = ["dep:miniz_oxide", "dep:adler2", "dep:simd-adler32"]
+lz4 = ["dep:lz4_flex", "dep:xxhash-rust"]
 
 [dependencies]
 # Exact versions and features of the audited miniz state and checksum paths.
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc", "simd"], optional = true }
 adler2 = { version = "=2.0.1", default-features = false, optional = true }
 simd-adler32 = { version = "=0.3.10", default-features = false, optional = true }
+# Audited caller-buffer block decoder and canonical ROOT checksum algorithm.
+lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-decode", "checked-decode"], optional = true }
+xxhash-rust = { version = "=0.8.19", default-features = false, features = ["xxh64"], optional = true }
 
 [dev-dependencies]
 # Compatibility check for the audited flate2 low-level miniz profile.

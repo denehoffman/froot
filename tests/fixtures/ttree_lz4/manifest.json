@@ -1,0 +1,129 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "lz4_dependency_features": [
+    "froot v0.1.0 [lz4]",
+    "lz4_flex v0.14.0 [checked-decode,safe-decode]",
+    "xxhash-rust v0.8.19 [xxh64]"
+  ],
+  "raw_dependency_features": [
+    "froot v0.1.0 []"
+  ],
+  "size_bytes": 72469,
+  "sha256": "3c5538801869f06c6feaab17ea294ddbb99ca5e36ef863de1ecf7d9c52ac8fd1",
+  "root_inventory": [
+    "streamer 67111 5127",
+    "key events 66518 433 40 806",
+    "key description 66951 116 47 8197",
+    "key tiny 67067 44 40 4",
+    "basket 0 218 165 0",
+    "basket 1 383 66135 128"
+  ],
+  "keys": {
+    "StreamerInfo": {
+      "offset": 67111,
+      "record_bytes": 5127,
+      "key_bytes": 64,
+      "decoded_bytes": 14121,
+      "blocks": [
+        {
+          "offset": 67175,
+          "stored_body_bytes": 5054,
+          "decoded_bytes": 14121,
+          "xxh64_offset": 67184,
+          "xxh64_be": "c20eb6690e474d95",
+          "compressed_offset": 67192
+        }
+      ],
+      "transport": "lz4"
+    },
+    "events": {
+      "offset": 66518,
+      "record_bytes": 433,
+      "key_bytes": 40,
+      "decoded_bytes": 806,
+      "blocks": [
+        {
+          "offset": 66558,
+          "stored_body_bytes": 384,
+          "decoded_bytes": 806,
+          "xxh64_offset": 66567,
+          "xxh64_be": "9998eeef00e1bfa7",
+          "compressed_offset": 66575
+        }
+      ],
+      "transport": "lz4"
+    },
+    "description": {
+      "offset": 66951,
+      "record_bytes": 116,
+      "key_bytes": 47,
+      "decoded_bytes": 8197,
+      "blocks": [
+        {
+          "offset": 66998,
+          "stored_body_bytes": 60,
+          "decoded_bytes": 8197,
+          "xxh64_offset": 67007,
+          "xxh64_be": "60c7c3fa54f7a7e3",
+          "compressed_offset": 67015
+        }
+      ],
+      "transport": "lz4"
+    },
+    "tiny": {
+      "offset": 67067,
+      "record_bytes": 44,
+      "key_bytes": 40,
+      "decoded_bytes": 4,
+      "blocks": [],
+      "transport": "raw"
+    }
+  },
+  "baskets": [
+    {
+      "first_entry": 0,
+      "offset": 218,
+      "record_bytes": 165,
+      "key_bytes": 74,
+      "decoded_bytes": 512,
+      "blocks": [
+        {
+          "offset": 292,
+          "stored_body_bytes": 82,
+          "decoded_bytes": 512,
+          "xxh64_offset": 301,
+          "xxh64_be": "59d3a09d35352909",
+          "compressed_offset": 309
+        }
+      ],
+      "transport": "lz4"
+    },
+    {
+      "first_entry": 128,
+      "offset": 383,
+      "record_bytes": 66135,
+      "key_bytes": 74,
+      "decoded_bytes": 16800000,
+      "blocks": [
+        {
+          "offset": 457,
+          "stored_body_bytes": 65873,
+          "decoded_bytes": 16777215,
+          "xxh64_offset": 466,
+          "xxh64_be": "8603e44c1d5379e3",
+          "compressed_offset": 474
+        },
+        {
+          "offset": 66339,
+          "stored_body_bytes": 170,
+          "decoded_bytes": 22785,
+          "xxh64_offset": 66348,
+          "xxh64_be": "b4667315d3236f55",
+          "compressed_offset": 66356
+        }
+      ],
+      "transport": "lz4"
+    }
+  ]
+}

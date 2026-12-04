@@ -4,7 +4,7 @@
   "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
   "environment": "repository flake.lock",
   "runtime_zlib_dependency_features": [
-    "froot v0.1.0 [default,zlib]",
+    "froot v0.1.0 [zlib]",
     "adler2 v2.0.1 []",
     "miniz_oxide v0.9.1 [simd,simd-adler32,with-alloc]",
     "adler2 v2.0.1 []",
@@ -15,7 +15,7 @@
     "froot v0.1.0 []"
   ],
   "test_oracle_dependency_features": [
-    "froot v0.1.0 [default,zlib]",
+    "froot v0.1.0 [zlib]",
     "adler2 v2.0.1 []",
     "miniz_oxide v0.9.1 [default,simd,simd-adler32,with-alloc]",
     "adler2 v2.0.1 []",

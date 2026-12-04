@@ -113,7 +113,8 @@ def main(mode):
         if mode == "--generate":
             subprocess.run([oracle, "generate", fixture], check=True)
         source = inspect(oracle, fixture, "producer")
-        subprocess.run(["cargo", "test", "--locked", "--test", "ttree_zlib",
+        subprocess.run(["cargo", "test", "--locked", "--no-default-features", "--features", "zlib",
+                        "--test", "ttree_zlib",
                         "zlib_writer_emits_scalar_record_empty_and_object_profiles"],
                        cwd=repo, env={**os.environ, "FROOT_ZLIB_FIXTURE_OUTPUT": str(build)}, check=True)
         outputs = {name: inspect(oracle, build / (name + ".root"), name)
@@ -133,9 +134,9 @@ def main(mode):
         "root_prefix": config("--prefix"),
         "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
         "environment": "repository flake.lock",
-        "runtime_zlib_dependency_features": provenance("--edges", "normal"),
+        "runtime_zlib_dependency_features": provenance("--edges", "normal", "--no-default-features", "--features", "zlib"),
         "raw_dependency_features": provenance("--edges", "normal", "--no-default-features"),
-        "test_oracle_dependency_features": provenance("--edges", "normal,dev"),
+        "test_oracle_dependency_features": provenance("--edges", "normal,dev", "--no-default-features", "--features", "zlib"),
         "producer": source,
         "writer": outputs,
         "mutations": {

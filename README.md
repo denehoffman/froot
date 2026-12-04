@@ -260,14 +260,16 @@ embedded baskets, displacement maps, external branch files,
 other value types and nested-directory TTree opening remain subsequent work.
 This is not the complete TTree release milestone.
 
-The default `zlib` feature admits ROOT `ZL` blocks in supported key payloads,
-`StreamerInfo` and baskets. Each block must consume its full input, finish a
-valid zlib stream with Adler-32 integrity, and produce the declared length.
-Basket entries and offset tables are interpreted after the entire unit is
-validated. Structure errors in decoded data identify the stored key or basket.
-With `--no-default-features`, raw records still work and compressed
-units report `Unsupported`. The qualified workspace profile uses x86-64 with
-64-bit pointers.
+The default `zlib` and `lz4` features read compressed key payloads, `StreamerInfo`,
+and baskets. ROOT `ZL` blocks must finish a valid zlib stream with Adler-32
+integrity. ROOT `L4` blocks must pass the stored big-endian XXH64 checksum over
+the compressed bytes before raw-block decoding. Each block consumes its full
+input and produces the declared length. Basket entries and offset tables are
+interpreted after the entire unit is validated. Structure errors in decoded
+data identify the stored key or basket. Each reader codec can be enabled on its
+own. With `--no-default-features`, raw records work and required compressed
+units report `Unsupported`. The qualified zlib workspace profile uses x86-64
+with 64-bit pointers. Writer compression supports raw and zlib output.
 
 Standalone root-directory `TLorentzVector` version 4 and `TVector3` version 3
 objects now load as retained shared Record values, using an explicit decoder
@@ -842,6 +844,7 @@ cargo test --locked
 python3 tests/fixtures/root_keys/generate.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/ttree_user_info/verify.py --check
+python3 tests/fixtures/ttree_lz4/verify.py --check
 python3 tests/fixtures/multi_file_writer/verify.py --check
 python3 tests/fixtures/physics/generate.py --check
 python3 tests/fixtures/physics_events/generate.py --check
@@ -859,6 +862,7 @@ Pinned producer/readback checks run separately:
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
+direnv exec . python3 tests/fixtures/ttree_lz4/verify.py --verify
 direnv exec . python3 tests/fixtures/multi_file_writer/verify.py --verify
 direnv exec . python3 tests/fixtures/physics/generate.py --verify
 direnv exec . python3 tests/fixtures/physics_events/generate.py --verify
@@ -890,6 +894,8 @@ The [string corpus](tests/fixtures/ttree_strings/README.md) verifies the three
 string transports, non-UTF-8 values, and length boundaries with pinned ROOT.
 The [zlib corpus](tests/fixtures/ttree_zlib/README.md) records compressed key
 and basket layouts, dependency features, and independent ROOT readback.
+The [LZ4 corpus](tests/fixtures/ttree_lz4/README.md) records stored checksums,
+compressed key and basket extents, a raw fallback key, and independent ROOT readback.
 The [multi-branch corpus](tests/fixtures/ttree_projection/README.md) records
 unequal basket boundaries and ROOT readback of Rust output from a projection.
 The [writer qualification](tests/fixtures/ttree_write/README.md) verifies fresh
