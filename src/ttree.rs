@@ -1,4 +1,5 @@
 mod cache;
+mod fixed;
 mod objects;
 use cache::BasketCache;
 mod projection;
@@ -30,10 +31,11 @@ struct Branch {
     class_start: usize,
     class_len: usize,
     element: Option<split::Element>,
+    fixed: Option<fixed::Layout>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BranchLayout {
-    Scalar,
+    Ordinary,
     Object,
     Element,
 }
@@ -175,7 +177,14 @@ impl<S: ByteSource> RootFile<S> {
         let (mut branch_array, count) = tree.array()?;
         let mut branches = split::Inventory::new(&budget, count, origin)?;
         for index in 0..count {
-            let branch = parse_node(&mut branch_array, &mut map, entries, &mut branches, 0)?;
+            let branch = parse_node(
+                &mut branch_array,
+                &mut map,
+                entries,
+                &mut branches,
+                0,
+                index,
+            )?;
             branches.set(index, branch);
         }
         branch_array.finish()?;
@@ -206,7 +215,7 @@ impl<S: ByteSource> RootFile<S> {
         let schema = if branches
             .as_slice()
             .iter()
-            .any(|branch| branch.element.is_some())
+            .any(|branch| branch.element.is_some() || branch.fixed.is_some())
         {
             split::qualify(&mut branches, count, bytes.as_slice())?;
             split::schema(&budget, name, bytes.as_slice(), &branches, count)?
@@ -215,11 +224,14 @@ impl<S: ByteSource> RootFile<S> {
                 &budget,
                 name,
                 &TREE_CLASSES,
-                branches.as_slice().iter().map(|b| {
+                branches.as_slice().iter().take(count).map(|branch| {
                     (
-                        &bytes.as_slice()[b.name_start..b.name_start + b.name_len],
-                        b.primitive.filter(|_| b.readable).map(Shape::Primitive),
-                        b.metadata_classes(),
+                        branch.physical_name(bytes.as_slice()),
+                        branch
+                            .primitive
+                            .filter(|_| branch.readable)
+                            .map(Shape::Primitive),
+                        branch.metadata_classes(),
                     )
                 }),
             )?
@@ -246,6 +258,7 @@ fn parse_node(
     entries: u64,
     branches: &mut split::Inventory,
     depth: usize,
+    index: usize,
 ) -> Result<Branch, Error> {
     let position = list.at;
     let Pointer::Object { class, mut body } = list.pointer(map)? else {
@@ -256,9 +269,10 @@ fn parse_node(
             &mut body,
             map,
             entries,
-            BranchLayout::Scalar,
+            BranchLayout::Ordinary,
             branches,
             depth,
+            index,
         )?,
         b"TBranchObject" if depth == 0 => {
             let mut object = body.frame(1)?;
@@ -269,6 +283,7 @@ fn parse_node(
                 BranchLayout::Object,
                 branches,
                 depth,
+                index,
             )?;
             if object.string()?
                 != &body.bytes[branch.class_start..branch.class_start + branch.class_len]
@@ -287,6 +302,7 @@ fn parse_node(
                 BranchLayout::Element,
                 branches,
                 depth,
+                index,
             )?;
             split::parse_element(&mut element, map, &mut branch, position)?;
             element.finish()?;
@@ -305,6 +321,7 @@ fn parse_branch(
     layout: BranchLayout,
     branches: &mut split::Inventory,
     depth: usize,
+    index: usize,
 ) -> Result<Branch, Error> {
     let object = layout == BranchLayout::Object;
     let mut element = (layout == BranchLayout::Element).then(split::Element::default);
@@ -333,7 +350,7 @@ fn parse_branch(
         }
         element.children = branches.grow(child_count)?;
         for index in element.children.iter() {
-            let child = parse_node(&mut children, map, entries, branches, depth + 1)?;
+            let child = parse_node(&mut children, map, entries, branches, depth + 1, index)?;
             branches.set(index, child);
         }
     } else {
@@ -346,12 +363,20 @@ fn parse_branch(
     }
     children.finish()?;
     let (mut leaves, n) = b.array()?;
+    let ordinary = layout == BranchLayout::Ordinary;
+    let mut members = if ordinary && n > 1 {
+        branches.grow(n)?
+    } else {
+        split::Span::default()
+    };
+    let mut fixed_width = (ordinary && n > 0).then_some(0usize);
+    let mut single = None;
     let mut scalar = n == 1;
     let mut leaf_classes = 0;
     let mut primitive = None;
     let mut class_start = 0;
     let mut class_len = 0;
-    for _ in 0..n {
+    for i in 0..n {
         let mut position = leaves.at;
         let mut pointer = leaves.pointer(map)?;
         if let Pointer::Reference(target) = pointer
@@ -387,7 +412,7 @@ fn parse_branch(
         let mut base = leaf.frame(2)?;
         let mut named = base.frame(1)?;
         named.tobject()?;
-        named.string()?;
+        let leaf_name = named.string()?;
         let title = named.string()?;
         named.finish()?;
         if class == b"TLeafObject" {
@@ -404,13 +429,41 @@ fn parse_branch(
         }
         let count = base.pointer(map)?;
         primitive = leaf_class.and_then(|class| class.primitive(unsigned != 0));
+        if let Some(at) = fixed_width {
+            let candidate = primitive
+                .filter(|kind| {
+                    kind.width() == width && offset as usize == at && matches!(count, Pointer::Null)
+                })
+                .and_then(|kind| fixed::Leaf::parse(leaf_name, title, body.bytes, kind, len, at));
+            fixed_width = candidate.and_then(|leaf| {
+                at.checked_add(leaf.bytes)
+                    .filter(|bytes| *bytes <= i32::MAX as usize)
+            });
+            if let Some(leaf) = candidate.filter(|_| fixed_width.is_some()) {
+                if n == 1 {
+                    single = Some((leaf_name, leaf, leaf_classes));
+                } else {
+                    branches.set(
+                        members.start + i,
+                        fixed::member(
+                            body.bytes,
+                            leaf_name,
+                            leaf,
+                            leaf_class.unwrap().mask(),
+                            index,
+                        ),
+                    );
+                }
+            }
+        }
         scalar &= (object_leaf && unsigned == 0
             || !object
                 && primitive.is_some()
                 && leaf_class.is_some_and(|class| class.width() == width))
             && len == 1
             && offset == 0
-            && matches!(count, Pointer::Null);
+            && matches!(count, Pointer::Null)
+            && (object_leaf || !title.contains(&b'['));
         base.finish()?;
         if object_leaf {
             let virtual_class = leaf.u8()?;
@@ -458,6 +511,39 @@ fn parse_branch(
             && coordinates
             && (entry_number == entries || (baskets == 0 && entry_number == 0));
     }
+    let common = element.is_none()
+        && features
+        && offset == 0
+        && split == 0
+        && child_count == 0
+        && local
+        && persisted;
+    let mut fixed = None;
+    if let Some(bytes) = fixed_width.filter(|_| common && offset_len == 0) {
+        if let Some((leaf_name, leaf, classes)) = single {
+            if leaf_name != name {
+                members = branches.grow(1)?;
+                branches.set(
+                    members.start,
+                    fixed::member(body.bytes, leaf_name, leaf, classes, index),
+                );
+                fixed = Some(fixed::Layout::Record { members, bytes });
+            } else if leaf.is_array() {
+                fixed = Some(fixed::Layout::Leaf {
+                    source: index,
+                    leaf,
+                });
+            }
+        }
+        if n > 1 && fixed::distinct_names(branches.as_slice(), members, body.bytes) {
+            fixed = Some(fixed::Layout::Record { members, bytes });
+        }
+    }
+    if fixed.is_none() {
+        for member in members.iter() {
+            branches.set(member, Branch::default());
+        }
+    }
     Ok(Branch {
         name_start,
         name_len: name.len(),
@@ -472,15 +558,9 @@ fn parse_branch(
         class_start,
         class_len,
         element,
-        readable: scalar
-            && element.is_none()
-            && features
-            && ((object && offset_len > 0) || (!object && offset_len == 0))
-            && offset == 0
-            && split == 0
-            && child_count == 0
-            && local
-            && persisted,
+        fixed,
+        readable: fixed.is_some()
+            || (common && scalar && ((object && offset_len > 0) || (!object && offset_len == 0))),
     })
 }
 
@@ -556,13 +636,17 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             ));
         }
         let budget = self.file.memory_budget();
+        let source = branch
+            .fixed
+            .map_or(field.index, |layout| layout.source(field.index));
+        let basket_branch = self.metadata.branches.as_slice()[source];
         let split_clones = if split::clones::is_selected(&self.metadata.branches, field.index) {
             let catalog = preparation.catalog(self.file)?;
             Some(split::clones::Plan::prepare(self, field, catalog)?)
         } else {
             validate_index(
                 &self.metadata,
-                branch,
+                basket_branch,
                 self.file.source_begin(),
                 self.file.source_end(),
                 &budget,
@@ -605,6 +689,12 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                 }],
             )?;
             (None, schema.field_at(0).expect("one selected record"))
+        } else if branch.fixed.is_some() {
+            (
+                None,
+                self.schema()
+                    .fixed_selection(&budget, field, &TREE_CLASSES)?,
+            )
         } else {
             (None, field.clone())
         };
@@ -794,12 +884,13 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
             })
     }
     pub fn explain(&self) -> ReadExplanation<'_> {
-        let index = self
-            .split_clones
-            .as_ref()
-            .map_or(self.physical.index, |plan| {
-                plan.primary(self.physical.index, &self.metadata.branches)
-            });
+        let physical = self.metadata.branches.as_slice()[self.physical.index];
+        let source = physical.fixed.map_or(self.physical.index, |layout| {
+            layout.source(self.physical.index)
+        });
+        let index = self.split_clones.as_ref().map_or(source, |plan| {
+            plan.primary(self.physical.index, &self.metadata.branches)
+        });
         let branch = self.metadata.branches.as_slice()[index];
         ReadExplanation {
             physical_branch: branch.physical_name(self.metadata.bytes.as_slice()),
@@ -819,7 +910,12 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
         event_cap: usize,
         byte_target: usize,
     ) -> Result<BatchReader<'a, S>, Error> {
-        let row_bytes = if self.decoder.is_some() || self.split_clones.is_some() {
+        let row_bytes = if self.decoder.is_some()
+            || self.split_clones.is_some()
+            || self.metadata.branches.as_slice()[self.physical.index]
+                .fixed
+                .is_some()
+        {
             self.schema().row_bytes()?
         } else if let Some(Shape::Primitive(kind)) = self.field.shape() {
             kind.width()
@@ -915,6 +1011,9 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             return self.decode_records(count, decoder, cache).map_err(|error| {
                 decoder.annotate(error, Some(self.metadata.key_offset), "event batch")
             });
+        }
+        if let Some(layout) = self.metadata.branches.as_slice()[self.physical.index].fixed {
+            return fixed::decode(self, layout, count, cache);
         }
         let budget = self.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;

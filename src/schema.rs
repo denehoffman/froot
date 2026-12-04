@@ -7,6 +7,7 @@ use std::rc::Rc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Primitive(PrimitiveType),
+    FixedArray(PrimitiveType),
     Record,
     Bytes,
     Sequence,
@@ -56,6 +57,7 @@ impl PrimitiveType {
 #[derive(Clone, Copy)]
 pub enum FieldType<'a> {
     Primitive(PrimitiveType),
+    FixedArray(PrimitiveType, &'a [usize]),
     Record(&'a Schema),
     Bytes,
     Sequence(&'a Schema),
@@ -101,6 +103,7 @@ struct Field {
     len: usize,
     shape: Option<Shape>,
     classes: Span,
+    dimensions: Span,
     child: Option<usize>,
 }
 struct SchemaData {
@@ -110,6 +113,7 @@ struct SchemaData {
     classes: BudgetArray<ClassEvidence>,
     dataset_classes: Span,
     records: BudgetArray<RecordNode>,
+    dimensions: BudgetArray<usize>,
     _charge: Reservation,
 }
 
@@ -134,11 +138,13 @@ impl Schema {
             budget,
             dataset_name,
             dataset_classes,
-            fields.map(|(name, shape, evidence)| (name, shape, evidence, None)),
+            fields.map(|(name, shape, evidence)| {
+                (name, shape, evidence, None, std::iter::empty::<usize>())
+            }),
             std::iter::once((0, count)),
         )
     }
-    pub(crate) fn build_graph<'a, 'c, I, C, R>(
+    pub(crate) fn build_graph<'a, 'c, I, C, D, R>(
         budget: &MemoryBudget,
         dataset_name: &[u8],
         dataset_classes: &[MetadataClass<'c>],
@@ -146,8 +152,9 @@ impl Schema {
         records: R,
     ) -> Result<Self, Error>
     where
-        I: Iterator<Item = (&'a [u8], Option<Shape>, C, Option<usize>)> + Clone,
+        I: Iterator<Item = (&'a [u8], Option<Shape>, C, Option<usize>, D)> + Clone,
         C: Iterator<Item = MetadataClass<'c>> + Clone,
+        D: Iterator<Item = usize> + Clone,
         R: ExactSizeIterator<Item = (usize, usize)>,
     {
         let count = fields.clone().count();
@@ -160,7 +167,7 @@ impl Schema {
             .and_then(|size| {
                 fields
                     .clone()
-                    .try_fold(size, |size, (name, _, mut classes, _)| {
+                    .try_fold(size, |size, (name, _, mut classes, _, _)| {
                         classes.try_fold(size.checked_add(name.len())?, |size, class| {
                             size.checked_add(class.name.len())
                         })
@@ -169,13 +176,20 @@ impl Schema {
             .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, "schema name capacity", 0, 0))?;
         let class_count = fields
             .clone()
-            .try_fold(dataset_classes.len(), |count, (_, _, classes, _)| {
+            .try_fold(dataset_classes.len(), |count, (_, _, classes, _, _)| {
                 count.checked_add(classes.count())
             })
             .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, "schema class capacity", 0, 0))?;
         let charge = budget.reserve(
             (std::mem::size_of::<SchemaData>() + 2 * std::mem::size_of::<usize>()) as u64,
         )?;
+        let axes = fields
+            .clone()
+            .try_fold(0usize, |sum, (_, _, _, _, axes)| {
+                sum.checked_add(axes.count())
+            })
+            .ok_or_else(dimension_overflow)?;
+        let mut dimensions = DimensionArena::new(budget, axes)?;
         let mut arena = EvidenceArena {
             names: budget.allocate_buffer(bytes)?,
             classes: BudgetArray::filled(budget, class_count, ClassEvidence::default(), 0)?,
@@ -192,11 +206,12 @@ impl Schema {
                 len: 0,
                 shape: None,
                 classes: Span::default(),
+                dimensions: Span::default(),
                 child: None,
             },
             0,
         )?;
-        for (index, (name, shape, classes, child)) in fields.enumerate() {
+        for (index, (name, shape, classes, child, axes)) in fields.enumerate() {
             let span = arena.name(name);
             let classes = arena.classes(classes);
             descriptors.as_mut_slice()[index] = Field {
@@ -204,6 +219,7 @@ impl Schema {
                 len: name.len(),
                 shape,
                 classes,
+                dimensions: dimensions.append(axes),
                 child,
             };
         }
@@ -219,6 +235,7 @@ impl Schema {
                 classes: arena.classes,
                 dataset_classes: dataset_class_span,
                 records: nodes,
+                dimensions: dimensions.values,
                 _charge: charge,
             }),
         })
@@ -241,11 +258,27 @@ impl Schema {
         let mut field_count = fields.len();
         let mut node_count = 1usize;
         let mut byte_count = name.len();
+        let mut axes = 0usize;
         for (i, field) in fields.iter().enumerate() {
             if fields[..i].iter().any(|other| other.name == field.name) {
                 return Err(bad());
             }
             byte_count = byte_count.checked_add(field.name.len()).ok_or_else(bad)?;
+            if let FieldType::FixedArray(kind, extents) = field.value {
+                if extents.is_empty()
+                    || array_elements(extents.iter().copied())
+                        .and_then(|count| count.checked_mul(kind.width()))
+                        .is_none()
+                {
+                    return Err(Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "invalid fixed array dimensions",
+                    ));
+                }
+                axes = axes
+                    .checked_add(extents.len())
+                    .ok_or_else(dimension_overflow)?;
+            }
             if let FieldType::Record(child)
             | FieldType::Sequence(child)
             | FieldType::SequenceOptional(child) = field.value
@@ -259,11 +292,15 @@ impl Schema {
                 byte_count = byte_count
                     .checked_add(child.data.names.len())
                     .ok_or_else(bad)?;
+                axes = axes
+                    .checked_add(child.data.dimensions.as_slice().len())
+                    .ok_or_else(dimension_overflow)?;
             }
         }
         let charge = budget.reserve(
             (std::mem::size_of::<SchemaData>() + 2 * std::mem::size_of::<usize>()) as u64,
         )?;
+        let mut dimensions = DimensionArena::new(budget, axes)?;
         let mut names = budget.allocate_buffer(byte_count)?;
         names.as_mut_slice()[..name.len()].copy_from_slice(name);
         let mut descriptors = BudgetArray::filled(
@@ -274,6 +311,7 @@ impl Schema {
                 len: 0,
                 shape: None,
                 classes: Span::default(),
+                dimensions: Span::default(),
                 child: None,
             },
             0,
@@ -296,11 +334,16 @@ impl Schema {
                 len: field.name.len(),
                 shape: None,
                 classes: Span::default(),
+                dimensions: Span::default(),
                 child: None,
             };
             name_at += field.name.len();
             match field.value {
                 FieldType::Primitive(p) => descriptor.shape = Some(Shape::Primitive(p)),
+                FieldType::FixedArray(kind, extents) => {
+                    descriptor.shape = Some(Shape::FixedArray(kind));
+                    descriptor.dimensions = dimensions.append(extents.iter().copied());
+                }
                 FieldType::Bytes => descriptor.shape = Some(Shape::Bytes),
                 FieldType::Record(child)
                 | FieldType::Sequence(child)
@@ -320,6 +363,8 @@ impl Schema {
                             len: old.len,
                             shape: old.shape,
                             classes: Span::default(),
+                            dimensions: dimensions
+                                .append(source.dimensions(old.dimensions).iter().copied()),
                             child: old.child.map(|n| n + node_at),
                         };
                     }
@@ -346,12 +391,49 @@ impl Schema {
                 names,
                 fields: descriptors,
                 records,
+                dimensions: dimensions.values,
                 dataset_name_len: name.len(),
                 classes: BudgetArray::filled(budget, 0, ClassEvidence::default(), 0)?,
                 dataset_classes: Span::default(),
                 _charge: charge,
             }),
         })
+    }
+    pub(crate) fn fixed_selection(
+        &self,
+        budget: &MemoryBudget,
+        field: &FieldHandle,
+        dataset_classes: &[MetadataClass<'_>],
+    ) -> Result<FieldHandle, Error> {
+        let children = self
+            .child(field.index)
+            .map(|node| self.data.records.as_slice()[node].fields);
+        let indices = std::iter::once(field.index).chain(
+            children
+                .into_iter()
+                .flat_map(|span| span.start..span.start + span.len),
+        );
+        let schema = Self::build_graph(
+            budget,
+            self.dataset_name(),
+            dataset_classes,
+            indices.map(|index| {
+                let descriptor = self.data.fields.as_slice()[index];
+                (
+                    &self.data.names.as_slice()
+                        [descriptor.start..descriptor.start + descriptor.len],
+                    descriptor.shape,
+                    self.data.class_evidence(descriptor.classes),
+                    descriptor.child.map(|_| 1),
+                    self.dimensions_at(index).iter().copied(),
+                )
+            }),
+            [(0, 1), (1, children.map_or(0, |span| span.len))]
+                [..1 + usize::from(children.is_some())]
+                .iter()
+                .copied(),
+        )?;
+        Ok(schema.field_at(0).expect("one fixed field"))
     }
     /// Copy checked selection graphs in caller order. A structured selection
     /// owns a single-field projected schema, so its descendants keep one
@@ -368,6 +450,7 @@ impl Schema {
         let overflow = || Error::codec(ErrorKind::ResourceLimit, "projection schema capacity");
         let mut names = name.len();
         let mut classes = dataset_classes.len();
+        let mut axes = 0usize;
         for class in dataset_classes {
             names = names.checked_add(class.name.len()).ok_or_else(overflow)?;
         }
@@ -393,6 +476,9 @@ impl Schema {
                     .flat_map(|_| &source.fields.as_slice()[1..]),
             ) {
                 names = names.checked_add(part.len).ok_or_else(overflow)?;
+                axes = axes
+                    .checked_add(part.dimensions.len)
+                    .ok_or_else(dimension_overflow)?;
                 for class in source.class_evidence(part.classes) {
                     names = names.checked_add(class.name.len()).ok_or_else(overflow)?;
                     classes = classes.checked_add(1).ok_or_else(overflow)?;
@@ -402,6 +488,7 @@ impl Schema {
         let charge = budget.reserve(
             (std::mem::size_of::<SchemaData>() + 2 * std::mem::size_of::<usize>()) as u64,
         )?;
+        let mut dimensions = DimensionArena::new(budget, axes)?;
         let mut arena = EvidenceArena {
             names: budget.allocate_buffer(names)?,
             classes: BudgetArray::filled(budget, classes, ClassEvidence::default(), 0)?,
@@ -418,6 +505,7 @@ impl Schema {
                 len: 0,
                 shape: None,
                 classes: Span::default(),
+                dimensions: Span::default(),
                 child: None,
             },
             0,
@@ -437,6 +525,8 @@ impl Schema {
                     len: span.len,
                     shape: entry.shape,
                     classes: arena.classes(source.class_evidence(entry.classes)),
+                    dimensions: dimensions
+                        .append(source.dimensions(entry.dimensions).iter().copied()),
                     child: entry.child.map(|node| node_at + node - 1),
                 }
             };
@@ -465,6 +555,7 @@ impl Schema {
                 classes: arena.classes,
                 fields,
                 records,
+                dimensions: dimensions.values,
                 dataset_name_len: name.len(),
                 dataset_classes,
                 _charge: charge,
@@ -495,6 +586,14 @@ impl Schema {
             .try_fold(0usize, |sum, field| {
                 let width = match field.shape {
                     Some(Shape::Primitive(primitive)) => primitive.width(),
+                    Some(Shape::FixedArray(primitive)) => {
+                        primitive.width()
+                            * self
+                                .data
+                                .dimensions(field.dimensions)
+                                .iter()
+                                .product::<usize>()
+                    }
                     _ => 0,
                 };
                 sum.checked_add(width).ok_or_else(|| {
@@ -511,6 +610,17 @@ impl Schema {
             Some(Shape::Primitive(p)) => Some(p),
             _ => None,
         }
+    }
+    pub(crate) fn primitive_extent(&self, index: usize) -> Option<(PrimitiveType, usize)> {
+        match self.shape_at(index)? {
+            Shape::Primitive(kind) => Some((kind, 1)),
+            Shape::FixedArray(kind) => Some((kind, self.dimensions_at(index).iter().product())),
+            _ => None,
+        }
+    }
+    pub(crate) fn dimensions_at(&self, index: usize) -> &[usize] {
+        self.data
+            .dimensions(self.data.fields.as_slice()[index].dimensions)
     }
     pub(crate) fn child(&self, index: usize) -> Option<usize> {
         self.data.fields.as_slice()[index].child
@@ -598,8 +708,20 @@ impl FieldHandle {
     pub fn shape(&self) -> Option<Shape> {
         self.schema.data.fields.as_slice()[self.index].shape
     }
-    /// The qualified sequence element is a Record or Optional(Record).
+    /// Ordered outer-to-inner dimensions of a fixed array.
+    pub fn dimensions(&self) -> Option<&[usize]> {
+        matches!(self.shape(), Some(Shape::FixedArray(_)))
+            .then(|| self.schema.dimensions_at(self.index))
+    }
+    /// The immediate child shape of a fixed array or qualified sequence.
     pub fn element_shape(&self) -> Option<Shape> {
+        if let Some(Shape::FixedArray(kind)) = self.shape() {
+            return Some(if self.schema.dimensions_at(self.index).len() == 1 {
+                Shape::Primitive(kind)
+            } else {
+                Shape::FixedArray(kind)
+            });
+        }
         if self.shape() != Some(Shape::Sequence) {
             return None;
         }
@@ -625,8 +747,52 @@ impl FieldHandle {
     }
 }
 
+pub(crate) fn array_elements(mut extents: impl Iterator<Item = usize>) -> Option<usize> {
+    extents.try_fold(1usize, |count, len| {
+        (len != 0)
+            .then_some(len)
+            .and_then(|len| count.checked_mul(len))
+    })
+}
+
+fn dimension_overflow() -> Error {
+    Error::codec(ErrorKind::ResourceLimit, "schema dimension capacity")
+}
+
+struct DimensionArena {
+    values: BudgetArray<usize>,
+    next: usize,
+}
+
+impl DimensionArena {
+    fn new(budget: &MemoryBudget, count: usize) -> Result<Self, Error> {
+        Ok(Self {
+            values: BudgetArray::filled(budget, count, 0, 0)?,
+            next: 0,
+        })
+    }
+
+    fn append(&mut self, axes: impl Iterator<Item = usize>) -> Span {
+        let start = self.next;
+        for len in axes {
+            self.values.as_mut_slice()[self.next] = len;
+            self.next += 1;
+        }
+        Span {
+            start,
+            len: self.next - start,
+        }
+    }
+}
+
 impl SchemaData {
-    fn class_evidence(&self, span: Span) -> impl ExactSizeIterator<Item = MetadataClass<'_>> {
+    fn dimensions(&self, span: Span) -> &[usize] {
+        &self.dimensions.as_slice()[span.start..span.start + span.len]
+    }
+    fn class_evidence(
+        &self,
+        span: Span,
+    ) -> impl Clone + ExactSizeIterator<Item = MetadataClass<'_>> {
         self.classes.as_slice()[span.start..span.start + span.len]
             .iter()
             .map(|class| MetadataClass {

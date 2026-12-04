@@ -1,5 +1,5 @@
 use crate::resources::BudgetArray;
-use crate::{Error, MemoryBudget, PrimitiveType};
+use crate::{Error, ErrorKind, MemoryBudget, PrimitiveType};
 use std::ops::Range;
 
 /// A native logical scalar. Floating-point values retain their stored bits.
@@ -18,6 +18,65 @@ pub enum ScalarValue {
     F64(f64),
 }
 impl ScalarValue {
+    pub(crate) fn from_wire(kind: PrimitiveType, bytes: &[u8]) -> Result<Self, Error> {
+        Ok(match kind {
+            PrimitiveType::Bool => Self::Bool(match bytes[0] {
+                0 => false,
+                1 => true,
+                _ => {
+                    return Err(Error::codec(
+                        ErrorKind::Malformed,
+                        "invalid Boolean leaf byte",
+                    ));
+                }
+            }),
+            PrimitiveType::I8 => Self::I8(i8::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+            PrimitiveType::U8 => Self::U8(u8::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+            PrimitiveType::I16 => Self::I16(i16::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+            PrimitiveType::U16 => Self::U16(u16::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+            PrimitiveType::I32 => Self::I32(i32::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+            PrimitiveType::U32 => Self::U32(u32::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+            PrimitiveType::I64 => Self::I64(i64::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+            PrimitiveType::U64 => Self::U64(u64::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+            PrimitiveType::F32 => Self::F32(f32::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+            PrimitiveType::F64 => Self::F64(f64::from_be_bytes(
+                bytes.try_into().expect("primitive width"),
+            )),
+        })
+    }
+    pub(crate) fn write_wire(self, bytes: &mut [u8]) {
+        match self {
+            Self::Bool(value) => bytes[0] = u8::from(value),
+            Self::I8(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+            Self::U8(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+            Self::I16(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+            Self::U16(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+            Self::I32(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+            Self::U32(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+            Self::I64(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+            Self::U64(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+            Self::F32(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+            Self::F64(value) => bytes.copy_from_slice(&value.to_be_bytes()),
+        }
+    }
     pub fn kind(self) -> PrimitiveType {
         match self {
             Self::Bool(_) => PrimitiveType::Bool,
@@ -50,7 +109,7 @@ pub enum PrimitiveSlice<'a> {
     F32(&'a [f32]),
     F64(&'a [f64]),
 }
-impl PrimitiveSlice<'_> {
+impl<'a> PrimitiveSlice<'a> {
     pub fn kind(self) -> PrimitiveType {
         match self {
             Self::Bool(_) => PrimitiveType::Bool,
@@ -83,6 +142,21 @@ impl PrimitiveSlice<'_> {
     }
     pub fn is_empty(self) -> bool {
         self.len() == 0
+    }
+    pub(crate) fn range(self, range: Range<usize>) -> Self {
+        match self {
+            Self::Bool(values) => Self::Bool(&values[range]),
+            Self::I8(values) => Self::I8(&values[range]),
+            Self::U8(values) => Self::U8(&values[range]),
+            Self::I16(values) => Self::I16(&values[range]),
+            Self::U16(values) => Self::U16(&values[range]),
+            Self::I32(values) => Self::I32(&values[range]),
+            Self::U32(values) => Self::U32(&values[range]),
+            Self::I64(values) => Self::I64(&values[range]),
+            Self::U64(values) => Self::U64(&values[range]),
+            Self::F32(values) => Self::F32(&values[range]),
+            Self::F64(values) => Self::F64(&values[range]),
+        }
     }
     pub fn get(self, index: usize) -> Option<ScalarValue> {
         match self {

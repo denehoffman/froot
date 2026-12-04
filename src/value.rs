@@ -13,6 +13,7 @@ pub use variable::{BytesColumns, OptionalColumns, SequenceBuilder, SequenceColum
 struct ColumnOffset {
     slot: Option<usize>,
     offset: usize,
+    per_row: usize,
 }
 /// Shared native structural columns, used for standalone records and event rows.
 pub(crate) struct RecordStorage {
@@ -66,14 +67,17 @@ impl RecordStorage {
         let mut sizes = [None::<usize>; PrimitiveType::ALL.len()];
         for (index, column) in columns.as_mut_slice().iter_mut().enumerate() {
             if schema.active_in(node, index)
-                && let Some(kind) = schema.primitive_at(index)
+                && let Some((kind, per_row)) = schema.primitive_extent(index)
             {
                 let at = sizes[kind as usize].get_or_insert(0);
                 *column = ColumnOffset {
                     slot: Some(kind as usize),
                     offset: *at,
+                    per_row,
                 };
-                *at = at.checked_add(rows).ok_or_else(overflow)?;
+                *at = at
+                    .checked_add(rows.checked_mul(per_row).ok_or_else(overflow)?)
+                    .ok_or_else(overflow)?;
             }
         }
         let mut values = BudgetArray::empty_slots(budget, sizes.iter().flatten().count())?;
@@ -130,6 +134,46 @@ impl RecordStorage {
             .set(column.offset + row, value);
         Ok(())
     }
+    pub(crate) fn set_wire(
+        &mut self,
+        field: usize,
+        row: usize,
+        kind: PrimitiveType,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let column = self.columns.as_slice()[field];
+        if bytes.len() != column.per_row * kind.width() {
+            return Err(Error::codec(ErrorKind::Malformed, "fixed leaf byte width"));
+        }
+        self.mark(field, row)?;
+        let values = self.values.as_mut_slice()[column.slot.expect("fixed primitive column")]
+            .as_mut()
+            .expect("primitive storage");
+        let start = column.offset + row * column.per_row;
+        for (index, bytes) in bytes.chunks_exact(kind.width()).enumerate() {
+            values.set(start + index, ScalarValue::from_wire(kind, bytes)?);
+        }
+        Ok(())
+    }
+
+    fn set_array(
+        &mut self,
+        field: usize,
+        row: usize,
+        input: PrimitiveSlice<'_>,
+    ) -> Result<(), Error> {
+        self.mark(field, row)?;
+        let column = self.columns.as_slice()[field];
+        self.values.as_mut_slice()[column.slot.expect("fixed primitive column")]
+            .as_mut()
+            .expect("primitive storage")
+            .copy_at(column.offset + row * column.per_row, input);
+        Ok(())
+    }
+
+    pub(crate) fn mark_record(&mut self, field: usize, row: usize) -> Result<(), Error> {
+        self.mark(field, row)
+    }
     fn scalar(&self, field: usize, row: usize) -> ScalarValue {
         self.primitive_column(field)
             .get(row)
@@ -140,7 +184,7 @@ impl RecordStorage {
         self.values.as_slice()[column.slot.expect("primitive column")]
             .as_ref()
             .expect("primitive storage")
-            .range(column.offset..column.offset + self.rows)
+            .range(column.offset..column.offset + self.rows * column.per_row)
     }
 }
 /// Checked working storage. Partial codec output is never a loaded value.
@@ -178,6 +222,17 @@ impl<'a> RecordBuilder<'a> {
         }
         self.storage.set(field.index, self.row, value)
     }
+    /// Assign one fixed array in row-major order.
+    pub fn set_fixed_array(&mut self, name: &[u8], input: PrimitiveSlice<'_>) -> Result<(), Error> {
+        let field = self.field_named(name)?;
+        if field.shape() != Some(crate::Shape::FixedArray(input.kind()))
+            || self.schema.primitive_extent(field.index) != Some((input.kind(), input.len()))
+        {
+            return Err(invalid("fixed array element type or extent mismatch"));
+        }
+        self.storage.set_array(field.index, self.row, input)
+    }
+
     pub fn record(&mut self, name: &[u8]) -> Result<RecordBuilder<'_>, Error> {
         let field = self.field_named(name)?;
         if field.shape() != Some(crate::Shape::Record) {
@@ -334,6 +389,12 @@ impl<'a> RecordView<'a> {
             .storage
             .scalar(backing_index(field.index, self.field_offset), self.row))
     }
+    pub fn fixed_array(&self, field: &FieldHandle) -> Result<crate::FixedArrayView<'a>, Error> {
+        self.check(field)?;
+        crate::Column::from_record(self.schema, self.storage, field, self.field_offset)?
+            .as_fixed_array()?
+            .row(self.row)
+    }
     pub fn f64(&self, field: &FieldHandle) -> Result<f64, Error> {
         match self.scalar(field)? {
             ScalarValue::F64(v) => Ok(v),
@@ -447,6 +508,7 @@ fn compatible_at(
             difference == expected
                 && a.name() == b.name()
                 && a.shape() == b.shape()
+                && a.dimensions() == b.dimensions()
                 && a.element_shape() == b.element_shape()
                 && match (a.children(), b.children()) {
                     (Some(a), Some(b)) => compatible_at(a, b, depth + 1, offset),

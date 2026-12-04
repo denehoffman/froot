@@ -20,6 +20,59 @@ pub(super) struct Names<'a> {
     pub scalar: crate::PrimitiveType,
     pub compression: u32,
     pub class: Option<&'a [u8]>,
+    pub fixed: Option<&'a super::fixed::Target>,
+}
+impl<'a> Names<'a> {
+    fn row_width(&self) -> usize {
+        self.fixed
+            .map_or(self.scalar.width(), |target| target.width)
+    }
+
+    fn leaf_count(&self) -> usize {
+        self.fixed.map_or(1, super::fixed::Target::len)
+    }
+
+    fn leaves(&self) -> impl Iterator<Item = LeafSpec<'a>> + '_ {
+        let scalar = self.scalar.leaf();
+        self.fixed
+            .is_none()
+            .then_some(LeafSpec {
+                name: self.field,
+                title: self.class.unwrap_or(self.field),
+                class: if self.class.is_some() {
+                    b"TLeafObject"
+                } else {
+                    scalar.class.name()
+                },
+                elements: 1,
+                width: if self.class.is_some() {
+                    8
+                } else {
+                    self.scalar.width()
+                },
+                offset: 0,
+                unsigned: self.class.is_none() && scalar.unsigned,
+                object: self.class.is_some(),
+            })
+            .into_iter()
+            .chain(
+                self.fixed
+                    .into_iter()
+                    .flat_map(|fixed| fixed.specs(self.leaf_title)),
+            )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LeafSpec<'a> {
+    pub name: &'a [u8],
+    pub title: &'a [u8],
+    pub class: &'a [u8],
+    pub elements: usize,
+    pub width: usize,
+    pub offset: usize,
+    pub unsigned: bool,
+    pub object: bool,
 }
 #[derive(Clone, Copy)]
 pub(super) struct PayloadSize {
@@ -235,7 +288,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.basket_header(
             names,
             BasketLayout {
-                rows: offsets.map_or(data.len() / names.scalar.width(), <[u32]>::len),
+                rows: offsets.map_or(data.len() / names.row_width(), <[u32]>::len),
                 data_bytes: data.len(),
                 has_offsets: offsets.is_some(),
                 body: PayloadSize::raw(body),
@@ -277,7 +330,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         let entry_size = if layout.has_offsets {
             layout.rows + 1
         } else {
-            names.scalar.width()
+            names.row_width()
         };
         self.u32(entry_size as u32)?;
         self.u32(layout.rows as u32)?;
@@ -355,34 +408,11 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u64(stored)?;
         let children = self.array(0)?;
         self.end_frame(children)?;
-        let leaves = self.array(1)?;
-        let target = names.scalar.leaf();
-        let (leaf_object, leaf_reference) = self.object(if names.class.is_some() {
-            b"TLeafObject"
-        } else {
-            target.class.name()
-        })?;
-        let leaf_frame = self.begin_frame(if names.class.is_some() { 4 } else { 1 })?;
-        let leaf = self.begin_frame(2)?;
-        self.named(names.field, names.class.unwrap_or(names.field))?;
-        self.u32(1)?;
-        self.u32(if names.class.is_some() {
-            8
-        } else {
-            names.scalar.width() as u32
-        })?;
-        self.u32(0)?;
-        self.u8(0)?;
-        self.u8(u8::from(names.class.is_none() && target.unsigned))?;
-        self.u32(0)?;
-        self.end_frame(leaf)?;
-        if names.class.is_some() {
-            self.u8(1)?;
-        } else {
-            self.bytes(&[0; 16][..2 * names.scalar.width()])?;
+        let leaves = self.array(names.leaf_count())?;
+        let leaf_start = self.pos;
+        for leaf in names.leaves() {
+            self.leaf(leaf)?;
         }
-        self.end_frame(leaf_frame)?;
-        self.end_frame(leaf_object)?;
         self.end_frame(leaves)?;
         let resident = self.array(0)?;
         self.end_frame(resident)?;
@@ -410,14 +440,45 @@ impl<W: Write + Seek> Encoder<'_, W> {
         }
         self.end_frame(object)?;
         self.end_frame(branches)?;
-        let leaves = self.array(1)?;
-        self.u32(leaf_reference)?;
+        let leaves = self.array(names.leaf_count())?;
+        let mut counter = Counter::default();
+        counter.seek(SeekFrom::Start(leaf_start))?;
+        let mut references = Encoder {
+            sink: &mut counter,
+            pos: leaf_start,
+            base: self.base,
+        };
+        for leaf in names.leaves() {
+            self.u32(references.leaf(leaf)?)?;
+        }
         self.end_frame(leaves)?;
         for _ in 0..7 {
             self.u32(0)?;
         }
         self.end_frame(tree)
     }
+    fn leaf(&mut self, spec: LeafSpec<'_>) -> io::Result<u32> {
+        let (object, reference) = self.object(spec.class)?;
+        let leaf_frame = self.begin_frame(if spec.object { 4 } else { 1 })?;
+        let base = self.begin_frame(2)?;
+        self.named(spec.name, spec.title)?;
+        self.u32(spec.elements as u32)?;
+        self.u32(spec.width as u32)?;
+        self.u32(spec.offset as u32)?;
+        self.u8(0)?;
+        self.u8(u8::from(spec.unsigned))?;
+        self.u32(0)?;
+        self.end_frame(base)?;
+        if spec.object {
+            self.u8(1)?;
+        } else {
+            self.bytes(&[0; 16][..2 * spec.width])?;
+        }
+        self.end_frame(leaf_frame)?;
+        self.end_frame(object)?;
+        Ok(reference)
+    }
+
     fn fill(&mut self) -> io::Result<()> {
         let f = self.begin_frame(2)?;
         self.u16(0)?;

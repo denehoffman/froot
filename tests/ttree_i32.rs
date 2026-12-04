@@ -175,10 +175,7 @@ fn exact_schema_handles_reject_foreign_and_unselected_fields_before_io() {
         unselected.shape(),
         Some(Shape::Primitive(PrimitiveType::F32))
     );
-    assert_eq!(
-        tree.prepare(&fixed).err().unwrap().kind,
-        ErrorKind::Unsupported
-    );
+    assert_eq!(fixed.shape(), Some(Shape::FixedArray(PrimitiveType::I32)));
     let plan = tree.prepare(&field).unwrap();
     assert_eq!(plan.explain().physical_branch, b"value.I");
     assert_eq!(plan.explain().basket_count, 3);

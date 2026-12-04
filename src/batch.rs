@@ -8,7 +8,7 @@ enum BatchValues {
     Scalar(BatchScalar),
     Record {
         storage: crate::value::RecordStorage,
-        source: crate::SourceClass,
+        source: Option<crate::SourceClass>,
         discovery: FieldHandle,
     },
 }
@@ -122,7 +122,7 @@ impl EventBatch {
         field: &FieldHandle,
     ) -> Result<Option<&crate::SourceClass>, Error> {
         Ok(match &self.selected(field)?.data.values {
-            BatchValues::Record { source, .. } => Some(source),
+            BatchValues::Record { source, .. } => source.as_ref(),
             _ => None,
         })
     }
@@ -163,6 +163,17 @@ impl EventBatch {
         storage: crate::value::RecordStorage,
         charge: Reservation,
     ) -> Self {
+        Self::structural(field, discovery, Some(source), start, rows, storage, charge)
+    }
+    pub(crate) fn structural(
+        field: FieldHandle,
+        discovery: FieldHandle,
+        source: Option<crate::SourceClass>,
+        start: u64,
+        rows: usize,
+        storage: crate::value::RecordStorage,
+        charge: Reservation,
+    ) -> Self {
         Self {
             data: Rc::new(BatchData {
                 field,
@@ -188,6 +199,7 @@ impl EventBatch {
 /// A borrowed dynamic column over immutable batch-owned native storage.
 enum ColumnValues<'a> {
     Primitive(PrimitiveSlice<'a>),
+    FixedArray(FixedArrayColumns<'a>),
     Record(crate::RecordColumns<'a>),
     Bytes(crate::BytesColumns<'a>),
     Sequence(crate::SequenceColumns<'a>),
@@ -222,6 +234,14 @@ impl<'a> Column<'a> {
             Some(Shape::Primitive(_)) => {
                 ColumnValues::Primitive(storage.primitive_column(backing_field))
             }
+            Some(Shape::FixedArray(_)) => {
+                let dimensions = schema.dimensions_at(field.index);
+                ColumnValues::FixedArray(FixedArrayColumns {
+                    dimensions,
+                    values: storage.primitive_column(backing_field),
+                    per_row: dimensions.iter().product(),
+                })
+            }
             Some(Shape::Record) => ColumnValues::Record(crate::RecordColumns::new_at(
                 schema,
                 storage,
@@ -245,6 +265,12 @@ impl<'a> Column<'a> {
     pub fn as_primitive(&self) -> Result<PrimitiveSlice<'a>, Error> {
         match self.values {
             ColumnValues::Primitive(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_fixed_array(&self) -> Result<FixedArrayColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::FixedArray(values) => Ok(values),
             _ => Err(column_type()),
         }
     }
@@ -342,12 +368,69 @@ fn column_type() -> Error {
     )
 }
 
+/// Native row-major values of a fixed array, retaining its dimensions.
+#[derive(Clone, Copy, Debug)]
+pub struct FixedArrayView<'a> {
+    dimensions: &'a [usize],
+    values: PrimitiveSlice<'a>,
+}
+
+impl<'a> FixedArrayView<'a> {
+    pub fn dimensions(&self) -> &'a [usize] {
+        self.dimensions
+    }
+    pub fn values(&self) -> PrimitiveSlice<'a> {
+        self.values
+    }
+}
+
+/// A borrowed fixed-array column. Values are contiguous in entry order,
+/// with the last dimension varying fastest within each entry.
+#[derive(Clone, Copy, Debug)]
+pub struct FixedArrayColumns<'a> {
+    dimensions: &'a [usize],
+    values: PrimitiveSlice<'a>,
+    per_row: usize,
+}
+
+impl<'a> FixedArrayColumns<'a> {
+    pub fn dimensions(&self) -> &'a [usize] {
+        self.dimensions
+    }
+    pub fn values(&self) -> PrimitiveSlice<'a> {
+        self.values
+    }
+    pub fn len(&self) -> usize {
+        self.values.len() / self.per_row
+    }
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+    pub fn row(&self, row: usize) -> Result<FixedArrayView<'a>, Error> {
+        if row >= self.len() {
+            return Err(Error::codec(
+                ErrorKind::InvalidRequest,
+                "fixed array row out of bounds",
+            ));
+        }
+        Ok(FixedArrayView {
+            dimensions: self.dimensions,
+            values: self
+                .values
+                .range(row * self.per_row..(row + 1) * self.per_row),
+        })
+    }
+}
+
 /// Lightweight checked access borrowing the same storage as bulk columns.
 pub struct EventRow<'a> {
     batch: &'a EventBatch,
     index: usize,
 }
 impl<'a> EventRow<'a> {
+    pub fn fixed_array(&self, field: &FieldHandle) -> Result<FixedArrayView<'a>, Error> {
+        self.batch.column(field)?.as_fixed_array()?.row(self.index)
+    }
     pub fn record(&self, field: &FieldHandle) -> Result<crate::RecordView<'a>, Error> {
         self.batch.column(field)?.as_record()?.row(self.index)
     }

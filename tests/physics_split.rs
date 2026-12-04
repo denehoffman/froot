@@ -64,8 +64,8 @@ fn split_values_are_retained_at_original_entries_without_other_members() {
     let standalone_x = child(&three, b"fX");
     let unrelated = tree.schema().field_named(b"unrelated").unwrap().unwrap();
     assert_eq!(
-        tree.prepare(&unrelated).err().unwrap().kind,
-        ErrorKind::Unsupported
+        unrelated.shape(),
+        Some(Shape::FixedArray(PrimitiveType::F32))
     );
     let mut retained = None;
     for (field, path) in [

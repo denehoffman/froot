@@ -129,6 +129,7 @@ impl Element {
 #[derive(Clone, Copy)]
 pub(crate) enum Profile {
     Scalar(LeafClass),
+    Fixed(u16),
     Physics,
     Clones,
 }
@@ -143,7 +144,7 @@ impl Profile {
     fn tables(self) -> [&'static [Class]; 3] {
         [
             CLASSES,
-            if matches!(self, Self::Scalar(_)) {
+            if matches!(self, Self::Scalar(_) | Self::Fixed(_)) {
                 &[]
             } else {
                 super::physics_metadata::CLASSES
@@ -159,14 +160,23 @@ impl Profile {
         self.tables()
             .into_iter()
             .flatten()
-            .map(move |class| -> &'a Class {
-                if let Self::Scalar(leaf) = self
-                    && class.name == b"TLeafI"
-                {
-                    return leaf_declaration(leaf);
+            .filter_map(move |class| -> Option<&'a Class> {
+                match self {
+                    Self::Scalar(leaf) if class.name == b"TLeafI" => Some(leaf_declaration(leaf)),
+                    Self::Fixed(_) if class.name == b"TLeafI" => None,
+                    _ => Some(class),
                 }
-                class
             })
+            .chain(
+                LeafClass::ALL
+                    .into_iter()
+                    .filter_map(move |leaf| match self {
+                        Self::Fixed(mask) if mask & leaf.mask() != 0 => {
+                            Some(leaf_declaration(leaf))
+                        }
+                        _ => None,
+                    }),
+            )
     }
     pub(super) fn emit<W: Write + Seek>(
         self,
@@ -176,13 +186,7 @@ impl Profile {
         let list = e.begin_frame(5)?;
         e.tobject()?;
         e.string(b"")?;
-        e.u32(
-            self.tables()
-                .iter()
-                .map(|classes| classes.len() as u32)
-                .sum::<u32>()
-                + extra.iter().flatten().count() as u32,
-        )?;
+        e.u32(self.classes().count() as u32 + extra.iter().flatten().count() as u32)?;
         for class in self.classes().chain(extra.iter().flatten().copied()) {
             let (object, _) = e.object(b"TStreamerInfo")?;
             let info = e.begin_frame(10)?;

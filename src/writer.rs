@@ -2,6 +2,8 @@ mod builtin_metadata;
 mod clones_metadata;
 mod compressed;
 mod encode;
+mod fixed;
+pub use fixed::{FixedLeaf, LeafValues};
 pub(crate) mod metadata;
 mod physics_metadata;
 use crate::resources::BudgetArray;
@@ -175,6 +177,7 @@ pub struct FileWriter<W> {
     compression: Option<ZlibOutput>,
     compression_settings: u32,
     record: Option<RecordTarget>,
+    fixed: Option<fixed::Target>,
     index: BudgetArray<BasketIndex>,
     baskets: usize,
     entries: u64,
@@ -196,6 +199,11 @@ struct RecordRequest<'a> {
     registry: &'a crate::EncoderRegistry,
     standalone: bool,
 }
+enum TargetRequest<'a> {
+    Scalar(crate::PrimitiveType),
+    Record(RecordRequest<'a>),
+    Fixed(&'a [FixedLeaf<'a>]),
+}
 impl<W: Write + Seek> FileWriter<W> {
     pub fn new(
         destination: W,
@@ -213,7 +221,30 @@ impl<W: Write + Seek> FileWriter<W> {
         scalar: crate::PrimitiveType,
         options: WriteOptions,
     ) -> Result<Self, WriteFailure<W>> {
-        Self::new_inner(destination, tree, field, options, scalar, None)
+        Self::new_inner(
+            destination,
+            tree,
+            field,
+            options,
+            TargetRequest::Scalar(scalar),
+        )
+    }
+    /// Create one ordinary TTree leaf-list branch with fixed entry width.
+    /// Leaf offsets and the on-disk row follow declaration order.
+    pub fn new_leaflist_tree(
+        destination: W,
+        tree: &[u8],
+        branch: &[u8],
+        leaves: &[FixedLeaf<'_>],
+        options: WriteOptions,
+    ) -> Result<Self, WriteFailure<W>> {
+        Self::new_inner(
+            destination,
+            tree,
+            branch,
+            options,
+            TargetRequest::Fixed(leaves),
+        )
     }
     pub fn new_record_tree(
         destination: W,
@@ -228,8 +259,7 @@ impl<W: Write + Seek> FileWriter<W> {
             tree,
             field,
             options,
-            crate::PrimitiveType::I32,
-            Some(RecordRequest {
+            TargetRequest::Record(RecordRequest {
                 target,
                 registry,
                 standalone: false,
@@ -248,8 +278,7 @@ impl<W: Write + Seek> FileWriter<W> {
             name,
             name,
             options,
-            crate::PrimitiveType::I32,
-            Some(RecordRequest {
+            TargetRequest::Record(RecordRequest {
                 target,
                 registry,
                 standalone: true,
@@ -261,13 +290,16 @@ impl<W: Write + Seek> FileWriter<W> {
         tree: &[u8],
         field: &[u8],
         options: WriteOptions,
-        scalar: crate::PrimitiveType,
-        record_request: Option<RecordRequest<'_>>,
+        request: TargetRequest<'_>,
     ) -> Result<Self, WriteFailure<W>> {
         let untouched = WriteProgress {
             stage: WriteStage::Untouched,
             accepted_entries: 0,
             extent: None,
+        };
+        let scalar = match request {
+            TargetRequest::Scalar(scalar) => scalar,
+            _ => crate::PrimitiveType::I32,
         };
         let prepare = (|| -> Result<_, Error> {
             let original = destination
@@ -319,17 +351,29 @@ impl<W: Write + Seek> FileWriter<W> {
                 }
             };
 
-            let record = record_request
-                .map(|request| {
+            let (record, fixed) = match request {
+                TargetRequest::Record(request) => {
                     let encoder = request.registry.prepare(request.target, &budget)?;
                     let declarations = encoder.extra_declarations()?;
-                    Ok::<_, Error>(RecordTarget {
-                        encoder,
-                        standalone: request.standalone,
-                        declarations,
-                    })
-                })
-                .transpose()?;
+                    (
+                        Some(RecordTarget {
+                            encoder,
+                            standalone: request.standalone,
+                            declarations,
+                        }),
+                        None,
+                    )
+                }
+                TargetRequest::Fixed(leaves) => (
+                    None,
+                    Some(fixed::Target::new(&budget, tree, field, leaves)?),
+                ),
+                TargetRequest::Scalar(_) => (None, None),
+            };
+            let profile = fixed.as_ref().map_or(
+                metadata::Profile::Scalar(scalar.leaf().class),
+                |(target, _, _)| metadata::Profile::Fixed(target.classes),
+            );
             let owner = budget
                 .reserve((std::mem::size_of::<Self>() - std::mem::size_of::<Option<W>>()) as u64)?;
             // Raw metadata streams with bounded framing. The zlib path also
@@ -340,28 +384,36 @@ impl<W: Write + Seek> FileWriter<W> {
             let declarations = budget.reserve(if record.is_some() {
                 0
             } else {
-                metadata::Profile::Scalar(scalar.leaf().class).resident_bytes()
+                profile.resident_bytes()
             })?;
             let mut tree_owned = budget.allocate_buffer(tree.len())?;
             tree_owned.as_mut_slice().copy_from_slice(tree);
             let mut field_owned = budget.allocate_buffer(field.len())?;
             field_owned.as_mut_slice().copy_from_slice(field);
-            let mut title =
-                budget.allocate_buffer(record.as_ref().map_or(field.len() + 2, |record| {
-                    record.encoder.target().name().len()
-                }))?;
-            if let Some(record) = &record {
-                title
-                    .as_mut_slice()
-                    .copy_from_slice(record.encoder.target().name());
+            let (fixed, fixed_schema, title) = if let Some((target, schema, title)) = fixed {
+                (Some(target), Some(schema), title)
             } else {
-                title.as_mut_slice()[..field.len()].copy_from_slice(field);
-                title.as_mut_slice()[field.len()..].copy_from_slice(&[b'/', scalar.leaf().code]);
-            }
+                let mut title =
+                    budget.allocate_buffer(record.as_ref().map_or(field.len() + 2, |record| {
+                        record.encoder.target().name().len()
+                    }))?;
+                if let Some(record) = &record {
+                    title
+                        .as_mut_slice()
+                        .copy_from_slice(record.encoder.target().name());
+                } else {
+                    title.as_mut_slice()[..field.len()].copy_from_slice(field);
+                    title.as_mut_slice()[field.len()..]
+                        .copy_from_slice(&[b'/', scalar.leaf().code]);
+                }
+                (None, None, title)
+            };
             let pending = budget.allocate_buffer(0)?;
             let index = BudgetArray::filled(&budget, 0, BasketIndex::default(), 0)?;
             let offsets = BudgetArray::filled(&budget, 0, 0u32, 0)?;
-            let schema = if let Some(record) = &record {
+            let schema = if let Some(schema) = fixed_schema {
+                schema
+            } else if let Some(record) = &record {
                 if record.standalone {
                     record.encoder.schema().clone()
                 } else {
@@ -389,6 +441,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 index,
                 schema,
                 record,
+                fixed,
                 offsets,
                 compression,
             ))
@@ -405,6 +458,7 @@ impl<W: Write + Seek> FileWriter<W> {
             index,
             schema,
             record,
+            fixed,
             offsets,
             compression,
         ) = match prepare {
@@ -432,6 +486,7 @@ impl<W: Write + Seek> FileWriter<W> {
             compression,
             compression_settings: options.compression.settings(),
             record,
+            fixed,
             index,
             baskets: 0,
             entries: 0,
@@ -443,7 +498,7 @@ impl<W: Write + Seek> FileWriter<W> {
             _finish: finish,
             _declarations: declarations,
         };
-        if let Err(cause) = writer.admit_initial_zlib_buffers() {
+        if let Err(cause) = writer.admit_initial_output() {
             return Err(WriteFailure {
                 destination: writer.destination.take().unwrap(),
                 error: cause.into(),
@@ -481,8 +536,21 @@ impl<W: Write + Seek> FileWriter<W> {
             }
         }
     }
-    // Empty trees and standalone keys have known finish bounds before bootstrap.
-    fn admit_initial_zlib_buffers(&mut self) -> Result<(), Error> {
+    // Validate fixed leaf-list metadata before bootstrap, even for an empty raw tree.
+    // Zlib output also reserves its known initial finish buffers here.
+    fn admit_initial_output(&mut self) -> Result<(), Error> {
+        let fixed_tree_size = self
+            .fixed
+            .as_ref()
+            .map(|_| {
+                encode::tree_size(&self.names(), &[], 0).map_err(|_| {
+                    Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "fixed leaf-list metadata exceeds ROOT frame",
+                    )
+                })
+            })
+            .transpose()?;
         let Some(compression) = &self.compression else {
             return Ok(());
         };
@@ -500,7 +568,10 @@ impl<W: Write + Seek> FileWriter<W> {
             )
         } else {
             let tree_key = encode::key_bytes(b"TTree", names.tree, b"", false);
-            let tree_body = encode::tree_size(&names, &[], 0).map_err(measure)?;
+            let tree_body = match fixed_tree_size {
+                Some(size) => size,
+                None => encode::tree_size(&names, &[], 0).map_err(measure)?,
+            };
             (
                 tree_body,
                 compressed::metadata_stage(tree_key, tree_body, info_body),
@@ -554,6 +625,7 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
+            fixed: self.fixed.as_ref(),
             scalar: self.scalar,
             compression: self.compression_settings,
             class: self
@@ -743,7 +815,11 @@ impl<W: Write + Seek> FileWriter<W> {
         Ok(())
     }
     fn row_capacity(&self) -> usize {
-        self.record.as_ref().map_or(self.scalar.width(), |record| {
+        let fixed = self
+            .fixed
+            .as_ref()
+            .map_or(self.scalar.width(), |target| target.width);
+        self.record.as_ref().map_or(fixed, |record| {
             record.encoder.encoded_capacity() + record.encoder.target().name().len() + 2
         })
     }
@@ -753,10 +829,10 @@ impl<W: Write + Seek> FileWriter<W> {
     /// Append borrowed values with the exact declared target type.
     pub fn append_scalars(&mut self, values: crate::PrimitiveSlice<'_>) -> Result<(), WriteError> {
         self.check_open()?;
-        if self.record.is_some() {
+        if self.record.is_some() || self.fixed.is_some() {
             return Err(self.preflight_error(Error::codec(
                 ErrorKind::InvalidRequest,
-                "record writer requires record input",
+                "scalar input requires a scalar writer target",
             )));
         }
         if values.kind() != self.scalar {
@@ -900,6 +976,7 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
+            fixed: self.fixed.as_ref(),
             scalar: self.scalar,
             compression: self.compression_settings,
             class: self
@@ -984,6 +1061,9 @@ impl<W: Write + Seek> FileWriter<W> {
         Ok(())
     }
     fn metadata_profile(&self) -> metadata::Profile {
+        if let Some(target) = &self.fixed {
+            return metadata::Profile::Fixed(target.classes);
+        }
         match self.encoder() {
             Some(encoder) => metadata::Profile::for_target(Some(encoder.target().name())),
             None => metadata::Profile::Scalar(self.scalar.leaf().class),
@@ -1034,6 +1114,7 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
+            fixed: self.fixed.as_ref(),
             scalar: self.scalar,
             compression: self.compression_settings,
             class: self

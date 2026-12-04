@@ -1,0 +1,696 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "producer": {
+    "file": {
+      "size": 22690,
+      "sha256": "ce645a36036e1026a6ea218aee5bfe2e83fc46828ef0e585fa71c46e9eaca474"
+    },
+    "branches": {
+      "matrix": {
+        "title": "matrix[2][3]/I",
+        "leaves": [
+          {
+            "name": "matrix",
+            "title": "matrix[2][3]",
+            "class": "TLeafI",
+            "type": "Int_t",
+            "count": 6,
+            "width": 4,
+            "offset": 0,
+            "unsigned": false
+          }
+        ],
+        "baskets": [
+          {
+            "seek": 272,
+            "stored": 315,
+            "first": 0,
+            "stop": 10,
+            "entry_bytes": 24,
+            "transport": "raw",
+            "payload_sha256": "7b730a0c9260935e5e889d9ca6bdb10c9115136f8cc16a417079908b67289666"
+          },
+          {
+            "seek": 1261,
+            "stored": 387,
+            "first": 10,
+            "stop": 23,
+            "entry_bytes": 24,
+            "transport": "raw",
+            "payload_sha256": "518203861d0291e067cadfa504cc7250bb7b78d2463804663faf18e025b95fa0"
+          },
+          {
+            "seek": 2433,
+            "stored": 459,
+            "first": 23,
+            "stop": 39,
+            "entry_bytes": 24,
+            "transport": "raw",
+            "payload_sha256": "19f94978decb4d4030f9f92e0248520dbef0684a884132e28b05e5edac90e63b"
+          }
+        ]
+      },
+      "single": {
+        "title": "single[1]/O",
+        "leaves": [
+          {
+            "name": "single",
+            "title": "single[1]",
+            "class": "TLeafO",
+            "type": "Bool_t",
+            "count": 1,
+            "width": 1,
+            "offset": 0,
+            "unsigned": false
+          }
+        ],
+        "baskets": [
+          {
+            "seek": 587,
+            "stored": 85,
+            "first": 0,
+            "stop": 10,
+            "entry_bytes": 1,
+            "transport": "raw",
+            "payload_sha256": "18db40f653640507f5341c4766ff69ef46f40e9d32a9b565d78c97a87c280f75"
+          },
+          {
+            "seek": 1648,
+            "stored": 88,
+            "first": 10,
+            "stop": 23,
+            "entry_bytes": 1,
+            "transport": "raw",
+            "payload_sha256": "006bdd2938c1e7b217bfbe396f6d858f293cd742247c03a472e2c6eef0cc9d67"
+          },
+          {
+            "seek": 2892,
+            "stored": 91,
+            "first": 23,
+            "stop": 39,
+            "entry_bytes": 1,
+            "transport": "raw",
+            "payload_sha256": "278abfb53cf32e306305c34f6ad5469b82453fa58f29fd339bf1615e7ffb4331"
+          }
+        ]
+      },
+      "packet": {
+        "title": "energy/D:tag/i:bins[2][2]/s",
+        "leaves": [
+          {
+            "name": "energy",
+            "title": "energy",
+            "class": "TLeafD",
+            "type": "Double_t",
+            "count": 1,
+            "width": 8,
+            "offset": 0,
+            "unsigned": false
+          },
+          {
+            "name": "tag",
+            "title": "tag",
+            "class": "TLeafI",
+            "type": "UInt_t",
+            "count": 1,
+            "width": 4,
+            "offset": 8,
+            "unsigned": true
+          },
+          {
+            "name": "bins",
+            "title": "bins[2][2]",
+            "class": "TLeafS",
+            "type": "UShort_t",
+            "count": 4,
+            "width": 2,
+            "offset": 12,
+            "unsigned": true
+          }
+        ],
+        "baskets": [
+          {
+            "seek": 672,
+            "stored": 275,
+            "first": 0,
+            "stop": 10,
+            "entry_bytes": 20,
+            "transport": "raw",
+            "payload_sha256": "122ee9ed530d4a4625be4bc681abd147512cd12ff98c6307b0c00e681ca94ba9"
+          },
+          {
+            "seek": 1736,
+            "stored": 335,
+            "first": 10,
+            "stop": 23,
+            "entry_bytes": 20,
+            "transport": "raw",
+            "payload_sha256": "f2c6b198cdd07a04fd3ee5537d6860251d3fe32e6b0134cf996be6d8426a8976"
+          },
+          {
+            "seek": 2983,
+            "stored": 395,
+            "first": 23,
+            "stop": 39,
+            "entry_bytes": 20,
+            "transport": "raw",
+            "payload_sha256": "79d1c4f347d7c465c7faa9b4a9f068717194f446c12d7db3c0308658a015f7ad"
+          }
+        ]
+      }
+    },
+    "classes": {
+      "TLeafD": [
+        1,
+        294553462
+      ],
+      "TLeafI": [
+        1,
+        2120920601
+      ],
+      "TLeafO": [
+        1,
+        44976339
+      ],
+      "TLeafS": [
+        1,
+        353169103
+      ]
+    }
+  },
+  "writer": {
+    "matrix-raw": {
+      "file": {
+        "size": 18268,
+        "sha256": "5b718bb53d1e7aa48dd7e0287dae9595844f854bef413d1b7fbcd7342f0313c2"
+      },
+      "branches": {
+        "matrix": {
+          "title": "matrix[2][3]/I",
+          "leaves": [
+            {
+              "name": "matrix",
+              "title": "matrix[2][3]",
+              "class": "TLeafI",
+              "type": "Int_t",
+              "count": 6,
+              "width": 4,
+              "offset": 0,
+              "unsigned": false
+            }
+          ],
+          "baskets": [
+            {
+              "seek": 216,
+              "stored": 267,
+              "first": 0,
+              "stop": 8,
+              "entry_bytes": 24,
+              "transport": "raw",
+              "payload_sha256": "1e67dea3e74a54448c126cc3f5daed854b178b41223191749f2b6a3e8812e9cd"
+            },
+            {
+              "seek": 483,
+              "stored": 267,
+              "first": 8,
+              "stop": 16,
+              "entry_bytes": 24,
+              "transport": "raw",
+              "payload_sha256": "4faa612391483db4c929a9d064100e2bb1d8f9b48335c5c77f124760dfaffdfb"
+            },
+            {
+              "seek": 750,
+              "stored": 267,
+              "first": 16,
+              "stop": 24,
+              "entry_bytes": 24,
+              "transport": "raw",
+              "payload_sha256": "cd8fece553c6c29e4902357e2a1b598512afc65972b3abeeb6ccb9acc525333c"
+            },
+            {
+              "seek": 1017,
+              "stored": 267,
+              "first": 24,
+              "stop": 32,
+              "entry_bytes": 24,
+              "transport": "raw",
+              "payload_sha256": "58c3948cc07d5585d56ea2780a9836da81722c82e27f15759361897eaee9e4f5"
+            },
+            {
+              "seek": 1284,
+              "stored": 243,
+              "first": 32,
+              "stop": 39,
+              "entry_bytes": 24,
+              "transport": "raw",
+              "payload_sha256": "427d7205b5a674d267925c40344598c3a49eeafc55f3a57333f220775e441144"
+            }
+          ]
+        }
+      },
+      "classes": {
+        "TLeafI": [
+          1,
+          2120920601
+        ]
+      }
+    },
+    "single-raw": {
+      "file": {
+        "size": 17361,
+        "sha256": "dc7617f041888041f9bfcd828bd398b58cd63856840e9503dca55d21409be875"
+      },
+      "branches": {
+        "single": {
+          "title": "single[1]/O",
+          "leaves": [
+            {
+              "name": "single",
+              "title": "single[1]",
+              "class": "TLeafO",
+              "type": "Bool_t",
+              "count": 1,
+              "width": 1,
+              "offset": 0,
+              "unsigned": false
+            }
+          ],
+          "baskets": [
+            {
+              "seek": 216,
+              "stored": 83,
+              "first": 0,
+              "stop": 8,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "9d523143304148a2b2d887da817f10830e37f50d7689ca5a9e69f10d7b2eb31f"
+            },
+            {
+              "seek": 299,
+              "stored": 83,
+              "first": 8,
+              "stop": 16,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "9d523143304148a2b2d887da817f10830e37f50d7689ca5a9e69f10d7b2eb31f"
+            },
+            {
+              "seek": 382,
+              "stored": 83,
+              "first": 16,
+              "stop": 24,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "9d523143304148a2b2d887da817f10830e37f50d7689ca5a9e69f10d7b2eb31f"
+            },
+            {
+              "seek": 465,
+              "stored": 83,
+              "first": 24,
+              "stop": 32,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "9d523143304148a2b2d887da817f10830e37f50d7689ca5a9e69f10d7b2eb31f"
+            },
+            {
+              "seek": 548,
+              "stored": 82,
+              "first": 32,
+              "stop": 39,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "fea39f507b5f24e140008c4a01ac057b393f69e9de0254bb16a39de440c90ca6"
+            }
+          ]
+        }
+      },
+      "classes": {
+        "TLeafO": [
+          1,
+          44976339
+        ]
+      }
+    },
+    "packet-raw": {
+      "file": {
+        "size": 19373,
+        "sha256": "6987a0fbd3af1cd61833acb057c4494f8c6692ac3bc2e57b51aca06a2443d5a6"
+      },
+      "branches": {
+        "packet": {
+          "title": "energy/D:tag/i:bins[2][2]/s",
+          "leaves": [
+            {
+              "name": "energy",
+              "title": "energy",
+              "class": "TLeafD",
+              "type": "Double_t",
+              "count": 1,
+              "width": 8,
+              "offset": 0,
+              "unsigned": false
+            },
+            {
+              "name": "tag",
+              "title": "tag",
+              "class": "TLeafI",
+              "type": "UInt_t",
+              "count": 1,
+              "width": 4,
+              "offset": 8,
+              "unsigned": true
+            },
+            {
+              "name": "bins",
+              "title": "bins[2][2]",
+              "class": "TLeafS",
+              "type": "UShort_t",
+              "count": 4,
+              "width": 2,
+              "offset": 12,
+              "unsigned": true
+            }
+          ],
+          "baskets": [
+            {
+              "seek": 216,
+              "stored": 235,
+              "first": 0,
+              "stop": 8,
+              "entry_bytes": 20,
+              "transport": "raw",
+              "payload_sha256": "d0a4704023545e366a7603de3e1b2c058455a4d58c5ac380ff5cbc6e0f16ce2b"
+            },
+            {
+              "seek": 451,
+              "stored": 235,
+              "first": 8,
+              "stop": 16,
+              "entry_bytes": 20,
+              "transport": "raw",
+              "payload_sha256": "1345140aa3c87fc9bd309c979c4b04fb5794e4c32c3cd3fde73a4d571afdad69"
+            },
+            {
+              "seek": 686,
+              "stored": 235,
+              "first": 16,
+              "stop": 24,
+              "entry_bytes": 20,
+              "transport": "raw",
+              "payload_sha256": "a7eba9ae78dce5a71f21681266bcc39a210e1bb083d84cdfac5f685a2c5ec8c3"
+            },
+            {
+              "seek": 921,
+              "stored": 235,
+              "first": 24,
+              "stop": 32,
+              "entry_bytes": 20,
+              "transport": "raw",
+              "payload_sha256": "14c47e7c22399699c7cdb0de3e58bdb4b0df488e4fa39fe9d76415c9c28e198f"
+            },
+            {
+              "seek": 1156,
+              "stored": 215,
+              "first": 32,
+              "stop": 39,
+              "entry_bytes": 20,
+              "transport": "raw",
+              "payload_sha256": "ce8e2cd464529551820306d441af74375031bbb53e2a080db666a9280e5e908b"
+            }
+          ]
+        }
+      },
+      "classes": {
+        "TLeafD": [
+          1,
+          294553462
+        ],
+        "TLeafI": [
+          1,
+          2120920601
+        ],
+        "TLeafS": [
+          1,
+          353169103
+        ]
+      }
+    },
+    "matrix-zlib": {
+      "file": {
+        "size": 5787,
+        "sha256": "699b8d8b0743fdd6842893694b7ea9989cde6add5620b2762908293f67ffe44c"
+      },
+      "branches": {
+        "matrix": {
+          "title": "matrix[2][3]/I",
+          "leaves": [
+            {
+              "name": "matrix",
+              "title": "matrix[2][3]",
+              "class": "TLeafI",
+              "type": "Int_t",
+              "count": 6,
+              "width": 4,
+              "offset": 0,
+              "unsigned": false
+            }
+          ],
+          "baskets": [
+            {
+              "seek": 216,
+              "stored": 185,
+              "first": 0,
+              "stop": 8,
+              "entry_bytes": 24,
+              "transport": "zlib",
+              "payload_sha256": "1e67dea3e74a54448c126cc3f5daed854b178b41223191749f2b6a3e8812e9cd"
+            },
+            {
+              "seek": 401,
+              "stored": 188,
+              "first": 8,
+              "stop": 16,
+              "entry_bytes": 24,
+              "transport": "zlib",
+              "payload_sha256": "4faa612391483db4c929a9d064100e2bb1d8f9b48335c5c77f124760dfaffdfb"
+            },
+            {
+              "seek": 589,
+              "stored": 187,
+              "first": 16,
+              "stop": 24,
+              "entry_bytes": 24,
+              "transport": "zlib",
+              "payload_sha256": "cd8fece553c6c29e4902357e2a1b598512afc65972b3abeeb6ccb9acc525333c"
+            },
+            {
+              "seek": 776,
+              "stored": 187,
+              "first": 24,
+              "stop": 32,
+              "entry_bytes": 24,
+              "transport": "zlib",
+              "payload_sha256": "58c3948cc07d5585d56ea2780a9836da81722c82e27f15759361897eaee9e4f5"
+            },
+            {
+              "seek": 963,
+              "stored": 178,
+              "first": 32,
+              "stop": 39,
+              "entry_bytes": 24,
+              "transport": "zlib",
+              "payload_sha256": "427d7205b5a674d267925c40344598c3a49eeafc55f3a57333f220775e441144"
+            }
+          ]
+        }
+      },
+      "classes": {
+        "TLeafI": [
+          1,
+          2120920601
+        ]
+      }
+    },
+    "single-zlib": {
+      "file": {
+        "size": 5262,
+        "sha256": "ff3851dab6aa8f647ffe7630acf3b4737f2266c5654913a5f8995873a36c8f28"
+      },
+      "branches": {
+        "single": {
+          "title": "single[1]/O",
+          "leaves": [
+            {
+              "name": "single",
+              "title": "single[1]",
+              "class": "TLeafO",
+              "type": "Bool_t",
+              "count": 1,
+              "width": 1,
+              "offset": 0,
+              "unsigned": false
+            }
+          ],
+          "baskets": [
+            {
+              "seek": 216,
+              "stored": 83,
+              "first": 0,
+              "stop": 8,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "9d523143304148a2b2d887da817f10830e37f50d7689ca5a9e69f10d7b2eb31f"
+            },
+            {
+              "seek": 299,
+              "stored": 83,
+              "first": 8,
+              "stop": 16,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "9d523143304148a2b2d887da817f10830e37f50d7689ca5a9e69f10d7b2eb31f"
+            },
+            {
+              "seek": 382,
+              "stored": 83,
+              "first": 16,
+              "stop": 24,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "9d523143304148a2b2d887da817f10830e37f50d7689ca5a9e69f10d7b2eb31f"
+            },
+            {
+              "seek": 465,
+              "stored": 83,
+              "first": 24,
+              "stop": 32,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "9d523143304148a2b2d887da817f10830e37f50d7689ca5a9e69f10d7b2eb31f"
+            },
+            {
+              "seek": 548,
+              "stored": 82,
+              "first": 32,
+              "stop": 39,
+              "entry_bytes": 1,
+              "transport": "raw",
+              "payload_sha256": "fea39f507b5f24e140008c4a01ac057b393f69e9de0254bb16a39de440c90ca6"
+            }
+          ]
+        }
+      },
+      "classes": {
+        "TLeafO": [
+          1,
+          44976339
+        ]
+      }
+    },
+    "packet-zlib": {
+      "file": {
+        "size": 5974,
+        "sha256": "e978dc72ca979baceecd715e87fb1b21c42de1e67a22285d2606f66afa526afe"
+      },
+      "branches": {
+        "packet": {
+          "title": "energy/D:tag/i:bins[2][2]/s",
+          "leaves": [
+            {
+              "name": "energy",
+              "title": "energy",
+              "class": "TLeafD",
+              "type": "Double_t",
+              "count": 1,
+              "width": 8,
+              "offset": 0,
+              "unsigned": false
+            },
+            {
+              "name": "tag",
+              "title": "tag",
+              "class": "TLeafI",
+              "type": "UInt_t",
+              "count": 1,
+              "width": 4,
+              "offset": 8,
+              "unsigned": true
+            },
+            {
+              "name": "bins",
+              "title": "bins[2][2]",
+              "class": "TLeafS",
+              "type": "UShort_t",
+              "count": 4,
+              "width": 2,
+              "offset": 12,
+              "unsigned": true
+            }
+          ],
+          "baskets": [
+            {
+              "seek": 216,
+              "stored": 186,
+              "first": 0,
+              "stop": 8,
+              "entry_bytes": 20,
+              "transport": "zlib",
+              "payload_sha256": "d0a4704023545e366a7603de3e1b2c058455a4d58c5ac380ff5cbc6e0f16ce2b"
+            },
+            {
+              "seek": 402,
+              "stored": 193,
+              "first": 8,
+              "stop": 16,
+              "entry_bytes": 20,
+              "transport": "zlib",
+              "payload_sha256": "1345140aa3c87fc9bd309c979c4b04fb5794e4c32c3cd3fde73a4d571afdad69"
+            },
+            {
+              "seek": 595,
+              "stored": 191,
+              "first": 16,
+              "stop": 24,
+              "entry_bytes": 20,
+              "transport": "zlib",
+              "payload_sha256": "a7eba9ae78dce5a71f21681266bcc39a210e1bb083d84cdfac5f685a2c5ec8c3"
+            },
+            {
+              "seek": 786,
+              "stored": 186,
+              "first": 24,
+              "stop": 32,
+              "entry_bytes": 20,
+              "transport": "zlib",
+              "payload_sha256": "14c47e7c22399699c7cdb0de3e58bdb4b0df488e4fa39fe9d76415c9c28e198f"
+            },
+            {
+              "seek": 972,
+              "stored": 175,
+              "first": 32,
+              "stop": 39,
+              "entry_bytes": 20,
+              "transport": "zlib",
+              "payload_sha256": "ce8e2cd464529551820306d441af74375031bbb53e2a080db666a9280e5e908b"
+            }
+          ]
+        }
+      },
+      "classes": {
+        "TLeafD": [
+          1,
+          294553462
+        ],
+        "TLeafI": [
+          1,
+          2120920601
+        ],
+        "TLeafS": [
+          1,
+          353169103
+        ]
+      }
+    }
+  }
+}

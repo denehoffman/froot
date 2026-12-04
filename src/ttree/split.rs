@@ -29,7 +29,7 @@ impl Inventory {
         let end = start.checked_add(additional).ok_or_else(|| {
             Error::new(
                 ErrorKind::ResourceLimit,
-                "split branch inventory",
+                "TTree field inventory",
                 self.origin,
                 0,
             )
@@ -51,11 +51,11 @@ impl Inventory {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Span {
-    start: usize,
-    len: usize,
+    pub(super) start: usize,
+    pub(super) len: usize,
 }
 impl Span {
-    fn of(value: &[u8], bytes: &[u8]) -> Self {
+    pub(super) fn of(value: &[u8], bytes: &[u8]) -> Self {
         Self {
             start: value.as_ptr() as usize - bytes.as_ptr() as usize,
             len: value.len(),
@@ -64,7 +64,7 @@ impl Span {
     pub(super) fn iter(self) -> Range<usize> {
         self.start..self.start + self.len
     }
-    fn name(self, bytes: &[u8]) -> &[u8] {
+    pub(super) fn name(self, bytes: &[u8]) -> &[u8] {
         &bytes[self.iter()]
     }
 }
@@ -514,19 +514,27 @@ pub(super) fn schema(
         &TREE_CLASSES,
         branches.iter().enumerate().map(|(index, branch)| {
             let qualified = branch.element.and_then(|element| element.qualified);
-            let shape = qualified.map(|q| q.shape).or_else(|| {
-                branch
-                    .primitive
-                    .filter(|_| branch.readable && branch.element.is_none())
-                    .map(Shape::Primitive)
-            });
+            let shape = qualified
+                .map(|q| q.shape)
+                .or_else(|| branch.fixed.map(|layout| layout.shape()))
+                .or_else(|| {
+                    branch
+                        .primitive
+                        .filter(|_| branch.readable && branch.element.is_none())
+                        .map(Shape::Primitive)
+                });
             let logical_name = qualified
                 .and_then(|q| q.name)
                 .unwrap_or_else(|| branch.physical_name(bytes));
             let child = branch
                 .element
                 .filter(|element| element.children.len != 0)
-                .map(|_| index + 1);
+                .map(|_| index + 1)
+                .or_else(|| {
+                    branch
+                        .fixed
+                        .and_then(|layout| layout.members().map(|_| index + 1))
+                });
             let virtual_record =
                 qualified.is_some_and(|q| q.clones_root.is_some() && q.shape == Shape::Record);
             (
@@ -537,15 +545,20 @@ pub(super) fn schema(
                     .filter(move |_| !virtual_record)
                     .chain(branch.split_metadata()),
                 child,
+                super::fixed::dimensions(branch.fixed, bytes),
             )
         }),
         (0..branches.len() + 1).map(|node| {
             if node == 0 {
                 (0, roots)
             } else {
-                branches[node - 1].element.map_or((0, 0), |element| {
-                    (element.children.start, element.children.len)
-                })
+                let branch = branches[node - 1];
+                let span = branch
+                    .fixed
+                    .and_then(super::fixed::Layout::members)
+                    .or_else(|| branch.element.map(|element| element.children))
+                    .unwrap_or_default();
+                (span.start, span.len)
             }
         }),
     )

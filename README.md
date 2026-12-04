@@ -14,7 +14,10 @@ An ordinary scalar TTree projection prepares one checked field handle and
 returns retained event batches. It admits Boolean, signed and unsigned 8-,
 16-, 32- and 64-bit integers, and ordinary `f32` and `f64` leaves. It reads
 actual ROOT metadata and complete baskets in Rust. Batch boundaries may cross
-basket boundaries.
+basket boundaries. Fixed arrays retain all dimensions, including singleton axes.
+A fixed multi-leaf branch is a record whose members can also be selected
+individually. A branch with one differently named leaf retains that name
+as a record member.
 
 ```rust
 use froot::{ReadOptions, RootFile};
@@ -650,6 +653,20 @@ Reader columns expose typed accessors such as `as_u64` and `as_f32`, and
 `as_primitive` exposes the same borrowed slice with its type. Integer widths,
 signedness, and ordinary float bits are preserved through each direction.
 
+Use `FileWriter::new_leaflist_tree` to declare the members of one fixed-width
+branch as `FixedLeaf` values in ROOT leaf order. An empty dimension slice
+declares a scalar. Append columns in that order with `append_leaflist`, using
+`LeafValues::Scalar` for scalars and `LeafValues::FixedArray` for arrays.
+Every array column retains its exact dimensions and stores entries in row-major
+order. The writer checks all column types, dimensions and row counts before
+accepting the append.
+
+Discover fixed array dimensions with `FieldHandle::dimensions` and borrow
+native values through `Column::as_fixed_array` or `EventRow::fixed_array`.
+For a multi-leaf branch, use `Column::as_record` or `EventRow::record` to access
+children in leaf order. A child can also be passed to `tree.prepare`, whose
+explanation names the physical branch that supplies the complete basket.
+
 Declare literal tree/field names and the scalar target before appending, including
 for an empty tree. Names preserve bytes; empty/NUL names and format-incompatible
 key widths are rejected. The row count per basket is explicit and independent
@@ -774,6 +791,8 @@ The [i32 TTree corpus](tests/fixtures/ttree_i32/README.md) records its pinned
 producer, expected values, framing evidence, basket inventories and exclusions.
 The [scalar corpus](tests/fixtures/ttree_scalars/README.md) verifies every scalar
 target and its exact values in fresh Rust output with pinned ROOT.
+The [fixed leaf-list corpus](tests/fixtures/ttree_fixed/README.md) verifies array
+dimensions, member layouts, and exact basket bytes with pinned ROOT.
 The [zlib corpus](tests/fixtures/ttree_zlib/README.md) records compressed key
 and basket layouts, dependency features, and independent ROOT readback.
 The [multi-branch corpus](tests/fixtures/ttree_projection/README.md) records

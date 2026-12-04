@@ -12,7 +12,7 @@ mod schema;
 mod ttree;
 mod writer;
 
-pub use batch::{Column, EventBatch, EventRow};
+pub use batch::{Column, EventBatch, EventRow, FixedArrayColumns, FixedArrayView};
 pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile};
 pub use error::{Error, ErrorKind, ReadContext};
 pub use mapping::{EventMapping, PreparedMapping, TypedBatch, TypedRows};
@@ -26,8 +26,8 @@ pub use ttree::{
     ReadBranch, ReadExplanation, TTree,
 };
 pub use writer::{
-    Aborted, FileWriter, Finished, WriteCompression, WriteError, WriteFailure, WriteOptions,
-    WriteProgress, WriteStage, WriterState,
+    Aborted, FileWriter, Finished, FixedLeaf, LeafValues, WriteCompression, WriteError,
+    WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterState,
 };
 
 mod decoder;
