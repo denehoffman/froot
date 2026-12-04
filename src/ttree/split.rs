@@ -1,4 +1,5 @@
 //! The admitted object-member subset of TBranchElement and TLeafElement.
+pub(super) mod clones;
 use super::*;
 use crate::{MemoryBudget, MetadataClass, SourceCatalog, SourceClass};
 
@@ -71,11 +72,14 @@ impl Span {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Leaf {
     name: Span,
+    position: usize,
+    count: Option<usize>,
     id: i32,
     kind: i32,
     len: usize,
     width: usize,
-    independent: bool,
+    scalar: bool,
+    unsigned: bool,
 }
 #[derive(Clone, Copy, Default)]
 pub(super) struct Element {
@@ -83,15 +87,31 @@ pub(super) struct Element {
     pub leaf: Leaf,
     pub leaf_count: usize,
     pub offset_table: bool,
+    pub branch_offset: u32,
     pub layout_ok: bool,
     class: Span,
     parent: Span,
+    clones_name: Span,
+    position: usize,
+    count: Option<usize>,
+    has_second_count: bool,
+    maximum: u32,
     version: u16,
     checksum: u32,
     id: i32,
     kind: i32,
     streamer_type: i32,
     qualified: Option<Qualified>,
+}
+impl Element {
+    fn ordinary(self) -> bool {
+        self.layout_ok
+            && self.branch_offset == 0
+            && self.clones_name.len == 0
+            && self.maximum == 0
+            && self.count.is_none()
+            && !self.has_second_count
+    }
 }
 #[derive(Clone, Copy)]
 struct Qualified {
@@ -100,9 +120,24 @@ struct Qualified {
     shape: Shape,
     declaring_class: Physics,
     value_class: Physics,
+    clones_root: Option<usize>,
+    clones_column: Option<&'static clones::ColumnSpec>,
 }
 
-pub(super) fn parse_leaf(body: &mut Wire<'_>, map: &mut ObjectMap) -> Result<Leaf, Error> {
+fn pointer_position(wire: &mut Wire<'_>, map: &mut ObjectMap) -> Result<Option<usize>, Error> {
+    let position = wire.at;
+    Ok(match wire.pointer(map)? {
+        Pointer::Null => None,
+        Pointer::Reference(target) => Some(target),
+        Pointer::Object { .. } => Some(position),
+    })
+}
+
+pub(super) fn parse_leaf(
+    body: &mut Wire<'_>,
+    map: &mut ObjectMap,
+    position: usize,
+) -> Result<Leaf, Error> {
     let mut leaf = body.frame(1)?;
     let mut base = leaf.frame(2)?;
     let name = Span::of(base.named()?, body.bytes);
@@ -114,18 +149,21 @@ pub(super) fn parse_leaf(body: &mut Wire<'_>, map: &mut ObjectMap) -> Result<Lea
     if range > 1 || unsigned > 1 {
         return Err(base.bad("invalid split leaf boolean"));
     }
-    let independent = matches!(base.pointer(map)?, Pointer::Null) && offset == 0 && range == 0;
+    let count = pointer_position(&mut base, map)?;
     base.finish()?;
     let id = leaf.u32()? as i32;
     let kind = leaf.u32()? as i32;
     leaf.finish()?;
     Ok(Leaf {
         name,
+        position,
+        count,
         id,
         kind,
         len,
         width,
-        independent,
+        scalar: offset == 0 && range == 0,
+        unsigned: unsigned != 0,
     })
 }
 
@@ -133,23 +171,21 @@ pub(super) fn parse_element(
     wire: &mut Wire<'_>,
     map: &mut ObjectMap,
     branch: &mut Branch,
+    position: usize,
 ) -> Result<(), Error> {
     let element = branch.element.as_mut().expect("split descriptor");
     element.class = Span::of(wire.string()?, wire.bytes);
     element.parent = Span::of(wire.string()?, wire.bytes);
-    let clones_empty = wire.string()?.is_empty();
+    element.clones_name = Span::of(wire.string()?, wire.bytes);
+    element.position = position;
     element.checksum = wire.u32()?;
     element.version = wire.u16()?;
     element.id = wire.u32()? as i32;
     element.kind = wire.u32()? as i32;
     element.streamer_type = wire.u32()? as i32;
-    let maximum = wire.u32()?;
-    let count = wire.pointer(map)?;
-    let count2 = wire.pointer(map)?;
-    element.layout_ok &= clones_empty
-        && maximum == 0
-        && matches!(count, Pointer::Null)
-        && matches!(count2, Pointer::Null);
+    element.maximum = wire.u32()?;
+    element.count = pointer_position(wire, map)?;
+    element.has_second_count = pointer_position(wire, map)?.is_some();
     Ok(())
 }
 
@@ -251,19 +287,23 @@ fn catalog_agrees(member: Member, id: i32, source: &SourceClass) -> bool {
     })
 }
 
-pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) {
+pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) -> Result<(), Error> {
     for index in 0..roots {
         let branch = inventory.as_slice()[index];
         let Some(element) = branch.element else {
             continue;
         };
+        if element.kind == 3 {
+            clones::qualify(inventory, index, element, bytes)?;
+            continue;
+        }
         let class = match element.class.name(bytes) {
             b"TLorentzVector" => Physics::Lorentz,
             b"TVector3" => Physics::Vector,
             _ => continue,
         };
         let expected = class.evidence();
-        if element.layout_ok
+        if element.ordinary()
             && element.version == expected.version
             && Some(element.checksum) == expected.checksum
             && element.id == -2
@@ -284,16 +324,20 @@ pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) {
                     shape: Shape::Record,
                     declaring_class: class,
                     value_class: class,
+                    clones_root: None,
+                    clones_column: None,
                 },
             );
             qualify_children(inventory, index, element.children, class, bytes);
         }
     }
+    Ok(())
 }
 
 fn mark(inventory: &mut Inventory, index: usize, qualified: Qualified) {
     let mut branch = inventory.as_slice()[index];
-    branch.readable = matches!(qualified.shape, Shape::Primitive(_));
+    branch.readable =
+        qualified.clones_root.is_some() || matches!(qualified.shape, Shape::Primitive(_));
     branch
         .element
         .as_mut()
@@ -315,7 +359,7 @@ fn qualify_children(
         let Some(element) = branch.element else {
             continue;
         };
-        if !element.layout_ok
+        if !element.ordinary()
             || element.class.name(bytes) != class.name()
             || element.parent.name(bytes) != class.name()
             || element.version != expected.version
@@ -369,7 +413,8 @@ fn qualify_children(
                     || leaf.kind != member.code
                     || leaf.len != 1
                     || leaf.width != width
-                    || !leaf.independent
+                    || !leaf.scalar
+                    || leaf.count.is_some()
                     || leaf.name.name(bytes) != branch.physical_name(bytes)
                     || element.offset_table != matches!(member.value, MemberValue::Bits)
                 {
@@ -387,6 +432,8 @@ fn qualify_children(
                 shape,
                 declaring_class: class,
                 value_class,
+                clones_root: None,
+                clones_column: None,
             },
         );
     }
@@ -436,6 +483,13 @@ impl Branch {
     pub(super) fn split_metadata(self) -> impl Iterator<Item = MetadataClass<'static>> + Clone {
         let qualified = self.element.and_then(|element| element.qualified);
         [
+            qualified
+                .filter(|q| q.shape == Shape::Sequence)
+                .map(|_| MetadataClass {
+                    name: b"TClonesArray",
+                    version: 4,
+                    checksum: Some(0xb6c0ca63),
+                }),
             qualified.map(|q| q.declaring_class.evidence()),
             qualified
                 .filter(|q| q.value_class != q.declaring_class)
@@ -471,10 +525,15 @@ pub(super) fn schema(
                 .element
                 .filter(|element| element.children.len != 0)
                 .map(|_| index + 1);
+            let virtual_record =
+                qualified.is_some_and(|q| q.clones_root.is_some() && q.shape == Shape::Record);
             (
                 logical_name,
                 shape,
-                branch.metadata_classes().chain(branch.split_metadata()),
+                branch
+                    .metadata_classes()
+                    .filter(move |_| !virtual_record)
+                    .chain(branch.split_metadata()),
                 child,
             )
         }),

@@ -116,6 +116,11 @@ impl DecoderFactory for Clones {
             DecodeTransport::Memberwise => ElementPlan::Memberwise(
                 request.prepare_memberwise_child(element.name(), element.version())?,
             ),
+            DecodeTransport::Split => {
+                return Err(
+                    request.error(ErrorKind::Unsupported, "split collection uses a TTree plan")
+                );
+            }
         };
         let base = request.prepare_child(b"TObject", Some(1))?;
         let schema = Schema::record(

@@ -185,9 +185,10 @@ impl<'a> Wire<'a> {
             return Ok(Pointer::Null);
         }
         if count & 0x40000000 == 0 {
-            map.position(count, 2)
+            let position = map
+                .position(count, 2)
                 .ok_or_else(|| self.bad("invalid object reference tag"))?;
-            return Ok(Pointer::Reference);
+            return Ok(Pointer::Reference(position));
         }
         let mut body = self.counted(count)?;
         let class_position = body.at;
@@ -211,7 +212,7 @@ impl<'a> Wire<'a> {
 }
 pub(crate) enum Pointer<'a> {
     Null,
-    Reference,
+    Reference(usize),
     Object { class: &'a [u8], body: Wire<'a> },
 }
 pub(crate) struct ObjectMap {

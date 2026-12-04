@@ -446,7 +446,7 @@ TVector3 records. Both layouts use the same sequence views and retain the
 array's persisted bypass bit. `ObjectPlan::transport()` and
 `PreparedRead::transport()` expose the selected mode. Custom dense action layouts
 use the separate exact class/version capability in `DecoderRegistry::register_memberwise`.
-Sparse memberwise arrays, split collection branches, changed contained selectors,
+Sparse memberwise arrays, changed contained selectors,
 nested variable element growth and reference graphs fail explicitly.
 Offsets, name arenas, element columns,
 metadata and old/new growth coexist under the file owner's budget, and retained
@@ -457,6 +457,17 @@ independent ROOT readback and traceable failures. The
 extent with fresh ROOT event state, including holes after dense events. The
 [memberwise corpus](tests/fixtures/clones_memberwise/README.md) verifies the
 bypass flag, action grouping and embedded frames independently with ROOT.
+
+Dense split `TClonesArray` branches for `TLorentzVector` 4 and `TVector3` 3
+expose sequences of element records directly. The stored count defines the
+length and order of each event's slots. Selecting an element member or group
+keeps the sequence axis and the selected member's record path. The reader
+fetches the count baskets and the baskets for the selected members, even when
+their entry boundaries differ. `PreparedRead::explain().branches()` lists these
+dependencies and `PreparedRead::transport()` reports `DecodeTransport::Split`.
+The qualified layout covers dense slot data and the
+persisted element members. Sparse split arrays and split output are outside
+this profile. See the [split clones corpus](tests/fixtures/clones_split/README.md).
 
 Physics writing uses an independent `EncoderRegistry`, with exact declared
 TLorentzVector 4, TVector3 3 and TObject 1 targets. Decoder registrations confer

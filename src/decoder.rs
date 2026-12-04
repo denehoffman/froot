@@ -22,6 +22,8 @@ pub enum DecodeTransport {
     Objectwise,
     /// Dense collection actions serialized one group of members at a time.
     Memberwise,
+    /// Dataset branches holding separate stored members and their dependencies.
+    Split,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecoderFraming {
@@ -639,7 +641,7 @@ pub(crate) fn annotate(
         DecodeTransport::Objectwise,
     )
 }
-fn annotate_transport(
+pub(crate) fn annotate_transport(
     mut error: Error,
     source: &SourceClass,
     key_offset: Option<u64>,
