@@ -5,6 +5,7 @@ use super::{
 use crate::{PrimitiveType, leaf::LeafClass};
 use std::io::{self, Seek, Write};
 
+#[derive(PartialEq, Eq)]
 pub struct Class {
     pub(crate) name: &'static [u8],
     pub(crate) version: u32,
@@ -27,11 +28,13 @@ impl Class {
         }
     }
 }
+#[derive(PartialEq, Eq)]
 pub(crate) struct Counter {
     pub version: u32,
     pub name: &'static [u8],
     pub class: &'static [u8],
 }
+#[derive(PartialEq, Eq)]
 pub struct Element {
     pub(crate) kind: &'static [u8],
     pub(crate) version: u16,
@@ -201,7 +204,7 @@ impl Profile {
             },
         ]
     }
-    fn classes<'a>(self) -> impl Iterator<Item = &'a Class> + Clone {
+    pub(super) fn classes<'a>(self) -> impl Iterator<Item = &'a Class> + Clone {
         self.tables()
             .into_iter()
             .flatten()
@@ -229,64 +232,10 @@ impl Profile {
         e: &mut Encoder<'_, W>,
         extra: &[Option<&Class>],
     ) -> io::Result<()> {
-        let list = e.begin_frame(5)?;
-        e.tobject()?;
-        e.string(b"")?;
-        e.u32(self.classes().count() as u32 + extra.iter().flatten().count() as u32)?;
-        for class in self.classes().chain(extra.iter().flatten().copied()) {
-            let (object, _) = e.object(b"TStreamerInfo")?;
-            let info = e.begin_frame(10)?;
-            e.named(class.name, b"")?;
-            e.u32(class.checksum)?;
-            e.u32(class.version)?;
-            let (elements_object, _) = e.object(b"TObjArray")?;
-            let elements = e.array(class.elements.len())?;
-            for el in class.elements {
-                let (object, _) = e.object(el.kind)?;
-                let derived = e.begin_frame(el.version)?;
-                let base = e.begin_frame(4)?;
-                e.named(el.name, el.title)?;
-                e.u32(el.type_code)?;
-                e.u32(el.size)?;
-                e.u32(el.array_len)?;
-                e.u32(el.array_dim)?;
-                for index in el.max_index {
-                    e.u32(index)?;
-                }
-                e.string(el.type_name)?;
-                e.end_frame(base)?;
-                if let Some(version) = el.base_version {
-                    e.u32(version)?;
-                }
-                if let Some(counter) = &el.counter {
-                    e.u32(counter.version)?;
-                    e.string(counter.name)?;
-                    e.string(counter.class)?;
-                }
-                if let Some((kind, contained)) = el.stl {
-                    e.u32(kind)?;
-                    e.u32(contained)?;
-                }
-                e.end_frame(derived)?;
-                e.end_frame(object)?;
-            }
-            e.end_frame(elements)?;
-            e.end_frame(elements_object)?;
-            e.end_frame(info)?;
-            e.end_frame(object)?;
-            e.u8(0)?; // Empty TList per-element option, distinct from TString.
-        }
-        e.end_frame(list)
+        emit_classes(e, self.classes().chain(extra.iter().flatten().copied()))
     }
     pub(super) fn size(self, extra: &[Option<&Class>]) -> io::Result<usize> {
-        let mut sink = ByteCounter::default();
-        let mut e = Encoder {
-            sink: &mut sink,
-            pos: 0,
-            base: 0,
-        };
-        self.emit(&mut e, extra)?;
-        Ok(e.pos as usize)
+        measure_classes(self.classes().chain(extra.iter().flatten().copied()))
     }
     pub(crate) fn resident_bytes(self) -> u64 {
         let tables = self.tables();
@@ -300,6 +249,73 @@ impl Profile {
             .sum::<usize>();
         bytes as u64
     }
+}
+
+pub(super) fn emit_classes<'a, W: Write + Seek>(
+    e: &mut Encoder<'_, W>,
+    classes: impl Iterator<Item = &'a Class> + Clone,
+) -> io::Result<()> {
+    let list = e.begin_frame(5)?;
+    e.tobject()?;
+    e.string(b"")?;
+    e.u32(classes.clone().count() as u32)?;
+    for class in classes {
+        let (object, _) = e.object(b"TStreamerInfo")?;
+        let info = e.begin_frame(10)?;
+        e.named(class.name, b"")?;
+        e.u32(class.checksum)?;
+        e.u32(class.version)?;
+        let (elements_object, _) = e.object(b"TObjArray")?;
+        let elements = e.array(class.elements.len())?;
+        for el in class.elements {
+            let (object, _) = e.object(el.kind)?;
+            let derived = e.begin_frame(el.version)?;
+            let base = e.begin_frame(4)?;
+            e.named(el.name, el.title)?;
+            e.u32(el.type_code)?;
+            e.u32(el.size)?;
+            e.u32(el.array_len)?;
+            e.u32(el.array_dim)?;
+            for index in el.max_index {
+                e.u32(index)?;
+            }
+            e.string(el.type_name)?;
+            e.end_frame(base)?;
+            if let Some(version) = el.base_version {
+                e.u32(version)?;
+            }
+            if let Some(counter) = &el.counter {
+                e.u32(counter.version)?;
+                e.string(counter.name)?;
+                e.string(counter.class)?;
+            }
+            if let Some((kind, contained)) = el.stl {
+                e.u32(kind)?;
+                e.u32(contained)?;
+            }
+            e.end_frame(derived)?;
+            e.end_frame(object)?;
+        }
+        e.end_frame(elements)?;
+        e.end_frame(elements_object)?;
+        e.end_frame(info)?;
+        e.end_frame(object)?;
+        e.u8(0)?; // Empty TList per-element option, distinct from TString.
+    }
+    e.end_frame(list)
+}
+
+pub(super) fn measure_classes<'a>(
+    classes: impl Iterator<Item = &'a Class> + Clone,
+) -> io::Result<usize> {
+    let mut sink = ByteCounter::default();
+    let mut e = Encoder {
+        sink: &mut sink,
+        pos: 0,
+        base: 0,
+    };
+    emit_classes(&mut e, classes)?;
+    Ok(e.pos as usize)
 }
 impl Class {
     pub(crate) fn storage_bytes(&self) -> usize {

@@ -7,6 +7,11 @@ mod encode;
 mod fixed;
 pub use fixed::{FixedLeaf, LeafValues};
 pub(crate) mod metadata;
+mod multi;
+pub use multi::{
+    DatasetHandle, DirectoryHandle, KeyCycle, MultiFileWriter, MultiFinished, ObjectHandle,
+    TreeWriteTarget,
+};
 mod physics_metadata;
 mod strings;
 mod vector_metadata;
@@ -41,6 +46,30 @@ impl WriteCompression {
             Self::Raw => 0,
             Self::Zlib { level } => 100 + u32::from(level),
         }
+    }
+}
+fn validate_compression(compression: WriteCompression) -> Result<(), Error> {
+    match compression {
+        WriteCompression::Raw => Ok(()),
+        WriteCompression::Zlib { level } if !(1..=9).contains(&level) => Err(Error::codec(
+            ErrorKind::InvalidRequest,
+            "invalid ROOT zlib compression level",
+        )),
+        WriteCompression::Zlib { .. } if !cfg!(feature = "zlib") => Err(Error::codec(
+            ErrorKind::Unsupported,
+            "ROOT zlib feature is disabled",
+        )),
+        WriteCompression::Zlib { .. } => Ok(()),
+    }
+}
+fn open_compression(
+    budget: &MemoryBudget,
+    compression: WriteCompression,
+) -> Result<Option<ZlibOutput>, Error> {
+    validate_compression(compression)?;
+    match compression {
+        WriteCompression::Raw => Ok(None),
+        WriteCompression::Zlib { level } => ZlibOutput::new(budget, level).map(Some),
     }
 }
 impl WriteOptions {
@@ -189,9 +218,10 @@ pub struct FileWriter<W> {
     entries: u64,
     target: usize,
     extent: u64,
+    coordinated_tail: Option<u64>,
     progress: WriteStage,
     failure: Option<WriteError>,
-    _owner: Reservation,
+    _owner: Option<Reservation>,
     _finish: Reservation,
     _declarations: Reservation,
 }
@@ -205,11 +235,24 @@ struct RecordRequest<'a> {
     registry: &'a crate::EncoderRegistry,
     standalone: bool,
 }
+#[derive(Clone, Copy)]
+struct WriterConfig {
+    basket_entries: usize,
+    compression: WriteCompression,
+}
 enum TargetRequest<'a> {
     Scalar(crate::PrimitiveType),
     Record(RecordRequest<'a>),
     Fixed(&'a [FixedLeaf<'a>]),
     CString(usize),
+}
+impl TargetRequest<'_> {
+    fn key_class(&self) -> &[u8] {
+        match self {
+            Self::Record(request) if request.standalone => request.target.name,
+            _ => b"TTree",
+        }
+    }
 }
 impl<W: Write + Seek> FileWriter<W> {
     pub fn new(
@@ -304,205 +347,24 @@ impl<W: Write + Seek> FileWriter<W> {
             accepted_entries: 0,
             extent: None,
         };
-        let cstring = match request {
-            TargetRequest::CString(maximum) => match strings::CStringTarget::new(maximum, field) {
-                Ok(target) => Some(target),
-                Err(error) => {
-                    return Err(WriteFailure {
-                        destination,
-                        error: error.into(),
-                        progress: untouched,
-                    });
-                }
-            },
-            _ => None,
+        let config = WriterConfig {
+            basket_entries: options.basket_entries,
+            compression: options.compression,
         };
-        let scalar = match request {
-            TargetRequest::Scalar(scalar) => scalar,
-            _ => crate::PrimitiveType::I32,
-        };
-        let prepare = (|| -> Result<_, Error> {
-            check_empty(&mut destination)?;
-            for name in [tree, field] {
-                if name.is_empty() || name.contains(&0) {
-                    return Err(Error::new(
-                        ErrorKind::InvalidRequest,
-                        "invalid literal writer name",
-                        0,
-                        name.len() as u64,
-                    ));
-                }
-            }
-            if encode::key_bytes(b"TBasket", field, tree, true) + 19 > i16::MAX as usize {
-                return Err(Error::new(
-                    ErrorKind::InvalidRequest,
-                    "basket key header exceeds admitted width",
-                    0,
-                    0,
-                ));
-            }
-            let budget = crate::capacity::resolve(options.memory)?;
-            let compression = match options.compression {
-                WriteCompression::Raw => None,
-                WriteCompression::Zlib { level } if (1..=9).contains(&level) => {
-                    Some(ZlibOutput::new(&budget, level)?)
-                }
-                WriteCompression::Zlib { .. } => {
-                    return Err(Error::codec(
-                        ErrorKind::InvalidRequest,
-                        "invalid ROOT zlib compression level",
-                    ));
-                }
-            };
-
-            let (record, fixed) = match request {
-                TargetRequest::Record(request) => {
-                    let encoder = request.registry.prepare(request.target, &budget)?;
-                    let declarations = encoder.extra_declarations()?;
-                    (
-                        Some(RecordTarget {
-                            encoder,
-                            standalone: request.standalone,
-                            declarations,
-                        }),
-                        None,
-                    )
-                }
-                TargetRequest::Fixed(leaves) => (
-                    None,
-                    Some(fixed::Target::new(&budget, tree, field, leaves)?),
-                ),
-                TargetRequest::Scalar(_) | TargetRequest::CString(_) => (None, None),
-            };
-            let profile = fixed.as_ref().map_or(
-                metadata::Profile::Scalar(scalar.leaf().class),
-                |(target, _, _)| metadata::Profile::Fixed(target.classes),
-            );
-            let profile = if cstring.is_some() {
-                metadata::Profile::CString
-            } else {
-                profile
-            };
-            let owner = budget
-                .reserve((std::mem::size_of::<Self>() - std::mem::size_of::<Option<W>>()) as u64)?;
-            // Raw metadata streams with bounded framing. The zlib path also
-            // charges its explicit staging of each measured metadata unit.
-            let finish = budget.reserve(256)?;
-            // Reserve a conservative per-owner bound for shared read-only
-            // built-in declaration tables as well as dynamic schema storage.
-            let declarations = budget.reserve(if record.is_some() {
-                0
-            } else {
-                profile.resident_bytes()
-            })?;
-            let mut tree_owned = budget.allocate_buffer(tree.len())?;
-            tree_owned.as_mut_slice().copy_from_slice(tree);
-            let mut field_owned = budget.allocate_buffer(field.len())?;
-            field_owned.as_mut_slice().copy_from_slice(field);
-            let (fixed, fixed_schema, title) = if let Some((target, schema, title)) = fixed {
-                (Some(target), Some(schema), title)
-            } else {
-                let mut title =
-                    budget.allocate_buffer(record.as_ref().map_or(field.len() + 2, |record| {
-                        record.encoder.target().name().len()
-                    }))?;
-                if let Some(record) = &record {
-                    title
-                        .as_mut_slice()
-                        .copy_from_slice(record.encoder.target().name());
-                } else {
-                    title.as_mut_slice()[..field.len()].copy_from_slice(field);
-                    let code = if cstring.is_some() {
-                        b'C'
-                    } else {
-                        scalar.leaf().code
-                    };
-                    title.as_mut_slice()[field.len()..].copy_from_slice(&[b'/', code]);
-                }
-                (None, None, title)
-            };
-            let pending = budget.allocate_buffer(0)?;
-            let index = BudgetArray::filled(&budget, 0, BasketIndex::default(), 0)?;
-            let offsets = BudgetArray::filled(&budget, 0, 0u32, 0)?;
-            let schema = if let Some(schema) = fixed_schema {
-                schema
-            } else if let Some(record) = &record {
-                if record.standalone {
-                    record.encoder.schema().clone()
-                } else {
-                    let shape = if record.encoder.string_encoding().is_some()
-                        && record.encoder.schema().single_bytes().is_some()
-                    {
-                        crate::FieldType::Bytes
-                    } else if let Some(profile) = record.encoder.vector_profile()
-                        && record
-                            .encoder
-                            .schema()
-                            .single_primitive_sequence()
-                            .is_some_and(|field| {
-                                field.sequence_primitive() == Some(profile.kind)
-                                    && field.inner_dimensions() == Some(&[])
-                            })
-                    {
-                        crate::FieldType::PrimitiveSequence(profile.kind, &[])
-                    } else {
-                        crate::FieldType::Record(record.encoder.schema())
-                    };
-                    crate::Schema::record(
-                        &budget,
-                        tree,
-                        &[crate::RecordField {
-                            name: field,
-                            value: shape,
-                        }],
-                    )?
-                }
-            } else if cstring.is_some() {
-                crate::Schema::record(
-                    &budget,
-                    tree,
-                    &[crate::RecordField {
-                        name: field,
-                        value: crate::FieldType::Bytes,
-                    }],
-                )?
-            } else {
-                metadata::target_schema(&budget, tree, field, scalar)?
-            };
-            Ok((
-                budget,
-                owner,
-                finish,
-                declarations,
-                tree_owned,
-                field_owned,
-                title,
-                pending,
-                index,
-                schema,
-                record,
-                fixed,
-                offsets,
-                compression,
-            ))
-        })();
-        let (
-            budget,
-            owner,
-            finish,
-            declarations,
-            tree,
-            field,
-            title,
-            pending,
-            index,
-            schema,
-            record,
-            fixed,
-            offsets,
-            compression,
-        ) = match prepare {
-            Ok(data) => data,
+        let prepared = check_empty(&mut destination)
+            .and_then(|()| crate::capacity::resolve(options.memory))
+            .and_then(|budget| {
+                let owner = budget.reserve(
+                    (std::mem::size_of::<Self>() - std::mem::size_of::<Option<W>>()) as u64,
+                )?;
+                let mut writer =
+                    Self::prepare_target(tree, field, budget, config, request, Some(owner))?;
+                writer.compression = open_compression(&writer.budget, config.compression)?;
+                writer.admit_initial_output()?;
+                Ok(writer)
+            });
+        let mut writer = match prepared {
+            Ok(writer) => writer,
             Err(error) => {
                 return Err(WriteFailure {
                     destination,
@@ -511,41 +373,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 });
             }
         };
-        let mut writer = Self {
-            destination: Some(destination),
-            budget,
-            tree,
-            field,
-            title,
-            schema,
-            pending,
-            used: 0,
-            pending_rows: 0,
-            offsets,
-            scalar,
-            compression,
-            compression_settings: options.compression.settings(),
-            record,
-            fixed,
-            cstring,
-            index,
-            baskets: 0,
-            entries: 0,
-            target: options.basket_entries,
-            extent: 0,
-            progress: WriteStage::Incomplete,
-            failure: None,
-            _owner: owner,
-            _finish: finish,
-            _declarations: declarations,
-        };
-        if let Err(cause) = writer.admit_initial_output() {
-            return Err(WriteFailure {
-                destination: writer.destination.take().unwrap(),
-                error: cause.into(),
-                progress: untouched,
-            });
-        }
+        writer.destination = Some(destination);
         let result = (|| {
             let sink = writer.destination.as_mut().unwrap();
             sink.seek(SeekFrom::Start(0))?;
@@ -576,6 +404,182 @@ impl<W: Write + Seek> FileWriter<W> {
                 })
             }
         }
+    }
+    fn prepare_target(
+        tree: &[u8],
+        field: &[u8],
+        budget: MemoryBudget,
+        config: WriterConfig,
+        request: TargetRequest<'_>,
+        owner: Option<Reservation>,
+    ) -> Result<Self, Error> {
+        let cstring = match request {
+            TargetRequest::CString(maximum) => Some(strings::CStringTarget::new(maximum, field)?),
+            _ => None,
+        };
+        let scalar = match request {
+            TargetRequest::Scalar(scalar) => scalar,
+            _ => crate::PrimitiveType::I32,
+        };
+        for name in [tree, field] {
+            if name.is_empty() || name.contains(&0) {
+                return Err(Error::new(
+                    ErrorKind::InvalidRequest,
+                    "invalid literal writer name",
+                    0,
+                    name.len() as u64,
+                ));
+            }
+        }
+        if encode::key_bytes(b"TBasket", field, tree, true) + 19 > i16::MAX as usize {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "basket key header exceeds admitted width",
+                0,
+                0,
+            ));
+        }
+        let (record, fixed) = match request {
+            TargetRequest::Record(request) => {
+                let encoder = request.registry.prepare(request.target, &budget)?;
+                let declarations = encoder.extra_declarations()?;
+                (
+                    Some(RecordTarget {
+                        encoder,
+                        standalone: request.standalone,
+                        declarations,
+                    }),
+                    None,
+                )
+            }
+            TargetRequest::Fixed(leaves) => (
+                None,
+                Some(fixed::Target::new(&budget, tree, field, leaves)?),
+            ),
+            TargetRequest::Scalar(_) | TargetRequest::CString(_) => (None, None),
+        };
+        let profile = fixed.as_ref().map_or(
+            metadata::Profile::Scalar(scalar.leaf().class),
+            |(target, _, _)| metadata::Profile::Fixed(target.classes),
+        );
+        let profile = if cstring.is_some() {
+            metadata::Profile::CString
+        } else {
+            profile
+        };
+        // Raw metadata streams with bounded framing. The zlib path also
+        // charges its explicit staging of each measured metadata unit.
+        let finish = budget.reserve(256)?;
+        // Reserve a conservative per-owner bound for shared read-only
+        // built-in declaration tables as well as dynamic schema storage.
+        let declarations = budget.reserve(if record.is_some() || owner.is_none() {
+            0
+        } else {
+            profile.resident_bytes()
+        })?;
+        let mut tree_owned = budget.allocate_buffer(tree.len())?;
+        tree_owned.as_mut_slice().copy_from_slice(tree);
+        let mut field_owned = budget.allocate_buffer(field.len())?;
+        field_owned.as_mut_slice().copy_from_slice(field);
+        let (fixed, fixed_schema, title) = if let Some((target, schema, title)) = fixed {
+            (Some(target), Some(schema), title)
+        } else {
+            let mut title =
+                budget.allocate_buffer(record.as_ref().map_or(field.len() + 2, |record| {
+                    record.encoder.target().name().len()
+                }))?;
+            if let Some(record) = &record {
+                title
+                    .as_mut_slice()
+                    .copy_from_slice(record.encoder.target().name());
+            } else {
+                title.as_mut_slice()[..field.len()].copy_from_slice(field);
+                let code = if cstring.is_some() {
+                    b'C'
+                } else {
+                    scalar.leaf().code
+                };
+                title.as_mut_slice()[field.len()..].copy_from_slice(&[b'/', code]);
+            }
+            (None, None, title)
+        };
+        let pending = budget.allocate_buffer(0)?;
+        let index = BudgetArray::filled(&budget, 0, BasketIndex::default(), 0)?;
+        let offsets = BudgetArray::filled(&budget, 0, 0u32, 0)?;
+        let schema = if let Some(schema) = fixed_schema {
+            schema
+        } else if let Some(record) = &record {
+            if record.standalone {
+                record.encoder.schema().clone()
+            } else {
+                let shape = if record.encoder.string_encoding().is_some()
+                    && record.encoder.schema().single_bytes().is_some()
+                {
+                    crate::FieldType::Bytes
+                } else if let Some(profile) = record.encoder.vector_profile()
+                    && record
+                        .encoder
+                        .schema()
+                        .single_primitive_sequence()
+                        .is_some_and(|field| {
+                            field.sequence_primitive() == Some(profile.kind)
+                                && field.inner_dimensions() == Some(&[])
+                        })
+                {
+                    crate::FieldType::PrimitiveSequence(profile.kind, &[])
+                } else {
+                    crate::FieldType::Record(record.encoder.schema())
+                };
+                crate::Schema::record(
+                    &budget,
+                    tree,
+                    &[crate::RecordField {
+                        name: field,
+                        value: shape,
+                    }],
+                )?
+            }
+        } else if cstring.is_some() {
+            crate::Schema::record(
+                &budget,
+                tree,
+                &[crate::RecordField {
+                    name: field,
+                    value: crate::FieldType::Bytes,
+                }],
+            )?
+        } else {
+            metadata::target_schema(&budget, tree, field, scalar)?
+        };
+        Ok(Self {
+            destination: None,
+            budget,
+            tree: tree_owned,
+            field: field_owned,
+            title,
+            schema,
+            pending,
+            used: 0,
+            pending_rows: 0,
+            offsets,
+            scalar,
+            compression: None,
+            compression_settings: config.compression.settings(),
+            record,
+            fixed,
+            cstring,
+            index,
+            baskets: 0,
+            entries: 0,
+            target: config.basket_entries,
+            extent: 0,
+            coordinated_tail: None,
+            progress: WriteStage::Incomplete,
+            failure: None,
+            _owner: owner,
+            _finish: finish,
+            _declarations: declarations,
+        })
     }
     // Validate fixed leaf-list metadata before bootstrap, even for an empty raw tree.
     // Zlib output also reserves its known initial finish buffers here.
@@ -754,15 +758,14 @@ impl<W: Write + Seek> FileWriter<W> {
             .metadata_profile()
             .size(self.extra_declarations())
             .map_err(|cause| Error::io("measuring class metadata", self.extent, 0, cause))?;
-        let finish = (tree_key
-            + tree_body
-            + encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
-            + info
-            + encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
-            + 4
-            + tree_key
-            + encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
-            + 10) as u64;
+        let other_output = self.coordinated_tail.unwrap_or_else(|| {
+            (encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
+                + info
+                + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
+                + tree_key
+                + 14) as u64
+        });
+        let finish = (tree_key + tree_body) as u64 + other_output;
         let end = self
             .extent
             .checked_add((rows as u64).saturating_mul(
@@ -1123,6 +1126,72 @@ impl<W: Write + Seek> FileWriter<W> {
             .as_ref()
             .map_or(&[], |record| record.declarations.as_slice())
     }
+    fn key_class(&self) -> &[u8] {
+        match &self.record {
+            Some(record) if record.standalone => record.encoder.target().name(),
+            _ => b"TTree",
+        }
+    }
+
+    fn remaining_output(&self) -> Result<u64, Error> {
+        let names = self.names();
+        let header = encode::key_bytes(self.key_class(), names.tree, b"", false);
+        if let Some(record) = self.record.as_ref().filter(|record| record.standalone) {
+            let body = if self.entries == 0 {
+                record.encoder.encoded_capacity()
+            } else {
+                self.used
+            };
+            return Ok((header + body) as u64);
+        }
+        let pending = usize::from(self.pending_rows != 0);
+        let index = &self.index.as_slice()[..self.baskets + pending];
+        let tree = encode::tree_size(&names, index, self.entries)
+            .map_err(|cause| Error::io("measuring pending tree output", self.extent, 0, cause))?;
+        let basket = if pending == 0 {
+            0
+        } else {
+            let offsets = if self.has_offsets() {
+                (self.pending_rows + 2) * 4
+            } else {
+                0
+            };
+            encode::basket_key_bytes(&names) + self.used + offsets
+        };
+        Ok((header + tree + basket) as u64)
+    }
+
+    fn final_key(&self) -> Result<KeyRecord<'_>, Error> {
+        let names = self.names();
+        let index = &self.index.as_slice()[..self.baskets];
+        let class = self.key_class();
+        let standalone = self.record.as_ref().is_some_and(|record| record.standalone);
+        let (decoded, body) = if standalone {
+            (
+                self.used,
+                KeyBody::Object(&self.pending.as_slice()[..self.used]),
+            )
+        } else {
+            let bytes = encode::tree_size(&names, index, self.entries).map_err(|cause| {
+                Error::io("measuring final tree metadata", self.extent, 0, cause)
+            })?;
+            (
+                bytes,
+                KeyBody::Tree {
+                    names,
+                    index,
+                    entries: self.entries,
+                },
+            )
+        };
+        Ok(KeyRecord {
+            class,
+            name: names.tree,
+            title: b"",
+            decoded,
+            body,
+        })
+    }
     fn finish_inner(&mut self) -> Result<(), WriteError> {
         self.check_open()?;
         let standalone = self.record.as_ref().is_some_and(|record| record.standalone);
@@ -1133,78 +1202,34 @@ impl<W: Write + Seek> FileWriter<W> {
             )));
         }
         self.flush_basket()?;
-        let names = self.names();
-        let index = &self.index.as_slice()[..self.baskets];
-        let body = if standalone {
-            Ok(self.used)
-        } else {
-            encode::tree_size(&names, index, self.entries)
-        }
-        .map_err(|cause| {
-            WriteError::from(Error::io(
-                "measuring final tree metadata",
-                self.extent,
-                0,
-                cause,
-            ))
-        })?;
         let tree_offset = self.extent;
-        let profile = self.metadata_profile();
-        let extra = self
-            .record
-            .as_ref()
-            .map_or(&[][..], |record| record.declarations.as_slice());
-        let class = if standalone {
-            self.record.as_ref().unwrap().encoder.target().name()
-        } else {
-            b"TTree"
-        };
-        let names = Names {
-            tree: self.tree.as_slice(),
-            field: self.field.as_slice(),
-            leaf_title: self.title.as_slice(),
-            fixed: self.fixed.as_ref(),
-            cstring: self.cstring.map(|target| target.extent),
-            scalar: self.scalar,
-            compression: self.compression_settings,
-            class: self
-                .record
-                .as_ref()
-                .map(|record| record.encoder.target().name()),
-        };
-        let info_body = profile.size(extra).map_err(|cause| {
-            WriteError::from(Error::io("measuring StreamerInfo", tree_offset, 0, cause))
-        })?;
-        let key = KeyRecord {
-            class,
-            name: names.tree,
-            title: b"",
-            decoded: body,
-            body: if standalone {
-                KeyBody::Object(&self.pending.as_slice()[..self.used])
-            } else {
-                KeyBody::Tree {
-                    names: &names,
-                    index,
-                    entries: self.entries,
-                }
-            },
-        };
-        let catalogue = KeyRecord {
-            class: b"TList",
-            name: b"StreamerInfo",
-            title: b"Doubly linked list",
-            decoded: info_body,
-            body: KeyBody::StreamerInfo { profile, extra },
-        };
-        let result = compressed::finalize(
-            self.destination.as_mut().expect("writer destination"),
-            tree_offset,
-            &key,
-            &catalogue,
-            self.compression.as_mut(),
-            self.compression_settings,
-        );
+        let mut destination = self.destination.take().expect("writer destination");
+        let mut compression = self.compression.take();
+        let result = (|| {
+            let key = self.final_key()?;
+            let profile = self.metadata_profile();
+            let extra = self.extra_declarations();
+            let info_body = profile
+                .size(extra)
+                .map_err(|cause| Error::io("measuring StreamerInfo", tree_offset, 0, cause))?;
+            let catalogue = KeyRecord {
+                class: b"TList",
+                name: b"StreamerInfo",
+                title: b"Doubly linked list",
+                decoded: info_body,
+                body: KeyBody::StreamerInfo { profile, extra },
+            };
+            compressed::finalize(
+                &mut destination,
+                tree_offset,
+                &key,
+                &catalogue,
+                compression.as_mut(),
+                self.compression_settings,
+            )
+        })();
+        self.destination = Some(destination);
+        self.compression = compression;
         match result {
             Ok(end) => {
                 self.extent = end;

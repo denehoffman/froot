@@ -1,0 +1,1094 @@
+use super::{
+    Aborted, FileWriter, FixedLeaf, KeyBody, KeyRecord, RecordRequest, TargetRequest, WriteError,
+    WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterConfig, WriterState, ZlibOutput,
+    check_empty,
+    encode::{self, DirectoryHeader, Encoder, KeyLocation, PayloadSize},
+    metadata, open_compression,
+};
+use crate::{
+    Accounting, BudgetBuffer, EncodeTarget, EncoderRegistry, Error, ErrorKind, LeafValues,
+    MemoryBudget, PreparedEncoder, PrimitiveSlice, PrimitiveType, RecordColumns, RecordView,
+    Reservation, Schema, resources::BudgetArray,
+};
+use std::{
+    io::{self, Seek, Write},
+    rc::Rc,
+};
+
+/// How to allocate an object's key cycle within its directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyCycle {
+    #[default]
+    RejectDuplicate,
+    Next,
+    Exact(i16),
+}
+
+#[derive(Clone)]
+struct Handle {
+    owner: Rc<Reservation>,
+    index: usize,
+}
+
+/// A directory in one open file writer.
+#[derive(Clone)]
+pub struct DirectoryHandle(Handle);
+/// A fixed-schema tree in one open file writer.
+#[derive(Clone)]
+pub struct DatasetHandle(Handle);
+/// A declared standalone object in one open file writer.
+#[derive(Clone)]
+pub struct ObjectHandle(Handle);
+
+/// The fixed representation of a tree's branch.
+pub enum TreeWriteTarget<'a> {
+    Scalar(PrimitiveType),
+    LeafList(&'a [FixedLeaf<'a>]),
+    CString {
+        maximum: usize,
+    },
+    Record {
+        target: EncodeTarget<'a>,
+        registry: &'a EncoderRegistry,
+    },
+}
+
+/// Receipt for a finalized multi-object file in a supplied destination.
+pub struct MultiFinished<W> {
+    pub destination: W,
+    pub extent: u64,
+    pub progress: WriteProgress,
+    pub file_version: u32,
+    entries: BudgetArray<Option<u64>>,
+    owner: Rc<Reservation>,
+}
+
+impl<W> MultiFinished<W> {
+    pub fn entries(&self, dataset: &DatasetHandle) -> Result<u64, Error> {
+        let index = check_handle(&self.owner, &dataset.0)?;
+        Ok(self.entries.as_slice()[index].expect("finalized dataset handle"))
+    }
+}
+
+struct Key {
+    name: BudgetBuffer,
+    directory: usize,
+    cycle: i16,
+    seek: u64,
+    payload: PayloadSize,
+    target: Option<usize>,
+}
+
+struct PendingKey {
+    key: Key,
+    storage: Option<KeyStorage>,
+}
+
+struct KeyStorage {
+    keys: BudgetArray<Option<Key>>,
+    order: BudgetArray<usize>,
+}
+
+struct Declarations {
+    classes: BudgetArray<Option<&'static metadata::Class>>,
+    record_bytes: u64,
+    _scope: Reservation,
+}
+
+impl Key {
+    fn class<'a, W: Write + Seek>(&self, targets: &'a [Option<FileWriter<W>>]) -> &'a [u8] {
+        match self.target {
+            Some(index) => targets[index]
+                .as_ref()
+                .expect("declared target")
+                .key_class(),
+            None => b"TDirectory",
+        }
+    }
+}
+
+/// Incrementally write trees and standalone objects into one new ROOT file.
+/// The destination and budget belong to the file, and all handles are checked
+/// against that owner. Drop performs no finalization.
+pub struct MultiFileWriter<W> {
+    destination: Option<W>,
+    budget: MemoryBudget,
+    owner: Rc<Reservation>,
+    config: WriterConfig,
+    compression: Option<ZlibOutput>,
+    keys: BudgetArray<Option<Key>>,
+    order: Option<BudgetArray<usize>>,
+    key_count: usize,
+    targets: BudgetArray<Option<FileWriter<W>>>,
+    receipt: Option<BudgetArray<Option<u64>>>,
+    target_count: usize,
+    declarations: Declarations,
+    index_bytes: u64,
+    extent: u64,
+    entries: u64,
+    stage: WriteStage,
+    failure: Option<WriteError>,
+    _control: Reservation,
+}
+
+impl<W: Write + Seek> MultiFileWriter<W> {
+    pub fn new(mut destination: W, options: WriteOptions) -> Result<Self, WriteFailure<W>> {
+        let config = WriterConfig {
+            basket_entries: options.basket_entries,
+            compression: options.compression,
+        };
+        let mut initialize = || {
+            check_empty(&mut destination)?;
+            let budget = crate::capacity::resolve(options.memory)?;
+            let control = budget
+                .reserve((std::mem::size_of::<Self>() - std::mem::size_of::<Option<W>>()) as u64)?;
+            let owner = Rc::new(budget.reserve(
+                (std::mem::size_of::<Reservation>() + 2 * std::mem::size_of::<usize>()) as u64,
+            )?);
+            let compression = open_compression(&budget, config.compression)?;
+            let keys = BudgetArray::empty_slots(&budget, 0)?;
+            let order = BudgetArray::filled(&budget, 0, 0usize, 0)?;
+            let targets = BudgetArray::empty_slots(&budget, 0)?;
+            let receipt = BudgetArray::empty_slots(&budget, 0)?;
+            let classes = declarations(&budget, &[], metadata::Profile::Fixed(0).classes())?
+                .expect("built-in declarations");
+            Ok::<_, Error>((
+                budget,
+                control,
+                owner,
+                compression,
+                keys,
+                order,
+                targets,
+                receipt,
+                classes,
+            ))
+        };
+        let (budget, control, owner, compression, keys, order, targets, receipt, classes) =
+            match initialize() {
+                Ok(state) => state,
+                Err(error) => {
+                    return Err(WriteFailure {
+                        destination,
+                        error: error.into(),
+                        progress: progress(WriteStage::Untouched, 0, None),
+                    });
+                }
+            };
+        let mut output = Encoder {
+            sink: &mut destination,
+            pos: 0,
+            base: 0,
+        };
+        if let Err(cause) = output
+            .seek(0)
+            .and_then(|()| output.prefix(config.compression.settings()))
+        {
+            return Err(WriteFailure {
+                destination,
+                error: Error::io("writing file bootstrap", 0, 0, cause).into(),
+                progress: progress(WriteStage::Incomplete, 0, None),
+            });
+        }
+        Ok(Self {
+            destination: Some(destination),
+            budget,
+            owner,
+            config,
+            compression,
+            keys,
+            order: Some(order),
+            key_count: 0,
+            targets,
+            receipt: Some(receipt),
+            target_count: 0,
+            declarations: classes,
+            index_bytes: (2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 14)
+                as u64,
+            extent: encode::PREFIX_END,
+            entries: 0,
+            stage: WriteStage::Incomplete,
+            failure: None,
+            _control: control,
+        })
+    }
+
+    pub fn root(&self) -> DirectoryHandle {
+        DirectoryHandle(self.handle(0))
+    }
+
+    pub fn accounting(&self) -> Accounting {
+        self.budget.snapshot()
+    }
+
+    pub fn memory_budget(&self) -> MemoryBudget {
+        self.budget.clone()
+    }
+
+    pub fn state(&self) -> WriterState {
+        if self.failure.is_some() {
+            WriterState::Failed
+        } else {
+            WriterState::Open
+        }
+    }
+
+    pub fn add_directory(
+        &mut self,
+        parent: &DirectoryHandle,
+        name: &[u8],
+    ) -> Result<DirectoryHandle, WriteError> {
+        self.add_directory_inner(parent, name)
+            .map_err(|error| self.with_progress(error))
+    }
+
+    fn add_directory_inner(
+        &mut self,
+        parent: &DirectoryHandle,
+        name: &[u8],
+    ) -> Result<DirectoryHandle, WriteError> {
+        self.check_open()?;
+        let directory = check_handle(&self.owner, &parent.0)?;
+        let mut pending =
+            self.prepare_key(directory, name, b"TDirectory", KeyCycle::RejectDuplicate)?;
+        let start = self.extent;
+        let location = self.location(&pending.key, start);
+        let header = encode::key_bytes(b"TDirectory", name, b"", false);
+        let index_growth = (2 * header + 4) as u64;
+        let output_growth = index_growth + (header + 60) as u64;
+        check_extent(
+            start,
+            self.remaining_output(None, &self.declarations)? + output_growth,
+        )?;
+        let mut output = Encoder {
+            sink: self.destination.as_mut().expect("writer destination"),
+            pos: start,
+            base: start,
+        };
+        let write = output
+            .located_key(b"TDirectory", name, b"", location, PayloadSize::raw(60))
+            .and_then(|()| {
+                output.directory_header(DirectoryHeader {
+                    location,
+                    name_bytes: header as u32,
+                    list: 0,
+                    list_bytes: 0,
+                })
+            });
+        if let Err(cause) = write {
+            return Err(self.fail(
+                Error::io("writing ROOT directory", start, (header + 60) as u64, cause).into(),
+            ));
+        }
+        self.extent = output.pos;
+        pending.key.seek = start;
+        pending.key.payload = PayloadSize::raw(60);
+        self.index_bytes += index_growth;
+        let position = self.insert_key(pending);
+        Ok(DirectoryHandle(self.handle(position + 1)))
+    }
+
+    pub fn add_scalar_tree(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branch: &[u8],
+        scalar: PrimitiveType,
+    ) -> Result<DatasetHandle, WriteError> {
+        self.add_tree(directory, name, branch, TreeWriteTarget::Scalar(scalar))
+    }
+
+    pub fn add_tree(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branch: &[u8],
+        target: TreeWriteTarget<'_>,
+    ) -> Result<DatasetHandle, WriteError> {
+        self.add_tree_with_cycle(directory, name, branch, target, KeyCycle::default())
+    }
+
+    pub fn add_tree_with_cycle(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branch: &[u8],
+        target: TreeWriteTarget<'_>,
+        cycle: KeyCycle,
+    ) -> Result<DatasetHandle, WriteError> {
+        let request = match target {
+            TreeWriteTarget::Scalar(kind) => TargetRequest::Scalar(kind),
+            TreeWriteTarget::LeafList(leaves) => TargetRequest::Fixed(leaves),
+            TreeWriteTarget::CString { maximum } => TargetRequest::CString(maximum),
+            TreeWriteTarget::Record { target, registry } => TargetRequest::Record(RecordRequest {
+                target,
+                registry,
+                standalone: false,
+            }),
+        };
+        self.add_target(directory, name, branch, request, cycle)
+            .map(DatasetHandle)
+            .map_err(|error| self.with_progress(error))
+    }
+
+    pub fn add_object(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        target: EncodeTarget<'_>,
+        registry: &EncoderRegistry,
+    ) -> Result<ObjectHandle, WriteError> {
+        self.add_object_with_cycle(directory, name, target, registry, KeyCycle::default())
+    }
+
+    pub fn add_object_with_cycle(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        target: EncodeTarget<'_>,
+        registry: &EncoderRegistry,
+        cycle: KeyCycle,
+    ) -> Result<ObjectHandle, WriteError> {
+        let request = TargetRequest::Record(RecordRequest {
+            target,
+            registry,
+            standalone: true,
+        });
+        self.add_target(directory, name, name, request, cycle)
+            .map(ObjectHandle)
+            .map_err(|error| self.with_progress(error))
+    }
+
+    pub fn schema(&self, dataset: &DatasetHandle) -> Result<&Schema, WriteError> {
+        Ok(self.target(&dataset.0)?.schema())
+    }
+
+    pub fn object_encoder(&self, object: &ObjectHandle) -> Result<&PreparedEncoder, WriteError> {
+        Ok(self.target(&object.0)?.encoder().expect("object handle"))
+    }
+
+    pub fn tree_encoder(
+        &self,
+        dataset: &DatasetHandle,
+    ) -> Result<Option<&PreparedEncoder>, WriteError> {
+        Ok(self.target(&dataset.0)?.encoder())
+    }
+
+    pub fn entries(&self, dataset: &DatasetHandle) -> Result<u64, WriteError> {
+        Ok(self.target(&dataset.0)?.entries())
+    }
+
+    pub fn append_scalars(
+        &mut self,
+        dataset: &DatasetHandle,
+        values: PrimitiveSlice<'_>,
+    ) -> Result<(), WriteError> {
+        self.access(&dataset.0, true, |target| target.append_scalars(values))
+    }
+
+    pub fn append_leaflist(
+        &mut self,
+        dataset: &DatasetHandle,
+        columns: &[LeafValues<'_>],
+    ) -> Result<(), WriteError> {
+        self.access(&dataset.0, true, |target| target.append_leaflist(columns))
+    }
+
+    pub fn append_strings(
+        &mut self,
+        dataset: &DatasetHandle,
+        values: &[&[u8]],
+    ) -> Result<(), WriteError> {
+        self.access(&dataset.0, true, |target| target.append_strings(values))
+    }
+
+    pub fn append_records(
+        &mut self,
+        dataset: &DatasetHandle,
+        rows: RecordColumns<'_>,
+    ) -> Result<(), WriteError> {
+        self.access(&dataset.0, true, |target| target.append_records(rows))
+    }
+
+    pub fn write_object(
+        &mut self,
+        object: &ObjectHandle,
+        input: RecordView<'_>,
+    ) -> Result<(), WriteError> {
+        self.access(&object.0, false, |target| target.write_object(input))
+    }
+
+    pub fn write_string(&mut self, object: &ObjectHandle, value: &[u8]) -> Result<(), WriteError> {
+        self.access(&object.0, false, |target| target.write_string(value))
+    }
+
+    pub fn flush(&mut self) -> Result<(), WriteError> {
+        self.check_open()?;
+        for index in 0..self.target_count {
+            self.run_target(index, false, FileWriter::flush_basket)?;
+        }
+        self.destination
+            .as_mut()
+            .expect("writer destination")
+            .flush()
+            .map_err(|cause| {
+                self.fail(
+                    Error::io("flushing incomplete destination", self.extent, 0, cause).into(),
+                )
+            })
+    }
+
+    pub fn finish(mut self) -> Result<MultiFinished<W>, WriteFailure<W>> {
+        let result = self.finalize().map_err(|error| self.with_progress(error));
+        let progress = self.write_progress();
+        let destination = self.destination.take().expect("writer destination");
+        match result {
+            Ok(entries) => Ok(MultiFinished {
+                destination,
+                extent: self.extent,
+                progress,
+                entries,
+                owner: self.owner,
+                file_version: 64004,
+            }),
+            Err(error) => Err(WriteFailure {
+                destination,
+                error,
+                progress,
+            }),
+        }
+    }
+
+    pub fn abort(mut self) -> Result<Aborted<W>, WriteFailure<W>> {
+        let progress = self.write_progress();
+        let destination = self.destination.take().expect("writer destination");
+        match self.failure {
+            Some(error) => Err(WriteFailure {
+                destination,
+                error,
+                progress,
+            }),
+            None => Ok(Aborted {
+                destination,
+                progress,
+            }),
+        }
+    }
+
+    fn handle(&self, index: usize) -> Handle {
+        Handle {
+            owner: self.owner.clone(),
+            index,
+        }
+    }
+
+    fn target(&self, handle: &Handle) -> Result<&FileWriter<W>, WriteError> {
+        let index =
+            check_handle(&self.owner, handle).map_err(|error| self.with_progress(error.into()))?;
+        Ok(self.targets.as_slice()[index]
+            .as_ref()
+            .expect("validated target"))
+    }
+
+    fn access(
+        &mut self,
+        handle: &Handle,
+        counts_entries: bool,
+        run: impl FnOnce(&mut FileWriter<W>) -> Result<(), WriteError>,
+    ) -> Result<(), WriteError> {
+        self.check_open()?;
+        let index =
+            check_handle(&self.owner, handle).map_err(|error| self.with_progress(error.into()))?;
+        if counts_entries {
+            let tail = self
+                .remaining_output(Some(index), &self.declarations)
+                .map_err(|error| self.with_progress(error.into()))?;
+            self.targets.as_mut_slice()[index]
+                .as_mut()
+                .expect("validated target")
+                .coordinated_tail = Some(tail);
+        }
+        self.run_target(index, counts_entries, run)
+    }
+
+    fn run_target(
+        &mut self,
+        index: usize,
+        counts_entries: bool,
+        run: impl FnOnce(&mut FileWriter<W>) -> Result<(), WriteError>,
+    ) -> Result<(), WriteError> {
+        let target = self.targets.as_mut_slice()[index]
+            .as_mut()
+            .expect("validated target");
+        target.destination = self.destination.take();
+        target.compression = self.compression.take();
+        target.extent = self.extent;
+        let before = target.entries;
+        let result = run(target);
+        target.coordinated_tail = None;
+        self.destination = target.destination.take();
+        self.compression = target.compression.take();
+        self.extent = target.extent;
+        if counts_entries {
+            self.entries += target.entries - before;
+        }
+        let failed = target.state() == WriterState::Failed;
+        result.map_err(|error| {
+            if failed {
+                self.fail(error)
+            } else {
+                self.with_progress(error)
+            }
+        })
+    }
+
+    fn add_target(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branch: &[u8],
+        request: TargetRequest<'_>,
+        cycle: KeyCycle,
+    ) -> Result<Handle, WriteError> {
+        self.check_open()?;
+        let directory = check_handle(&self.owner, &directory.0)?;
+        let mut pending = self.prepare_key(directory, name, request.key_class(), cycle)?;
+        let mut target = FileWriter::prepare_target(
+            name,
+            branch,
+            self.budget.clone(),
+            self.config,
+            request,
+            None,
+        )?;
+        let classes = declarations(
+            &self.budget,
+            self.declarations.classes.as_slice(),
+            target
+                .metadata_profile()
+                .classes()
+                .chain(target.extra_declarations().iter().flatten().copied()),
+        )?;
+        let target_growth = grow(&self.budget, &self.targets, self.target_count)?;
+        let receipt_growth = target_growth
+            .as_ref()
+            .map(|storage| BudgetArray::empty_slots(&self.budget, storage.as_slice().len()))
+            .transpose()?;
+        let declarations = classes.as_ref().unwrap_or(&self.declarations);
+        let index_growth = encode::key_bytes(target.key_class(), name, b"", false) as u64;
+        let output_growth = index_growth + target.remaining_output()?;
+        check_extent(
+            self.extent,
+            self.remaining_output(None, declarations)? + output_growth,
+        )?;
+        target.compression = self.compression.take();
+        let admission = target.admit_initial_output();
+        self.compression = target.compression.take();
+        admission?;
+        let index = self.target_count;
+        pending.key.target = Some(index);
+        self.insert_key(pending);
+        replace_slots(&mut self.targets, target_growth);
+        if let Some(receipt) = receipt_growth {
+            self.receipt = Some(receipt);
+        }
+        self.targets.as_mut_slice()[index] = Some(target);
+        self.target_count += 1;
+        self.index_bytes += index_growth;
+        if let Some(classes) = classes {
+            self.declarations = classes;
+        }
+        Ok(self.handle(index))
+    }
+
+    fn prepare_key(
+        &self,
+        directory: usize,
+        name: &[u8],
+        class: &[u8],
+        policy: KeyCycle,
+    ) -> Result<PendingKey, Error> {
+        if name.is_empty()
+            || name.contains(&0)
+            || encode::key_bytes(class, name, b"", false) > i16::MAX as usize
+        {
+            return Err(Error::codec(
+                ErrorKind::InvalidRequest,
+                "invalid literal key name or header width",
+            ));
+        }
+        let previous = self.keys.as_slice()[..self.key_count]
+            .iter()
+            .flatten()
+            .filter(|key| key.directory == directory && key.name.as_slice() == name);
+        if previous.clone().any(|key| key.target.is_none()) {
+            return Err(Error::codec(
+                ErrorKind::InvalidRequest,
+                "key name is already used by a directory",
+            ));
+        }
+        let cycle = match policy {
+            KeyCycle::RejectDuplicate if previous.clone().next().is_none() => 1,
+            KeyCycle::RejectDuplicate => {
+                return Err(Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "duplicate key name",
+                ));
+            }
+            KeyCycle::Next => previous
+                .clone()
+                .map(|key| key.cycle)
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, "key cycle overflow"))?,
+            KeyCycle::Exact(cycle)
+                if cycle > 0 && previous.clone().all(|key| key.cycle != cycle) =>
+            {
+                cycle
+            }
+            KeyCycle::Exact(_) => {
+                return Err(Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "invalid or duplicate exact key cycle",
+                ));
+            }
+        };
+        let mut stored_name = self.budget.allocate_buffer(name.len())?;
+        stored_name.as_mut_slice().copy_from_slice(name);
+        let key = Key {
+            name: stored_name,
+            directory,
+            cycle,
+            seek: 0,
+            payload: PayloadSize::raw(0),
+            target: None,
+        };
+        let storage = grow(&self.budget, &self.keys, self.key_count)?
+            .map(|keys| {
+                let order =
+                    BudgetArray::filled(&self.budget, keys.as_slice().len(), 0usize, self.extent)?;
+                Ok::<_, Error>(KeyStorage { keys, order })
+            })
+            .transpose()?;
+        Ok(PendingKey { key, storage })
+    }
+
+    fn insert_key(&mut self, pending: PendingKey) -> usize {
+        if let Some(storage) = pending.storage {
+            replace_slots(&mut self.keys, Some(storage.keys));
+            self.order = Some(storage.order);
+        }
+        let position = self.key_count;
+        self.keys.as_mut_slice()[position] = Some(pending.key);
+        self.key_count += 1;
+        position
+    }
+
+    fn check_open(&self) -> Result<(), WriteError> {
+        match &self.failure {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn fail(&mut self, mut error: WriteError) -> WriteError {
+        error.progress = Some(progress(
+            self.stage,
+            self.entries,
+            (self.stage != WriteStage::Incomplete).then_some(self.extent),
+        ));
+        self.failure = Some(error.clone());
+        error
+    }
+
+    fn with_progress(&self, mut error: WriteError) -> WriteError {
+        error.progress = Some(self.write_progress());
+        error
+    }
+
+    fn write_progress(&self) -> WriteProgress {
+        let extent = if self.failure.is_some() && self.stage == WriteStage::Incomplete {
+            None
+        } else {
+            Some(self.extent)
+        };
+        progress(self.stage, self.entries, extent)
+    }
+
+    fn location(&self, key: &Key, seek: u64) -> KeyLocation {
+        KeyLocation {
+            seek,
+            parent: directory_seek(self.keys.as_slice(), key.directory),
+            cycle: key.cycle,
+        }
+    }
+
+    fn remaining_output(
+        &self,
+        selected: Option<usize>,
+        catalogue: &Declarations,
+    ) -> Result<u64, Error> {
+        self.targets.as_slice()[..self.target_count]
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != selected)
+            .try_fold(
+                self.index_bytes + catalogue.record_bytes,
+                |total, (_, target)| Ok(total + target.remaining_output()?),
+            )
+    }
+
+    fn finalize(&mut self) -> Result<BudgetArray<Option<u64>>, WriteError> {
+        self.check_open()?;
+        let mut entries = self.receipt.take().expect("admitted finish receipt");
+        for (position, target) in self.targets.as_slice()[..self.target_count]
+            .iter()
+            .flatten()
+            .enumerate()
+        {
+            if target
+                .record
+                .as_ref()
+                .is_some_and(|record| record.standalone)
+            {
+                if target.entries != 1 {
+                    return Err(target.preflight_error(Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "standalone output requires one accepted object",
+                    )));
+                }
+            } else {
+                entries.as_mut_slice()[position] = Some(target.entries);
+            }
+        }
+        let mut workspace = self.order.take().expect("admitted directory order");
+        let order = &mut workspace.as_mut_slice()[..self.key_count];
+        for (index, position) in order.iter_mut().enumerate() {
+            *position = index;
+        }
+        order.sort_unstable_by(|&left, &right| {
+            let left = self.keys.as_slice()[left].as_ref().expect("registered key");
+            let right = self.keys.as_slice()[right]
+                .as_ref()
+                .expect("registered key");
+            left.directory
+                .cmp(&right.directory)
+                .then_with(|| left.name.as_slice().cmp(right.name.as_slice()))
+                .then_with(|| right.cycle.cmp(&left.cycle))
+        });
+        for index in 0..self.target_count {
+            self.run_target(index, false, FileWriter::flush_basket)?;
+        }
+        let result = self.finish_container(order);
+        if let Err(error) = result {
+            return Err(self.fail(error));
+        }
+        self.stage = WriteStage::Finalized;
+        self.destination
+            .as_mut()
+            .expect("writer destination")
+            .flush()
+            .map_err(|cause| {
+                self.fail(Error::io("flushing finalized destination", self.extent, 0, cause).into())
+            })?;
+        self.stage = WriteStage::Flushed;
+        Ok(entries)
+    }
+
+    fn finish_container(&mut self, order: &[usize]) -> Result<(), WriteError> {
+        let keys = self.keys.as_mut_slice();
+        let targets = self.targets.as_mut_slice();
+        let start = self.extent;
+        let mut output = Encoder {
+            sink: self.destination.as_mut().expect("writer destination"),
+            pos: start,
+            base: start,
+        };
+        for index in 0..self.key_count {
+            let key = keys[index].as_ref().expect("registered key");
+            let Some(target_index) = key.target else {
+                continue;
+            };
+            let location = KeyLocation {
+                seek: output.pos,
+                parent: directory_seek(keys, key.directory),
+                cycle: key.cycle,
+            };
+            let target = targets[target_index].as_mut().expect("registered target");
+            let record = target.final_key()?;
+            check_extent(output.pos, (record.header_bytes() + record.decoded) as u64)?;
+            let payload = record.write_in(&mut output, location, self.compression.as_mut())?;
+            let key = keys[index].as_mut().expect("registered key");
+            key.seek = location.seek;
+            key.payload = payload;
+        }
+        let classes = self.declarations.classes.as_slice();
+        let info = output.pos;
+        let failure = |cause| Error::io("finalizing multi-object ROOT file", start, 0, cause);
+        let info_header =
+            encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false);
+        let info_bytes = self.declarations.record_bytes as usize;
+        let catalogue = KeyRecord {
+            class: b"TList",
+            name: b"StreamerInfo",
+            title: b"Doubly linked list",
+            decoded: info_bytes - info_header,
+            body: KeyBody::SharedStreamerInfo(classes),
+        };
+        check_extent(info, info_bytes as u64)?;
+        catalogue.write(&mut output, None)?;
+        let mut listed = 0;
+        for directory in 0..=self.key_count {
+            if directory != 0
+                && keys[directory - 1]
+                    .as_ref()
+                    .expect("registered key")
+                    .target
+                    .is_some()
+            {
+                continue;
+            }
+            let list = order[listed..].partition_point(|&index| {
+                keys[index].as_ref().expect("registered key").directory == directory
+            });
+            let children = &order[listed..listed + list];
+            listed += list;
+            write_directory(&mut output, directory, children, keys, targets).map_err(failure)?;
+        }
+        let free = output.pos;
+        let free_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 10;
+        check_extent(free, free_bytes as u64)?;
+        let end = free + free_bytes as u64;
+        output
+            .key(b"TFile", encode::FILE_NAME, b"", free, encode::BEGIN, 10)
+            .and_then(|()| output.u16(1))
+            .and_then(|()| output.u32(end as u32))
+            .and_then(|()| output.u32(encode::SMALL_FILE_LIMIT as u32))
+            .and_then(|()| {
+                output.header(
+                    end,
+                    free,
+                    free_bytes as u32,
+                    info,
+                    info_bytes as u32,
+                    self.config.compression.settings(),
+                )
+            })
+            .and_then(|()| output.seek(end))
+            .map_err(failure)?;
+        self.extent = end;
+        Ok(())
+    }
+}
+
+fn write_directory<W: Write + Seek>(
+    output: &mut Encoder<'_, W>,
+    directory: usize,
+    children: &[usize],
+    keys: &[Option<Key>],
+    targets: &[Option<FileWriter<W>>],
+) -> io::Result<()> {
+    let seek = directory_seek(keys, directory);
+    let (class, name, name_bytes, parent) = if directory == 0 {
+        (
+            b"TFile".as_slice(),
+            encode::FILE_NAME,
+            encode::NAME_BYTES,
+            0,
+        )
+    } else {
+        let key = keys[directory - 1].as_ref().expect("registered directory");
+        let name = key.name.as_slice();
+        let class = b"TDirectory".as_slice();
+        (
+            class,
+            name,
+            encode::key_bytes(class, name, b"", false) as u32,
+            directory_seek(keys, key.directory),
+        )
+    };
+    let list = output.pos;
+    let body = children
+        .iter()
+        .try_fold(4usize, |bytes, &index| {
+            let key = keys[index].as_ref().expect("registered key");
+            bytes.checked_add(encode::key_bytes(
+                key.class(targets),
+                key.name.as_slice(),
+                b"",
+                false,
+            ))
+        })
+        .ok_or_else(|| io::Error::other("directory key list size overflow"))?;
+    let list_bytes = encode::key_bytes(class, name, b"", false) + body;
+    check_extent(list, list_bytes as u64).map_err(io::Error::other)?;
+    output.key(class, name, b"", list, seek, body)?;
+    output.u32(children.len() as u32)?;
+    for &index in children {
+        let key = keys[index].as_ref().expect("registered key");
+        let location = KeyLocation {
+            seek: key.seek,
+            parent: seek,
+            cycle: key.cycle,
+        };
+        output.located_key(
+            key.class(targets),
+            key.name.as_slice(),
+            b"",
+            location,
+            key.payload,
+        )?;
+    }
+    let end = output.pos;
+    output.seek(seek + u64::from(name_bytes))?;
+    output.directory_header(DirectoryHeader {
+        location: KeyLocation {
+            seek,
+            parent,
+            cycle: 1,
+        },
+        name_bytes,
+        list,
+        list_bytes: list_bytes as u32,
+    })?;
+    output.seek(end)
+}
+
+fn directory_seek(keys: &[Option<Key>], directory: usize) -> u64 {
+    match directory.checked_sub(1) {
+        Some(index) => keys[index].as_ref().expect("registered directory").seek,
+        None => encode::BEGIN,
+    }
+}
+
+fn check_handle(owner: &Rc<Reservation>, handle: &Handle) -> Result<usize, Error> {
+    if Rc::ptr_eq(owner, &handle.owner) {
+        Ok(handle.index)
+    } else {
+        Err(Error::codec(
+            ErrorKind::InvalidHandle,
+            "handle belongs to another writer",
+        ))
+    }
+}
+
+fn check_extent(offset: u64, bytes: u64) -> Result<(), Error> {
+    if offset
+        .checked_add(bytes)
+        .is_some_and(|end| end < encode::SMALL_FILE_LIMIT)
+    {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorKind::InvalidRequest,
+            "small-file writer format limit",
+            offset,
+            bytes,
+        ))
+    }
+}
+
+fn progress(stage: WriteStage, accepted_entries: u64, extent: Option<u64>) -> WriteProgress {
+    WriteProgress {
+        stage,
+        accepted_entries,
+        extent,
+    }
+}
+
+fn grow<T>(
+    budget: &MemoryBudget,
+    array: &BudgetArray<Option<T>>,
+    count: usize,
+) -> Result<Option<BudgetArray<Option<T>>>, Error> {
+    if count < array.as_slice().len() {
+        return Ok(None);
+    }
+    let capacity = count
+        .checked_mul(2)
+        .and_then(|size| size.checked_add(1))
+        .ok_or_else(|| Error::codec(ErrorKind::ResourceLimit, "writer index capacity overflow"))?;
+    BudgetArray::empty_slots(budget, capacity).map(Some)
+}
+
+fn replace_slots<T>(
+    array: &mut BudgetArray<Option<T>>,
+    replacement: Option<BudgetArray<Option<T>>>,
+) {
+    if let Some(mut replacement) = replacement {
+        for (old, new) in array
+            .as_mut_slice()
+            .iter_mut()
+            .zip(replacement.as_mut_slice())
+        {
+            *new = old.take();
+        }
+        *array = replacement;
+    }
+}
+
+fn declarations(
+    budget: &MemoryBudget,
+    existing: &[Option<&'static metadata::Class>],
+    incoming: impl Iterator<Item = &'static metadata::Class> + Clone,
+) -> Result<Option<Declarations>, Error> {
+    let mut additional = 0;
+    for (position, class) in incoming.clone().enumerate() {
+        let mut prior = existing
+            .iter()
+            .flatten()
+            .copied()
+            .chain(incoming.clone().take(position));
+        match prior.find(|prior| prior.name == class.name && prior.version == class.version) {
+            Some(prior) if prior != class => {
+                return Err(Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "conflicting file StreamerInfo declaration",
+                ));
+            }
+            Some(_) => {}
+            None => additional += 1,
+        }
+    }
+    if additional == 0 {
+        return Ok(None);
+    }
+    let mut combined = BudgetArray::empty_slots(budget, existing.len() + additional)?;
+    combined.as_mut_slice()[..existing.len()].copy_from_slice(existing);
+    let mut used = existing.len();
+    for class in incoming {
+        if !combined.as_slice()[..used]
+            .iter()
+            .flatten()
+            .any(|prior| **prior == *class)
+        {
+            combined.as_mut_slice()[used] = Some(class);
+            used += 1;
+        }
+    }
+    let bytes = combined
+        .as_slice()
+        .iter()
+        .flatten()
+        .try_fold(0u64, |bytes, class| {
+            bytes.checked_add((std::mem::size_of_val(*class) + class.storage_bytes()) as u64)
+        })
+        .ok_or_else(|| {
+            Error::codec(
+                ErrorKind::ResourceLimit,
+                "writer declaration capacity overflow",
+            )
+        })?;
+    let scope = budget.reserve_at(bytes, "writer declarations", 0)?;
+    let body = metadata::measure_classes(combined.as_slice().iter().flatten().copied())
+        .map_err(|cause| Error::io("measuring shared StreamerInfo", 0, 0, cause))?;
+    let record_bytes =
+        (encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false) + body) as u64;
+    Ok(Some(Declarations {
+        classes: combined,
+        record_bytes,
+        _scope: scope,
+    }))
+}

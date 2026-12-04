@@ -1,5 +1,5 @@
 use super::{
-    encode::{self, BasketIndex, BasketLayout, Encoder, Names, PayloadSize},
+    encode::{self, BasketIndex, BasketLayout, Encoder, KeyLocation, Names, PayloadSize},
     metadata,
 };
 use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget, compression::ZlibEncoder};
@@ -151,7 +151,7 @@ pub(super) enum KeyBody<'a> {
     Object(&'a [u8]),
     Counted(super::counted::TreeMetadata<'a>),
     Tree {
-        names: &'a Names<'a>,
+        names: Names<'a>,
         index: &'a [BasketIndex],
         entries: u64,
     },
@@ -159,6 +159,7 @@ pub(super) enum KeyBody<'a> {
         profile: metadata::Profile,
         extra: &'a [Option<&'static metadata::Class>],
     },
+    SharedStreamerInfo(&'a [Option<&'static metadata::Class>]),
 }
 impl KeyBody<'_> {
     fn emit<W: Write + Seek>(&self, output: &mut Encoder<'_, W>) -> io::Result<()> {
@@ -171,6 +172,9 @@ impl KeyBody<'_> {
                 entries,
             } => output.tree(names, index, *entries),
             Self::StreamerInfo { profile, extra } => profile.emit(output, extra),
+            Self::SharedStreamerInfo(classes) => {
+                metadata::emit_classes(output, classes.iter().flatten().copied())
+            }
         }
     }
 }
@@ -192,12 +196,15 @@ impl KeyRecord<'_> {
         offset: u64,
         size: PayloadSize,
     ) -> io::Result<()> {
-        e.key_profile(
+        e.located_key(
             self.class,
             self.name,
             self.title,
-            offset,
-            encode::BEGIN,
+            KeyLocation {
+                seek: offset,
+                parent: encode::BEGIN,
+                cycle: 1,
+            },
             size,
         )
     }
@@ -206,7 +213,20 @@ impl KeyRecord<'_> {
         destination: &mut Encoder<'_, W>,
         compression: Option<&mut ZlibOutput>,
     ) -> Result<PayloadSize, Error> {
-        let offset = destination.pos;
+        let location = KeyLocation {
+            seek: destination.pos,
+            parent: encode::BEGIN,
+            cycle: 1,
+        };
+        self.write_in(destination, location, compression)
+    }
+    pub(super) fn write_in<W: Write + Seek>(
+        &self,
+        destination: &mut Encoder<'_, W>,
+        location: KeyLocation,
+        compression: Option<&mut ZlibOutput>,
+    ) -> Result<PayloadSize, Error> {
+        let offset = location.seek;
         destination.base = offset;
         let io_error = |cause| {
             Error::io(
@@ -272,12 +292,16 @@ impl KeyRecord<'_> {
                 decoded: self.decoded,
                 stored: stored.len(),
             };
-            self.header(destination, offset, size).map_err(io_error)?;
+            destination
+                .located_key(self.class, self.name, self.title, location, size)
+                .map_err(io_error)?;
             destination.bytes(stored).map_err(io_error)?;
             Ok(size)
         } else {
             let size = PayloadSize::raw(self.decoded);
-            self.header(destination, offset, size).map_err(io_error)?;
+            destination
+                .located_key(self.class, self.name, self.title, location, size)
+                .map_err(io_error)?;
             self.body.emit(destination).map_err(io_error)?;
             Ok(size)
         }

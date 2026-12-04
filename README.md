@@ -666,6 +666,35 @@ Reader columns expose typed accessors such as `as_u64` and `as_f32`, and
 `as_primitive` exposes the same borrowed slice with its type. Integer widths,
 signedness, and ordinary float bits are preserved through each direction.
 
+Use `MultiFileWriter` to interleave appends to several trees and add standalone
+objects while the file is open. It supports scalar trees, fixed leaf lists,
+character leaves, and trees with registered record encoders. Handles belong to
+one file writer. All targets share its memory limit and class declarations.
+The writer rejects duplicate names within a directory by default. Use
+`KeyCycle::Next` for one higher than the greatest existing cycle or
+`KeyCycle::Exact` for a specific free positive cycle. Names are literal bytes
+within the supplied directory handle. Finishing returns the destination and a
+receipt with entry counts for the declared trees.
+
+```rust
+use froot::{MultiFileWriter, PrimitiveSlice, PrimitiveType, WriteOptions};
+use std::io::Cursor;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut writer = MultiFileWriter::new(Cursor::new(Vec::new()), WriteOptions::new(100_000, 7)?)
+    .map_err(|failure| failure.error)?;
+let analysis = writer.add_directory(&writer.root(), b"analysis")?;
+let events = writer.add_scalar_tree(&analysis, b"events", b"x", PrimitiveType::I32)?;
+let summary = writer.add_scalar_tree(&analysis, b"summary", b"total", PrimitiveType::U64)?;
+writer.append_scalars(&events, PrimitiveSlice::I32(&[11, 12]))?;
+writer.append_scalars(&summary, PrimitiveSlice::U64(&[2]))?;
+let finished = writer.finish().map_err(|failure| failure.error)?;
+assert_eq!(finished.entries(&events)?, 2);
+assert_eq!(finished.entries(&summary)?, 1);
+# Ok(())
+# }
+```
+
 Use `FileWriter::new_leaflist_tree` to declare the members of one fixed-width
 branch as `FixedLeaf` values in ROOT leaf order. An empty dimension slice
 declares a scalar. Append columns in that order with `append_leaflist`, using
@@ -813,6 +842,7 @@ cargo test --locked
 python3 tests/fixtures/root_keys/generate.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/ttree_user_info/verify.py --check
+python3 tests/fixtures/multi_file_writer/verify.py --check
 python3 tests/fixtures/physics/generate.py --check
 python3 tests/fixtures/physics_events/generate.py --check
 python3 tests/fixtures/clones_dense/generate.py --check
@@ -829,6 +859,7 @@ Pinned producer/readback checks run separately:
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
+direnv exec . python3 tests/fixtures/multi_file_writer/verify.py --verify
 direnv exec . python3 tests/fixtures/physics/generate.py --verify
 direnv exec . python3 tests/fixtures/physics_events/generate.py --verify
 direnv exec . python3 tests/fixtures/clones_dense/generate.py --verify

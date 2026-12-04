@@ -33,9 +33,10 @@ pub use ttree::{
     UserInfoEntry,
 };
 pub use writer::{
-    Aborted, CountedBranch, CountedTreeWriter, CountedValues, FileWriter, Finished, FixedLeaf,
-    LeafValues, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
-    WriteStage, WriterState,
+    Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
+    FileWriter, Finished, FixedLeaf, KeyCycle, LeafValues, MultiFileWriter, MultiFinished,
+    ObjectHandle, TreeWriteTarget, WriteCompression, WriteError, WriteFailure, WriteOptions,
+    WriteProgress, WriteStage, WriterState,
 };
 
 mod decoder;

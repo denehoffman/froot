@@ -6,6 +6,20 @@ pub(super) const NAME_BYTES: u32 = 56;
 pub(super) const PREFIX_END: u64 = BEGIN + NAME_BYTES as u64 + 60;
 pub(super) const SMALL_FILE_LIMIT: u64 = 2_000_000_000;
 
+#[derive(Clone, Copy)]
+pub(super) struct KeyLocation {
+    pub seek: u64,
+    pub parent: u64,
+    pub cycle: i16,
+}
+
+pub(super) struct DirectoryHeader {
+    pub location: KeyLocation,
+    pub name_bytes: u32,
+    pub list: u64,
+    pub list_bytes: u32,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct BasketIndex {
     pub seek: u64,
@@ -13,6 +27,7 @@ pub(super) struct BasketIndex {
     pub decoded_bytes: u32,
     pub first: u64,
 }
+#[derive(Clone, Copy)]
 pub(super) struct Names<'a> {
     pub tree: &'a [u8],
     pub field: &'a [u8],
@@ -243,15 +258,35 @@ impl<W: Write + Seek> Encoder<'_, W> {
         parent: u64,
         body: PayloadSize,
     ) -> io::Result<()> {
+        self.located_key(
+            class,
+            name,
+            title,
+            KeyLocation {
+                seek,
+                parent,
+                cycle: 1,
+            },
+            body,
+        )
+    }
+    pub(super) fn located_key(
+        &mut self,
+        class: &[u8],
+        name: &[u8],
+        title: &[u8],
+        location: KeyLocation,
+        body: PayloadSize,
+    ) -> io::Result<()> {
         let key = key_bytes(class, name, title, false);
         self.u32((key + body.stored) as u32)?;
         self.u16(4)?;
         self.u32(body.decoded as u32)?;
         self.u32(0x7c420000)?;
         self.u16(key as u16)?;
-        self.u16(1)?;
-        self.u32(seek as u32)?;
-        self.u32(parent as u32)?;
+        self.u16(location.cycle as u16)?;
+        self.u32(location.seek as u32)?;
+        self.u32(location.parent as u32)?;
         self.string(class)?;
         self.string(name)?;
         self.string(title)
@@ -283,14 +318,26 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.bytes(&[0; 37])
     }
     pub fn directory(&mut self, list: u64, list_bytes: u32) -> io::Result<()> {
+        self.directory_header(DirectoryHeader {
+            location: KeyLocation {
+                seek: BEGIN,
+                parent: 0,
+                cycle: 1,
+            },
+            name_bytes: NAME_BYTES,
+            list,
+            list_bytes,
+        })
+    }
+    pub(super) fn directory_header(&mut self, header: DirectoryHeader) -> io::Result<()> {
         self.u16(5)?;
         self.u32(0x7c420000)?;
         self.u32(0x7c420000)?;
-        self.u32(list_bytes)?;
-        self.u32(NAME_BYTES)?;
-        self.u32(BEGIN as u32)?;
-        self.u32(0)?;
-        self.u32(list as u32)?;
+        self.u32(header.list_bytes)?;
+        self.u32(header.name_bytes)?;
+        self.u32(header.location.seek as u32)?;
+        self.u32(header.location.parent as u32)?;
+        self.u32(header.list as u32)?;
         self.u16(1)?;
         self.bytes(&[0; 16])?;
         self.bytes(&[0; 12])
