@@ -1,0 +1,431 @@
+mod staging;
+
+use super::{
+    DatasetHandle, DirectoryHandle, KeyCycle, LeafValues, MultiFileWriter, MultiFinished,
+    ObjectHandle, TreeWriteTarget, WriteError, WriteOptions, WriteProgress, WriteStage,
+    WriterState,
+};
+use crate::{
+    Accounting, EncodeTarget, EncoderRegistry, Error, ErrorKind, MemoryBudget, PreparedEncoder,
+    PrimitiveSlice, PrimitiveType, RecordColumns, RecordView, Schema,
+};
+use staging::{Staging, StagingFile};
+use std::{
+    fmt, io,
+    path::{Path, PathBuf},
+};
+
+/// Controls publication at the requested final pathname.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ReplacePolicy {
+    #[default]
+    RefuseExisting,
+    ReplaceExisting,
+}
+
+/// Path publication options in addition to the file writer's configuration.
+pub struct PathWriteOptions {
+    write: WriteOptions,
+    replace: ReplacePolicy,
+    retain_staging: bool,
+}
+
+impl PathWriteOptions {
+    pub fn new(write: WriteOptions) -> Self {
+        Self {
+            write,
+            replace: ReplacePolicy::default(),
+            retain_staging: false,
+        }
+    }
+
+    pub fn with_replace_policy(mut self, replace: ReplacePolicy) -> Self {
+        self.replace = replace;
+        self
+    }
+
+    /// Keep an owned staging file after explicit abort or a failed create or finish.
+    pub fn with_retained_staging(mut self) -> Self {
+        self.retain_staging = true;
+        self
+    }
+}
+
+impl From<WriteOptions> for PathWriteOptions {
+    fn from(options: WriteOptions) -> Self {
+        Self::new(options)
+    }
+}
+
+/// File completion and pathname publication are separate stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathWriteProgress {
+    pub write: WriteProgress,
+    published: bool,
+}
+
+impl PathWriteProgress {
+    pub fn path_published(self) -> bool {
+        self.published
+    }
+}
+
+/// A path error with the underlying write or filesystem cause and any staging
+/// pathname left for inspection.
+#[derive(Debug)]
+pub struct PathWriteError {
+    /// Requested target, resolved against its parent once staging exists.
+    pub path: PathBuf,
+    pub error: Box<WriteError>,
+    pub progress: PathWriteProgress,
+    pub staging_path: Option<PathBuf>,
+    /// A secondary cleanup failure while handling the primary error.
+    pub cleanup_error: Option<io::Error>,
+}
+
+impl fmt::Display for PathWriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.error)
+    }
+}
+
+impl std::error::Error for PathWriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref())
+    }
+}
+
+/// Receipt for a completed and published ROOT file.
+pub struct PathFinished {
+    pub progress: PathWriteProgress,
+    file: MultiFinished<()>,
+}
+
+impl PathFinished {
+    pub fn extent(&self) -> u64 {
+        self.file.extent
+    }
+
+    pub fn file_version(&self) -> u32 {
+        self.file.file_version
+    }
+
+    pub fn entries(&self, dataset: &DatasetHandle) -> Result<u64, Error> {
+        self.file.entries(dataset)
+    }
+}
+
+/// Receipt for an explicitly abandoned path writer.
+#[derive(Debug)]
+pub struct PathAborted {
+    pub path: PathBuf,
+    pub progress: PathWriteProgress,
+    pub staging_path: Option<PathBuf>,
+}
+
+/// Writes to an exclusively created sibling staging file on Linux. Explicit
+/// finish finalizes the file before publishing it at the target pathname.
+pub struct PathWriter {
+    writer: MultiFileWriter<StagingFile>,
+    staging: Staging,
+    replace: ReplacePolicy,
+    retain_staging: bool,
+}
+
+impl PathWriter {
+    pub fn create(
+        path: impl AsRef<Path>,
+        options: impl Into<PathWriteOptions>,
+    ) -> Result<Self, PathWriteError> {
+        let path = path.as_ref();
+        let options = options.into();
+        let untouched = |error: Error| PathWriteError {
+            path: path.to_path_buf(),
+            error: Box::new(error.into()),
+            progress: PathWriteProgress {
+                write: WriteProgress {
+                    stage: WriteStage::Untouched,
+                    accepted_entries: 0,
+                    extent: None,
+                },
+                published: false,
+            },
+            staging_path: None,
+            cleanup_error: None,
+        };
+        if !cfg!(target_os = "linux") {
+            return Err(untouched(Error::codec(
+                ErrorKind::Unsupported,
+                "atomic path output requires Linux",
+            )));
+        }
+        let budget = crate::capacity::resolve(options.write.memory).map_err(untouched)?;
+        let mut staging = Staging::create(path, &budget).map_err(untouched)?;
+        let writer = MultiFileWriter::new_with_budget(staging.file(), options.write, Some(budget))
+            .map_err(|failure| {
+                terminal_error(
+                    &mut staging,
+                    failure.error,
+                    failure.progress,
+                    options.retain_staging,
+                )
+            })?;
+        Ok(Self {
+            writer,
+            staging,
+            replace: options.replace,
+            retain_staging: options.retain_staging,
+        })
+    }
+
+    /// Absolute target resolved against the parent opened at creation.
+    pub fn path(&self) -> &Path {
+        self.staging.target()
+    }
+
+    pub fn root(&self) -> DirectoryHandle {
+        self.writer.root()
+    }
+
+    pub fn state(&self) -> WriterState {
+        self.writer.state()
+    }
+
+    pub fn accounting(&self) -> Accounting {
+        self.writer.accounting()
+    }
+
+    pub fn memory_budget(&self) -> MemoryBudget {
+        self.writer.memory_budget()
+    }
+
+    pub fn add_directory(
+        &mut self,
+        parent: &DirectoryHandle,
+        name: &[u8],
+    ) -> Result<DirectoryHandle, WriteError> {
+        self.writer.add_directory(parent, name)
+    }
+
+    pub fn add_scalar_tree(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branch: &[u8],
+        scalar: PrimitiveType,
+    ) -> Result<DatasetHandle, WriteError> {
+        self.writer.add_scalar_tree(directory, name, branch, scalar)
+    }
+
+    pub fn add_tree(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branch: &[u8],
+        target: TreeWriteTarget<'_>,
+    ) -> Result<DatasetHandle, WriteError> {
+        self.writer.add_tree(directory, name, branch, target)
+    }
+
+    pub fn add_tree_with_cycle(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branch: &[u8],
+        target: TreeWriteTarget<'_>,
+        cycle: KeyCycle,
+    ) -> Result<DatasetHandle, WriteError> {
+        self.writer
+            .add_tree_with_cycle(directory, name, branch, target, cycle)
+    }
+
+    pub fn add_object(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        target: EncodeTarget<'_>,
+        registry: &EncoderRegistry,
+    ) -> Result<ObjectHandle, WriteError> {
+        self.writer.add_object(directory, name, target, registry)
+    }
+
+    pub fn add_object_with_cycle(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        target: EncodeTarget<'_>,
+        registry: &EncoderRegistry,
+        cycle: KeyCycle,
+    ) -> Result<ObjectHandle, WriteError> {
+        self.writer
+            .add_object_with_cycle(directory, name, target, registry, cycle)
+    }
+
+    pub fn schema(&self, dataset: &DatasetHandle) -> Result<&Schema, WriteError> {
+        self.writer.schema(dataset)
+    }
+
+    pub fn entries(&self, dataset: &DatasetHandle) -> Result<u64, WriteError> {
+        self.writer.entries(dataset)
+    }
+
+    pub fn tree_encoder(
+        &self,
+        dataset: &DatasetHandle,
+    ) -> Result<Option<&PreparedEncoder>, WriteError> {
+        self.writer.tree_encoder(dataset)
+    }
+
+    pub fn object_encoder(&self, object: &ObjectHandle) -> Result<&PreparedEncoder, WriteError> {
+        self.writer.object_encoder(object)
+    }
+
+    pub fn append_scalars(
+        &mut self,
+        dataset: &DatasetHandle,
+        values: PrimitiveSlice<'_>,
+    ) -> Result<(), WriteError> {
+        self.writer.append_scalars(dataset, values)
+    }
+
+    pub fn append_leaflist(
+        &mut self,
+        dataset: &DatasetHandle,
+        values: &[LeafValues<'_>],
+    ) -> Result<(), WriteError> {
+        self.writer.append_leaflist(dataset, values)
+    }
+
+    pub fn append_strings(
+        &mut self,
+        dataset: &DatasetHandle,
+        values: &[&[u8]],
+    ) -> Result<(), WriteError> {
+        self.writer.append_strings(dataset, values)
+    }
+
+    pub fn append_records(
+        &mut self,
+        dataset: &DatasetHandle,
+        rows: RecordColumns<'_>,
+    ) -> Result<(), WriteError> {
+        self.writer.append_records(dataset, rows)
+    }
+
+    pub fn write_object(
+        &mut self,
+        object: &ObjectHandle,
+        input: RecordView<'_>,
+    ) -> Result<(), WriteError> {
+        self.writer.write_object(object, input)
+    }
+
+    pub fn write_string(&mut self, object: &ObjectHandle, value: &[u8]) -> Result<(), WriteError> {
+        self.writer.write_string(object, value)
+    }
+
+    /// Flush staged data while leaving the writer open.
+    pub fn flush(&mut self) -> Result<(), WriteError> {
+        self.writer.flush()
+    }
+
+    pub fn finish(mut self) -> Result<PathFinished, PathWriteError> {
+        let file = self.writer.finish().map_err(|failure| {
+            terminal_error(
+                &mut self.staging,
+                failure.error,
+                failure.progress,
+                self.retain_staging,
+            )
+        })?;
+        let mut progress = PathWriteProgress {
+            write: file.progress,
+            published: false,
+        };
+        if let Err(cause) = self.staging.publish(self.replace) {
+            return Err(terminal_error(
+                &mut self.staging,
+                path_io("publishing completed ROOT file", cause).into(),
+                progress.write,
+                self.retain_staging,
+            ));
+        }
+        progress.published = true;
+        self.staging
+            .close(false)
+            .map_err(|cause| cleanup_failure(&self.staging, progress, cause))?;
+        Ok(PathFinished {
+            progress,
+            file: file.without_destination(),
+        })
+    }
+
+    pub fn abort(mut self) -> Result<PathAborted, PathWriteError> {
+        let abandoned = self.writer.abort().map_err(|failure| {
+            terminal_error(
+                &mut self.staging,
+                failure.error,
+                failure.progress,
+                self.retain_staging,
+            )
+        })?;
+        let progress = PathWriteProgress {
+            write: abandoned.progress,
+            published: false,
+        };
+        let staging_path = self
+            .staging
+            .close(self.retain_staging)
+            .map_err(|cause| cleanup_failure(&self.staging, progress, cause))?;
+        Ok(PathAborted {
+            path: self.staging.target().to_path_buf(),
+            progress,
+            staging_path,
+        })
+    }
+}
+
+fn terminal_error(
+    staging: &mut Staging,
+    error: WriteError,
+    write: WriteProgress,
+    retain: bool,
+) -> PathWriteError {
+    let cleanup_error = staging.close(retain).err();
+    PathWriteError {
+        path: staging.target().to_path_buf(),
+        error: Box::new(error),
+        progress: PathWriteProgress {
+            write,
+            published: false,
+        },
+        staging_path: staging.staging_path(),
+        cleanup_error,
+    }
+}
+
+fn cleanup_failure(
+    staging: &Staging,
+    progress: PathWriteProgress,
+    cause: io::Error,
+) -> PathWriteError {
+    PathWriteError {
+        path: staging.target().to_path_buf(),
+        error: Box::new(path_io("cleaning private output staging file", cause).into()),
+        progress,
+        staging_path: staging.staging_path(),
+        cleanup_error: None,
+    }
+}
+
+fn path_io(context: &'static str, cause: io::Error) -> Error {
+    let unsupported = cause.kind() == io::ErrorKind::Unsupported;
+    let mut error = Error::io(context, 0, 0, cause);
+    if unsupported {
+        error.kind = ErrorKind::Unsupported;
+    }
+    error
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

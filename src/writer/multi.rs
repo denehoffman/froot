@@ -68,6 +68,17 @@ impl<W> MultiFinished<W> {
         let index = check_handle(&self.owner, &dataset.0)?;
         Ok(self.entries.as_slice()[index].expect("finalized dataset handle"))
     }
+
+    pub(super) fn without_destination(self) -> MultiFinished<()> {
+        MultiFinished {
+            destination: (),
+            extent: self.extent,
+            progress: self.progress,
+            file_version: self.file_version,
+            entries: self.entries,
+            owner: self.owner,
+        }
+    }
 }
 
 struct Key {
@@ -132,14 +143,25 @@ pub struct MultiFileWriter<W> {
 }
 
 impl<W: Write + Seek> MultiFileWriter<W> {
-    pub fn new(mut destination: W, options: WriteOptions) -> Result<Self, WriteFailure<W>> {
+    pub fn new(destination: W, options: WriteOptions) -> Result<Self, WriteFailure<W>> {
+        Self::new_with_budget(destination, options, None)
+    }
+
+    pub(super) fn new_with_budget(
+        mut destination: W,
+        options: WriteOptions,
+        budget: Option<MemoryBudget>,
+    ) -> Result<Self, WriteFailure<W>> {
         let config = WriterConfig {
             basket_entries: options.basket_entries,
             compression: options.compression,
         };
-        let mut initialize = || {
+        let initialize = || {
             check_empty(&mut destination)?;
-            let budget = crate::capacity::resolve(options.memory)?;
+            let budget = match budget {
+                Some(budget) => budget,
+                None => crate::capacity::resolve(options.memory)?,
+            };
             let control = budget
                 .reserve((std::mem::size_of::<Self>() - std::mem::size_of::<Option<W>>()) as u64)?;
             let owner = Rc::new(budget.reserve(

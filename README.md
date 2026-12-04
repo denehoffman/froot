@@ -713,6 +713,46 @@ assert_eq!(finished.entries(&summary)?, 1);
 # }
 ```
 
+Use `PathWriter` to publish a completed file at a filesystem path. It exposes
+the coordinated writer's tree, object, and directory operations. `finish`
+completes and flushes the file in private sibling staging before publishing the
+final pathname. The default policy keeps any existing target, including one
+created concurrently. Select `ReplacePolicy::ReplaceExisting` to let readers
+opening the path switch atomically from the old file to the completed file.
+
+```no_run
+use froot::{PathWriteOptions, PathWriter, PrimitiveSlice, PrimitiveType, ReplacePolicy, WriteOptions};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let options = PathWriteOptions::new(WriteOptions::new(100_000, 7)?)
+    .with_replace_policy(ReplacePolicy::ReplaceExisting);
+let mut writer = PathWriter::create("events.root", options)?;
+let events = writer.add_scalar_tree(&writer.root(), b"events", b"x", PrimitiveType::I32)?;
+writer.append_scalars(&events, PrimitiveSlice::I32(&[11, 12]))?;
+let finished = writer.finish()?;
+assert_eq!(finished.entries(&events)?, 2);
+# Ok(())
+# }
+```
+
+Path publication is qualified on Linux with procfs and an existing, readable
+and writable directory on a local filesystem that supports the selected atomic
+operation. The default uses a hard link and explicit replacement uses a rename.
+Other writers may compete for the final target. Keep the resolved parent and
+the private staging entry in place while the writer is open.
+[Linux link(2)](https://man7.org/linux/man-pages/man2/link.2.html),
+[Linux rename(2)](https://man7.org/linux/man-pages/man2/rename.2.html).
+
+`PathWriter` charges its path workspace to the same memory budget as the
+coordinated writer. Paths returned in errors and abort receipts are
+caller-owned diagnostics.
+
+`PathWriteError::progress` reports file completion and whether publication
+already occurred, for example when removing the staging link fails afterward.
+Explicit `abort` reports cleanup errors. Dropping an open writer only attempts
+staging cleanup. Use `with_retained_staging` to keep the staging file for
+inspection after an explicit abort or terminal error.
+
 Use `FileWriter::new_leaflist_tree` to declare the members of one fixed-width
 branch as `FixedLeaf` values in ROOT leaf order. An empty dimension slice
 declares a scalar. Append columns in that order with `append_leaflist`, using
@@ -864,6 +904,7 @@ python3 tests/fixtures/ttree_lz4/verify.py --check
 python3 tests/fixtures/ttree_zstd/verify.py --check
 python3 tests/fixtures/ttree_xz/verify.py --check
 python3 tests/fixtures/multi_file_writer/verify.py --check
+python3 tests/fixtures/path_writer/verify.py --check
 python3 tests/fixtures/physics/generate.py --check
 python3 tests/fixtures/physics_events/generate.py --check
 python3 tests/fixtures/clones_dense/generate.py --check
@@ -884,6 +925,7 @@ direnv exec . python3 tests/fixtures/ttree_lz4/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_zstd/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_xz/verify.py --verify
 direnv exec . python3 tests/fixtures/multi_file_writer/verify.py --verify
+direnv exec . python3 tests/fixtures/path_writer/verify.py --verify
 direnv exec . python3 tests/fixtures/physics/generate.py --verify
 direnv exec . python3 tests/fixtures/physics_events/generate.py --verify
 direnv exec . python3 tests/fixtures/clones_dense/generate.py --verify

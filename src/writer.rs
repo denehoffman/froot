@@ -12,6 +12,11 @@ pub use multi::{
     DatasetHandle, DirectoryHandle, KeyCycle, MultiFileWriter, MultiFinished, ObjectHandle,
     TreeWriteTarget,
 };
+mod path;
+pub use path::{
+    PathAborted, PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter,
+    ReplacePolicy,
+};
 mod physics_metadata;
 mod strings;
 mod vector_metadata;

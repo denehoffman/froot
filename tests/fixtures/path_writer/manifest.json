@@ -1,0 +1,21 @@
+{
+  "oracle_root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "tree_name": "events",
+  "branch_name": "value.I",
+  "basket_target_entries": 3,
+  "outputs": {
+    "created.root": {
+      "policy": "refuse_existing",
+      "entries": 6,
+      "size_bytes": 17125,
+      "sha256": "b9f0831d0f8a38f173df7117c34e6b2c9ed608b7b435b43e6a65c8350b915ceb"
+    },
+    "replacement.root": {
+      "policy": "replace_existing",
+      "entries": 19,
+      "size_bytes": 17557,
+      "sha256": "590c7a3000ed9d09df34aeed85bb0cf347c19bffb4818e686b006f85525ce580"
+    }
+  }
+}
