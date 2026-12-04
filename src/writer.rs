@@ -1,11 +1,13 @@
 mod builtin_metadata;
 mod clones_metadata;
+mod compressed;
 mod encode;
 pub(crate) mod metadata;
 mod physics_metadata;
 use crate::resources::BudgetArray;
 use crate::{Accounting, BudgetBuffer, Error, ErrorKind, MemoryBudget, Reservation};
-use encode::{BasketIndex, Encoder, Names};
+use compressed::{KeyBody, KeyRecord, ZlibOutput};
+use encode::{BasketIndex, BasketLayout, Encoder, Names, PayloadSize};
 use std::{
     fmt,
     io::{self, Seek, SeekFrom, Write},
@@ -18,6 +20,21 @@ use std::{
 pub struct WriteOptions {
     memory: crate::ReadOptions,
     basket_entries: usize,
+    compression: WriteCompression,
+}
+/// Physical compression preference for newly emitted ROOT keys and baskets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteCompression {
+    Raw,
+    Zlib { level: u8 },
+}
+impl WriteCompression {
+    fn settings(self) -> u32 {
+        match self {
+            Self::Raw => 0,
+            Self::Zlib { level } => 100 + u32::from(level),
+        }
+    }
 }
 impl WriteOptions {
     pub fn new(budget: u64, basket_entries: usize) -> Result<Self, Error> {
@@ -32,6 +49,7 @@ impl WriteOptions {
         Ok(Self {
             memory: crate::ReadOptions::with_budget(budget)?,
             basket_entries,
+            compression: WriteCompression::Raw,
         })
     }
     /// Use the same opening-time automatic capacity policy as file readers.
@@ -40,6 +58,12 @@ impl WriteOptions {
         let mut options = Self::new(1, basket_entries)?;
         options.memory = crate::ReadOptions::default();
         Ok(options)
+    }
+    /// Choose raw output or zlib with a ROOT compression level from 1 to 9.
+    /// The constructor checks feature support before writing the destination.
+    pub fn with_compression(mut self, compression: WriteCompression) -> Self {
+        self.compression = compression;
+        self
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +172,8 @@ pub struct FileWriter<W> {
     pending_rows: usize,
     offsets: BudgetArray<u32>,
     scalar: crate::PrimitiveType,
+    compression: Option<ZlibOutput>,
+    compression_settings: u32,
     record: Option<RecordTarget>,
     index: BudgetArray<BasketIndex>,
     baskets: usize,
@@ -280,6 +306,19 @@ impl<W: Write + Seek> FileWriter<W> {
                 ));
             }
             let budget = crate::capacity::resolve(options.memory)?;
+            let compression = match options.compression {
+                WriteCompression::Raw => None,
+                WriteCompression::Zlib { level } if (1..=9).contains(&level) => {
+                    Some(ZlibOutput::new(&budget, level)?)
+                }
+                WriteCompression::Zlib { .. } => {
+                    return Err(Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "invalid ROOT zlib compression level",
+                    ));
+                }
+            };
+
             let record = record_request
                 .map(|request| {
                     let encoder = request.registry.prepare(request.target, &budget)?;
@@ -293,9 +332,8 @@ impl<W: Write + Seek> FileWriter<W> {
                 .transpose()?;
             let owner = budget
                 .reserve((std::mem::size_of::<Self>() - std::mem::size_of::<Option<W>>()) as u64)?;
-            // Primitive framing buffers are bounded independently of index
-            // growth. Metadata is measured then streamed with seek patches;
-            // there is no hidden whole-file/tree serialization allocation.
+            // Raw metadata streams with bounded framing. The zlib path also
+            // charges its explicit staging of each measured metadata unit.
             let finish = budget.reserve(256)?;
             // Reserve a conservative per-owner bound for shared read-only
             // built-in declaration tables as well as dynamic schema storage.
@@ -352,6 +390,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 schema,
                 record,
                 offsets,
+                compression,
             ))
         })();
         let (
@@ -367,6 +406,7 @@ impl<W: Write + Seek> FileWriter<W> {
             schema,
             record,
             offsets,
+            compression,
         ) = match prepare {
             Ok(data) => data,
             Err(error) => {
@@ -389,6 +429,8 @@ impl<W: Write + Seek> FileWriter<W> {
             pending_rows: 0,
             offsets,
             scalar,
+            compression,
+            compression_settings: options.compression.settings(),
             record,
             index,
             baskets: 0,
@@ -401,6 +443,13 @@ impl<W: Write + Seek> FileWriter<W> {
             _finish: finish,
             _declarations: declarations,
         };
+        if let Err(cause) = writer.admit_initial_zlib_buffers() {
+            return Err(WriteFailure {
+                destination: writer.destination.take().unwrap(),
+                error: cause.into(),
+                progress: untouched,
+            });
+        }
         let result = (|| {
             let sink = writer.destination.as_mut().unwrap();
             sink.seek(SeekFrom::Start(0))?;
@@ -409,7 +458,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 pos: 0,
                 base: 0,
             };
-            e.prefix()?;
+            e.prefix(writer.compression_settings)?;
             Ok::<_, io::Error>(e.pos)
         })();
         match result {
@@ -431,6 +480,38 @@ impl<W: Write + Seek> FileWriter<W> {
                 })
             }
         }
+    }
+    // Empty trees and standalone keys have known finish bounds before bootstrap.
+    fn admit_initial_zlib_buffers(&mut self) -> Result<(), Error> {
+        let Some(compression) = &self.compression else {
+            return Ok(());
+        };
+        let names = self.names();
+        let measure = |cause| Error::io("measuring initial zlib metadata", 0, 0, cause);
+        let info_body = self
+            .metadata_profile()
+            .size(self.extra_declarations())
+            .map_err(measure)?;
+        let standalone = self.record.as_ref().filter(|record| record.standalone);
+        let (output_body, metadata) = if let Some(record) = standalone {
+            (
+                record.encoder.encoded_capacity(),
+                compressed::metadata_stage(0, 0, info_body),
+            )
+        } else {
+            let tree_key = encode::key_bytes(b"TTree", names.tree, b"", false);
+            let tree_body = encode::tree_size(&names, &[], 0).map_err(measure)?;
+            (
+                tree_body,
+                compressed::metadata_stage(tree_key, tree_body, info_body),
+            )
+        };
+        let growth = compression.reserve(&self.budget, output_body.max(info_body), metadata, 0)?;
+        self.compression
+            .as_mut()
+            .expect("zlib output")
+            .apply(growth);
+        Ok(())
     }
     pub fn state(&self) -> WriterState {
         if self.failure.is_some() {
@@ -474,6 +555,7 @@ impl<W: Write + Seek> FileWriter<W> {
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
             scalar: self.scalar,
+            compression: self.compression_settings,
             class: self
                 .record
                 .as_ref()
@@ -587,6 +669,15 @@ impl<W: Write + Seek> FileWriter<W> {
         let needed_rows = rows.min(self.target);
         let needed = needed_rows
             .checked_mul(self.row_capacity())
+            .and_then(|payload| {
+                let suffix =
+                    if needed_rows != 0 && self.compression.is_some() && self.record.is_some() {
+                        needed_rows.checked_add(2)?.checked_mul(4)?
+                    } else {
+                        0
+                    };
+                payload.checked_add(suffix)
+            })
             .filter(|&bytes| bytes < i32::MAX as usize)
             .ok_or_else(|| {
                 Error::codec(
@@ -610,6 +701,18 @@ impl<W: Write + Seek> FileWriter<W> {
         } else {
             None
         };
+        let compression_growth = self
+            .compression
+            .as_ref()
+            .map(|compression| {
+                compression.reserve(
+                    &self.budget,
+                    needed.max(tree_body).max(info),
+                    compressed::metadata_stage(tree_key, tree_body, info),
+                    self.extent,
+                )
+            })
+            .transpose()?;
         if let Some(index) = &mut new_index {
             index.as_mut_slice()[..self.baskets]
                 .copy_from_slice(&self.index.as_slice()[..self.baskets]);
@@ -630,6 +733,12 @@ impl<W: Write + Seek> FileWriter<W> {
         }
         if let Some(offsets) = new_offsets {
             self.offsets = offsets;
+        }
+        if let Some(growth) = compression_growth {
+            self.compression
+                .as_mut()
+                .expect("zlib output")
+                .apply(growth);
         }
         Ok(())
     }
@@ -792,28 +901,62 @@ impl<W: Write + Seek> FileWriter<W> {
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
             scalar: self.scalar,
+            compression: self.compression_settings,
             class: self
                 .record
                 .as_ref()
                 .map(|record| record.encoder.target().name()),
         };
-        let result = {
+        let result = (|| {
             let sink = self.destination.as_mut().unwrap();
             let mut e = Encoder {
                 sink,
                 pos: start,
                 base: start,
             };
-            if self.record.is_some() {
-                e.basket_profile(
+            let offsets = self
+                .record
+                .as_ref()
+                .map(|_| &self.offsets.as_slice()[..self.pending_rows]);
+            if let Some(compression) = &mut self.compression {
+                let key = encode::basket_key_bytes(&names);
+                let mut decoded = self.used;
+                if let Some(offsets) = offsets {
+                    decoded += (offsets.len() + 2) * 4;
+                    let (words, _) =
+                        self.pending.as_mut_slice()[self.used..decoded].as_chunks_mut::<4>();
+                    for (word, bytes) in encode::offset_words(offsets, key).zip(words) {
+                        bytes.copy_from_slice(&word.to_be_bytes());
+                    }
+                }
+                let stored = compression.encode(&self.pending.as_slice()[..decoded], start)?;
+                e.basket_header(
                     &names,
-                    &self.pending.as_slice()[..self.used],
-                    Some(&self.offsets.as_slice()[..self.pending_rows]),
+                    BasketLayout {
+                        data_bytes: self.used,
+                        rows: self.pending_rows,
+                        has_offsets: offsets.is_some(),
+                        body: PayloadSize {
+                            decoded,
+                            stored: stored.len(),
+                        },
+                    },
                 )
+                .and_then(|()| e.bytes(stored))
+                .map_err(|cause| Error::io("writing TTree basket", start, decoded as u64, cause))?;
+                Ok(BasketIndex {
+                    seek: start,
+                    bytes: (e.pos - start) as u32,
+                    decoded_bytes: (key + decoded) as u32,
+                    first: 0,
+                })
             } else {
-                e.basket(&names, &self.pending.as_slice()[..self.used])
+                e.basket_profile(&names, &self.pending.as_slice()[..self.used], offsets)
+                    .map_err(|cause| {
+                        Error::io("writing TTree basket", start, self.used as u64, cause)
+                    })
             }
-        };
+        })();
         match result {
             Ok(mut index) => {
                 index.first = self.entries - self.pending_rows as u64;
@@ -824,12 +967,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 self.pending_rows = 0;
                 Ok(())
             }
-            Err(cause) => Err(self.failed(Error::io(
-                "writing TTree basket",
-                start,
-                self.used as u64,
-                cause,
-            ))),
+            Err(error) => Err(self.failed(error)),
         }
     }
     pub fn flush(&mut self) -> Result<(), WriteError> {
@@ -892,16 +1030,41 @@ impl<W: Write + Seek> FileWriter<W> {
         } else {
             b"TTree"
         };
-        let tree_key = encode::key_bytes(class, names.tree, b"", false);
         let names = Names {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
             scalar: self.scalar,
+            compression: self.compression_settings,
             class: self
                 .record
                 .as_ref()
                 .map(|record| record.encoder.target().name()),
+        };
+        let info_body = profile.size(extra).map_err(|cause| {
+            WriteError::from(Error::io("measuring StreamerInfo", tree_offset, 0, cause))
+        })?;
+        let key = KeyRecord {
+            class,
+            name: names.tree,
+            title: b"",
+            decoded: body,
+            body: if standalone {
+                KeyBody::Object(&self.pending.as_slice()[..self.used])
+            } else {
+                KeyBody::Tree {
+                    names: &names,
+                    index,
+                    entries: self.entries,
+                }
+            },
+        };
+        let catalogue = KeyRecord {
+            class: b"TList",
+            name: b"StreamerInfo",
+            title: b"Doubly linked list",
+            decoded: info_body,
+            body: KeyBody::StreamerInfo { profile, extra },
         };
         let result = (|| {
             let sink = self.destination.as_mut().unwrap();
@@ -910,61 +1073,53 @@ impl<W: Write + Seek> FileWriter<W> {
                 pos: tree_offset,
                 base: tree_offset,
             };
-            e.key(class, names.tree, b"", tree_offset, encode::BEGIN, body)?;
-            if standalone {
-                e.bytes(&self.pending.as_slice()[..self.used])?;
-            } else {
-                e.tree(&names, index, self.entries)?;
-            }
+            let size = key.write(&mut e, self.compression.as_mut())?;
             let info = e.pos;
-            let info_body = profile.size(extra)?;
-            let info_bytes =
-                encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
-                    + info_body;
-            e.base = info;
-            e.key(
-                b"TList",
-                b"StreamerInfo",
-                b"Doubly linked list",
-                info,
-                encode::BEGIN,
-                info_body,
-            )?;
-            profile.emit(&mut e, extra)?;
-            let list = e.pos;
-            let list_body = 4 + tree_key;
-            let list_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + list_body;
-            e.key(
-                b"TFile",
-                encode::FILE_NAME,
-                b"",
-                list,
-                encode::BEGIN,
-                list_body,
-            )?;
-            e.u32(1)?;
-            e.key(class, names.tree, b"", tree_offset, encode::BEGIN, body)?;
-            let free = e.pos;
-            let free_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 10;
-            let end = free + free_bytes as u64;
-            e.key(b"TFile", encode::FILE_NAME, b"", free, encode::BEGIN, 10)?;
-            e.u16(1)?;
-            e.u32(end as u32)?;
-            e.u32(encode::SMALL_FILE_LIMIT as u32)?;
-            e.seek(encode::BEGIN + encode::NAME_BYTES as u64)?;
-            e.directory(list, list_bytes as u32)?;
-            e.header(end, free, free_bytes as u32, info, info_bytes as u32)?;
-            e.seek(end)?;
-            Ok::<_, io::Error>(end)
+            let info_size = catalogue.write(&mut e, self.compression.as_mut())?;
+            let info_bytes = catalogue.header_bytes() + info_size.stored;
+            (|| {
+                let list = e.pos;
+                let list_body = 4 + key.header_bytes();
+                let list_bytes =
+                    encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + list_body;
+                e.key(
+                    b"TFile",
+                    encode::FILE_NAME,
+                    b"",
+                    list,
+                    encode::BEGIN,
+                    list_body,
+                )?;
+                e.u32(1)?;
+                key.header(&mut e, tree_offset, size)?;
+                let free = e.pos;
+                let free_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 10;
+                let end = free + free_bytes as u64;
+                e.key(b"TFile", encode::FILE_NAME, b"", free, encode::BEGIN, 10)?;
+                e.u16(1)?;
+                e.u32(end as u32)?;
+                e.u32(encode::SMALL_FILE_LIMIT as u32)?;
+                e.seek(encode::BEGIN + encode::NAME_BYTES as u64)?;
+                e.directory(list, list_bytes as u32)?;
+                e.header(
+                    end,
+                    free,
+                    free_bytes as u32,
+                    info,
+                    info_bytes as u32,
+                    self.compression_settings,
+                )?;
+                e.seek(end)?;
+                Ok(end)
+            })()
+            .map_err(|cause| Error::io("finalizing ROOT file", tree_offset, 0, cause))
         })();
         match result {
             Ok(end) => {
                 self.extent = end;
                 self.progress = WriteStage::Finalized;
             }
-            Err(cause) => {
-                return Err(self.failed(Error::io("finalizing ROOT file", tree_offset, 0, cause)));
-            }
+            Err(error) => return Err(self.failed(error)),
         }
         if let Err(cause) = self.destination.as_mut().unwrap().flush() {
             return Err(self.failed(Error::io(

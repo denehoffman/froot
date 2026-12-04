@@ -160,7 +160,7 @@ impl<S: ByteSource> RootFile<S> {
     }
     /// Bootstrap class metadata through the physical StreamerInfo key, which
     /// is not a user directory entry. Returned bytes keep the owner's charge.
-    pub(crate) fn streamer_info(&self) -> Result<(BudgetBuffer, usize, u64), Error> {
+    pub(crate) fn source_catalog(&self) -> Result<crate::SourceCatalog, Error> {
         let _workspace = self
             .accounting
             .reserve_at(8, "StreamerInfo header workspace", 37)?;
@@ -200,18 +200,16 @@ impl<S: ByteSource> RootFile<S> {
         {
             return Err(wire.bad("StreamerInfo key identity"));
         }
-        if key.object_bytes != key.record_bytes - key.key_bytes as u32 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "compressed StreamerInfo",
-                offset,
-                len as u64,
-            ));
-        }
         let key_bytes = key.key_bytes as usize;
-        Ok((data, key_bytes, offset))
+        let logical = key.object_bytes as usize;
+        let stored = key.compressed_extent();
+        let data = crate::compression::expand(data, key_bytes, logical, &self.accounting, offset)?;
+        crate::SourceCatalog::parse(data, key_bytes, offset).map_err(|error| match stored {
+            Some(stored) => stored.attribute(error),
+            None => error,
+        })
     }
-    /// Load a checked root-directory key's uncompressed payload. Engines do
+    /// Load a checked root-directory key's logical payload. Engines do
     /// not bypass key provenance or trust a stale index over physical bytes.
     pub(crate) fn payload(
         &self,
@@ -230,12 +228,10 @@ impl<S: ByteSource> RootFile<S> {
                 key.record_bytes as u64,
             ));
         }
-        if key.class_name != class
-            || key.object_bytes != key.record_bytes - u32::from(key.key_bytes)
-        {
+        if key.class_name != class {
             return Err(Error::new(
                 ErrorKind::Unsupported,
-                "object class or compressed payload",
+                "object key class differs from the requested class",
                 key.offset,
                 key.record_bytes as u64,
             ));
@@ -265,16 +261,23 @@ impl<S: ByteSource> RootFile<S> {
         }
         drop(header);
         let offset = key.offset + key.key_bytes as u64;
-        let mut payload =
-            self.accounting
-                .allocate_at(key.object_bytes as usize, "object metadata", offset)?;
+        let stored = (key.record_bytes - u32::from(key.key_bytes)) as usize;
+        let mut payload = self
+            .accounting
+            .allocate_at(stored, "object payload", offset)?;
         read(
             &self.source,
             offset,
             payload.as_mut_slice(),
-            "object metadata",
+            "object payload",
         )?;
-        Ok(payload)
+        crate::compression::expand(
+            payload,
+            0,
+            key.object_bytes as usize,
+            &self.accounting,
+            offset,
+        )
     }
     pub fn accounting(&self) -> Accounting {
         self.accounting.snapshot()
@@ -608,6 +611,20 @@ pub struct KeyDescriptor<'a> {
 }
 
 impl<'a> KeyDescriptor<'a> {
+    pub(crate) fn compressed_extent(self) -> Option<crate::compression::StoredExtent> {
+        (self.object_bytes > self.record_bytes - u32::from(self.key_bytes)).then_some(
+            crate::compression::StoredExtent {
+                offset: self.offset,
+                bytes: self.record_bytes as u64,
+            },
+        )
+    }
+    pub(crate) fn attribute_payload_error(self, error: Error) -> Error {
+        match self.compressed_extent() {
+            Some(stored) => stored.attribute(error),
+            None => error,
+        }
+    }
     pub fn name(self) -> &'a [u8] {
         self.name
     }

@@ -2,6 +2,7 @@
 #![doc = include_str!("../README.md")]
 mod batch;
 mod capacity;
+mod compression;
 mod container;
 mod error;
 pub mod io;
@@ -22,8 +23,8 @@ pub use resources::{
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
 pub use ttree::{BatchReader, Batches, PreparedRead, ReadBranch, ReadExplanation, TTree};
 pub use writer::{
-    Aborted, FileWriter, Finished, WriteError, WriteFailure, WriteOptions, WriteProgress,
-    WriteStage, WriterState,
+    Aborted, FileWriter, Finished, WriteCompression, WriteError, WriteFailure, WriteOptions,
+    WriteProgress, WriteStage, WriterState,
 };
 
 mod decoder;

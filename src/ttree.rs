@@ -111,6 +111,14 @@ pub struct TTree<'a, S> {
 impl<S: ByteSource> RootFile<S> {
     pub fn open_tree(&self, key: &KeyDescriptor<'_>) -> Result<TTree<'_, S>, Error> {
         let bytes = self.payload(key, b"TTree")?;
+        self.interpret_tree(key, bytes)
+            .map_err(|error| key.attribute_payload_error(error))
+    }
+    fn interpret_tree(
+        &self,
+        key: &KeyDescriptor<'_>,
+        bytes: BudgetBuffer,
+    ) -> Result<TTree<'_, S>, Error> {
         let budget = self.memory_budget();
         let charge = budget.reserve_at(
             (std::mem::size_of::<Metadata>() + 2 * std::mem::size_of::<usize>()) as u64,
@@ -287,7 +295,7 @@ fn parse_branch(
     let mut fill = b.frame(2)?;
     fill.take(4)?;
     fill.finish()?;
-    let compression = b.u32()?;
+    b.u32()?; // Configured compression preference. Each basket carries its actual transport.
     b.count()?;
     let offset_len = b.count()?;
     let baskets = b.count()?;
@@ -426,7 +434,6 @@ fn parse_branch(
         element.offset_table = offset_len != 0;
         element.branch_offset = offset;
         element.layout_ok = features
-            && compression == 0
             && local
             && persisted
             && coordinates
@@ -449,7 +456,6 @@ fn parse_branch(
         readable: scalar
             && element.is_none()
             && features
-            && compression == 0
             && ((object && offset_len > 0) || (!object && offset_len == 0))
             && offset == 0
             && split == 0
@@ -516,8 +522,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         }
         let budget = self.file.memory_budget();
         let split_clones = if split::clones::is_selected(&self.metadata.branches, field.index) {
-            let (bytes, key_bytes, origin) = self.file.streamer_info()?;
-            let catalog = crate::SourceCatalog::parse(bytes, key_bytes, origin)?;
+            let catalog = self.file.source_catalog()?;
             Some(split::clones::Plan::prepare(self, field, &catalog)?)
         } else {
             validate_index(
@@ -530,13 +535,11 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             None
         };
         if branch.element.is_some() && split_clones.is_none() {
-            let (bytes, key_bytes, origin) = self.file.streamer_info()?;
-            let catalog = crate::SourceCatalog::parse(bytes, key_bytes, origin)?;
+            let catalog = self.file.source_catalog()?;
             split::validate_selection(&self.metadata.branches, field.index, &catalog)?;
         }
         let decoder = if branch.object {
-            let (bytes, key_bytes, origin) = self.file.streamer_info()?;
-            let catalog = crate::SourceCatalog::parse(bytes, key_bytes, origin)?;
+            let catalog = self.file.source_catalog()?;
             let source = catalog.resolve(
                 &self.metadata.bytes.as_slice()
                     [branch.class_start..branch.class_start + branch.class_len],
@@ -963,42 +966,29 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             if end <= self.next || start >= stop {
                 continue;
             }
-            let offset = indexed_u64(&self.metadata, branch.basket_seeks, i);
-            let size = indexed_u32(&self.metadata, branch.basket_bytes, i) as usize;
-            let mut raw = budget.allocate_at(size, "complete uncompressed basket", offset)?;
-            self.file
-                .source()
-                .read_exact_at(offset, raw.as_mut_slice())
-                .map_err(|cause| Error::io("TTree basket fetch", offset, size as u64, cause))?;
-            let view = BasketView::parse(
-                raw.as_slice(),
-                offset,
-                self.file.source_begin(),
-                end - start,
-                branch.physical_name(self.metadata.bytes.as_slice()),
-                &self.metadata.bytes.as_slice()[self.metadata.tree_name_start
-                    ..self.metadata.tree_name_start + self.metadata.tree_name_len],
-                if has_offsets {
-                    BasketEntries::Offsets
-                } else {
-                    BasketEntries::Fixed(WIDTH)
-                },
-            )?;
+            let layout = if has_offsets {
+                BasketEntries::Offsets
+            } else {
+                BasketEntries::Fixed(WIDTH)
+            };
+            let basket = BasketView::load(self.file, &self.metadata, branch, i, layout)?;
+            let view = &basket.view;
+            let raw = basket.raw.as_slice();
             for entry in start.max(self.next)..end.min(stop) {
                 let row = (entry - start) as usize;
                 let range = if has_offsets {
-                    view.entry(raw.as_slice(), row)
+                    view.entry(raw, row)
                 } else {
                     let from = view.key_bytes + row * WIDTH;
                     from..from + WIDTH
                 };
                 let bad_value = |kind, reason| {
-                    let mut error = Error::new(
+                    let mut error = basket.attribute(Error::new(
                         kind,
                         reason,
-                        offset + range.start as u64,
+                        basket.offset + range.start as u64,
                         range.len() as u64,
-                    );
+                    ));
                     error.read_context = Some(crate::ReadContext {
                         dataset_key_offset: self.metadata.key_offset,
                         field_index: Some(self.physical.index),
@@ -1007,7 +997,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                     });
                     error
                 };
-                let value = &raw.as_slice()[range.clone()];
+                let value = &raw[range.clone()];
                 if has_offsets && value.get(3).is_some_and(|byte| byte & 16 != 0) {
                     return Err(bad_value(
                         ErrorKind::Unsupported,
@@ -1074,16 +1064,49 @@ struct BasketView {
     table: Option<usize>,
     rows: usize,
 }
+struct LoadedBasket {
+    raw: BudgetBuffer,
+    offset: u64,
+    start: u64,
+    end: u64,
+    stored: Option<crate::compression::StoredExtent>,
+    view: BasketView,
+}
+impl LoadedBasket {
+    fn attribute(&self, error: Error) -> Error {
+        match self.stored {
+            Some(stored) => stored.attribute(error),
+            None => error,
+        }
+    }
+    fn wire(&self, range: Range<usize>) -> Wire<'_> {
+        let origin = self.offset + range.start as u64;
+        Wire::new(&self.raw.as_slice()[range], origin).in_compressed_unit(self.stored)
+    }
+}
 impl BasketView {
-    fn parse(
-        raw: &[u8],
-        offset: u64,
-        parent: u64,
-        entries: u64,
-        branch: &[u8],
-        tree: &[u8],
+    fn load<S: ByteSource>(
+        file: &RootFile<S>,
+        metadata: &Metadata,
+        branch: Branch,
+        basket: usize,
         layout: BasketEntries,
-    ) -> Result<Self, Error> {
+    ) -> Result<LoadedBasket, Error> {
+        let start = indexed_u64(metadata, branch.basket_entries, basket);
+        let end = indexed_u64(metadata, branch.basket_entries, basket + 1);
+        let entries = end - start;
+        let offset = indexed_u64(metadata, branch.basket_seeks, basket);
+        let size = indexed_u32(metadata, branch.basket_bytes, basket) as usize;
+        let budget = file.memory_budget();
+        let mut data = budget.allocate_at(size, "complete ROOT basket", offset)?;
+        file.source()
+            .read_exact_at(offset, data.as_mut_slice())
+            .map_err(|cause| Error::io("TTree basket fetch", offset, size as u64, cause))?;
+        let raw = data.as_slice();
+        let names = metadata.bytes.as_slice();
+        let tree =
+            &names[metadata.tree_name_start..metadata.tree_name_start + metadata.tree_name_len];
+        let branch = branch.physical_name(names);
         let mut b = Wire::new(raw, offset);
         let record = b.u32()? as usize;
         if b.u16()? != 1004 {
@@ -1096,7 +1119,7 @@ impl BasketView {
         if b.u64()? != offset {
             return Err(b.bad("basket key self position"));
         }
-        if b.u64()? != parent {
+        if b.u64()? != file.source_begin() {
             return Err(b.bad("basket parent directory identity"));
         }
         if b.string()? != b"TBasket" || b.string()? != branch || b.string()? != tree {
@@ -1115,28 +1138,48 @@ impl BasketView {
         if b.u8()? != 0 {
             return Err(b.unsupported("basket flags or embedded representation"));
         }
+        let logical = key_bytes
+            .checked_add(object_bytes)
+            .ok_or_else(|| b.bad("ROOT basket logical extent overflow"))?;
         if b.at != key_bytes
-            || record != raw.len()
-            || key_bytes.checked_add(object_bytes) != Some(record)
+            || record != size
+            || key_bytes > record
             || last < key_bytes
-            || last > record
+            || last > logical
             || buffer_size < last
         {
             return Err(b.bad("inconsistent basket framing or payload size"));
         }
-        let table = if let BasketEntries::Fixed(width) = layout {
+        let fixed = if let BasketEntries::Fixed(width) = layout {
             if entry_size != width {
                 return Err(b.unsupported("basket offset map or entry width"));
             }
-            if last != record || entries.checked_mul(width as u64) != Some(object_bytes as u64) {
+            if last != logical || entries.checked_mul(width as u64) != Some(object_bytes as u64) {
                 return Err(b.bad("inconsistent basket framing or payload size"));
             }
+            true
+        } else {
+            false
+        };
+        let stored = (size < logical).then_some(crate::compression::StoredExtent {
+            offset,
+            bytes: size as u64,
+        });
+        let data = crate::compression::expand(data, key_bytes, object_bytes, &budget, offset)?;
+        let raw = data.as_slice();
+        let table = if fixed {
             None
         } else {
             if entry_size < rows {
-                return Err(b.bad("basket offset capacity below entry count"));
+                return Err(Error::new(
+                    ErrorKind::Malformed,
+                    "basket offset capacity below entry count",
+                    offset,
+                    size as u64,
+                ));
             }
-            let mut offsets = Wire::new(&raw[last..], offset + last as u64);
+            let mut offsets =
+                Wire::new(&raw[last..], offset + last as u64).in_compressed_unit(stored);
             if offsets.count()? != rows + 1 || rows == 0 {
                 return Err(offsets.bad("basket offset table length"));
             }
@@ -1160,11 +1203,18 @@ impl BasketView {
             offsets.finish()?;
             Some(last + 4)
         };
-        Ok(Self {
-            key_bytes,
-            last,
-            table,
-            rows,
+        Ok(LoadedBasket {
+            raw: data,
+            offset,
+            start,
+            end,
+            stored,
+            view: Self {
+                key_bytes,
+                last,
+                table,
+                rows,
+            },
         })
     }
     fn entry(&self, raw: &[u8], row: usize) -> std::ops::Range<usize> {

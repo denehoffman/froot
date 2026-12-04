@@ -10,7 +10,7 @@ Directory views support explicit nested navigation and literal-name lookup with
 latest or exact cycles. Missing keys return `None`; exact lookup never falls
 back to a lower cycle. `/` and `;` in names do not infer paths or cycles.
 
-An uncompressed scalar TTree projection prepares one checked field handle and
+An ordinary scalar TTree projection prepares one checked field handle and
 returns retained event batches. It admits Boolean, signed and unsigned 8-,
 16-, 32- and 64-bit integers, and ordinary `f32` and `f64` leaves. It reads
 actual ROOT metadata and complete baskets in Rust. Batch boundaries may cross
@@ -235,13 +235,22 @@ directory headers. The admitted stored directory class label is `TDirectory`;
 it is preserved even though ROOT presents that class as `TDirectoryFile`.
 Unsupported structure produces an explicit error. The TTree profile adds TTree
 20, TBranch 13, TLeaf 2 and version-1 scalar leaf subclasses. It reads
-persisted uncompressed TBasket 3 with large TKey 1004 seek fields inside small
+persisted TBasket 3 with large TKey 1004 seek fields inside small
 files. Scalar fields use local fixed-width leaves, ordinary zero-feature
 metadata, zero-based entries and fully persisted baskets.
 Other branch classes/versions, nested branch layouts, tree auxiliary objects,
-compression, embedded baskets, offset/displacement maps, external branch files,
+embedded baskets, displacement maps, external branch files,
 other value types and nested-directory TTree opening remain subsequent work.
 This is not the complete TTree release milestone.
+
+The default `zlib` feature admits ROOT `ZL` blocks in supported key payloads,
+`StreamerInfo` and baskets. Each block must consume its full input, finish a
+valid zlib stream with Adler-32 integrity, and produce the declared length.
+Basket entries and offset tables are interpreted after the entire unit is
+validated. Structure errors in decoded data identify the stored key or basket.
+With `--no-default-features`, raw records still work and compressed
+units report `Unsupported`. The qualified workspace profile uses x86-64 with
+64-bit pointers.
 
 Standalone root-directory `TLorentzVector` version 4 and `TVector3` version 3
 objects now load as retained shared Record values, using an explicit decoder
@@ -310,7 +319,7 @@ causes and expose `object_context()` with class/version/checksum, key, stage,
 observed mismatching version and accounting. Diagnostic class names are bounded
 to 256 bytes with an explicit truncation flag; source catalog names remain exact.
 
-The physics profile is the uncompressed producer-backed bootstrap catalog and
+The physics profile is the producer-backed bootstrap catalog and
 counted object framing documented in the [physics corpus](tests/fixtures/physics/README.md).
 The standalone physics corpus covers ordinary objectwise records. An unrelated
 key remains discoverable even when its object is unsupported.
@@ -359,7 +368,7 @@ admitted temporary workspace and are released before publication. Clones share
 one charge and all view access remains free of source I/O.
 
 The producer-backed event profile is unsplit `TBranchObject` 1 / `TLeafObject` 4
-with virtual-class prefixes and uncompressed TBasket 3 offset tables. Each entry
+with virtual-class prefixes and TBasket 3 offset tables. Each entry
 is bounded by validated offsets, then its class prefix, outer count and every
 nested/base selector are checked independently. The source buffer map resets
 per entry when used; baskets and requested batches do not establish reference
@@ -578,7 +587,7 @@ the existing seekable writer's finalization and flush guarantees. The
 [physics output qualification](tests/fixtures/physics_write/README.md) records
 pinned source fixtures and independent ROOT readback of every emitted member,
 base ID, class version/checksum and signed zero. Multi-field output, other
-transports, compression and path publication remain later slices.
+transports and path publication remain later slices.
 
 `EncoderRegistry::register_clones(element, max_slots, max_name_bytes)` qualifies
 an objectwise TClonesArray 4 writer for one contained class, TLorentzVector 4
@@ -597,7 +606,7 @@ byte. Object references, memberwise writing, and split writing fall outside
 this profile. Pinned ROOT readback verifies the bytes independently for
 [standalone collections and unsplit event fields](tests/fixtures/clones_write/README.md).
 
-The scalar writer creates one fixed-schema uncompressed scalar TTree in an
+The scalar writer creates one fixed-schema scalar TTree in an
 owned or exclusively borrowed, initially empty `Write + Seek` destination.
 `FileWriter::new` and `append` provide the signed `i32` shorthand:
 
@@ -637,6 +646,13 @@ capacity policy; `new(bytes, rows)` bypasses detection with an explicit limit.
 `schema()`, `accounting()` and `memory_budget()` expose the fixed target and its
 one file-owner scope. No calibrated default basket target is implied.
 
+Output defaults to raw. Use `WriteOptions::with_compression(WriteCompression::Zlib { level: 1 })`
+to enable zlib for keys and baskets. Levels 1 through 9 are available with the
+`zlib` feature. Raw fallback applies when compression offers no size reduction.
+The owner charges the encoder workspace, basket compression buffers, and
+metadata staging. Each append admits known finish capacity before accepting
+entries.
+
 Preflight checks admit pending payload, replacement indexes with old/new storage
 coexisting, and known final output extents before changing append/output state.
 Resource rejection here preserves `Open`. Once encoding or output mutation has
@@ -649,10 +665,10 @@ directory keys and free-tail bookkeeping, patches the header, then flushes. The
 writer reserves bounded finish framing workspace and conservatively accounts
 the shared immutable built-in declarations per owner. Growing indexes remain
 charged; this makes no constant-memory claim for unlimited basket counts.
-Metadata serialization uses seek patches without a whole-file/tree buffer,
-spill file, runtime ROOT call, or replayed producer file template. The checked
-declaration table contains class names/versions/members/checksums; Rust encodes
-all strings, object framing, references, indexes and file bookkeeping.
+Raw metadata streams through seek patches in the destination. The zlib writer
+stages one metadata key at a time in charged memory. The declaration table
+contains class names, versions, members and checksums. Rust encodes all strings,
+object framing, references, indexes and file bookkeeping.
 
 Finish and abort consume the writer and return the supplied destination on both
 success and failure. `WriteFailure` exposes `destination`, `error` and `progress`.
@@ -664,7 +680,7 @@ Caller input, destination storage, allocator overhead and bounded diagnostics
 are excluded from the working-memory limit. Retained schemas keep their charges.
 
 This writer profile uses small-file positions below ROOT's 2,000,000,000-byte
-boundary, cycle 1, ordinary uncompressed scalar baskets and the pinned built-in
+boundary, cycle 1, ordinary scalar baskets and the pinned built-in
 class declarations. It writes a deterministic timestamp and nil file UUID;
 reference graphs and process-ID transport are outside this profile. Multiple
 datasets/directories, other values/codecs, append/update, path publication and
@@ -746,6 +762,8 @@ The [i32 TTree corpus](tests/fixtures/ttree_i32/README.md) records its pinned
 producer, expected values, framing evidence, basket inventories and exclusions.
 The [scalar corpus](tests/fixtures/ttree_scalars/README.md) verifies every scalar
 target and its exact values in fresh Rust output with pinned ROOT.
+The [zlib corpus](tests/fixtures/ttree_zlib/README.md) records compressed key
+and basket layouts, dependency features, and independent ROOT readback.
 The [writer qualification](tests/fixtures/ttree_write/README.md) verifies fresh
 Rust outputs independently with ROOT and records reproducible output hashes.
 

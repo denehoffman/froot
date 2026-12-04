@@ -1,3 +1,4 @@
+use crate::compression::StoredExtent;
 use crate::{BudgetBuffer, Error, ErrorKind};
 
 #[derive(Clone)]
@@ -6,6 +7,7 @@ pub(crate) struct Wire<'a> {
     pub at: usize,
     end: usize,
     origin: u64,
+    stored: Option<StoredExtent>,
 }
 impl<'a> Wire<'a> {
     pub fn new(bytes: &'a [u8], origin: u64) -> Self {
@@ -14,10 +16,19 @@ impl<'a> Wire<'a> {
             at: 0,
             end: bytes.len(),
             origin,
+            stored: None,
         }
     }
+    pub fn in_compressed_unit(mut self, stored: Option<StoredExtent>) -> Self {
+        self.stored = stored;
+        self
+    }
     pub fn error(&self, kind: ErrorKind, context: &'static str) -> Error {
-        Error::new(kind, context, self.origin + self.at as u64, 0)
+        let error = Error::new(kind, context, self.origin + self.at as u64, 0);
+        match self.stored {
+            Some(stored) => stored.attribute(error),
+            None => error,
+        }
     }
     pub fn bad(&self, context: &'static str) -> Error {
         self.error(ErrorKind::Malformed, context)
@@ -100,6 +111,7 @@ impl<'a> Wire<'a> {
             at: start,
             end: self.at,
             origin: self.origin,
+            stored: self.stored,
         })
     }
     pub fn frame_any(&mut self) -> Result<(u16, Self), Error> {

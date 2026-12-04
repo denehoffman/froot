@@ -700,25 +700,27 @@ impl<S: ByteSource> RootFile<S> {
         let result = (|| {
             let bytes = self.payload(key, key.class_name())?;
             let origin = key.offset() + key.key_bytes() as u64;
-            let mut wire = Wire::new(bytes.as_slice(), origin);
-            let (version, _) = wire.frame_any()?;
-            observed_version = Some(version);
-            let selector = if registry.needs_collection_header(key.class_name(), version) {
-                clones::selector(
-                    key.class_name(),
-                    &Wire::new(bytes.as_slice(), origin),
-                    &self.memory_budget(),
-                )?
-            } else {
-                None
-            };
+            let selector = (|| {
+                let mut wire = Wire::new(bytes.as_slice(), origin);
+                let (version, _) = wire.frame_any()?;
+                observed_version = Some(version);
+                if registry.needs_collection_header(key.class_name(), version) {
+                    clones::selector(
+                        key.class_name(),
+                        &Wire::new(bytes.as_slice(), origin),
+                        &self.memory_budget(),
+                    )
+                } else {
+                    Ok(None)
+                }
+            })()
+            .map_err(|error| key.attribute_payload_error(error))?;
             if let Some(selector) = &selector {
                 observed_transport = selector.transport();
             }
             drop(bytes);
-            let (catalog_bytes, key_bytes, origin) = self.streamer_info()?;
-            let catalog = SourceCatalog::parse(catalog_bytes, key_bytes, origin)?;
-            let source = catalog.resolve(key.class_name(), Some(version))?;
+            let catalog = self.source_catalog()?;
+            let source = catalog.resolve(key.class_name(), observed_version)?;
             let budget = self.memory_budget();
             let element = selector
                 .as_ref()
@@ -785,21 +787,24 @@ impl<S: ByteSource> RootFile<S> {
                     )
                 })?;
             let bytes = self.payload(&key, key.class_name())?;
-            let budget = self.memory_budget();
-            let charge = budget.reserve(LoadedObject::control_bytes())?;
-            let mut slots = crate::value::slots(&budget, plan.schema())?;
-            let mut builder = RecordBuilder::new(plan.schema(), &mut slots);
-            let mut input = Wire::new(bytes.as_slice(), key.offset() + key.key_bytes() as u64);
-            plan.decoder
-                .run(&mut input, &mut builder, Some(key.offset()))?;
-            input.finish()?;
-            crate::value::validate(&mut slots)?;
-            Ok(LoadedObject::new(
-                plan.schema().clone(),
-                plan.source_class().clone(),
-                slots,
-                charge,
-            ))
+            (|| {
+                let budget = self.memory_budget();
+                let charge = budget.reserve(LoadedObject::control_bytes())?;
+                let mut slots = crate::value::slots(&budget, plan.schema())?;
+                let mut builder = RecordBuilder::new(plan.schema(), &mut slots);
+                let mut input = Wire::new(bytes.as_slice(), key.offset() + key.key_bytes() as u64);
+                plan.decoder
+                    .run(&mut input, &mut builder, Some(key.offset()))?;
+                input.finish()?;
+                crate::value::validate(&mut slots)?;
+                Ok(LoadedObject::new(
+                    plan.schema().clone(),
+                    plan.source_class().clone(),
+                    slots,
+                    charge,
+                ))
+            })()
+            .map_err(|error| key.attribute_payload_error(error))
         })();
         result.map_err(|e| plan.decoder.annotate(e, Some(plan.key_offset), "load"))
     }

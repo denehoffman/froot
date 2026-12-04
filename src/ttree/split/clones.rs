@@ -622,13 +622,6 @@ struct BasketCursor {
     next: usize,
     current: Option<LoadedBasket>,
 }
-struct LoadedBasket {
-    raw: BudgetBuffer,
-    offset: u64,
-    start: u64,
-    end: u64,
-    view: BasketView,
-}
 impl BasketCursor {
     fn entry<'a, S: ByteSource>(
         &'a mut self,
@@ -656,38 +649,7 @@ impl BasketCursor {
                 if start > entry {
                     break;
                 }
-                let offset = indexed_u64(metadata, branch.basket_seeks, i);
-                let size = indexed_u32(metadata, branch.basket_bytes, i) as usize;
-                let mut raw =
-                    reader
-                        .file
-                        .memory_budget()
-                        .allocate_at(size, "split clones basket", offset)?;
-                reader
-                    .file
-                    .source()
-                    .read_exact_at(offset, raw.as_mut_slice())
-                    .map_err(|cause| {
-                        Error::io("split clones basket fetch", offset, size as u64, cause)
-                    })?;
-                let bytes = metadata.bytes.as_slice();
-                let view = BasketView::parse(
-                    raw.as_slice(),
-                    offset,
-                    reader.file.source_begin(),
-                    end - start,
-                    branch.physical_name(bytes),
-                    &bytes[metadata.tree_name_start
-                        ..metadata.tree_name_start + metadata.tree_name_len],
-                    layout,
-                )?;
-                self.current = Some(LoadedBasket {
-                    raw,
-                    offset,
-                    start,
-                    end,
-                    view,
-                });
+                self.current = Some(BasketView::load(reader.file, metadata, branch, i, layout)?);
                 break;
             }
         }
@@ -699,11 +661,9 @@ impl BasketCursor {
                 0,
             )
         })?;
-        let raw = basket.raw.as_slice();
-        let range = basket.view.entry(raw, (entry - basket.start) as usize);
-        Ok(Wire::new(
-            &raw[range.clone()],
-            basket.offset + range.start as u64,
-        ))
+        let range = basket
+            .view
+            .entry(basket.raw.as_slice(), (entry - basket.start) as usize);
+        Ok(basket.wire(range))
     }
 }

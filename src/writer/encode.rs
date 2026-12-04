@@ -10,6 +10,7 @@ pub(super) const SMALL_FILE_LIMIT: u64 = 2_000_000_000;
 pub(super) struct BasketIndex {
     pub seek: u64,
     pub bytes: u32,
+    pub decoded_bytes: u32,
     pub first: u64,
 }
 pub(super) struct Names<'a> {
@@ -17,7 +18,35 @@ pub(super) struct Names<'a> {
     pub field: &'a [u8],
     pub leaf_title: &'a [u8],
     pub scalar: crate::PrimitiveType,
+    pub compression: u32,
     pub class: Option<&'a [u8]>,
+}
+#[derive(Clone, Copy)]
+pub(super) struct PayloadSize {
+    pub decoded: usize,
+    pub stored: usize,
+}
+impl PayloadSize {
+    pub(super) fn raw(bytes: usize) -> Self {
+        Self {
+            decoded: bytes,
+            stored: bytes,
+        }
+    }
+}
+pub(super) struct BasketLayout {
+    pub rows: usize,
+    pub data_bytes: usize,
+    pub has_offsets: bool,
+    pub body: PayloadSize,
+}
+pub(super) fn basket_key_bytes(names: &Names<'_>) -> usize {
+    key_bytes(b"TBasket", names.field, names.tree, true) + 19
+}
+pub(super) fn offset_words(offsets: &[u32], key: usize) -> impl Iterator<Item = u32> + '_ {
+    std::iter::once(offsets.len() as u32 + 1)
+        .chain(offsets.iter().map(move |offset| key as u32 + offset))
+        .chain(std::iter::once(0))
 }
 pub(super) fn string_bytes(s: &[u8]) -> usize {
     s.len() + if s.len() >= 255 { 5 } else { 1 }
@@ -124,10 +153,21 @@ impl<W: Write + Seek> Encoder<'_, W> {
         parent: u64,
         body: usize,
     ) -> io::Result<()> {
+        self.key_profile(class, name, title, seek, parent, PayloadSize::raw(body))
+    }
+    pub(super) fn key_profile(
+        &mut self,
+        class: &[u8],
+        name: &[u8],
+        title: &[u8],
+        seek: u64,
+        parent: u64,
+        body: PayloadSize,
+    ) -> io::Result<()> {
         let key = key_bytes(class, name, title, false);
-        self.u32((key + body) as u32)?;
+        self.u32((key + body.stored) as u32)?;
         self.u16(4)?;
-        self.u32(body as u32)?;
+        self.u32(body.decoded as u32)?;
         self.u32(0x7c420000)?;
         self.u16(key as u16)?;
         self.u16(1)?;
@@ -144,6 +184,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         free_bytes: u32,
         info: u64,
         info_bytes: u32,
+        compression: u32,
     ) -> io::Result<()> {
         self.seek(0)?;
         self.bytes(b"root")?;
@@ -155,7 +196,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u32(u32::from(free != 0))?;
         self.u32(NAME_BYTES)?;
         self.u8(4)?;
-        self.u32(0)?;
+        self.u32(compression)?;
         self.u32(info as u32)?;
         self.u32(info_bytes)?;
         self.u16(1)?;
@@ -175,15 +216,12 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.bytes(&[0; 16])?;
         self.bytes(&[0; 12])
     }
-    pub fn prefix(&mut self) -> io::Result<()> {
-        self.header(0, 0, 0, 0, 0)?;
+    pub fn prefix(&mut self, compression: u32) -> io::Result<()> {
+        self.header(0, 0, 0, 0, 0, compression)?;
         self.key(b"TFile", FILE_NAME, b"", BEGIN, 0, 72)?;
         self.string(FILE_NAME)?;
         self.string(b"")?;
         self.directory(0, 0)
-    }
-    pub fn basket(&mut self, names: &Names<'_>, data: &[u8]) -> io::Result<BasketIndex> {
-        self.basket_profile(names, data, None)
     }
     pub fn basket_profile(
         &mut self,
@@ -192,15 +230,42 @@ impl<W: Write + Seek> Encoder<'_, W> {
         offsets: Option<&[u32]>,
     ) -> io::Result<BasketIndex> {
         let start = self.pos;
-        let ordinary = key_bytes(b"TBasket", names.field, names.tree, true);
-        let key = ordinary + 19;
-        let total = key + data.len() + offsets.map_or(0, |o| (o.len() + 2) * 4);
-        // The TBasket extension is part of fKeylen, not fObjlen.
-        self.u32(total as u32)?;
+        let key = basket_key_bytes(names);
+        let body = data.len() + offsets.map_or(0, |offsets| (offsets.len() + 2) * 4);
+        self.basket_header(
+            names,
+            BasketLayout {
+                rows: offsets.map_or(data.len() / names.scalar.width(), <[u32]>::len),
+                data_bytes: data.len(),
+                has_offsets: offsets.is_some(),
+                body: PayloadSize::raw(body),
+            },
+        )?;
+        self.bytes(data)?;
+        if let Some(offsets) = offsets {
+            for word in offset_words(offsets, key) {
+                self.u32(word)?;
+            }
+        }
+        Ok(BasketIndex {
+            seek: start,
+            bytes: (key + body) as u32,
+            decoded_bytes: (key + body) as u32,
+            first: 0,
+        })
+    }
+    pub(super) fn basket_header(
+        &mut self,
+        names: &Names<'_>,
+        layout: BasketLayout,
+    ) -> io::Result<()> {
+        let start = self.pos;
+        let key = basket_key_bytes(names);
+        self.u32((key + layout.body.stored) as u32)?;
         self.u16(1004)?;
-        self.u32((total - key) as u32)?;
+        self.u32(layout.body.decoded as u32)?;
         self.u32(0x7c420000)?;
-        self.u16((ordinary + 19) as u16)?;
+        self.u16(key as u16)?;
         self.u16(0)?;
         self.u64(start)?;
         self.u64(BEGIN)?;
@@ -208,25 +273,16 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.string(names.field)?;
         self.string(names.tree)?;
         self.u16(3)?;
-        self.u32(total as u32)?;
-        let width = names.scalar.width();
-        self.u32(offsets.map_or(width as u32, |o| o.len() as u32 + 1))?;
-        self.u32(offsets.map_or(data.len() / width, |o| o.len()) as u32)?;
-        self.u32((key + data.len()) as u32)?;
-        self.u8(0)?;
-        self.bytes(data)?;
-        if let Some(offsets) = offsets {
-            self.u32(offsets.len() as u32 + 1)?;
-            for &offset in offsets {
-                self.u32(key as u32 + offset)?;
-            }
-            self.u32(0)?;
-        }
-        Ok(BasketIndex {
-            seek: start,
-            bytes: total as u32,
-            first: 0,
-        })
+        self.u32((key + layout.body.decoded) as u32)?;
+        let entry_size = if layout.has_offsets {
+            layout.rows + 1
+        } else {
+            names.scalar.width()
+        };
+        self.u32(entry_size as u32)?;
+        self.u32(layout.rows as u32)?;
+        self.u32((key + layout.data_bytes) as u32)?;
+        self.u8(0)
     }
     pub fn tree(
         &mut self,
@@ -234,7 +290,8 @@ impl<W: Write + Seek> Encoder<'_, W> {
         index: &[BasketIndex],
         entries: u64,
     ) -> io::Result<()> {
-        let total: u64 = index.iter().map(|b| b.bytes as u64).sum();
+        let stored: u64 = index.iter().map(|b| u64::from(b.bytes)).sum();
+        let decoded: u64 = index.iter().map(|b| u64::from(b.decoded_bytes)).sum();
         let capacity = (index.len() + 1).max(10);
         let tree = self.begin_frame(20)?;
         self.named(names.tree, b"")?;
@@ -250,8 +307,8 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u32(1f32.to_bits())?;
         self.end_frame(marker)?;
         self.u64(entries)?;
-        self.u64(total)?;
-        self.u64(total)?;
+        self.u64(decoded)?;
+        self.u64(stored)?;
         self.u64(0)?;
         self.u64(0)?;
         self.u64(1f64.to_bits())?;
@@ -283,7 +340,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         let branch = self.begin_frame(13)?;
         self.named(names.field, names.leaf_title)?;
         self.fill()?;
-        self.u32(0)?;
+        self.u32(names.compression)?;
         self.u32(32_000)?;
         self.u32(if names.class.is_some() { 1000 } else { 0 })?;
         self.u32(index.len() as u32)?;
@@ -294,8 +351,8 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u32(0)?;
         self.u64(entries)?;
         self.u64(0)?;
-        self.u64(total)?;
-        self.u64(total)?;
+        self.u64(decoded)?;
+        self.u64(stored)?;
         let children = self.array(0)?;
         self.end_frame(children)?;
         let leaves = self.array(1)?;

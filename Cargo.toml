@@ -3,4 +3,16 @@ name = "froot"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["zlib"]
+zlib = ["dep:miniz_oxide", "dep:adler2", "dep:simd-adler32"]
+
 [dependencies]
+# Exact versions and features of the audited miniz state and checksum paths.
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc", "simd"], optional = true }
+adler2 = { version = "=2.0.1", default-features = false, optional = true }
+simd-adler32 = { version = "=0.3.10", default-features = false, optional = true }
+
+[dev-dependencies]
+# Compatibility check for the audited flate2 low-level miniz profile.
+flate2 = { version = "=1.1.10", default-features = false, features = ["miniz_oxide"] }

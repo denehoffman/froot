@@ -10,32 +10,18 @@ impl<S: ByteSource> TTree<'_, S> {
         if class != b"TClonesArray" || branch.baskets == 0 {
             return Ok(None);
         }
-        let offset = indexed_u64(&self.metadata, branch.basket_seeks, 0);
-        let size = indexed_u32(&self.metadata, branch.basket_bytes, 0) as usize;
-        let mut raw =
-            self.file
-                .memory_budget()
-                .allocate_at(size, "collection preparation basket", offset)?;
-        self.file
-            .source()
-            .read_exact_at(offset, raw.as_mut_slice())
-            .map_err(|error| Error::io("collection header fetch", offset, size as u64, error))?;
-        let view = BasketView::parse(
-            raw.as_slice(),
-            offset,
-            self.file.source_begin(),
-            indexed_u64(&self.metadata, branch.basket_entries, 1),
-            &self.metadata.bytes.as_slice()[branch.name_start..branch.name_start + branch.name_len],
-            self.name(),
-            BasketEntries::Offsets,
-        )?;
-        let range = view.entry(raw.as_slice(), 0);
-        let mut wire = Wire::new(&raw.as_slice()[range.clone()], offset + range.start as u64);
-        let len = wire.u8()? as usize;
-        if wire.take(len)? != class || wire.u8()? != 0 {
-            return Err(wire.unsupported("collection runtime class prefix"));
-        }
-        crate::decoder::clones::selector(class, &wire, &self.file.memory_budget())
+        let basket =
+            BasketView::load(self.file, &self.metadata, branch, 0, BasketEntries::Offsets)?;
+        let range = basket.view.entry(basket.raw.as_slice(), 0);
+        (|| {
+            let mut wire = basket.wire(range);
+            let len = wire.u8()? as usize;
+            if wire.take(len)? != class || wire.u8()? != 0 {
+                return Err(wire.unsupported("collection runtime class prefix"));
+            }
+            crate::decoder::clones::selector(class, &wire, &self.file.memory_budget())
+        })()
+        .map_err(|error| basket.attribute(error))
     }
 }
 
@@ -57,30 +43,13 @@ impl<S: ByteSource> BatchReader<'_, S> {
             if end <= self.next || start >= stop {
                 continue;
             }
-            let offset = indexed_u64(&self.metadata, branch.basket_seeks, i);
-            let size = indexed_u32(&self.metadata, branch.basket_bytes, i) as usize;
-            let mut raw =
-                budget.allocate_at(size, "complete uncompressed object basket", offset)?;
-            self.file
-                .source()
-                .read_exact_at(offset, raw.as_mut_slice())
-                .map_err(|cause| {
-                    Error::io("TTree object basket fetch", offset, size as u64, cause)
-                })?;
-            let view = BasketView::parse(
-                raw.as_slice(),
-                offset,
-                self.file.source_begin(),
-                end - start,
-                self.physical.name(),
-                &self.metadata.bytes.as_slice()[self.metadata.tree_name_start
-                    ..self.metadata.tree_name_start + self.metadata.tree_name_len],
-                BasketEntries::Offsets,
-            )?;
+            let basket =
+                BasketView::load(self.file, &self.metadata, branch, i, BasketEntries::Offsets)?;
             for entry in start.max(self.next)..end.min(stop) {
-                let range = view.entry(raw.as_slice(), (entry - start) as usize);
-                let mut wire =
-                    Wire::new(&raw.as_slice()[range.clone()], offset + range.start as u64);
+                let range = basket
+                    .view
+                    .entry(basket.raw.as_slice(), (entry - start) as usize);
+                let mut wire = basket.wire(range);
                 let result = (|| {
                     let len = wire.u8()? as usize;
                     if wire.take(len)? != decoder.source_class().name() || wire.u8()? != 0 {
@@ -99,8 +68,11 @@ impl<S: ByteSource> BatchReader<'_, S> {
                     storage.validate_row((entry - self.next) as usize)
                 })();
                 result.map_err(|error| {
-                    let mut error =
-                        decoder.annotate(error, Some(self.metadata.key_offset), "event decode");
+                    let mut error = decoder.annotate(
+                        basket.attribute(error),
+                        Some(self.metadata.key_offset),
+                        "event decode",
+                    );
                     error.read_context = Some(crate::ReadContext {
                         dataset_key_offset: self.metadata.key_offset,
                         field_index: Some(self.physical.index),

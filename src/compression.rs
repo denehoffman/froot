@@ -1,0 +1,337 @@
+//! ROOT's compressed key units and the audited miniz zlib adapter.
+use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget};
+
+const HEADER: usize = 9;
+const ZLIB: &[u8; 3] = b"ZL\x08";
+
+/// Decompressed fields have no exact on-disk position within this unit.
+#[derive(Clone, Copy)]
+pub(crate) struct StoredExtent {
+    pub offset: u64,
+    pub bytes: u64,
+}
+impl StoredExtent {
+    pub(crate) fn attribute(self, mut error: Error) -> Error {
+        if matches!(error.kind, ErrorKind::Malformed | ErrorKind::Unsupported) {
+            error.offset = self.offset;
+            error.requested_bytes = self.bytes;
+        }
+        error
+    }
+}
+
+pub(crate) fn require_zlib(offset: u64) -> Result<(), Error> {
+    #[cfg(not(feature = "zlib"))]
+    return Err(Error::new(
+        ErrorKind::Unsupported,
+        "ROOT zlib feature is disabled",
+        offset,
+        0,
+    ));
+
+    #[cfg(feature = "zlib")]
+    if cfg!(all(target_arch = "x86_64", target_pointer_width = "64"))
+        && std::mem::size_of::<miniz_oxide::inflate::stream::InflateState>() <= 256 * 1024
+        && std::mem::size_of::<miniz_oxide::deflate::core::CompressorOxide>() <= 128 * 1024
+    {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "ROOT zlib workspace profile is unqualified on this target",
+            offset,
+            0,
+        ))
+    }
+}
+
+#[derive(Clone)]
+struct Blocks<'a> {
+    remaining: &'a [u8],
+    offset: u64,
+}
+struct Block<'a> {
+    body: &'a [u8],
+    offset: u64,
+    output: usize,
+}
+impl<'a> Blocks<'a> {
+    fn next(&mut self) -> Result<Option<Block<'a>>, Error> {
+        if self.remaining.is_empty() {
+            return Ok(None);
+        }
+        let bad = |reason| {
+            Error::new(
+                ErrorKind::Malformed,
+                reason,
+                self.offset,
+                self.remaining.len() as u64,
+            )
+        };
+        let header = self
+            .remaining
+            .get(..HEADER)
+            .ok_or_else(|| bad("truncated ROOT compression header"))?;
+        if header[..2] != ZLIB[..2] {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "ROOT compression algorithm",
+                self.offset,
+                HEADER as u64,
+            ));
+        }
+        if header[2] != ZLIB[2] {
+            return Err(bad("invalid ROOT zlib compression method"));
+        }
+        require_zlib(self.offset)?;
+        let length = |index| {
+            u32::from_le_bytes([header[index], header[index + 1], header[index + 2], 0]) as usize
+        };
+        let stored = length(3);
+        let output = length(6);
+        if stored < 8 || output == 0 {
+            return Err(bad("invalid ROOT zlib block lengths"));
+        }
+        let extent = HEADER + stored;
+        let (block, rest) = self
+            .remaining
+            .split_at_checked(extent)
+            .ok_or_else(|| bad("ROOT zlib block exceeds stored extent"))?;
+        let offset = self.offset + HEADER as u64;
+        self.remaining = rest;
+        self.offset += extent as u64;
+        Ok(Some(Block {
+            body: &block[HEADER..],
+            offset,
+            output,
+        }))
+    }
+}
+
+/// Keep the physical header and replace one complete compressed body with fully
+/// checked logical bytes. An equal physical/logical extent is the raw layout.
+pub(crate) fn expand(
+    stored: BudgetBuffer,
+    prefix: usize,
+    logical_body: usize,
+    budget: &MemoryBudget,
+    origin: u64,
+) -> Result<BudgetBuffer, Error> {
+    let bad = |reason| Error::new(ErrorKind::Malformed, reason, origin, stored.len() as u64);
+    let input = stored
+        .as_slice()
+        .get(prefix..)
+        .ok_or_else(|| bad("ROOT record prefix exceeds extent"))?;
+    if input.len() == logical_body {
+        return Ok(stored);
+    }
+    if input.is_empty() || input.len() > logical_body {
+        return Err(bad("inconsistent ROOT record stored and logical extents"));
+    }
+    let blocks = Blocks {
+        remaining: input,
+        offset: origin + prefix as u64,
+    };
+    // Admit only contiguous, exactly bounded block sequences. These checks
+    // also reject a disabled codec before charging decoded payload/workspace.
+    let mut scan = blocks.clone();
+    let mut total = 0;
+    while let Some(block) = scan.next()? {
+        total = usize::checked_add(total, block.output)
+            .filter(|total| *total <= logical_body)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Malformed,
+                    "ROOT zlib block exceeds declared output extent",
+                    block.offset,
+                    block.body.len() as u64,
+                )
+            })?;
+    }
+    if total != logical_body {
+        return Err(bad(
+            "ROOT zlib blocks do not cover the declared output extent",
+        ));
+    }
+    let logical_len = prefix
+        .checked_add(logical_body)
+        .ok_or_else(|| bad("ROOT record size overflow"))?;
+    let mut decoded = budget.allocate_at(logical_len, "decompressed ROOT record", origin)?;
+    decoded.as_mut_slice()[..prefix].copy_from_slice(&stored.as_slice()[..prefix]);
+    inflate(blocks, &mut decoded.as_mut_slice()[prefix..], budget)?;
+    Ok(decoded)
+}
+
+#[cfg(feature = "zlib")]
+fn inflate(
+    mut blocks: Blocks<'_>,
+    mut output: &mut [u8],
+    budget: &MemoryBudget,
+) -> Result<(), Error> {
+    use miniz_oxide::{
+        DataFormat, MZFlush, MZStatus,
+        inflate::stream::{InflateState, inflate},
+    };
+
+    // Declare the guard before the state so the state drops first, including
+    // on validation or checksum errors. This is the audited flate2/miniz state.
+    let _workspace = budget.reserve_at(256 * 1024, "ROOT zlib decoder workspace", blocks.offset)?;
+    let mut state = InflateState::new_boxed(DataFormat::Zlib);
+    while let Some(block) = blocks.next()? {
+        let (target, rest) = output.split_at_mut(block.output);
+        let result = inflate(&mut state, block.body, target, MZFlush::Finish);
+        if result.status != Ok(MZStatus::StreamEnd)
+            || result.bytes_consumed != block.body.len()
+            || result.bytes_written != target.len()
+        {
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                "incomplete ROOT zlib stream or invalid Adler-32",
+                block.offset,
+                block.body.len() as u64,
+            ));
+        }
+        output = rest;
+        state.reset(DataFormat::Zlib);
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "zlib"))]
+fn inflate(blocks: Blocks<'_>, _output: &mut [u8], _budget: &MemoryBudget) -> Result<(), Error> {
+    require_zlib(blocks.offset)
+}
+
+pub(crate) struct ZlibEncoder {
+    #[cfg(feature = "zlib")]
+    state: Box<miniz_oxide::deflate::core::CompressorOxide>,
+    #[cfg(feature = "zlib")]
+    _workspace: crate::Reservation,
+}
+impl ZlibEncoder {
+    pub(crate) fn new(budget: &MemoryBudget, level: u8) -> Result<Self, Error> {
+        require_zlib(0)?;
+        #[cfg(feature = "zlib")]
+        {
+            use miniz_oxide::DataFormat;
+            let workspace = budget.reserve_at(1024 * 1024, "ROOT zlib encoder workspace", 0)?;
+            let mut state = Box::<miniz_oxide::deflate::core::CompressorOxide>::default();
+            state.set_format_and_level(DataFormat::Zlib, level);
+            Ok(Self {
+                state,
+                _workspace: workspace,
+            })
+        }
+        #[cfg(not(feature = "zlib"))]
+        {
+            let _ = (budget, level);
+            unreachable!("zlib feature check")
+        }
+    }
+
+    /// Try one ROOT unit in a caller-supplied output span. The caller uses the
+    /// raw unit if the framed compressed representation would be larger.
+    pub(crate) fn encode(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        offset: u64,
+    ) -> Result<Option<usize>, Error> {
+        #[cfg(feature = "zlib")]
+        {
+            use miniz_oxide::{MZError, MZFlush, MZStatus, deflate::stream::deflate};
+            // Keep the output chunk well within ROOT's 24-bit fields.
+            const BLOCK: usize = 64 * 1024 - 1;
+            let mut used = 0;
+            for chunk in input.chunks(BLOCK) {
+                let Some(target) = output.get_mut(used + HEADER..) else {
+                    return Ok(None);
+                };
+                self.state.reset();
+                let result = deflate(&mut self.state, chunk, target, MZFlush::Finish);
+                match result.status {
+                    Ok(MZStatus::StreamEnd) if result.bytes_consumed == chunk.len() => {}
+                    Ok(MZStatus::Ok) if result.bytes_written == target.len() => return Ok(None),
+                    Err(MZError::Buf) => return Ok(None),
+                    _ => {
+                        return Err(Error::new(
+                            ErrorKind::Configuration,
+                            "ROOT zlib encoder did not complete a block",
+                            offset,
+                            chunk.len() as u64,
+                        ));
+                    }
+                }
+                let stored = result.bytes_written;
+                debug_assert!(stored <= 0x00ff_ffff);
+                output[used..used + 3].copy_from_slice(ZLIB);
+                output[used + 3..used + 6].copy_from_slice(&stored.to_le_bytes()[..3]);
+                output[used + 6..used + 9].copy_from_slice(&chunk.len().to_le_bytes()[..3]);
+                used += HEADER + stored;
+            }
+            Ok((used < input.len()).then_some(used))
+        }
+        #[cfg(not(feature = "zlib"))]
+        {
+            let _ = (input, output);
+            require_zlib(offset)?;
+            unreachable!("zlib feature check")
+        }
+    }
+}
+
+#[cfg(all(test, feature = "zlib"))]
+mod tests {
+    use super::*;
+    use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+
+    #[test]
+    fn qualified_flate2_streams_require_exact_zlib_consumption() {
+        let owner = MemoryBudget::new(2_000_000).unwrap();
+        let expected = [b'x'; 128];
+        let mut compressor = Compress::new(Compression::fast(), true);
+        let mut compressed = [0; 128];
+        assert_eq!(
+            compressor
+                .compress(&expected, &mut compressed, FlushCompress::Finish)
+                .unwrap(),
+            Status::StreamEnd
+        );
+        let size = compressor.total_out() as usize;
+        for suffix in [&[][..], &[0x05, 0x55][..]] {
+            let mut bytes = owner.allocate_buffer(HEADER + size + suffix.len()).unwrap();
+            let data = bytes.as_mut_slice();
+            data[..3].copy_from_slice(ZLIB);
+            data[3..6].copy_from_slice(&(size + suffix.len()).to_le_bytes()[..3]);
+            data[6..9].copy_from_slice(&expected.len().to_le_bytes()[..3]);
+            data[9..9 + size].copy_from_slice(&compressed[..size]);
+            data[9 + size..].copy_from_slice(suffix);
+            let decoded = expand(bytes, 0, expected.len(), &owner, 0);
+            if suffix.is_empty() {
+                assert_eq!(decoded.unwrap().as_slice(), expected);
+            } else {
+                assert_eq!(decoded.err().unwrap().kind, ErrorKind::Malformed);
+            }
+        }
+
+        let mut encoder = ZlibEncoder::new(&owner, 1).unwrap();
+        let length = encoder
+            .encode(&expected, &mut compressed, 0)
+            .unwrap()
+            .unwrap();
+        let mut decoded = [0; 128];
+        let mut inflater = Decompress::new(true);
+        assert_eq!(
+            inflater
+                .decompress(
+                    &compressed[HEADER..length],
+                    &mut decoded,
+                    FlushDecompress::Finish
+                )
+                .unwrap(),
+            Status::StreamEnd
+        );
+        assert_eq!(inflater.total_in() as usize, length - HEADER);
+        assert_eq!(decoded, expected);
+    }
+}
