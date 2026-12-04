@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["zlib", "lz4", "zstd"]
+default = ["zlib", "lz4", "zstd", "lzma"]
 zlib = ["dep:miniz_oxide", "dep:adler2", "dep:simd-adler32"]
 lz4 = ["dep:lz4_flex", "dep:xxhash-rust"]
 zstd = ["dep:zstd-sys"]
+lzma = ["dep:lzma-sys"]
 
 [dependencies]
 # Exact versions and features of the audited miniz state and checksum paths.
@@ -19,6 +20,8 @@ lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-de
 xxhash-rust = { version = "=0.8.19", default-features = false, features = ["xxh64"], optional = true }
 # The experimental callbacks are qualified against bundled Zstandard 1.5.7.
 zstd-sys = { version = "=2.1.1", default-features = false, features = ["std", "experimental", "vendored"], optional = true }
+# Checked-in manual bindings and bundled XZ 5.8.4.
+lzma-sys = { package = "liblzma-sys", version = "=0.4.9", default-features = false, features = ["static"], optional = true }
 
 [dev-dependencies]
 # Compatibility check for the audited flate2 low-level miniz profile.

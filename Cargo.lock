@@ -57,6 +57,7 @@ version = "0.1.0"
 dependencies = [
  "adler2",
  "flate2",
+ "liblzma-sys",
  "lz4_flex",
  "miniz_oxide",
  "simd-adler32",
@@ -90,6 +91,17 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "liblzma-sys"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c7e3581f367a78d7b7e7ae948d023310556f0cfc13156c2e4e00e25616492b9"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+]
 
 [[package]]
 name = "lz4_flex"

@@ -1,6 +1,10 @@
 //! ROOT's compressed key units and their block codecs.
 use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget};
 
+#[cfg(any(feature = "zstd", feature = "lzma"))]
+mod native;
+#[cfg(feature = "lzma")]
+mod xz;
 #[cfg(feature = "zstd")]
 mod zstd;
 
@@ -9,6 +13,7 @@ const ZLIB: &[u8; 3] = b"ZL\x08";
 const LZ4: &[u8; 3] = b"L4\x01";
 const LZ4_CHECKSUM_BYTES: usize = 8;
 const ZSTD: &[u8; 3] = b"ZS\x01";
+const XZ: &[u8; 3] = b"XZ\x00";
 
 /// Decompressed fields have no exact on-disk position within this unit.
 #[derive(Clone, Copy)]
@@ -61,6 +66,7 @@ enum Algorithm {
     Zlib,
     Lz4,
     Zstd,
+    Xz,
 }
 struct Block<'a> {
     algorithm: Algorithm,
@@ -122,6 +128,18 @@ impl<'a> Blocks<'a> {
                     "ROOT Zstandard block exceeds stored extent",
                 )
             }
+            b"XZ" => {
+                if header[2] != XZ[2] {
+                    return Err(bad("invalid ROOT XZ compression method"));
+                }
+                require_xz(self.offset)?;
+                (
+                    Algorithm::Xz,
+                    32,
+                    "invalid ROOT XZ block lengths",
+                    "ROOT XZ block exceeds stored extent",
+                )
+            }
             _ => {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
@@ -179,6 +197,22 @@ fn require_zstd(offset: u64) -> Result<(), Error> {
         target_env = "gnu"
     )) {
         "ROOT Zstandard workspace profile is unqualified on this target"
+    } else {
+        return Ok(());
+    };
+    Err(Error::new(ErrorKind::Unsupported, reason, offset, 0))
+}
+
+fn require_xz(offset: u64) -> Result<(), Error> {
+    let reason = if !cfg!(feature = "lzma") {
+        "ROOT XZ feature is disabled"
+    } else if !cfg!(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        "ROOT XZ workspace profile is unqualified on this target"
     } else {
         return Ok(());
     };
@@ -277,6 +311,12 @@ fn decode(
                 }
                 #[cfg(not(feature = "zstd"))]
                 return require_zstd(block.offset);
+            }
+            Algorithm::Xz => {
+                #[cfg(feature = "lzma")]
+                xz::decode(block, target, _budget)?;
+                #[cfg(not(feature = "lzma"))]
+                return require_xz(block.offset);
             }
         }
         output = rest;

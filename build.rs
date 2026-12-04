@@ -10,4 +10,10 @@ fn main() {
             "froot's zstd feature requires the bundled zstd-sys library"
         );
     }
+    if std::env::var_os("CARGO_FEATURE_LZMA").is_some() {
+        assert!(
+            std::env::var_os("DEP_LZMA_ROOT").is_some(),
+            "froot's lzma feature requires the bundled liblzma-sys library"
+        );
+    }
 }

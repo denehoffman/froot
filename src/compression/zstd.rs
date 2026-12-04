@@ -1,100 +1,15 @@
-use super::Block;
-use crate::{Error, ErrorKind, MemoryBudget, Reservation, resources::BudgetArray};
-use std::{
-    alloc::{Layout, alloc, dealloc},
-    cell::Cell,
-    ffi::c_void,
-    ptr::{self, NonNull},
-};
+use super::{Block, native};
+use crate::{Error, ErrorKind, MemoryBudget};
+use std::ptr::NonNull;
 use zstd_sys as ffi;
 
 const NATIVE_VERSION: u32 = 10507;
 const OUTPUT_CHUNK: usize = 128 * 1024;
 const FRAME_MAGIC: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
 
-/// The bundled single-threaded decoder calls this owner state synchronously.
-/// The budgeted slot keeps its address stable until after ZSTD_freeDCtx.
-struct Allocator {
-    budget: MemoryBudget,
-    offset: Cell<u64>,
-    failure: Cell<Option<Error>>,
-}
-
-// The qualified x86-64 GNU allocator profile provides malloc alignment.
-// The stored header's padded size keeps the returned payload equally aligned.
-#[repr(C, align(16))]
-struct Allocation {
-    layout: Layout,
-    _charge: Reservation,
-}
-
-unsafe extern "C" fn allocate(opaque: *mut c_void, bytes: usize) -> *mut c_void {
-    // SAFETY: Decoder installs a stable pointer to its live Allocator and the
-    // bundled decoder never calls it concurrently or after context destruction.
-    let state = unsafe { &*opaque.cast::<Allocator>() };
-    let offset = state.offset.get();
-    let layout = size_of::<Allocation>()
-        .checked_add(bytes.max(1))
-        .and_then(|total| Layout::from_size_align(total, align_of::<Allocation>()).ok());
-    let Some(layout) = layout else {
-        state.failure.set(Some(Error::new(
-            ErrorKind::ResourceLimit,
-            "ROOT Zstandard native allocation layout exceeds capacity",
-            offset,
-            bytes as u64,
-        )));
-        return ptr::null_mut();
-    };
-    let charge = match state.budget.reserve_at(
-        layout.size() as u64,
-        "ROOT Zstandard native workspace",
-        offset,
-    ) {
-        Ok(charge) => charge,
-        Err(error) => {
-            state.failure.set(Some(error));
-            return ptr::null_mut();
-        }
-    };
-    // SAFETY: Layout is checked, nonzero and admitted under the owner budget.
-    let raw = unsafe { alloc(layout) };
-    if raw.is_null() {
-        state.failure.set(Some(Error::new(
-            ErrorKind::Allocation,
-            "ROOT Zstandard native allocation failed",
-            offset,
-            layout.size() as u64,
-        )));
-        return ptr::null_mut();
-    }
-    // SAFETY: We own the entire allocation. The aligned header is private,
-    // and the remaining aligned bytes are the payload handed to Zstandard.
-    unsafe {
-        raw.cast::<Allocation>().write(Allocation {
-            layout,
-            _charge: charge,
-        });
-        raw.add(size_of::<Allocation>()).cast()
-    }
-}
-
-unsafe extern "C" fn release(_opaque: *mut c_void, address: *mut c_void) {
-    if address.is_null() {
-        return;
-    }
-    // SAFETY: Zstandard passes back each live payload from allocate once.
-    // Move out the header, deallocate the matching layout, then drop its charge.
-    unsafe {
-        let raw = address.cast::<u8>().sub(size_of::<Allocation>());
-        let allocation = raw.cast::<Allocation>().read();
-        dealloc(raw, allocation.layout);
-        drop(allocation);
-    }
-}
-
 pub(super) struct Decoder {
     context: NonNull<ffi::ZSTD_DCtx>,
-    allocator: BudgetArray<Option<Allocator>>,
+    allocator: native::Allocator,
 }
 
 impl Decoder {
@@ -108,22 +23,25 @@ impl Decoder {
                 0,
             ));
         }
-        let mut allocator = BudgetArray::empty_slots(budget, 1)?;
-        let state = allocator.as_mut_slice()[0].insert(Allocator {
-            budget: budget.clone(),
-            offset: Cell::new(offset),
-            failure: Cell::new(None),
-        });
+        let allocator = native::Allocator::new(
+            budget,
+            offset,
+            native::Contexts {
+                workspace: "ROOT Zstandard native workspace",
+                layout: "ROOT Zstandard native allocation layout exceeds capacity",
+                allocation: "ROOT Zstandard native allocation failed",
+            },
+        )?;
         let memory = ffi::ZSTD_customMem {
-            customAlloc: Some(allocate),
-            customFree: Some(release),
-            opaque: ptr::from_mut(state).cast(),
+            customAlloc: Some(native::allocate),
+            customFree: Some(native::release),
+            opaque: allocator.opaque(),
         };
         // SAFETY: Both callbacks are provided, never unwind, and refer to a
         // stable state that outlives the entire context and all its allocations.
         let context = unsafe { ffi::ZSTD_createDCtx_advanced(memory) };
         let context = NonNull::new(context).ok_or_else(|| {
-            state.failure.take().unwrap_or_else(|| {
+            allocator.take_failure().unwrap_or_else(|| {
                 Error::new(
                     ErrorKind::Allocation,
                     "creating ROOT Zstandard context failed",
@@ -153,10 +71,7 @@ impl Decoder {
                 "ROOT Zstandard frame requires a dictionary",
             ));
         }
-        let state = self.allocator.as_slice()[0]
-            .as_ref()
-            .expect("initialized Zstandard allocator");
-        state.offset.set(block.offset);
+        self.allocator.set_offset(block.offset);
         // SAFETY: The live context belongs exclusively to this decoder.
         let reset = unsafe {
             ffi::ZSTD_DCtx_reset(
@@ -192,7 +107,7 @@ impl Decoder {
             let status = unsafe {
                 ffi::ZSTD_decompressStream(self.context.as_ptr(), &mut output, &mut input)
             };
-            if let Some(error) = state.failure.take() {
+            if let Some(error) = self.allocator.take_failure() {
                 return Err(error);
             }
             // SAFETY: The query classifies a return status from this library.
