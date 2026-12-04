@@ -3,8 +3,8 @@
 ROOT 6.40.04 produces an `Int_t[2][3]` matrix, a `Bool_t[1]` array, and a
 multi-leaf packet containing `Double_t`, `UInt_t` and `UShort_t[2][2]` in that
 order. The packet uses consecutive leaf offsets 0, 8 and 12 and occupies 20
-bytes per entry on disk. The producer also writes an independently counted
-array that the fixed selection rejects. [ROOT leaf-list reference](https://root.cern/doc/v640/classTTree.html).
+bytes per entry on disk. The producer also writes a separately counted
+array with a variable outer dimension. [ROOT leaf-list reference](https://root.cern/doc/v640/classTTree.html).
 
 The verifier independently opens the committed producer file and six fresh
 Rust writer files with ROOT. It compares branch and leaf names, declared

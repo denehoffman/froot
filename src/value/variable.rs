@@ -50,7 +50,12 @@ pub(super) fn columns(
                 bytes: budget.allocate_buffer(0)?,
             },
             Some(Shape::Sequence) => {
-                let node = schema.child(index).expect("sequence element record");
+                let node = schema.child(index).ok_or_else(|| {
+                    Error::codec(
+                        ErrorKind::Unsupported,
+                        "primitive sequence record construction",
+                    )
+                })?;
                 let control = budget.reserve(std::mem::size_of::<RecordStorage>() as u64)?;
                 VariableColumn::Sequence {
                     offsets: BudgetArray::filled(budget, count, 0usize, 0)?,

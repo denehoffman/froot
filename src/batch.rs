@@ -3,9 +3,17 @@ pub(crate) use crate::primitive::PrimitiveColumn as BatchScalar;
 use crate::{Error, ErrorKind, FieldHandle, MemoryBudget, Reservation};
 use std::{ops::Range, rc::Rc};
 
+mod primitive_sequence;
+use primitive_sequence::PrimitiveSequenceStorage;
+pub use primitive_sequence::{PrimitiveSequenceColumns, PrimitiveSequenceView};
+
 enum BatchValues {
     Projection(crate::resources::BudgetArray<Option<EventBatch>>),
     Scalar(BatchScalar),
+    PrimitiveSequence {
+        values: PrimitiveSequenceStorage,
+        discovery: FieldHandle,
+    },
     Record {
         storage: crate::value::RecordStorage,
         source: Option<crate::SourceClass>,
@@ -45,6 +53,29 @@ impl EventBatch {
             }),
         }
     }
+    pub(crate) fn primitive_sequence(
+        field: FieldHandle,
+        discovery: FieldHandle,
+        start: u64,
+        offsets: crate::resources::BudgetArray<usize>,
+        values: BatchScalar,
+        charge: Reservation,
+    ) -> Self {
+        let rows = offsets.as_slice().len() - 1;
+        Self {
+            data: Rc::new(BatchData {
+                field,
+                start,
+                rows,
+                _charge: charge,
+                values: BatchValues::PrimitiveSequence {
+                    values: PrimitiveSequenceStorage { offsets, values },
+                    discovery,
+                },
+            }),
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.data.rows
     }
@@ -94,6 +125,11 @@ impl EventBatch {
             BatchValues::Scalar(values) => Ok(Column {
                 values: ColumnValues::Primitive(values.view()),
             }),
+            BatchValues::PrimitiveSequence { values, .. } => Ok(Column {
+                values: ColumnValues::PrimitiveSequence(
+                    values.view(self.schema().dimensions_at(field.index)),
+                ),
+            }),
             BatchValues::Record { storage, .. } => {
                 let selected_field = selected.field().index;
                 let offset = match (
@@ -133,7 +169,8 @@ impl EventBatch {
     pub fn source_field_for(&self, field: &FieldHandle) -> Result<&FieldHandle, Error> {
         let selected = self.selected(field)?;
         Ok(match &selected.data.values {
-            BatchValues::Record { discovery, .. } => discovery,
+            BatchValues::Record { discovery, .. }
+            | BatchValues::PrimitiveSequence { discovery, .. } => discovery,
             _ => selected.field(),
         })
     }
@@ -200,6 +237,7 @@ impl EventBatch {
 enum ColumnValues<'a> {
     Primitive(PrimitiveSlice<'a>),
     FixedArray(FixedArrayColumns<'a>),
+    PrimitiveSequence(PrimitiveSequenceColumns<'a>),
     Record(crate::RecordColumns<'a>),
     Bytes(crate::BytesColumns<'a>),
     Sequence(crate::SequenceColumns<'a>),
@@ -265,6 +303,12 @@ impl<'a> Column<'a> {
     pub fn as_primitive(&self) -> Result<PrimitiveSlice<'a>, Error> {
         match self.values {
             ColumnValues::Primitive(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_primitive_sequence(&self) -> Result<PrimitiveSequenceColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::PrimitiveSequence(values) => Ok(values),
             _ => Err(column_type()),
         }
     }
@@ -428,6 +472,15 @@ pub struct EventRow<'a> {
     index: usize,
 }
 impl<'a> EventRow<'a> {
+    pub fn primitive_sequence(
+        &self,
+        field: &FieldHandle,
+    ) -> Result<PrimitiveSequenceView<'a>, Error> {
+        self.batch
+            .column(field)?
+            .as_primitive_sequence()?
+            .row(self.index)
+    }
     pub fn fixed_array(&self, field: &FieldHandle) -> Result<FixedArrayView<'a>, Error> {
         self.batch.column(field)?.as_fixed_array()?.row(self.index)
     }

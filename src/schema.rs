@@ -104,6 +104,7 @@ struct Field {
     shape: Option<Shape>,
     classes: Span,
     dimensions: Span,
+    primitive_element: Option<PrimitiveType>,
     child: Option<usize>,
 }
 struct SchemaData {
@@ -139,7 +140,14 @@ impl Schema {
             dataset_name,
             dataset_classes,
             fields.map(|(name, shape, evidence)| {
-                (name, shape, evidence, None, std::iter::empty::<usize>())
+                (
+                    name,
+                    shape,
+                    evidence,
+                    None,
+                    std::iter::empty::<usize>(),
+                    None,
+                )
             }),
             std::iter::once((0, count)),
         )
@@ -152,7 +160,16 @@ impl Schema {
         records: R,
     ) -> Result<Self, Error>
     where
-        I: Iterator<Item = (&'a [u8], Option<Shape>, C, Option<usize>, D)> + Clone,
+        I: Iterator<
+                Item = (
+                    &'a [u8],
+                    Option<Shape>,
+                    C,
+                    Option<usize>,
+                    D,
+                    Option<PrimitiveType>,
+                ),
+            > + Clone,
         C: Iterator<Item = MetadataClass<'c>> + Clone,
         D: Iterator<Item = usize> + Clone,
         R: ExactSizeIterator<Item = (usize, usize)>,
@@ -167,7 +184,7 @@ impl Schema {
             .and_then(|size| {
                 fields
                     .clone()
-                    .try_fold(size, |size, (name, _, mut classes, _, _)| {
+                    .try_fold(size, |size, (name, _, mut classes, _, _, _)| {
                         classes.try_fold(size.checked_add(name.len())?, |size, class| {
                             size.checked_add(class.name.len())
                         })
@@ -176,7 +193,7 @@ impl Schema {
             .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, "schema name capacity", 0, 0))?;
         let class_count = fields
             .clone()
-            .try_fold(dataset_classes.len(), |count, (_, _, classes, _, _)| {
+            .try_fold(dataset_classes.len(), |count, (_, _, classes, _, _, _)| {
                 count.checked_add(classes.count())
             })
             .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, "schema class capacity", 0, 0))?;
@@ -185,7 +202,7 @@ impl Schema {
         )?;
         let axes = fields
             .clone()
-            .try_fold(0usize, |sum, (_, _, _, _, axes)| {
+            .try_fold(0usize, |sum, (_, _, _, _, axes, _)| {
                 sum.checked_add(axes.count())
             })
             .ok_or_else(dimension_overflow)?;
@@ -207,11 +224,12 @@ impl Schema {
                 shape: None,
                 classes: Span::default(),
                 dimensions: Span::default(),
+                primitive_element: None,
                 child: None,
             },
             0,
         )?;
-        for (index, (name, shape, classes, child, axes)) in fields.enumerate() {
+        for (index, (name, shape, classes, child, axes, primitive_element)) in fields.enumerate() {
             let span = arena.name(name);
             let classes = arena.classes(classes);
             descriptors.as_mut_slice()[index] = Field {
@@ -220,6 +238,7 @@ impl Schema {
                 shape,
                 classes,
                 dimensions: dimensions.append(axes),
+                primitive_element,
                 child,
             };
         }
@@ -312,6 +331,7 @@ impl Schema {
                 shape: None,
                 classes: Span::default(),
                 dimensions: Span::default(),
+                primitive_element: None,
                 child: None,
             },
             0,
@@ -335,6 +355,7 @@ impl Schema {
                 shape: None,
                 classes: Span::default(),
                 dimensions: Span::default(),
+                primitive_element: None,
                 child: None,
             };
             name_at += field.name.len();
@@ -365,6 +386,7 @@ impl Schema {
                             classes: Span::default(),
                             dimensions: dimensions
                                 .append(source.dimensions(old.dimensions).iter().copied()),
+                            primitive_element: old.primitive_element,
                             child: old.child.map(|n| n + node_at),
                         };
                     }
@@ -399,7 +421,7 @@ impl Schema {
             }),
         })
     }
-    pub(crate) fn fixed_selection(
+    pub(crate) fn leaf_selection(
         &self,
         budget: &MemoryBudget,
         field: &FieldHandle,
@@ -426,6 +448,7 @@ impl Schema {
                     self.data.class_evidence(descriptor.classes),
                     descriptor.child.map(|_| 1),
                     self.dimensions_at(index).iter().copied(),
+                    descriptor.primitive_element,
                 )
             }),
             [(0, 1), (1, children.map_or(0, |span| span.len))]
@@ -433,7 +456,7 @@ impl Schema {
                 .iter()
                 .copied(),
         )?;
-        Ok(schema.field_at(0).expect("one fixed field"))
+        Ok(schema.field_at(0).expect("one leaf selection"))
     }
     /// Copy checked selection graphs in caller order. A structured selection
     /// owns a single-field projected schema, so its descendants keep one
@@ -506,6 +529,7 @@ impl Schema {
                 shape: None,
                 classes: Span::default(),
                 dimensions: Span::default(),
+                primitive_element: None,
                 child: None,
             },
             0,
@@ -527,6 +551,7 @@ impl Schema {
                     classes: arena.classes(source.class_evidence(entry.classes)),
                     dimensions: dimensions
                         .append(source.dimensions(entry.dimensions).iter().copied()),
+                    primitive_element: entry.primitive_element,
                     child: entry.child.map(|node| node_at + node - 1),
                 }
             };
@@ -594,7 +619,7 @@ impl Schema {
                                 .iter()
                                 .product::<usize>()
                     }
-                    _ => 0,
+                    _ => field.primitive_element.map_or(0, |_| size_of::<usize>()),
                 };
                 sum.checked_add(width).ok_or_else(|| {
                     Error::new(ErrorKind::ResourceLimit, "decoded record row width", 0, 0)
@@ -713,10 +738,26 @@ impl FieldHandle {
         matches!(self.shape(), Some(Shape::FixedArray(_)))
             .then(|| self.schema.dimensions_at(self.index))
     }
+    /// Fixed dimensions inside a primitive sequence element, outermost first.
+    pub fn inner_dimensions(&self) -> Option<&[usize]> {
+        self.sequence_primitive()
+            .map(|_| self.schema.dimensions_at(self.index))
+    }
+    /// Primitive stored by a sequence of scalars or fixed arrays.
+    pub fn sequence_primitive(&self) -> Option<PrimitiveType> {
+        self.schema.data.fields.as_slice()[self.index].primitive_element
+    }
     /// The immediate child shape of a fixed array or qualified sequence.
     pub fn element_shape(&self) -> Option<Shape> {
         if let Some(Shape::FixedArray(kind)) = self.shape() {
             return Some(if self.schema.dimensions_at(self.index).len() == 1 {
+                Shape::Primitive(kind)
+            } else {
+                Shape::FixedArray(kind)
+            });
+        }
+        if let Some(kind) = self.sequence_primitive() {
+            return Some(if self.schema.dimensions_at(self.index).is_empty() {
                 Shape::Primitive(kind)
             } else {
                 Shape::FixedArray(kind)

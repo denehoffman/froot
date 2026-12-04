@@ -1,5 +1,5 @@
 use super::{
-    encode::{self, BasketIndex, Encoder, Names, PayloadSize},
+    encode::{self, BasketIndex, BasketLayout, Encoder, Names, PayloadSize},
     metadata,
 };
 use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget, compression::ZlibEncoder};
@@ -82,6 +82,66 @@ fn encode<'a>(
     })
 }
 
+pub(super) struct BasketData<'a> {
+    pub payload: &'a mut [u8],
+    pub used: usize,
+    pub rows: usize,
+    pub offsets: Option<&'a [u32]>,
+}
+
+pub(super) fn write_basket<W: Write + Seek>(
+    output: &mut Encoder<'_, W>,
+    names: &Names<'_>,
+    data: BasketData<'_>,
+    compression: Option<&mut ZlibOutput>,
+) -> Result<BasketIndex, Error> {
+    let start = output.pos;
+    let BasketData {
+        payload,
+        used,
+        rows,
+        offsets,
+    } = data;
+    let error = |cause, bytes| Error::io("writing TTree basket", start, bytes as u64, cause);
+    let Some(compression) = compression else {
+        return output
+            .basket_profile(names, &payload[..used], offsets)
+            .map_err(|cause| error(cause, used));
+    };
+
+    let key = encode::basket_key_bytes(names);
+    let mut decoded = used;
+    if let Some(offsets) = offsets {
+        decoded += (offsets.len() + 2) * 4;
+        let (words, _) = payload[used..decoded].as_chunks_mut::<4>();
+        for (word, bytes) in encode::offset_words(offsets, key).zip(words) {
+            bytes.copy_from_slice(&word.to_be_bytes());
+        }
+    }
+    let stored = compression.encode(&payload[..decoded], start)?;
+    output
+        .basket_header(
+            names,
+            BasketLayout {
+                data_bytes: used,
+                rows,
+                has_offsets: offsets.is_some(),
+                body: PayloadSize {
+                    decoded,
+                    stored: stored.len(),
+                },
+            },
+        )
+        .and_then(|()| output.bytes(stored))
+        .map_err(|cause| error(cause, decoded))?;
+    Ok(BasketIndex {
+        seek: start,
+        bytes: (output.pos - start) as u32,
+        decoded_bytes: (key + decoded) as u32,
+        first: 0,
+    })
+}
+
 pub(super) fn metadata_stage(tree_key: usize, tree_body: usize, info_body: usize) -> usize {
     (tree_key + tree_body)
         .max(encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false) + info_body)
@@ -89,6 +149,7 @@ pub(super) fn metadata_stage(tree_key: usize, tree_body: usize, info_body: usize
 
 pub(super) enum KeyBody<'a> {
     Object(&'a [u8]),
+    Counted(super::counted::TreeMetadata<'a>),
     Tree {
         names: &'a Names<'a>,
         index: &'a [BasketIndex],
@@ -103,6 +164,7 @@ impl KeyBody<'_> {
     fn emit<W: Write + Seek>(&self, output: &mut Encoder<'_, W>) -> io::Result<()> {
         match self {
             Self::Object(data) => output.bytes(data),
+            Self::Counted(tree) => tree.emit(output),
             Self::Tree {
                 names,
                 index,
@@ -220,4 +282,58 @@ impl KeyRecord<'_> {
             Ok(size)
         }
     }
+}
+
+pub(super) fn finalize<W: Write + Seek>(
+    sink: &mut W,
+    tree_offset: u64,
+    key: &KeyRecord<'_>,
+    catalogue: &KeyRecord<'_>,
+    mut compression: Option<&mut ZlibOutput>,
+    settings: u32,
+) -> Result<u64, Error> {
+    let mut e = Encoder {
+        sink,
+        pos: tree_offset,
+        base: tree_offset,
+    };
+    let size = key.write(&mut e, compression.as_deref_mut())?;
+    let info = e.pos;
+    let info_size = catalogue.write(&mut e, compression)?;
+    let info_bytes = catalogue.header_bytes() + info_size.stored;
+    (|| {
+        let list = e.pos;
+        let list_body = 4 + key.header_bytes();
+        let list_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + list_body;
+        e.key(
+            b"TFile",
+            encode::FILE_NAME,
+            b"",
+            list,
+            encode::BEGIN,
+            list_body,
+        )?;
+        e.u32(1)?;
+        key.header(&mut e, tree_offset, size)?;
+        let free = e.pos;
+        let free_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 10;
+        let end = free + free_bytes as u64;
+        e.key(b"TFile", encode::FILE_NAME, b"", free, encode::BEGIN, 10)?;
+        e.u16(1)?;
+        e.u32(end as u32)?;
+        e.u32(encode::SMALL_FILE_LIMIT as u32)?;
+        e.seek(encode::BEGIN + encode::NAME_BYTES as u64)?;
+        e.directory(list, list_bytes as u32)?;
+        e.header(
+            end,
+            free,
+            free_bytes as u32,
+            info,
+            info_bytes as u32,
+            settings,
+        )?;
+        e.seek(end)?;
+        Ok(end)
+    })()
+    .map_err(|cause| Error::io("finalizing ROOT file", tree_offset, 0, cause))
 }

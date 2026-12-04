@@ -1,0 +1,971 @@
+use super::compressed::{self, KeyBody, KeyRecord, ZlibOutput};
+use super::encode::{self, BasketIndex, CounterReference, Encoder, LeafSpec, Names};
+use super::metadata::Profile;
+use super::{
+    Aborted, Finished, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
+    WriteStage, WriterState,
+};
+use crate::resources::BudgetArray;
+use crate::{
+    Accounting, BudgetBuffer, Error, ErrorKind, MemoryBudget, PrimitiveSlice, PrimitiveType,
+    Reservation, ScalarValue, Schema, Shape,
+};
+use std::cell::Cell;
+use std::io::{self, Seek, SeekFrom, Write};
+use std::rc::Rc;
+
+/// A primitive branch whose outer sequence length comes from the shared
+/// signed i32 counter supplied to the writer. Each branch has its own basket target.
+#[derive(Clone, Copy, Debug)]
+pub struct CountedBranch<'a> {
+    pub name: &'a [u8],
+    pub primitive: PrimitiveType,
+    pub inner_dimensions: &'a [usize],
+    pub basket_entries: usize,
+}
+
+/// The input column for a counted branch. Offsets index logical sequence
+/// elements, and native values include all scalars in each fixed inner array.
+#[derive(Clone, Copy, Debug)]
+pub struct CountedValues<'a> {
+    pub offsets: &'a [usize],
+    pub inner_dimensions: &'a [usize],
+    pub values: PrimitiveSlice<'a>,
+}
+
+impl<'a> From<crate::PrimitiveSequenceColumns<'a>> for CountedValues<'a> {
+    fn from(column: crate::PrimitiveSequenceColumns<'a>) -> Self {
+        Self {
+            offsets: column.offsets(),
+            inner_dimensions: column.inner_dimensions(),
+            values: column.values(),
+        }
+    }
+}
+
+struct Branch {
+    title: BudgetBuffer,
+    name_len: usize,
+    leaf_title_len: usize,
+    primitive: PrimitiveType,
+    elements: usize,
+    counted: bool,
+    target: usize,
+    pending: BudgetBuffer,
+    used: usize,
+    rows: usize,
+    offsets: BudgetArray<u32>,
+    index: BudgetArray<BasketIndex>,
+    baskets: usize,
+    alias: Cell<u32>,
+}
+
+impl Branch {
+    fn new(
+        budget: &MemoryBudget,
+        name: &[u8],
+        primitive: PrimitiveType,
+        counter: Option<(&[u8], &[usize])>,
+        target: usize,
+    ) -> Result<Self, Error> {
+        let (reference, dimensions) = counter.unwrap_or((&[], &[]));
+        let elements =
+            crate::schema::array_elements(dimensions.iter().copied()).ok_or_else(overflow)?;
+        if elements
+            .checked_mul(primitive.width())
+            .is_none_or(|width| width > i32::MAX as usize)
+        {
+            return Err(overflow());
+        }
+        let length = name
+            .len()
+            .checked_add(if counter.is_some() {
+                reference.len() + 2
+            } else {
+                0
+            })
+            .and_then(|base| {
+                dimensions.iter().try_fold(base, |total, len| {
+                    total.checked_add(len.ilog10() as usize + 3)
+                })
+            })
+            .filter(|&length| length < 0x3fff_ffff - 2)
+            .ok_or_else(overflow)?;
+        let mut title = budget.allocate_buffer(length + 2)?;
+        let raw = title.as_mut_slice();
+        raw[..name.len()].copy_from_slice(name);
+        raw[length..].copy_from_slice(&[b'/', primitive.leaf().code]);
+        if counter.is_some() {
+            let mut output = &mut raw[name.len()..length];
+            output.write_all(b"[").expect("measured counter title");
+            output.write_all(reference).expect("measured counter title");
+            output.write_all(b"]").expect("measured counter title");
+            for extent in dimensions {
+                write!(output, "[{extent}]").expect("measured fixed dimensions");
+            }
+        }
+        Ok(Self {
+            title,
+            name_len: name.len(),
+            leaf_title_len: length,
+            primitive,
+            elements,
+            counted: counter.is_some(),
+            target,
+            pending: budget.allocate_buffer(0)?,
+            offsets: BudgetArray::filled(budget, 0, 0, 0)?,
+            index: BudgetArray::filled(budget, 0, BasketIndex::default(), 0)?,
+            used: 0,
+            rows: 0,
+            baskets: 0,
+            alias: Cell::new(0),
+        })
+    }
+
+    fn name(&self) -> &[u8] {
+        &self.title.as_slice()[..self.name_len]
+    }
+
+    fn names<'a>(&'a self, tree: &'a [u8], compression: u32) -> Names<'a> {
+        Names {
+            tree,
+            field: self.name(),
+            leaf_title: self.title.as_slice(),
+            scalar: self.primitive,
+            compression,
+            class: None,
+            fixed: None,
+        }
+    }
+
+    fn spec(&self) -> LeafSpec<'_> {
+        let target = self.primitive.leaf();
+        LeafSpec {
+            name: self.name(),
+            title: &self.title.as_slice()[..self.leaf_title_len],
+            class: target.class.name(),
+            elements: self.elements,
+            width: self.primitive.width(),
+            offset: 0,
+            unsigned: target.unsigned,
+            object: false,
+        }
+    }
+
+    fn index(&self) -> &[BasketIndex] {
+        &self.index.as_slice()[..self.baskets]
+    }
+
+    fn pending_size(&self, counts: &[i32]) -> Result<PendingSize, Error> {
+        let mut used = self.used;
+        let mut rows = self.rows;
+        let mut max_body = 0;
+        let mut payload_bytes = used as u64;
+        let pending_rows = rows.checked_add(counts.len()).ok_or_else(overflow)?;
+        let future = pending_rows.div_ceil(self.target);
+        let baskets = self
+            .baskets
+            .checked_add(future)
+            .filter(|&count| count < 0x3fff_ffff / 20)
+            .ok_or_else(overflow)?;
+        let stride = self.elements * self.primitive.width();
+        for &count in counts {
+            let length = if self.counted {
+                stride.checked_mul(count as usize).ok_or_else(overflow)?
+            } else {
+                stride
+            };
+            used = used.checked_add(length).ok_or_else(overflow)?;
+            payload_bytes = payload_bytes
+                .checked_add(length as u64)
+                .ok_or_else(overflow)?;
+            rows += 1;
+            if rows == self.target {
+                max_body = max_body.max(self.body_bytes(used, rows)?);
+                rows = 0;
+                used = 0;
+            }
+        }
+        if rows != 0 {
+            max_body = max_body.max(self.body_bytes(used, rows)?);
+        }
+        if self.counted {
+            payload_bytes = payload_bytes
+                .checked_add(4 * pending_rows as u64)
+                .and_then(|bytes| bytes.checked_add(8 * future as u64))
+                .ok_or_else(overflow)?;
+        }
+        Ok(PendingSize {
+            body: max_body,
+            offsets: if self.counted {
+                pending_rows.min(self.target)
+            } else {
+                0
+            },
+            baskets,
+            future,
+            payload_bytes,
+        })
+    }
+
+    fn body_bytes(&self, data: usize, rows: usize) -> Result<usize, Error> {
+        let table = if self.counted { (rows + 2) * 4 } else { 0 };
+        data.checked_add(table)
+            .filter(|&size| size <= i32::MAX as usize)
+            .ok_or_else(overflow)
+    }
+
+    fn reserve(
+        &self,
+        budget: &MemoryBudget,
+        size: PendingSize,
+        offset: u64,
+    ) -> Result<Growth, Error> {
+        let pending = if size.body > self.pending.len() {
+            let mut pending = budget.allocate_buffer(size.body)?;
+            pending.as_mut_slice()[..self.used]
+                .copy_from_slice(&self.pending.as_slice()[..self.used]);
+            Some(pending)
+        } else {
+            None
+        };
+        let index = if size.baskets > self.index.as_slice().len() {
+            let mut index =
+                BudgetArray::filled(budget, size.baskets, BasketIndex::default(), offset)?;
+            index.as_mut_slice()[..self.baskets].copy_from_slice(self.index());
+            Some(index)
+        } else {
+            None
+        };
+        let offsets = if size.offsets > self.offsets.as_slice().len() {
+            let mut offsets = BudgetArray::filled(budget, size.offsets, 0, offset)?;
+            offsets.as_mut_slice()[..self.rows]
+                .copy_from_slice(&self.offsets.as_slice()[..self.rows]);
+            Some(offsets)
+        } else {
+            None
+        };
+        Ok(Growth {
+            pending,
+            index,
+            offsets,
+        })
+    }
+
+    fn apply(&mut self, growth: Growth) {
+        if let Some(pending) = growth.pending {
+            self.pending = pending;
+        }
+        if let Some(index) = growth.index {
+            self.index = index;
+        }
+        if let Some(offsets) = growth.offsets {
+            self.offsets = offsets;
+        }
+    }
+
+    fn append(&mut self, value: ScalarValue) {
+        let width = self.primitive.width();
+        value.write_wire(&mut self.pending.as_mut_slice()[self.used..self.used + width]);
+        self.used += width;
+    }
+
+    fn flush<W: Write + Seek>(
+        &mut self,
+        output: &mut Encoder<'_, W>,
+        tree: &[u8],
+        settings: u32,
+        compression: Option<&mut ZlibOutput>,
+        entries: u64,
+    ) -> Result<(), Error> {
+        if self.rows == 0 {
+            return Ok(());
+        }
+        let offsets = self.counted.then(|| &self.offsets.as_slice()[..self.rows]);
+        let names = Names {
+            tree,
+            field: &self.title.as_slice()[..self.name_len],
+            leaf_title: self.title.as_slice(),
+            scalar: self.primitive,
+            compression: settings,
+            class: None,
+            fixed: None,
+        };
+        let mut index = compressed::write_basket(
+            output,
+            &names,
+            compressed::BasketData {
+                payload: self.pending.as_mut_slice(),
+                used: self.used,
+                rows: self.rows,
+                offsets,
+            },
+            compression,
+        )?;
+        index.first = entries - self.rows as u64;
+        self.index.as_mut_slice()[self.baskets] = index;
+        self.baskets += 1;
+        self.rows = 0;
+        self.used = 0;
+        Ok(())
+    }
+}
+
+struct Growth {
+    pending: Option<BudgetBuffer>,
+    index: Option<BudgetArray<BasketIndex>>,
+    offsets: Option<BudgetArray<u32>>,
+}
+
+struct PendingSize {
+    body: usize,
+    offsets: usize,
+    baskets: usize,
+    future: usize,
+    payload_bytes: u64,
+}
+
+fn overflow() -> Error {
+    Error::codec(
+        ErrorKind::InvalidRequest,
+        "counted tree exceeds small-file or extent limits",
+    )
+}
+
+pub(super) struct TreeMetadata<'a> {
+    tree: &'a [u8],
+    branches: &'a [Option<Branch>],
+    entries: u64,
+    settings: u32,
+    maximum: u32,
+}
+
+impl TreeMetadata<'_> {
+    pub fn emit<W: Write + Seek>(&self, output: &mut Encoder<'_, W>) -> io::Result<()> {
+        let (stored, decoded) = self
+            .branches
+            .iter()
+            .flatten()
+            .map(|branch| encode::index_sizes(branch.index()))
+            .fold((0, 0), |(stored, decoded), (a, b)| {
+                (stored + a, decoded + b)
+            });
+        let tree = output.tree_header(self.tree, self.entries, stored, decoded)?;
+        let branches = output.array(self.branches.len())?;
+        let mut counter = 0;
+        for branch in self.branches.iter().flatten() {
+            let reference = if branch.counted {
+                CounterReference {
+                    tag: counter,
+                    maximum: None,
+                }
+            } else {
+                CounterReference {
+                    tag: 0,
+                    maximum: Some(self.maximum),
+                }
+            };
+            let at = output.tree_branch(
+                &branch.names(self.tree, self.settings),
+                branch.index(),
+                self.entries,
+                Some(branch.spec()),
+                reference,
+            )?;
+            let tag = (at - output.base + 2) as u32;
+            branch.alias.set(tag);
+            if !branch.counted {
+                counter = tag;
+            }
+        }
+        output.end_frame(branches)?;
+        let leaves = output.array(self.branches.len())?;
+        for branch in self.branches.iter().flatten() {
+            output.u32(branch.alias.get())?;
+        }
+        output.end_frame(leaves)?;
+        output.tree_footer(tree)
+    }
+
+    fn size(&self) -> Result<usize, Error> {
+        let key = encode::key_bytes(b"TTree", self.tree, b"", false) as u64;
+        let mut counter = encode::Counter::default();
+        counter.seek(SeekFrom::Start(key)).map_err(|_| overflow())?;
+        let mut encoder = Encoder {
+            sink: &mut counter,
+            pos: key,
+            base: 0,
+        };
+        self.emit(&mut encoder).map_err(|_| overflow())?;
+        Ok((encoder.pos - key) as usize)
+    }
+}
+
+/// A TTree writer for one signed i32 counter and its dependent primitive branches.
+pub struct CountedTreeWriter<W> {
+    destination: Option<W>,
+    budget: MemoryBudget,
+    branches: BudgetArray<Option<Branch>>,
+    schema: Schema,
+    tree: BudgetBuffer,
+    settings: u32,
+    compression: Option<ZlibOutput>,
+    profile: Profile,
+    info_bytes: usize,
+    empty_tree_bytes: usize,
+    extent: u64,
+    entries: u64,
+    maximum: u32,
+    stage: WriteStage,
+    failure: Option<WriteError>,
+    _charge: Reservation,
+}
+
+fn valid_name(name: &[u8]) -> bool {
+    !name.is_empty()
+        && !name
+            .iter()
+            .any(|byte| matches!(byte, 0 | b'[' | b']' | b'/' | b':'))
+}
+
+impl<W: Write + Seek> CountedTreeWriter<W> {
+    /// Create a fresh TTree. The writer's basket target applies to the counter.
+    /// Dependent branches declare their own independent basket targets.
+    pub fn new(
+        mut destination: W,
+        tree: &[u8],
+        counter: &[u8],
+        arrays: &[CountedBranch<'_>],
+        options: WriteOptions,
+    ) -> Result<Self, WriteFailure<W>> {
+        let untouched = WriteProgress {
+            stage: WriteStage::Untouched,
+            accepted_entries: 0,
+            extent: None,
+        };
+        let prepared = (|| {
+            super::check_empty(&mut destination)?;
+            if tree.is_empty() || tree.contains(&0) || !valid_name(counter) || arrays.is_empty() {
+                return Err(Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "invalid counted tree declaration",
+                ));
+            }
+            for (i, branch) in arrays.iter().enumerate() {
+                if !valid_name(branch.name)
+                    || branch.name == counter
+                    || arrays[..i].iter().any(|prior| prior.name == branch.name)
+                    || !(1..=i32::MAX as usize / 4).contains(&branch.basket_entries)
+                {
+                    return Err(Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "invalid counted branch declaration",
+                    ));
+                }
+            }
+            for field in std::iter::once(counter).chain(arrays.iter().map(|branch| branch.name)) {
+                if encode::key_bytes(b"TBasket", field, tree, true) + 19 > i16::MAX as usize {
+                    return Err(overflow());
+                }
+            }
+            let budget = crate::capacity::resolve(options.memory)?;
+            let mut compression = match options.compression {
+                WriteCompression::Raw => None,
+                WriteCompression::Zlib { level } if (1..=9).contains(&level) => {
+                    Some(ZlibOutput::new(&budget, level)?)
+                }
+                _ => {
+                    return Err(Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "invalid ROOT zlib compression level",
+                    ));
+                }
+            };
+            let mut branches = BudgetArray::empty_slots(
+                &budget,
+                arrays.len().checked_add(1).ok_or_else(overflow)?,
+            )?;
+            branches.as_mut_slice()[0] = Some(Branch::new(
+                &budget,
+                counter,
+                PrimitiveType::I32,
+                None,
+                options.basket_entries,
+            )?);
+            let mut classes = PrimitiveType::I32.leaf().class.mask();
+            for (branch, slot) in arrays.iter().zip(&mut branches.as_mut_slice()[1..]) {
+                classes |= branch.primitive.leaf().class.mask();
+                *slot = Some(Branch::new(
+                    &budget,
+                    branch.name,
+                    branch.primitive,
+                    Some((counter, branch.inner_dimensions)),
+                    branch.basket_entries,
+                )?);
+            }
+            let profile = Profile::Fixed(classes);
+            let charge = budget.reserve(
+                (size_of::<Self>() - size_of::<Option<W>>()) as u64
+                    + profile.resident_bytes()
+                    + 256,
+            )?;
+            let schema = Schema::build_graph(
+                &budget,
+                tree,
+                &[],
+                std::iter::once((
+                    counter,
+                    Some(Shape::Primitive(PrimitiveType::I32)),
+                    std::iter::empty(),
+                    None,
+                    [].iter().copied(),
+                    None,
+                ))
+                .chain(arrays.iter().map(|branch| {
+                    (
+                        branch.name,
+                        Some(Shape::Sequence),
+                        std::iter::empty(),
+                        None,
+                        branch.inner_dimensions.iter().copied(),
+                        Some(branch.primitive),
+                    )
+                })),
+                std::iter::once((0, arrays.len() + 1)),
+            )?;
+            let mut name = budget.allocate_buffer(tree.len())?;
+            name.as_mut_slice().copy_from_slice(tree);
+            let settings = options.compression.settings();
+            let info_bytes = profile.size(&[]).map_err(|_| overflow())?;
+            let empty_tree_bytes = TreeMetadata {
+                tree,
+                branches: branches.as_slice(),
+                entries: 0,
+                settings,
+                maximum: 0,
+            }
+            .size()?;
+            if let Some(compression) = &mut compression {
+                let metadata = compressed::metadata_stage(
+                    encode::key_bytes(b"TTree", tree, b"", false),
+                    empty_tree_bytes,
+                    info_bytes,
+                );
+                compression.apply(compression.reserve(
+                    &budget,
+                    empty_tree_bytes.max(info_bytes),
+                    metadata,
+                    0,
+                )?);
+            }
+            Ok((
+                budget,
+                branches,
+                schema,
+                name,
+                settings,
+                compression,
+                profile,
+                info_bytes,
+                empty_tree_bytes,
+                charge,
+            ))
+        })();
+        let (
+            budget,
+            branches,
+            schema,
+            tree,
+            settings,
+            compression,
+            profile,
+            info_bytes,
+            empty_tree_bytes,
+            charge,
+        ) = match prepared {
+            Ok(parts) => parts,
+            Err(error) => {
+                return Err(WriteFailure {
+                    destination,
+                    error: error.into(),
+                    progress: untouched,
+                });
+            }
+        };
+        let result = (|| {
+            destination.seek(SeekFrom::Start(0))?;
+            Encoder {
+                sink: &mut destination,
+                pos: 0,
+                base: 0,
+            }
+            .prefix(settings)
+        })();
+        if let Err(cause) = result {
+            let progress = WriteProgress {
+                stage: WriteStage::Incomplete,
+                ..untouched
+            };
+            return Err(WriteFailure {
+                destination,
+                progress,
+                error: WriteError {
+                    error: Rc::new(Error::io("writing counted tree bootstrap", 0, 0, cause)),
+                    schema: Some(schema),
+                    progress: Some(progress),
+                },
+            });
+        }
+        Ok(Self {
+            destination: Some(destination),
+            budget,
+            branches,
+            schema,
+            tree,
+            settings,
+            compression,
+            profile,
+            info_bytes,
+            empty_tree_bytes,
+            extent: encode::PREFIX_END,
+            entries: 0,
+            maximum: 0,
+            stage: WriteStage::Incomplete,
+            failure: None,
+            _charge: charge,
+        })
+    }
+
+    pub fn schema(&self) -> &Schema {
+        &self.schema
+    }
+    pub fn entries(&self) -> u64 {
+        self.entries
+    }
+    pub fn memory_budget(&self) -> MemoryBudget {
+        self.budget.clone()
+    }
+    pub fn accounting(&self) -> Accounting {
+        self.budget.snapshot()
+    }
+    pub fn state(&self) -> WriterState {
+        if self.failure.is_some() {
+            WriterState::Failed
+        } else {
+            WriterState::Open
+        }
+    }
+
+    fn progress(&self, failed: bool) -> WriteProgress {
+        WriteProgress {
+            stage: self.stage,
+            accepted_entries: self.entries,
+            extent: (!(failed && self.stage == WriteStage::Incomplete)).then_some(self.extent),
+        }
+    }
+
+    fn wrap(&self, error: Error, failed: bool) -> WriteError {
+        WriteError {
+            error: Rc::new(error),
+            schema: Some(self.schema.clone()),
+            progress: Some(self.progress(failed)),
+        }
+    }
+
+    fn fail(&mut self, error: Error) -> WriteError {
+        let error = self.wrap(error, true);
+        self.failure = Some(error.clone());
+        error
+    }
+
+    fn check_open(&self) -> Result<(), WriteError> {
+        self.failure.clone().map_or(Ok(()), Err)
+    }
+
+    fn validate(&self, counts: &[i32], columns: &[CountedValues<'_>]) -> Result<u32, Error> {
+        let bad = |reason| Error::codec(ErrorKind::InvalidRequest, reason);
+        if columns.len() + 1 != self.branches.as_slice().len() {
+            return Err(bad("missing or extra counted branch columns"));
+        }
+        let maximum = counts.iter().try_fold(self.maximum, |maximum, &count| {
+            u32::try_from(count)
+                .map(|count| maximum.max(count))
+                .map_err(|_| bad("negative writer count"))
+        })?;
+        let required = counts.len().checked_add(1).ok_or_else(overflow)?;
+        for (input, field) in columns.iter().zip(self.schema.fields().skip(1)) {
+            if field.sequence_primitive() != Some(input.values.kind())
+                || field.inner_dimensions() != Some(input.inner_dimensions)
+                || input.offsets.len() != required
+                || input.offsets.first() != Some(&0)
+            {
+                return Err(bad(
+                    "counted branch type, dimensions, or offset coverage mismatch",
+                ));
+            }
+            for (pair, &count) in input.offsets.windows(2).zip(counts) {
+                if pair[1].checked_sub(pair[0]) != Some(count as usize) {
+                    return Err(bad("counted branch extent differs from counter"));
+                }
+            }
+            let elements: usize = input.inner_dimensions.iter().product();
+            if input.offsets[required - 1].checked_mul(elements) != Some(input.values.len()) {
+                return Err(bad(
+                    "counted branch primitive value extent differs from offsets",
+                ));
+            }
+        }
+        Ok(maximum)
+    }
+
+    fn preflight(&mut self, counts: &[i32]) -> Result<(), Error> {
+        self.entries
+            .checked_add(counts.len() as u64)
+            .filter(|&entries| entries <= i64::MAX as u64)
+            .ok_or_else(overflow)?;
+        let mut growth = BudgetArray::empty_slots(&self.budget, self.branches.as_slice().len())?;
+        let mut metadata_body = self.empty_tree_bytes;
+        let mut output_body = 0;
+        let mut end = self.extent;
+        for (branch, slot) in self
+            .branches
+            .as_slice()
+            .iter()
+            .flatten()
+            .zip(growth.as_mut_slice())
+        {
+            let needed = branch.pending_size(counts)?;
+            let header =
+                encode::basket_key_bytes(&branch.names(self.tree.as_slice(), self.settings));
+            if needed
+                .body
+                .checked_add(header)
+                .is_none_or(|size| size > i32::MAX as usize)
+            {
+                return Err(overflow());
+            }
+            let added_index = needed
+                .baskets
+                .saturating_sub(9)
+                .checked_mul(20)
+                .ok_or_else(overflow)?;
+            metadata_body = metadata_body
+                .checked_add(added_index)
+                .filter(|&size| size < 0x4000_0000)
+                .ok_or_else(overflow)?;
+            end = end
+                .checked_add(needed.payload_bytes)
+                .and_then(|end| end.checked_add(needed.future as u64 * header as u64))
+                .ok_or_else(overflow)?;
+            output_body = output_body.max(needed.body);
+            *slot = Some(branch.reserve(&self.budget, needed, self.extent)?);
+        }
+        let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
+        let finish_bytes = 2 * tree_key
+            + metadata_body
+            + self.info_bytes
+            + encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
+            + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
+            + 14;
+        if end
+            .checked_add(finish_bytes as u64)
+            .is_none_or(|total| total >= encode::SMALL_FILE_LIMIT)
+        {
+            return Err(overflow());
+        }
+        let compression_growth = self
+            .compression
+            .as_ref()
+            .map(|compression| {
+                compression.reserve(
+                    &self.budget,
+                    output_body.max(metadata_body).max(self.info_bytes),
+                    compressed::metadata_stage(tree_key, metadata_body, self.info_bytes),
+                    self.extent,
+                )
+            })
+            .transpose()?;
+        for (branch, slot) in self
+            .branches
+            .as_mut_slice()
+            .iter_mut()
+            .flatten()
+            .zip(growth.as_mut_slice())
+        {
+            branch.apply(slot.take().expect("admitted branch growth"));
+        }
+        if let Some(growth) = compression_growth {
+            self.compression
+                .as_mut()
+                .expect("zlib output")
+                .apply(growth);
+        }
+        Ok(())
+    }
+
+    /// Append an explicit shared counter and all its dependent columns. The
+    /// entire input's types, fixed dimensions and entry boundaries are checked
+    /// before any row from the append is accepted.
+    pub fn append(
+        &mut self,
+        counts: &[i32],
+        columns: &[CountedValues<'_>],
+    ) -> Result<(), WriteError> {
+        self.check_open()?;
+        let maximum = self
+            .validate(counts, columns)
+            .map_err(|error| self.wrap(error, false))?;
+        if counts.is_empty() {
+            return Ok(());
+        }
+        self.preflight(counts)
+            .map_err(|error| self.wrap(error, false))?;
+        for (row, count) in counts.iter().copied().enumerate() {
+            let (counter, branches) = self
+                .branches
+                .as_mut_slice()
+                .split_first_mut()
+                .expect("declared counter");
+            let counter = counter.as_mut().expect("declared counter");
+            counter.append(ScalarValue::I32(count));
+            counter.rows += 1;
+            for (branch, input) in branches.iter_mut().flatten().zip(columns) {
+                branch.offsets.as_mut_slice()[branch.rows] = branch.used as u32;
+                let start = input.offsets[row] * branch.elements;
+                let stop = input.offsets[row + 1] * branch.elements;
+                for index in start..stop {
+                    branch.append(input.values.get(index).expect("validated counted value"));
+                }
+                branch.rows += 1;
+            }
+            self.entries += 1;
+            self.flush_baskets(false)
+                .map_err(|error| self.fail(error))?;
+        }
+        self.maximum = maximum;
+        Ok(())
+    }
+
+    fn flush_baskets(&mut self, all: bool) -> Result<(), Error> {
+        let mut output = Encoder {
+            sink: self.destination.as_mut().expect("writer destination"),
+            pos: self.extent,
+            base: self.extent,
+        };
+        for branch in self.branches.as_mut_slice().iter_mut().flatten() {
+            if all || branch.rows == branch.target {
+                branch.flush(
+                    &mut output,
+                    self.tree.as_slice(),
+                    self.settings,
+                    self.compression.as_mut(),
+                    self.entries,
+                )?;
+            }
+        }
+        self.extent = output.pos;
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), WriteError> {
+        self.check_open()?;
+        self.flush_baskets(true).map_err(|error| self.fail(error))?;
+        self.flush_destination()
+    }
+
+    fn flush_destination(&mut self) -> Result<(), WriteError> {
+        self.destination
+            .as_mut()
+            .expect("writer destination")
+            .flush()
+            .map_err(|cause| {
+                self.fail(Error::io(
+                    "flushing counted tree destination",
+                    self.extent,
+                    0,
+                    cause,
+                ))
+            })
+    }
+
+    fn finalize(&mut self) -> Result<(), Error> {
+        let tree = TreeMetadata {
+            tree: self.tree.as_slice(),
+            branches: self.branches.as_slice(),
+            entries: self.entries,
+            settings: self.settings,
+            maximum: self.maximum,
+        };
+        let key = KeyRecord {
+            class: b"TTree",
+            name: tree.tree,
+            title: b"",
+            decoded: tree.size()?,
+            body: KeyBody::Counted(tree),
+        };
+        let catalogue = KeyRecord {
+            class: b"TList",
+            name: b"StreamerInfo",
+            title: b"Doubly linked list",
+            decoded: self.info_bytes,
+            body: KeyBody::StreamerInfo {
+                profile: self.profile,
+                extra: &[],
+            },
+        };
+        self.extent = compressed::finalize(
+            self.destination.as_mut().expect("writer destination"),
+            self.extent,
+            &key,
+            &catalogue,
+            self.compression.as_mut(),
+            self.settings,
+        )?;
+        self.stage = WriteStage::Finalized;
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<Finished<W>, WriteFailure<W>> {
+        let result = self
+            .check_open()
+            .and_then(|()| self.flush_baskets(true).map_err(|error| self.fail(error)))
+            .and_then(|()| self.finalize().map_err(|error| self.fail(error)))
+            .and_then(|()| self.flush_destination());
+        if result.is_ok() {
+            self.stage = WriteStage::Flushed;
+        }
+        let progress = self.progress(result.is_err());
+        let destination = self.destination.take().expect("writer destination");
+        match result {
+            Ok(()) => Ok(Finished {
+                destination,
+                entries: self.entries,
+                extent: self.extent,
+                progress,
+                schema: self.schema.clone(),
+                file_version: 64004,
+            }),
+            Err(error) => Err(WriteFailure {
+                destination,
+                error,
+                progress,
+            }),
+        }
+    }
+
+    pub fn abort(mut self) -> Result<Aborted<W>, WriteFailure<W>> {
+        let progress = self.progress(self.failure.is_some());
+        let destination = self.destination.take().expect("writer destination");
+        match self.failure.take() {
+            Some(error) => Err(WriteFailure {
+                destination,
+                error,
+                progress,
+            }),
+            None => Ok(Aborted {
+                destination,
+                progress,
+            }),
+        }
+    }
+}

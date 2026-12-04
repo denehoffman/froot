@@ -1,6 +1,8 @@
 mod builtin_metadata;
 mod clones_metadata;
 mod compressed;
+mod counted;
+pub use counted::{CountedBranch, CountedTreeWriter, CountedValues};
 mod encode;
 mod fixed;
 pub use fixed::{FixedLeaf, LeafValues};
@@ -9,7 +11,7 @@ mod physics_metadata;
 use crate::resources::BudgetArray;
 use crate::{Accounting, BudgetBuffer, Error, ErrorKind, MemoryBudget, Reservation};
 use compressed::{KeyBody, KeyRecord, ZlibOutput};
-use encode::{BasketIndex, BasketLayout, Encoder, Names, PayloadSize};
+use encode::{BasketIndex, Encoder, Names};
 use std::{
     fmt,
     io::{self, Seek, SeekFrom, Write},
@@ -302,23 +304,7 @@ impl<W: Write + Seek> FileWriter<W> {
             _ => crate::PrimitiveType::I32,
         };
         let prepare = (|| -> Result<_, Error> {
-            let original = destination
-                .stream_position()
-                .map_err(|e| Error::io("initial destination cursor", 0, 0, e))?;
-            let len = destination
-                .seek(SeekFrom::End(0))
-                .map_err(|e| Error::io("initial destination length", 0, 0, e))?;
-            destination
-                .seek(SeekFrom::Start(original))
-                .map_err(|e| Error::io("restoring destination cursor", original, 0, e))?;
-            if len != 0 {
-                return Err(Error::new(
-                    ErrorKind::InvalidRequest,
-                    "writer requires an initially empty destination",
-                    0,
-                    len,
-                ));
-            }
+            check_empty(&mut destination)?;
             for name in [tree, field] {
                 if name.is_empty() || name.contains(&0) {
                     return Err(Error::new(
@@ -984,7 +970,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 .as_ref()
                 .map(|record| record.encoder.target().name()),
         };
-        let result = (|| {
+        let result = {
             let sink = self.destination.as_mut().unwrap();
             let mut e = Encoder {
                 sink,
@@ -995,45 +981,18 @@ impl<W: Write + Seek> FileWriter<W> {
                 .record
                 .as_ref()
                 .map(|_| &self.offsets.as_slice()[..self.pending_rows]);
-            if let Some(compression) = &mut self.compression {
-                let key = encode::basket_key_bytes(&names);
-                let mut decoded = self.used;
-                if let Some(offsets) = offsets {
-                    decoded += (offsets.len() + 2) * 4;
-                    let (words, _) =
-                        self.pending.as_mut_slice()[self.used..decoded].as_chunks_mut::<4>();
-                    for (word, bytes) in encode::offset_words(offsets, key).zip(words) {
-                        bytes.copy_from_slice(&word.to_be_bytes());
-                    }
-                }
-                let stored = compression.encode(&self.pending.as_slice()[..decoded], start)?;
-                e.basket_header(
-                    &names,
-                    BasketLayout {
-                        data_bytes: self.used,
-                        rows: self.pending_rows,
-                        has_offsets: offsets.is_some(),
-                        body: PayloadSize {
-                            decoded,
-                            stored: stored.len(),
-                        },
-                    },
-                )
-                .and_then(|()| e.bytes(stored))
-                .map_err(|cause| Error::io("writing TTree basket", start, decoded as u64, cause))?;
-                Ok(BasketIndex {
-                    seek: start,
-                    bytes: (e.pos - start) as u32,
-                    decoded_bytes: (key + decoded) as u32,
-                    first: 0,
-                })
-            } else {
-                e.basket_profile(&names, &self.pending.as_slice()[..self.used], offsets)
-                    .map_err(|cause| {
-                        Error::io("writing TTree basket", start, self.used as u64, cause)
-                    })
-            }
-        })();
+            compressed::write_basket(
+                &mut e,
+                &names,
+                compressed::BasketData {
+                    payload: self.pending.as_mut_slice(),
+                    used: self.used,
+                    rows: self.pending_rows,
+                    offsets,
+                },
+                self.compression.as_mut(),
+            )
+        };
         match result {
             Ok(mut index) => {
                 index.first = self.entries - self.pending_rows as u64;
@@ -1147,54 +1106,14 @@ impl<W: Write + Seek> FileWriter<W> {
             decoded: info_body,
             body: KeyBody::StreamerInfo { profile, extra },
         };
-        let result = (|| {
-            let sink = self.destination.as_mut().unwrap();
-            let mut e = Encoder {
-                sink,
-                pos: tree_offset,
-                base: tree_offset,
-            };
-            let size = key.write(&mut e, self.compression.as_mut())?;
-            let info = e.pos;
-            let info_size = catalogue.write(&mut e, self.compression.as_mut())?;
-            let info_bytes = catalogue.header_bytes() + info_size.stored;
-            (|| {
-                let list = e.pos;
-                let list_body = 4 + key.header_bytes();
-                let list_bytes =
-                    encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + list_body;
-                e.key(
-                    b"TFile",
-                    encode::FILE_NAME,
-                    b"",
-                    list,
-                    encode::BEGIN,
-                    list_body,
-                )?;
-                e.u32(1)?;
-                key.header(&mut e, tree_offset, size)?;
-                let free = e.pos;
-                let free_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 10;
-                let end = free + free_bytes as u64;
-                e.key(b"TFile", encode::FILE_NAME, b"", free, encode::BEGIN, 10)?;
-                e.u16(1)?;
-                e.u32(end as u32)?;
-                e.u32(encode::SMALL_FILE_LIMIT as u32)?;
-                e.seek(encode::BEGIN + encode::NAME_BYTES as u64)?;
-                e.directory(list, list_bytes as u32)?;
-                e.header(
-                    end,
-                    free,
-                    free_bytes as u32,
-                    info,
-                    info_bytes as u32,
-                    self.compression_settings,
-                )?;
-                e.seek(end)?;
-                Ok(end)
-            })()
-            .map_err(|cause| Error::io("finalizing ROOT file", tree_offset, 0, cause))
-        })();
+        let result = compressed::finalize(
+            self.destination.as_mut().expect("writer destination"),
+            tree_offset,
+            &key,
+            &catalogue,
+            self.compression.as_mut(),
+            self.compression_settings,
+        );
         match result {
             Ok(end) => {
                 self.extent = end;
@@ -1259,4 +1178,25 @@ impl<W: Write + Seek> FileWriter<W> {
             }),
         }
     }
+}
+
+fn check_empty<W: Write + Seek>(destination: &mut W) -> Result<(), Error> {
+    let original = destination
+        .stream_position()
+        .map_err(|e| Error::io("initial destination cursor", 0, 0, e))?;
+    let len = destination
+        .seek(SeekFrom::End(0))
+        .map_err(|e| Error::io("initial destination length", 0, 0, e))?;
+    destination
+        .seek(SeekFrom::Start(original))
+        .map_err(|e| Error::io("restoring destination cursor", original, 0, e))?;
+    if len != 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidRequest,
+            "writer requires an initially empty destination",
+            0,
+            len,
+        ));
+    }
+    Ok(())
 }

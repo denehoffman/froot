@@ -74,6 +74,12 @@ pub(super) struct LeafSpec<'a> {
     pub unsigned: bool,
     pub object: bool,
 }
+#[derive(Clone, Copy, Default)]
+pub(super) struct CounterReference {
+    pub tag: u32,
+    pub maximum: Option<u32>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct PayloadSize {
     pub decoded: usize,
@@ -343,11 +349,36 @@ impl<W: Write + Seek> Encoder<'_, W> {
         index: &[BasketIndex],
         entries: u64,
     ) -> io::Result<()> {
-        let stored: u64 = index.iter().map(|b| u64::from(b.bytes)).sum();
-        let decoded: u64 = index.iter().map(|b| u64::from(b.decoded_bytes)).sum();
-        let capacity = (index.len() + 1).max(10);
+        let (stored, decoded) = index_sizes(index);
+        let tree = self.tree_header(names.tree, entries, stored, decoded)?;
+        let branches = self.array(1)?;
+        let leaf_start =
+            self.tree_branch(names, index, entries, None, CounterReference::default())?;
+        self.end_frame(branches)?;
+        let aliases = self.array(names.leaf_count())?;
+        let mut counter = Counter::default();
+        counter.seek(SeekFrom::Start(leaf_start))?;
+        let mut references = Encoder {
+            sink: &mut counter,
+            pos: leaf_start,
+            base: self.base,
+        };
+        for leaf in names.leaves() {
+            self.u32(references.leaf(leaf, CounterReference::default())?)?;
+        }
+        self.end_frame(aliases)?;
+        self.tree_footer(tree)
+    }
+
+    pub(super) fn tree_header(
+        &mut self,
+        name: &[u8],
+        entries: u64,
+        stored: u64,
+        decoded: u64,
+    ) -> io::Result<u64> {
         let tree = self.begin_frame(20)?;
-        self.named(names.tree, b"")?;
+        self.named(name, b"")?;
         let line = self.begin_frame(2)?;
         self.u16(602)?;
         self.u16(1)?;
@@ -379,7 +410,26 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u8(0)?;
         self.u8(0)?;
         self.features()?;
-        let branches = self.array(1)?;
+        Ok(tree)
+    }
+
+    pub(super) fn tree_footer(&mut self, tree: u64) -> io::Result<()> {
+        for _ in 0..7 {
+            self.u32(0)?;
+        }
+        self.end_frame(tree)
+    }
+
+    pub(super) fn tree_branch(
+        &mut self,
+        names: &Names<'_>,
+        index: &[BasketIndex],
+        entries: u64,
+        explicit_leaf: Option<LeafSpec<'_>>,
+        reference: CounterReference,
+    ) -> io::Result<u64> {
+        let (stored, decoded) = index_sizes(index);
+        let capacity = (index.len() + 1).max(10);
         let (object, _) = self.object(if names.class.is_some() {
             b"TBranchObject"
         } else {
@@ -395,7 +445,11 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.fill()?;
         self.u32(names.compression)?;
         self.u32(32_000)?;
-        self.u32(if names.class.is_some() { 1000 } else { 0 })?;
+        self.u32(if names.class.is_some() || reference.tag != 0 {
+            1000
+        } else {
+            0
+        })?;
         self.u32(index.len() as u32)?;
         self.u64(entries)?;
         self.features()?;
@@ -410,8 +464,11 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.end_frame(children)?;
         let leaves = self.array(names.leaf_count())?;
         let leaf_start = self.pos;
-        for leaf in names.leaves() {
-            self.leaf(leaf)?;
+        for leaf in explicit_leaf
+            .into_iter()
+            .chain(names.leaves().filter(|_| explicit_leaf.is_none()))
+        {
+            self.leaf(leaf, reference)?;
         }
         self.end_frame(leaves)?;
         let resident = self.array(0)?;
@@ -439,25 +496,10 @@ impl<W: Write + Seek> Encoder<'_, W> {
             self.end_frame(frame)?;
         }
         self.end_frame(object)?;
-        self.end_frame(branches)?;
-        let leaves = self.array(names.leaf_count())?;
-        let mut counter = Counter::default();
-        counter.seek(SeekFrom::Start(leaf_start))?;
-        let mut references = Encoder {
-            sink: &mut counter,
-            pos: leaf_start,
-            base: self.base,
-        };
-        for leaf in names.leaves() {
-            self.u32(references.leaf(leaf)?)?;
-        }
-        self.end_frame(leaves)?;
-        for _ in 0..7 {
-            self.u32(0)?;
-        }
-        self.end_frame(tree)
+        Ok(leaf_start)
     }
-    fn leaf(&mut self, spec: LeafSpec<'_>) -> io::Result<u32> {
+
+    fn leaf(&mut self, spec: LeafSpec<'_>, counter: CounterReference) -> io::Result<u32> {
         let (object, reference) = self.object(spec.class)?;
         let leaf_frame = self.begin_frame(if spec.object { 4 } else { 1 })?;
         let base = self.begin_frame(2)?;
@@ -465,12 +507,15 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u32(spec.elements as u32)?;
         self.u32(spec.width as u32)?;
         self.u32(spec.offset as u32)?;
-        self.u8(0)?;
+        self.u8(u8::from(counter.maximum.is_some()))?;
         self.u8(u8::from(spec.unsigned))?;
-        self.u32(0)?;
+        self.u32(counter.tag)?;
         self.end_frame(base)?;
         if spec.object {
             self.u8(1)?;
+        } else if let Some(maximum) = counter.maximum {
+            self.u32(0)?;
+            self.u32(maximum)?;
         } else {
             self.bytes(&[0; 16][..2 * spec.width])?;
         }
@@ -485,6 +530,16 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u16(1001)?;
         self.end_frame(f)
     }
+}
+
+pub(super) fn index_sizes(index: &[BasketIndex]) -> (u64, u64) {
+    (
+        index.iter().map(|basket| u64::from(basket.bytes)).sum(),
+        index
+            .iter()
+            .map(|basket| u64::from(basket.decoded_bytes))
+            .sum(),
+    )
 }
 
 #[derive(Default)]

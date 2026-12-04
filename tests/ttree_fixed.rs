@@ -99,10 +99,7 @@ fn discovers_and_projects_fixed_arrays_and_multi_leaf_branches() {
         Some(Shape::Primitive(PrimitiveType::Bool))
     );
     assert_eq!(packet.shape(), Some(Shape::Record));
-    assert_eq!(
-        tree.prepare(&counted).err().unwrap().kind,
-        ErrorKind::Unsupported
-    );
+    assert_eq!(counted.shape(), Some(Shape::Sequence));
     let mut children = packet.children().unwrap();
     let energy = children.next().unwrap();
     assert_eq!(energy.name(), b"energy");

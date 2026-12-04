@@ -1,4 +1,5 @@
 mod cache;
+mod counted;
 mod fixed;
 mod objects;
 use cache::BasketCache;
@@ -32,6 +33,8 @@ struct Branch {
     class_len: usize,
     element: Option<split::Element>,
     fixed: Option<fixed::Layout>,
+    counted: Option<counted::CountedLeaf>,
+    counter: Option<counted::CounterLeaf>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BranchLayout {
@@ -212,11 +215,10 @@ impl<S: ByteSource> RootFile<S> {
         }
         tree.finish()?;
         outer.finish()?;
-        let schema = if branches
-            .as_slice()
-            .iter()
-            .any(|branch| branch.element.is_some() || branch.fixed.is_some())
-        {
+        counted::qualify(&mut branches, count, bytes.as_slice());
+        let schema = if branches.as_slice().iter().any(|branch| {
+            branch.element.is_some() || branch.fixed.is_some() || branch.counted.is_some()
+        }) {
             split::qualify(&mut branches, count, bytes.as_slice())?;
             split::schema(&budget, name, bytes.as_slice(), &branches, count)?
         } else {
@@ -371,6 +373,8 @@ fn parse_branch(
     };
     let mut fixed_width = (ordinary && n > 0).then_some(0usize);
     let mut single = None;
+    let mut counted = None;
+    let mut counter = None;
     let mut scalar = n == 1;
     let mut leaf_classes = 0;
     let mut primitive = None;
@@ -429,6 +433,15 @@ fn parse_branch(
         }
         let count = base.pointer(map)?;
         primitive = leaf_class.and_then(|class| class.primitive(unsigned != 0));
+        if ordinary
+            && n == 1
+            && offset == 0
+            && leaf_name == name
+            && let Some(kind) = primitive.filter(|kind| kind.width() == width)
+            && let Pointer::Reference(target) = count
+        {
+            counted = counted::CountedLeaf::parse(leaf_name, title, body.bytes, kind, len, target);
+        }
         if let Some(at) = fixed_width {
             let candidate = primitive
                 .filter(|kind| {
@@ -472,7 +485,21 @@ fn parse_branch(
             }
             scalar &= virtual_class == 1;
         } else {
-            leaf.take(2 * leaf_class.expect("ordinary scalar leaf").width())?;
+            if ordinary
+                && n == 1
+                && scalar
+                && is_range == 1
+                && primitive == Some(PrimitiveType::I32)
+            {
+                leaf.u32()?; // Stored minimum.
+                counter = Some(counted::CounterLeaf {
+                    position,
+                    name: split::Span::of(leaf_name, body.bytes),
+                    maximum: leaf.u32()? as i32,
+                });
+            } else {
+                leaf.take(2 * leaf_class.expect("ordinary scalar leaf").width())?;
+            }
         }
         leaf.finish()?;
         body.finish()?;
@@ -559,6 +586,8 @@ fn parse_branch(
         class_len,
         element,
         fixed,
+        counter,
+        counted: counted.filter(|_| common && offset_len != 0),
         readable: fixed.is_some()
             || (common && scalar && ((object && offset_len > 0) || (!object && offset_len == 0))),
     })
@@ -653,6 +682,15 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             )?;
             None
         };
+        if let Some(counter) = branch.counted.and_then(|leaf| leaf.counter_index) {
+            validate_index(
+                &self.metadata,
+                self.metadata.branches.as_slice()[counter],
+                self.file.source_begin(),
+                self.file.source_end(),
+                &budget,
+            )?;
+        }
         if branch.element.is_some() && split_clones.is_none() {
             let catalog = preparation.catalog(self.file)?;
             split::validate_selection(&self.metadata.branches, field.index, catalog)?;
@@ -689,11 +727,11 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                 }],
             )?;
             (None, schema.field_at(0).expect("one selected record"))
-        } else if branch.fixed.is_some() {
+        } else if branch.fixed.is_some() || branch.counted.is_some() {
             (
                 None,
                 self.schema()
-                    .fixed_selection(&budget, field, &TREE_CLASSES)?,
+                    .leaf_selection(&budget, field, &TREE_CLASSES)?,
             )
         } else {
             (None, field.clone())
@@ -796,6 +834,7 @@ pub struct ReadExplanation<'a> {
     pub reads_complete_baskets: bool,
     metadata: &'a Metadata,
     primary: usize,
+    counter: Option<usize>,
     split_clones: Option<&'a split::clones::Plan>,
 }
 
@@ -811,10 +850,10 @@ impl<'a> ReadExplanation<'a> {
     /// All physical branches required by this selection, with the count first
     /// for split collections. Each branch has an independent basket index.
     pub fn branches(&self) -> impl Iterator<Item = ReadBranch<'a>> + '_ {
-        self.split_clones
-            .is_none()
-            .then_some((self.primary, false))
+        self.counter
+            .map(|index| (index, true))
             .into_iter()
+            .chain(self.split_clones.is_none().then_some((self.primary, false)))
             .chain(
                 self.split_clones
                     .into_iter()
@@ -827,6 +866,7 @@ impl<'a> ReadExplanation<'a> {
                     basket_count: branch.baskets,
                     basket_index_capacity: branch.capacity,
                     uses_entry_offsets: branch.object
+                        || branch.counted.is_some()
                         || branch.element.is_some_and(|element| element.offset_table),
                     is_count,
                 }
@@ -899,6 +939,7 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
             reads_complete_baskets: true,
             metadata: &self.metadata,
             primary: index,
+            counter: branch.counted.and_then(|leaf| leaf.counter_index),
             split_clones: self.split_clones.as_ref(),
         }
     }
@@ -910,11 +951,11 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
         event_cap: usize,
         byte_target: usize,
     ) -> Result<BatchReader<'a, S>, Error> {
+        let branch = self.metadata.branches.as_slice()[self.physical.index];
         let row_bytes = if self.decoder.is_some()
             || self.split_clones.is_some()
-            || self.metadata.branches.as_slice()[self.physical.index]
-                .fixed
-                .is_some()
+            || branch.fixed.is_some()
+            || branch.counted.is_some()
         {
             self.schema().row_bytes()?
         } else if let Some(Shape::Primitive(kind)) = self.field.shape() {
@@ -1011,6 +1052,9 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             return self.decode_records(count, decoder, cache).map_err(|error| {
                 decoder.annotate(error, Some(self.metadata.key_offset), "event batch")
             });
+        }
+        if let Some(leaf) = self.metadata.branches.as_slice()[self.physical.index].counted {
+            return counted::decode(self, leaf, count, cache);
         }
         if let Some(layout) = self.metadata.branches.as_slice()[self.physical.index].fixed {
             return fixed::decode(self, layout, count, cache);

@@ -17,7 +17,9 @@ actual ROOT metadata and complete baskets in Rust. Batch boundaries may cross
 basket boundaries. Fixed arrays retain all dimensions, including singleton axes.
 A fixed multi-leaf branch is a record whose members can also be selected
 individually. A branch with one differently named leaf retains that name
-as a record member.
+as a record member. Counted primitive branches follow their stored counter
+references. A projection includes the selected arrays and exposes the counter
+when the caller selects it explicitly.
 
 ```rust
 use froot::{ReadOptions, RootFile};
@@ -667,6 +669,20 @@ For a multi-leaf branch, use `Column::as_record` or `EventRow::record` to access
 children in leaf order. A child can also be passed to `tree.prepare`, whose
 explanation names the physical branch that supplies the complete basket.
 
+For counted arrays, `Column::as_primitive_sequence` borrows native values and
+entry offsets in logical elements. Each element can have fixed inner
+dimensions, available through `inner_dimensions`. The reader matches arrays
+and their signed i32 counters by entry even when their baskets have different
+boundaries. `explain().branches()` lists the physical counter dependency.
+
+Use `CountedTreeWriter::new` to declare one signed i32 counter and its dependent
+primitive branches. Each branch has its own basket entry target. Each call to
+`append` supplies the counter column and a `CountedValues` column for every
+declared branch. The writer checks the counts, offset coverage, exact
+primitive types and fixed inner dimensions before accepting the append.
+A borrowed `PrimitiveSequenceColumns` view converts directly into counted
+writer input.
+
 Declare literal tree/field names and the scalar target before appending, including
 for an empty tree. Names preserve bytes; empty/NUL names and format-incompatible
 key widths are rejected. The row count per basket is explicit and independent
@@ -793,6 +809,8 @@ The [scalar corpus](tests/fixtures/ttree_scalars/README.md) verifies every scala
 target and its exact values in fresh Rust output with pinned ROOT.
 The [fixed leaf-list corpus](tests/fixtures/ttree_fixed/README.md) verifies array
 dimensions, member layouts, and exact basket bytes with pinned ROOT.
+The [counted-array corpus](tests/fixtures/ttree_counted/README.md) verifies
+shared counters and unequal basket boundaries with pinned ROOT.
 The [zlib corpus](tests/fixtures/ttree_zlib/README.md) records compressed key
 and basket layouts, dependency features, and independent ROOT readback.
 The [multi-branch corpus](tests/fixtures/ttree_projection/README.md) records

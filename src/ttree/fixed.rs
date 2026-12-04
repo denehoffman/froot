@@ -23,13 +23,7 @@ impl Leaf {
         if name.is_empty() || name.iter().any(|byte| matches!(byte, b'[' | b']')) {
             return None;
         }
-        let mut remainder = axes;
-        let mut count = 1usize;
-        while !remainder.is_empty() {
-            let (dimension, rest) = axis(remainder)?;
-            count = count.checked_mul(dimension)?;
-            remainder = rest;
-        }
+        let count = checked_extent(axes)?;
         (count == declared).then_some(Self {
             dimensions: Span::of(axes, raw),
             bytes: count.checked_mul(kind.width())?,
@@ -49,6 +43,16 @@ impl Leaf {
             Shape::Primitive(self.kind)
         }
     }
+}
+
+pub(super) fn checked_extent(mut rest: &[u8]) -> Option<usize> {
+    let mut count = 1usize;
+    while !rest.is_empty() {
+        let (len, next) = axis(rest)?;
+        count = count.checked_mul(len)?;
+        rest = next;
+    }
+    Some(count)
 }
 
 fn axis(bytes: &[u8]) -> Option<(usize, &[u8])> {
@@ -97,10 +101,14 @@ pub(super) fn dimensions(
     layout: Option<Layout>,
     bytes: &[u8],
 ) -> impl Iterator<Item = usize> + Clone + '_ {
-    let mut rest = match layout {
+    let axes = match layout {
         Some(Layout::Leaf { leaf, .. }) => leaf.dimensions.name(bytes),
         _ => &[],
     };
+    axes_iter(axes)
+}
+
+pub(super) fn axes_iter(mut rest: &[u8]) -> impl Iterator<Item = usize> + Clone + '_ {
     std::iter::from_fn(move || {
         let (extent, next) = axis(rest)?;
         rest = next;

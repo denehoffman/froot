@@ -509,6 +509,8 @@ fn compatible_at(
                 && a.name() == b.name()
                 && a.shape() == b.shape()
                 && a.dimensions() == b.dimensions()
+                && a.sequence_primitive() == b.sequence_primitive()
+                && a.inner_dimensions() == b.inner_dimensions()
                 && a.element_shape() == b.element_shape()
                 && match (a.children(), b.children()) {
                     (Some(a), Some(b)) => compatible_at(a, b, depth + 1, offset),

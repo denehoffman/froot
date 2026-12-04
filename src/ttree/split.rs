@@ -516,6 +516,7 @@ pub(super) fn schema(
             let qualified = branch.element.and_then(|element| element.qualified);
             let shape = qualified
                 .map(|q| q.shape)
+                .or_else(|| branch.counted.map(|_| Shape::Sequence))
                 .or_else(|| branch.fixed.map(|layout| layout.shape()))
                 .or_else(|| {
                     branch
@@ -545,7 +546,13 @@ pub(super) fn schema(
                     .filter(move |_| !virtual_record)
                     .chain(branch.split_metadata()),
                 child,
-                super::fixed::dimensions(branch.fixed, bytes),
+                super::fixed::dimensions(branch.fixed, bytes).chain(
+                    branch
+                        .counted
+                        .into_iter()
+                        .flat_map(move |leaf| leaf.axes(bytes)),
+                ),
+                branch.counted.map(|leaf| leaf.kind),
             )
         }),
         (0..branches.len() + 1).map(|node| {
