@@ -135,6 +135,7 @@ impl Branch {
             compression,
             class: None,
             fixed: None,
+            cstring: None,
         }
     }
 
@@ -290,6 +291,7 @@ impl Branch {
             compression: settings,
             class: None,
             fixed: None,
+            cstring: None,
         };
         let mut index = compressed::write_basket(
             output,

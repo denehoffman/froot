@@ -21,10 +21,14 @@ pub(super) struct Names<'a> {
     pub compression: u32,
     pub class: Option<&'a [u8]>,
     pub fixed: Option<&'a super::fixed::Target>,
+    pub cstring: Option<usize>,
 }
 impl<'a> Names<'a> {
-    fn vector(&self) -> Option<crate::vector::VectorProfile> {
-        self.class.and_then(crate::vector::VectorProfile::named)
+    fn native_branch(&self) -> Option<(crate::MetadataClass<'static>, u32)> {
+        let name = self.class?;
+        crate::vector::VectorProfile::named(name)
+            .map(|profile| (profile.evidence(), 0))
+            .or_else(|| crate::StringEncoding::named(name).map(|kind| (kind.evidence(), u32::MAX)))
     }
     fn row_width(&self) -> usize {
         self.fixed
@@ -37,34 +41,38 @@ impl<'a> Names<'a> {
 
     fn leaves(&self) -> impl Iterator<Item = LeafSpec<'a>> + '_ {
         let scalar = self.scalar.leaf();
-        let vector = self.vector().is_some();
+        let native = self.native_branch().is_some();
         self.fixed
             .is_none()
             .then_some(LeafSpec {
                 name: self.field,
-                title: if vector {
+                title: if native {
                     self.field
                 } else {
                     self.class.unwrap_or(self.field)
                 },
-                class: if vector {
+                class: if native {
                     b"TLeafElement"
                 } else if self.class.is_some() {
                     b"TLeafObject"
+                } else if self.cstring.is_some() {
+                    b"TLeafC"
                 } else {
                     scalar.class.name()
                 },
-                elements: 1,
-                width: if vector {
+                elements: self.cstring.unwrap_or(1),
+                width: if native {
                     0
                 } else if self.class.is_some() {
                     8
+                } else if self.cstring.is_some() {
+                    1
                 } else {
                     self.scalar.width()
                 },
                 offset: 0,
-                unsigned: self.class.is_none() && scalar.unsigned,
-                object: self.class.is_some() && !vector,
+                unsigned: self.class.is_none() && self.cstring.is_none() && scalar.unsigned,
+                object: self.class.is_some() && !native,
             })
             .into_iter()
             .chain(
@@ -442,8 +450,8 @@ impl<W: Write + Seek> Encoder<'_, W> {
     ) -> io::Result<u64> {
         let (stored, decoded) = index_sizes(index);
         let capacity = (index.len() + 1).max(10);
-        let vector = names.vector();
-        let (object, _) = self.object(if vector.is_some() {
+        let native = names.native_branch();
+        let (object, _) = self.object(if native.is_some() {
             b"TBranchElement"
         } else if names.class.is_some() {
             b"TBranchObject"
@@ -451,14 +459,14 @@ impl<W: Write + Seek> Encoder<'_, W> {
             b"TBranch"
         })?;
         let object_branch = if names.class.is_some() {
-            Some(self.begin_frame(if vector.is_some() { 10 } else { 1 })?)
+            Some(self.begin_frame(if native.is_some() { 10 } else { 1 })?)
         } else {
             None
         };
         let branch = self.begin_frame(13)?;
         self.named(
             names.field,
-            if vector.is_some() {
+            if native.is_some() {
                 names.field
             } else {
                 names.leaf_title
@@ -467,11 +475,13 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.fill()?;
         self.u32(names.compression)?;
         self.u32(32_000)?;
-        self.u32(if names.class.is_some() || reference.tag != 0 {
-            1000
-        } else {
-            0
-        })?;
+        self.u32(
+            if names.class.is_some() || names.cstring.is_some() || reference.tag != 0 {
+                1000
+            } else {
+                0
+            },
+        )?;
         self.u32(index.len() as u32)?;
         self.u64(entries)?;
         self.features()?;
@@ -515,13 +525,13 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.end_frame(branch)?;
         if let Some(frame) = object_branch {
             self.string(names.class.unwrap())?;
-            if let Some(vector) = vector {
+            if let Some((evidence, branch_type)) = native {
                 self.string(b"")?; // Parent name.
                 self.string(b"")?; // Contained class name.
-                self.u32(vector.checksum)?;
-                self.u16(crate::vector::CLASS_VERSION)?;
+                self.u32(evidence.checksum.expect("known ROOT class checksum"))?;
+                self.u16(evidence.version)?;
                 self.u32(u32::MAX)?; // Top-level branch ID (-1).
-                self.u32(0)?; // Ordinary objectwise branch.
+                self.u32(branch_type)?; // Ordinary objectwise branch.
                 self.u32(u32::MAX)?; // Streamer member type (-1).
                 self.u32(0)?; // Maximum entries and count-branch pointers.
                 self.u32(0)?;
@@ -550,6 +560,9 @@ impl<W: Write + Seek> Encoder<'_, W> {
         } else if spec.class == b"TLeafElement" {
             self.u32(u32::MAX)?; // Top-level leaf ID (-1).
             self.u32(u32::MAX)?; // Streamer member type (-1).
+        } else if spec.class == b"TLeafC" {
+            self.u32(0)?;
+            self.u32(spec.elements as u32)?;
         } else if let Some(maximum) = counter.maximum {
             self.u32(0)?;
             self.u32(maximum)?;

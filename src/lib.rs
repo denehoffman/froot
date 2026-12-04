@@ -9,6 +9,7 @@ pub mod io;
 mod mapping;
 mod resources;
 mod schema;
+mod strings;
 mod ttree;
 mod vector;
 mod writer;
@@ -25,6 +26,7 @@ pub use resources::{
     Reservation,
 };
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
+pub use strings::StringEncoding;
 pub use ttree::{
     BatchReader, Batches, PreparedProjection, PreparedRead, ProjectionBatches, ProjectionReader,
     ReadBranch, ReadExplanation, TTree,

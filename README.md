@@ -699,6 +699,19 @@ Use `write_primitive_vector` on a standalone object writer.
 Conventional object targets can declare vector members with
 `MemberDeclaration::primitive_vector` and use the same child registry.
 
+Read `std::string`, `TString`, and ordinary ROOT `/C` leaves with
+`Column::as_bytes`, `EventRow::bytes`, or the standalone record byte view.
+The `utf8` methods validate text separately. The string class encodings retain
+embedded zeros and arbitrary bytes. A `/C` leaf retains the bytes before its
+C terminator and can represent an empty value with a zero-width basket entry.
+
+To write either class, choose `StringEncoding` with `EncodeTarget::string`
+and register a maximum byte length with `EncoderRegistry::register_string`.
+Use `append_strings` on a tree writer or `write_string` on a standalone
+object writer. For a `/C` branch, use `FileWriter::new_cstring_tree` and
+`append_strings`. This target rejects embedded zeros before accepting rows.
+Dataset and key names follow their own metadata rules.
+
 Declare literal tree/field names and the scalar target before appending, including
 for an empty tree. Names preserve bytes; empty/NUL names and format-incompatible
 key widths are rejected. The row count per basket is explicit and independent
@@ -829,6 +842,8 @@ The [counted-array corpus](tests/fixtures/ttree_counted/README.md) verifies
 shared counters and unequal basket boundaries with pinned ROOT.
 The [primitive vector corpus](tests/fixtures/ttree_vectors/README.md) verifies
 all eleven vector families and an embedded vector with pinned ROOT.
+The [string corpus](tests/fixtures/ttree_strings/README.md) verifies the three
+string transports, non-UTF-8 values, and length boundaries with pinned ROOT.
 The [zlib corpus](tests/fixtures/ttree_zlib/README.md) records compressed key
 and basket layouts, dependency features, and independent ROOT readback.
 The [multi-branch corpus](tests/fixtures/ttree_projection/README.md) records

@@ -103,6 +103,7 @@ pub(super) struct Element {
     streamer_type: i32,
     qualified: Option<Qualified>,
     pub(super) vector: Option<crate::vector::VectorProfile>,
+    pub(super) text: Option<crate::StringEncoding>,
 }
 impl Element {
     fn ordinary(self) -> bool {
@@ -317,6 +318,35 @@ pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) -> 
             {
                 let mut branch = branch;
                 branch.element.as_mut().expect("vector branch").vector = Some(profile);
+                branch.readable = true;
+                inventory.set(index, branch);
+            }
+            continue;
+        }
+        if let Some(kind) = crate::StringEncoding::named(element.class.name(bytes)) {
+            let evidence = kind.evidence();
+            let leaf = element.leaf;
+            if element.ordinary()
+                && element.offset_table
+                && element.parent.len == 0
+                && element.children.len == 0
+                && element.leaf_count == 1
+                && element.version == evidence.version
+                && Some(element.checksum) == evidence.checksum
+                && element.id == -1
+                && element.kind == -1
+                && element.streamer_type == -1
+                && leaf.id == -1
+                && leaf.kind == -1
+                && leaf.len == 1
+                && leaf.width == 0
+                && leaf.scalar
+                && !leaf.unsigned
+                && leaf.count.is_none()
+                && leaf.name.name(bytes) == branch.physical_name(bytes)
+            {
+                let mut branch = branch;
+                branch.element.as_mut().expect("string branch").text = Some(kind);
                 branch.readable = true;
                 inventory.set(index, branch);
             }
@@ -543,12 +573,14 @@ pub(super) fn schema(
         &TREE_CLASSES,
         branches.iter().enumerate().map(|(index, branch)| {
             let vector = branch.element.and_then(|element| element.vector);
+            let text = branch.element.and_then(|element| element.text);
             let qualified = branch.element.and_then(|element| element.qualified);
             let shape = qualified
                 .map(|q| q.shape)
                 .or_else(|| {
                     (branch.counted.is_some() || vector.is_some()).then_some(Shape::Sequence)
                 })
+                .or_else(|| (text.is_some() || branch.cstring.is_some()).then_some(Shape::Bytes))
                 .or_else(|| branch.fixed.map(|layout| layout.shape()))
                 .or_else(|| {
                     branch
@@ -577,7 +609,8 @@ pub(super) fn schema(
                     .metadata_classes()
                     .filter(move |_| !virtual_record)
                     .chain(branch.split_metadata())
-                    .chain(vector.map(|profile| profile.evidence())),
+                    .chain(vector.map(|profile| profile.evidence()))
+                    .chain(text.map(|kind| kind.evidence())),
                 child,
                 super::fixed::dimensions(branch.fixed, bytes).chain(
                     branch

@@ -489,6 +489,14 @@ pub struct EventRow<'a> {
     index: usize,
 }
 impl<'a> EventRow<'a> {
+    pub fn bytes(&self, field: &FieldHandle) -> Result<&'a [u8], Error> {
+        self.batch.column(field)?.as_bytes()?.row(self.index)
+    }
+
+    pub fn utf8(&self, field: &FieldHandle) -> Result<&'a str, Error> {
+        crate::strings::utf8(self.bytes(field)?)
+    }
+
     pub fn primitive_sequence(
         &self,
         field: &FieldHandle,

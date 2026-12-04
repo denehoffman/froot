@@ -436,6 +436,15 @@ impl<'a> RecordColumns<'a> {
     pub(crate) fn compatible(&self, schema: &Schema) -> bool {
         self.storage.validity().is_none() && compatible(self.fields(), schema.fields(), 0)
     }
+    pub(crate) fn compatible_bytes(&self, schema: &Schema) -> bool {
+        self.storage.validity().is_none()
+            && schema.single_bytes().is_some()
+            && self.fields().len() == 1
+            && self
+                .fields()
+                .next()
+                .is_some_and(|field| field.shape() == Some(crate::Shape::Bytes))
+    }
     pub(crate) fn compatible_vector(&self, schema: &Schema) -> bool {
         if self.storage.validity().is_some() || self.fields().len() != 1 {
             return false;

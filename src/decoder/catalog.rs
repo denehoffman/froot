@@ -64,6 +64,7 @@ pub struct SourceClass {
     index: Option<usize>,
     base_checksum: Option<u32>,
     collection: Option<VectorProfile>,
+    string: Option<crate::StringEncoding>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceBasis {
@@ -71,6 +72,8 @@ pub enum SourceBasis {
     KnownBase,
     /// Compiled standard collection identified by a stored class or member.
     KnownCollection,
+    /// Compiled string class identified by its stored class name.
+    KnownString,
 }
 #[derive(PartialEq, Eq)]
 pub struct SourceMember<'a> {
@@ -147,6 +150,38 @@ impl SourceCatalog {
             index: None,
             base_checksum: checksum,
             collection: Some(profile),
+            string: None,
+        })
+    }
+
+    pub(crate) fn string_class(
+        &self,
+        encoding: crate::StringEncoding,
+        checksum: Option<u32>,
+    ) -> Result<SourceClass, Error> {
+        let expected = encoding.evidence();
+        if checksum.is_some() && checksum != expected.checksum {
+            return Err(Error::codec(
+                ErrorKind::Unsupported,
+                "string source checksum",
+            ));
+        }
+        if self.classes().any(|class| class.name() == expected.name) {
+            let class = self.resolve(expected.name, Some(expected.version))?;
+            if class.checksum() != expected.checksum || class.members().len() != 0 {
+                return Err(Error::codec(
+                    ErrorKind::Unsupported,
+                    "contradictory string StreamerInfo",
+                ));
+            }
+            return Ok(class);
+        }
+        Ok(SourceClass {
+            catalog: self.clone(),
+            index: None,
+            base_checksum: checksum,
+            collection: None,
+            string: Some(encoding),
         })
     }
 
@@ -215,6 +250,7 @@ impl SourceCatalog {
             index: Some(index),
             base_checksum: None,
             collection: None,
+            string: None,
         })
     }
     /// Exact version selection; missing version information is not a latest-version request.
@@ -293,6 +329,7 @@ impl SourceCatalog {
                 index: None,
                 base_checksum: checksum,
                 collection: None,
+                string: None,
             });
         }
         Err(Error::new(
@@ -317,12 +354,19 @@ impl SourceClass {
                 self.catalog
                     .text(self.catalog.data.classes.as_slice()[i].name)
             })
-            .unwrap_or_else(|| self.collection.map_or(b"TObject", |profile| profile.name))
+            .unwrap_or_else(|| {
+                self.collection
+                    .map(|profile| profile.name)
+                    .or_else(|| self.string.map(|kind| kind.evidence().name))
+                    .unwrap_or(b"TObject")
+            })
     }
     pub fn version(&self) -> u16 {
         self.index
             .map(|i| self.catalog.data.classes.as_slice()[i].version)
-            .unwrap_or(if self.collection.is_some() {
+            .unwrap_or(if self.string.is_some() {
+                crate::strings::VERSION
+            } else if self.collection.is_some() {
                 CLASS_VERSION
             } else {
                 1
@@ -338,6 +382,8 @@ impl SourceClass {
             SourceBasis::StreamerInfo
         } else if self.collection.is_some() {
             SourceBasis::KnownCollection
+        } else if self.string.is_some() {
+            SourceBasis::KnownString
         } else {
             SourceBasis::KnownBase
         }

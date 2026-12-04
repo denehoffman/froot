@@ -54,7 +54,9 @@ impl<S: ByteSource> BatchReader<'_, S> {
                 let result = (|| {
                     let row_index = (entry - self.next) as usize;
                     let mut decode = |wire: &mut Wire<'_>| {
-                        if self.field.sequence_primitive().is_some() {
+                        if self.field.sequence_primitive().is_some()
+                            || self.field.shape() == Some(Shape::Bytes)
+                        {
                             // Both scopes contain one identical sequence column. The codec
                             // uses its prepared name while the batch uses the branch name.
                             let mut row =
@@ -77,6 +79,8 @@ impl<S: ByteSource> BatchReader<'_, S> {
                         let mut body = wire.frame(crate::vector::STREAMER_FRAME)?;
                         decode(&mut body)?;
                         body.finish()?;
+                    } else if branch.element.and_then(|element| element.text).is_some() {
+                        decode(&mut wire)?;
                     } else {
                         let len = wire.u8()? as usize;
                         if wire.take(len)? != decoder.source_class().name() || wire.u8()? != 0 {

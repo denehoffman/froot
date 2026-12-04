@@ -182,7 +182,7 @@ pub(super) fn decode<S: ByteSource>(
     ))
 }
 
-fn visit<S: ByteSource>(
+pub(super) fn visit<S: ByteSource>(
     reader: &BatchReader<'_, S>,
     branch: Branch,
     layout: BasketEntries,
@@ -216,7 +216,7 @@ fn visit<S: ByteSource>(
     if visited != rows {
         return Err(Error::new(
             ErrorKind::Malformed,
-            "incomplete counted branch entry coverage",
+            "incomplete basket entry coverage",
             metadata.key_offset,
             rows as u64,
         ));

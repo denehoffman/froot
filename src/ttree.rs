@@ -6,6 +6,7 @@ use cache::BasketCache;
 mod projection;
 pub use projection::{PreparedProjection, ProjectionBatches, ProjectionReader};
 mod split;
+mod strings;
 use crate::io::ByteSource;
 use crate::leaf::LeafClass;
 use crate::resources::BudgetArray;
@@ -35,6 +36,7 @@ struct Branch {
     fixed: Option<fixed::Layout>,
     counted: Option<counted::CountedLeaf>,
     counter: Option<counted::CounterLeaf>,
+    cstring: Option<usize>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BranchLayout {
@@ -45,6 +47,7 @@ enum BranchLayout {
 
 const LEAF_OBJECT: u16 = 1 << 7;
 const LEAF_ELEMENT: u16 = 1 << 8;
+const LEAF_C: u16 = 1 << 9;
 
 const fn metadata_class(name: &'static [u8], version: u16) -> crate::MetadataClass<'static> {
     crate::MetadataClass {
@@ -83,6 +86,7 @@ impl Branch {
             [
                 (self.leaf_classes != 0).then_some(metadata_class(b"TLeaf", 2)),
                 self.object.then_some(metadata_class(b"TLeafObject", 4)),
+                (self.leaf_classes & LEAF_C != 0).then_some(metadata_class(b"TLeafC", 1)),
                 self.object.then_some(metadata_class(b"TBranchObject", 1)),
                 self.element
                     .is_some()
@@ -217,7 +221,10 @@ impl<S: ByteSource> RootFile<S> {
         outer.finish()?;
         counted::qualify(&mut branches, count, bytes.as_slice());
         let schema = if branches.as_slice().iter().any(|branch| {
-            branch.element.is_some() || branch.fixed.is_some() || branch.counted.is_some()
+            branch.element.is_some()
+                || branch.fixed.is_some()
+                || branch.counted.is_some()
+                || branch.cstring.is_some()
         }) {
             split::qualify(&mut branches, count, bytes.as_slice())?;
             split::schema(&budget, name, bytes.as_slice(), &branches, count)?
@@ -375,6 +382,7 @@ fn parse_branch(
     let mut single = None;
     let mut counted = None;
     let mut counter = None;
+    let mut cstring = None;
     let mut scalar = n == 1;
     let mut leaf_classes = 0;
     let mut primitive = None;
@@ -407,9 +415,11 @@ fn parse_branch(
         }
         let leaf_class = LeafClass::from_name(class);
         let object_leaf = object && class == b"TLeafObject";
+        let char_leaf = ordinary && class == b"TLeafC";
         leaf_classes |= match leaf_class {
             Some(class) => class.mask(),
             None if object_leaf => LEAF_OBJECT,
+            None if char_leaf => LEAF_C,
             None => return Err(body.unsupported("primitive leaf class")),
         };
         let mut leaf = body.frame(if object_leaf { 4 } else { 1 })?;
@@ -484,6 +494,24 @@ fn parse_branch(
                 return Err(leaf.bad("invalid virtual object leaf flag"));
             }
             scalar &= virtual_class == 1;
+        } else if char_leaf {
+            let minimum = leaf.u32()?;
+            let maximum = leaf.u32()? as i32;
+            if n == 1
+                && leaf_name == name
+                && title == leaf_name
+                && matches!(count, Pointer::Null)
+                && offset == 0
+                && width == 1
+                && is_range == 0
+                && unsigned == 0
+                && minimum == 0
+                && maximum >= 0
+                && maximum as usize <= len
+                && len != 0
+            {
+                cstring = Some(if maximum == 0 { len } else { maximum as usize });
+            }
         } else {
             if ordinary
                 && n == 1
@@ -571,6 +599,7 @@ fn parse_branch(
             branches.set(member, Branch::default());
         }
     }
+    let cstring = cstring.filter(|_| common && offset_len != 0);
     Ok(Branch {
         name_start,
         name_len: name.len(),
@@ -587,8 +616,10 @@ fn parse_branch(
         element,
         fixed,
         counter,
+        cstring,
         counted: counted.filter(|_| common && offset_len != 0),
         readable: fixed.is_some()
+            || cstring.is_some()
             || (common && scalar && ((object && offset_len > 0) || (!object && offset_len == 0))),
     })
 }
@@ -692,7 +723,9 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             )?;
         }
         let vector = branch.element.and_then(|element| element.vector);
-        if branch.element.is_some() && split_clones.is_none() && vector.is_none() {
+        let text = branch.element.and_then(|element| element.text);
+        if branch.element.is_some() && split_clones.is_none() && vector.is_none() && text.is_none()
+        {
             let catalog = preparation.catalog(self.file)?;
             split::validate_selection(&self.metadata.branches, field.index, catalog)?;
         }
@@ -700,14 +733,23 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             let catalog = preparation.catalog(self.file)?;
             let source = catalog.primitive_vector(profile, Some(profile.checksum))?;
             Some(registry.prepare(source, &budget, 0)?)
+        } else if let Some(kind) = text {
+            let catalog = preparation.catalog(self.file)?;
+            Some(registry.prepare(
+                catalog.string_class(kind, kind.evidence().checksum)?,
+                &budget,
+                0,
+            )?)
         } else if branch.object {
             let catalog = preparation.catalog(self.file)?;
             let class = &self.metadata.bytes.as_slice()
                 [branch.class_start..branch.class_start + branch.class_len];
-            if crate::vector::VectorProfile::named(class).is_some() {
+            if crate::vector::VectorProfile::named(class).is_some()
+                || crate::StringEncoding::named(class).is_some()
+            {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
-                    "primitive vector TBranchObject transport",
+                    "unqualified TBranchObject transport for native class",
                     self.metadata.key_offset,
                     0,
                 ));
@@ -729,7 +771,13 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         let (split_clones, output) = if let Some((plan, output)) = split_clones {
             (Some(plan), output)
         } else if let Some(decoder) = &decoder {
-            if let Some(profile) = vector
+            if text.is_some() && decoder.schema().single_bytes().is_some() {
+                (
+                    None,
+                    self.schema()
+                        .leaf_selection(&budget, field, &TREE_CLASSES)?,
+                )
+            } else if let Some(profile) = vector
                 && decoder
                     .schema()
                     .single_primitive_sequence()
@@ -754,7 +802,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                 )?;
                 (None, schema.field_at(0).expect("one selected record"))
             }
-        } else if branch.fixed.is_some() || branch.counted.is_some() {
+        } else if branch.fixed.is_some() || branch.counted.is_some() || branch.cstring.is_some() {
             (
                 None,
                 self.schema()
@@ -894,6 +942,7 @@ impl<'a> ReadExplanation<'a> {
                     basket_index_capacity: branch.capacity,
                     uses_entry_offsets: branch.object
                         || branch.counted.is_some()
+                        || branch.cstring.is_some()
                         || branch.element.is_some_and(|element| element.offset_table),
                     is_count,
                 }
@@ -983,6 +1032,7 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
             || self.split_clones.is_some()
             || branch.fixed.is_some()
             || branch.counted.is_some()
+            || branch.cstring.is_some()
         {
             self.schema().row_bytes()?
         } else if let Some(Shape::Primitive(kind)) = self.field.shape() {
@@ -1079,6 +1129,9 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             return self.decode_records(count, decoder, cache).map_err(|error| {
                 decoder.annotate(error, Some(self.metadata.key_offset), "event batch")
             });
+        }
+        if let Some(capacity) = self.metadata.branches.as_slice()[self.physical.index].cstring {
+            return strings::decode(self, capacity, count, cache);
         }
         if let Some(leaf) = self.metadata.branches.as_slice()[self.physical.index].counted {
             return counted::decode(self, leaf, count, cache);

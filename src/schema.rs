@@ -649,6 +649,10 @@ impl Schema {
         let kind = self.data.fields.as_slice()[index].primitive_element?;
         Some((kind, self.dimensions_at(index).iter().product()))
     }
+    pub(crate) fn single_bytes(&self) -> Option<FieldHandle> {
+        let field = self.field_at(0)?;
+        (self.len() == 1 && field.shape() == Some(Shape::Bytes)).then_some(field)
+    }
     pub(crate) fn single_primitive_sequence(&self) -> Option<FieldHandle> {
         let field = self.field_at(0)?;
         (self.len() == 1 && field.sequence_primitive().is_some()).then_some(field)

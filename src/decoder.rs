@@ -2,6 +2,7 @@ mod catalog;
 pub(crate) mod clones;
 mod conventional;
 mod memberwise;
+mod strings;
 mod vector;
 use crate::io::ByteSource;
 use crate::wire::Wire;
@@ -105,6 +106,15 @@ impl DecoderRegistry {
                 collection_header: false,
             });
         }
+        for kind in crate::StringEncoding::ALL {
+            let evidence = kind.evidence();
+            registry.entries.push(Registration {
+                name: evidence.name.to_vec(),
+                version: evidence.version,
+                factory: Rc::new(strings::StringDecoder(kind)),
+                collection_header: false,
+            });
+        }
         registry.install_standard_memberwise();
         registry
     }
@@ -167,6 +177,7 @@ impl DecoderRegistry {
             name,
             b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
         ) || crate::vector::VectorProfile::named(name).is_some()
+            || crate::StringEncoding::named(name).is_some()
             || self.custom_only.iter().any(|class| class == name)
     }
     pub fn set_metadata_policy(&mut self, policy: MetadataPolicy) {
@@ -722,10 +733,17 @@ impl<S: ByteSource> RootFile<S> {
         let result = (|| {
             let bytes = self.payload(key, key.class_name())?;
             let origin = key.offset() + key.key_bytes() as u64;
-            if let Some(profile) = crate::vector::VectorProfile::named(key.class_name()) {
+            let vector = crate::vector::VectorProfile::named(key.class_name());
+            let string = crate::StringEncoding::named(key.class_name());
+            if vector.is_some() || string.is_some() {
                 drop(bytes);
                 let budget = self.memory_budget();
-                let source = self.collection_catalog()?.primitive_vector(profile, None)?;
+                let catalog = self.collection_catalog()?;
+                let source = if let Some(profile) = vector {
+                    catalog.primitive_vector(profile, None)?
+                } else {
+                    catalog.string_class(string.expect("string key"), None)?
+                };
                 let decoder = registry.prepare(source, &budget, 0)?;
                 let charge = budget.reserve(size_of::<ObjectPlan>() as u64)?;
                 return Ok(ObjectPlan {

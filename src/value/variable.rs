@@ -7,6 +7,7 @@ pub(super) enum VariableColumn {
     Bytes {
         offsets: BudgetArray<usize>,
         bytes: BudgetBuffer,
+        used: usize,
     },
     PrimitiveSequence(PrimitiveSequenceStorage),
     Sequence {
@@ -50,6 +51,7 @@ pub(super) fn columns(
             Some(Shape::Bytes) => VariableColumn::Bytes {
                 offsets: BudgetArray::filled(budget, count, 0usize, 0)?,
                 bytes: budget.allocate_buffer(0)?,
+                used: 0,
             },
             Some(Shape::Sequence) if schema.seq_storage(index).is_some() => {
                 let (kind, elements) = schema
@@ -92,9 +94,9 @@ pub(super) fn columns(
 impl VariableColumn {
     pub(super) fn validate_row(&self, row: usize) -> Result<(), Error> {
         match self {
-            Self::Bytes { offsets, bytes } => {
+            Self::Bytes { offsets, used, .. } => {
                 if offsets.as_slice()[row] > offsets.as_slice()[row + 1]
-                    || offsets.as_slice()[row + 1] > bytes.len()
+                    || offsets.as_slice()[row + 1] > *used
                 {
                     return Err(invalid("invalid byte offsets"));
                 }
@@ -261,18 +263,33 @@ impl RecordBuilder<'_> {
             return Err(invalid("byte field required"));
         }
         let (assigned, column) = self.storage.variable_assignment(field.index, self.row)?;
-        let VariableColumn::Bytes { offsets, bytes } = column else {
+        let VariableColumn::Bytes {
+            offsets,
+            bytes,
+            used,
+        } = column
+        else {
             unreachable!("validated byte storage")
         };
         let start = offsets.as_slice()[self.row];
-        if start != bytes.len() {
+        if start != *used {
             return Err(invalid("byte rows must be built in order"));
         }
         let end = start
             .checked_add(value.len())
             .ok_or_else(|| invalid("byte length overflow"))?;
-        bytes.resize(end)?;
+        if end > bytes.len() {
+            let capacity = end.max(bytes.len().saturating_mul(2));
+            bytes.resize(capacity).or_else(|error| {
+                if error.kind == ErrorKind::ResourceLimit && capacity > end {
+                    bytes.resize(end)
+                } else {
+                    Err(error)
+                }
+            })?;
+        }
         bytes.as_mut_slice()[start..end].copy_from_slice(value);
+        *used = end;
         offsets.as_mut_slice()[self.row + 1] = end;
         *assigned = 1;
         Ok(())
@@ -412,6 +429,10 @@ impl<'a> BytesColumns<'a> {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    pub fn utf8(&self, row: usize) -> Result<&'a str, Error> {
+        crate::strings::utf8(self.row(row)?)
+    }
+
     pub fn row(&self, row: usize) -> Result<&'a [u8], Error> {
         if row >= self.len() {
             return Err(invalid("byte row out of bounds"));
@@ -537,12 +558,17 @@ impl<'a> OptionalColumns<'a> {
     }
 }
 pub(crate) fn bytes(storage: &RecordStorage, index: usize) -> Result<BytesColumns<'_>, Error> {
-    let VariableColumn::Bytes { offsets, bytes } = storage.variable(index)? else {
+    let VariableColumn::Bytes {
+        offsets,
+        bytes,
+        used,
+    } = storage.variable(index)?
+    else {
         return Err(invalid("byte field required"));
     };
     Ok(BytesColumns {
         offsets: offsets.as_slice(),
-        bytes: bytes.as_slice(),
+        bytes: &bytes.as_slice()[..*used],
     })
 }
 pub(crate) fn sequence<'a>(
@@ -587,6 +613,10 @@ pub(crate) fn sequence_at<'a>(
     })
 }
 impl<'a> RecordView<'a> {
+    pub fn utf8(&self, field: &FieldHandle) -> Result<&'a str, Error> {
+        crate::strings::utf8(self.bytes(field)?)
+    }
+
     pub fn bytes(&self, field: &FieldHandle) -> Result<&'a [u8], Error> {
         self.check(field)?;
         bytes(self.storage, backing_index(field.index, self.field_offset))?.row(self.row)

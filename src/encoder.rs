@@ -6,6 +6,7 @@ use crate::{
 use std::rc::Rc;
 mod clones;
 mod conventional;
+mod strings;
 mod vector;
 pub use metadata::{Class as ClassDeclaration, Element as MemberDeclaration};
 
@@ -53,6 +54,11 @@ pub struct EncodeTarget<'a> {
     pub transport: EncodeTransport,
 }
 impl<'a> EncodeTarget<'a> {
+    pub fn string(encoding: crate::StringEncoding) -> EncodeTarget<'static> {
+        let evidence = encoding.evidence();
+        EncodeTarget::objectwise(evidence.name, evidence.version)
+    }
+
     pub fn primitive_vector(kind: PrimitiveType) -> EncodeTarget<'static> {
         EncodeTarget::objectwise(
             crate::vector::VectorProfile::for_kind(kind).name,
@@ -224,6 +230,7 @@ impl EncoderRegistry {
                         class.name,
                         b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
                     ) || crate::vector::VectorProfile::named(class.name).is_some()
+                        || crate::StringEncoding::named(class.name).is_some()
                 })
                 .map(|declaration| TargetClass {
                     declaration,
@@ -569,9 +576,10 @@ impl EncodeRequest<'_> {
                 "encoder input schema belongs to another owner",
             ));
         }
+        let vector = crate::vector::VectorProfile::named(self.target.name()).is_some();
         let expected = if self.target.name() == b"TObject" {
             EncoderFraming::UncountedVersion
-        } else if crate::vector::VectorProfile::named(self.target.name()).is_some() {
+        } else if vector || crate::StringEncoding::named(self.target.name()).is_some() {
             EncoderFraming::Unframed
         } else {
             EncoderFraming::Counted
@@ -589,11 +597,7 @@ impl EncodeRequest<'_> {
                 EncoderFraming::Unframed => 0,
             })
             .filter(|&size| {
-                let embedded_prefix = if framing == EncoderFraming::Unframed {
-                    6
-                } else {
-                    0
-                };
+                let embedded_prefix = if vector { 6 } else { 0 };
                 size < 0x4000_0000 - embedded_prefix
             })
             .ok_or_else(|| {
@@ -764,6 +768,10 @@ impl PreparedEncoder {
         self.run_inner(input, bytes)
             .map_err(|error| annotate(error, self.target(), "encode", &self.data.budget))
     }
+    pub(crate) fn string_encoding(&self) -> Option<crate::StringEncoding> {
+        crate::StringEncoding::named(self.target().name())
+    }
+
     pub(crate) fn vector_profile(&self) -> Option<crate::vector::VectorProfile> {
         crate::vector::VectorProfile::named(self.target().name())
     }

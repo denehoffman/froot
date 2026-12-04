@@ -166,28 +166,37 @@ pub(crate) enum Profile {
     Fixed(u16),
     Physics,
     Clones,
-    Vector,
+    BranchElement,
+    CString,
 }
 impl Profile {
     pub(crate) fn for_target(name: Option<&[u8]>) -> Self {
         match name {
             None => Self::Scalar(LeafClass::Int),
             Some(b"TClonesArray") => Self::Clones,
-            Some(name) if crate::vector::VectorProfile::named(name).is_some() => Self::Vector,
+            Some(name)
+                if crate::vector::VectorProfile::named(name).is_some()
+                    || crate::StringEncoding::named(name).is_some() =>
+            {
+                Self::BranchElement
+            }
             Some(_) => Self::Physics,
         }
     }
     fn tables(self) -> [&'static [Class]; 3] {
         [
             CLASSES,
-            if matches!(self, Self::Scalar(_) | Self::Fixed(_) | Self::Vector) {
+            if matches!(
+                self,
+                Self::Scalar(_) | Self::Fixed(_) | Self::BranchElement | Self::CString
+            ) {
                 &[]
             } else {
                 super::physics_metadata::CLASSES
             },
             match self {
                 Self::Clones => super::clones_metadata::CLASSES,
-                Self::Vector => super::vector_metadata::CLASSES,
+                Self::BranchElement => super::vector_metadata::CLASSES,
                 _ => &[],
             },
         ]
@@ -199,6 +208,7 @@ impl Profile {
             .filter_map(move |class| -> Option<&'a Class> {
                 match self {
                     Self::Scalar(leaf) if class.name == b"TLeafI" => Some(leaf_declaration(leaf)),
+                    Self::CString if class.name == b"TLeafI" => Some(&super::strings::CHAR_LEAF),
                     Self::Fixed(_) if class.name == b"TLeafI" => None,
                     _ => Some(class),
                 }
@@ -308,6 +318,8 @@ impl Class {
 }
 pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
     crate::vector::VectorProfile::named(name).is_some()
+        || crate::StringEncoding::named(name).is_some()
+        || name == b"TLeafC"
         || Profile::Clones
             .classes()
             .chain(&EXTRA_LEAVES)
@@ -315,6 +327,12 @@ pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
             .any(|class| class.name == name)
 }
 pub(crate) fn declaration(name: &[u8], version: u16) -> Option<&'static Class> {
+    if name == b"string" && version == crate::strings::VERSION {
+        return Some(&super::strings::STD_STRING);
+    }
+    if name == b"TLeafC" && version == 1 {
+        return Some(&super::strings::CHAR_LEAF);
+    }
     if let Some(profile) = crate::vector::VectorProfile::named(name) {
         return (version == crate::vector::CLASS_VERSION)
             .then(|| super::vector_metadata::declaration(profile));
