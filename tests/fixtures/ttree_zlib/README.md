@@ -16,6 +16,11 @@ Python checks each declared zlib stream and block extent separately. The
 manifest records the actual Cargo runtime, test-oracle, and raw-only feature
 graphs. The normal raw-only dependency graph contains only `froot`.
 
+The verifier also writes the multi-block object branch with two compression
+workers. Pinned ROOT opens the fresh file and checks the basket and entries.
+The manifest records its worker limits and fingerprint. The sequential and
+parallel runs produce identical bytes for this fixture.
+
 The runtime uses the audited `miniz_oxide` 0.9.1 states used by the flate2
 1.1.10 miniz backend. Direct state construction keeps Cargo feature unification
 from replacing the qualified backend when another dependency enables a

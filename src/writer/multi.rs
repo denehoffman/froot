@@ -196,7 +196,8 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             let owner = Rc::new(budget.reserve(
                 (std::mem::size_of::<Reservation>() + 2 * std::mem::size_of::<usize>()) as u64,
             )?);
-            let compression = open_compression(&budget, config.compression)?;
+            let compression =
+                open_compression(&budget, config.compression, options.parallel_compression)?;
             let keys = BudgetArray::empty_slots(&budget, 0)?;
             let order = BudgetArray::filled(&budget, 0, 0usize, 0)?;
             let targets = BudgetArray::empty_slots(&budget, 0)?;

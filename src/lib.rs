@@ -8,6 +8,7 @@ mod container;
 mod error;
 pub mod io;
 mod mapping;
+mod parallel;
 mod resources;
 mod schema;
 mod strings;
@@ -23,6 +24,7 @@ pub use cancellation::CancellationToken;
 pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile};
 pub use error::{Error, ErrorKind, ReadContext};
 pub use mapping::{EventMapping, PreparedMapping, TypedBatch, TypedRows};
+pub use parallel::ParallelOptions;
 pub use resources::{
     Accounting, BudgetBasis, BudgetBuffer, CapacityBasis, CgroupKind, MemoryBudget, ReadOptions,
     Reservation,

@@ -24,7 +24,8 @@ mod vector_metadata;
 mod vectors;
 use crate::resources::BudgetArray;
 use crate::{
-    Accounting, BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, Reservation,
+    Accounting, BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, ParallelOptions,
+    Reservation,
 };
 use compressed::{KeyBody, KeyRecord, ZlibOutput};
 use encode::{BasketIndex, Encoder, Names};
@@ -44,6 +45,7 @@ pub struct WriteOptions {
     compression: WriteCompression,
     durability: Durability,
     cancellation: Option<CancellationToken>,
+    parallel_compression: Option<ParallelOptions>,
 }
 
 /// Synchronization requested on successful finalization.
@@ -88,11 +90,16 @@ fn validate_compression(compression: WriteCompression) -> Result<(), Error> {
 fn open_compression(
     budget: &MemoryBudget,
     compression: WriteCompression,
+    parallel: Option<ParallelOptions>,
 ) -> Result<Option<ZlibOutput>, Error> {
     validate_compression(compression)?;
     match compression {
+        WriteCompression::Raw if parallel.is_some() => Err(Error::codec(
+            ErrorKind::Unsupported,
+            "parallel compression requires ROOT zlib output",
+        )),
         WriteCompression::Raw => Ok(None),
-        WriteCompression::Zlib { level } => ZlibOutput::new(budget, level).map(Some),
+        WriteCompression::Zlib { level } => ZlibOutput::new(budget, level, parallel).map(Some),
     }
 }
 impl WriteOptions {
@@ -111,6 +118,7 @@ impl WriteOptions {
             compression: WriteCompression::Raw,
             durability: Durability::default(),
             cancellation: None,
+            parallel_compression: None,
         })
     }
     /// Use the same opening-time automatic capacity policy as file readers.
@@ -135,6 +143,13 @@ impl WriteOptions {
     /// Observe this token while accepting input, finishing, and publishing.
     pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
         self.cancellation = Some(token);
+        self
+    }
+
+    /// Compress independently framed zlib blocks with bounded workers.
+    /// Encoding records and writing the destination stay on the caller thread.
+    pub fn with_parallel_compression(mut self, parallel: ParallelOptions) -> Self {
+        self.parallel_compression = Some(parallel);
         self
     }
 
@@ -415,7 +430,11 @@ impl<W: Write + Seek> FileWriter<W> {
                 )?;
                 let mut writer =
                     Self::prepare_target(tree, field, budget, config, request, Some(owner))?;
-                writer.compression = open_compression(&writer.budget, config.compression)?;
+                writer.compression = open_compression(
+                    &writer.budget,
+                    config.compression,
+                    options.parallel_compression,
+                )?;
                 writer.admit_initial_output()?;
                 Ok(writer)
             });

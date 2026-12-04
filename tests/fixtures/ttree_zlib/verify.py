@@ -113,12 +113,18 @@ def main(mode):
         if mode == "--generate":
             subprocess.run([oracle, "generate", fixture], check=True)
         source = inspect(oracle, fixture, "producer")
-        subprocess.run(["cargo", "test", "--locked", "--no-default-features", "--features", "zlib",
-                        "--test", "ttree_zlib",
-                        "zlib_writer_emits_scalar_record_empty_and_object_profiles"],
-                       cwd=repo, env={**os.environ, "FROOT_ZLIB_FIXTURE_OUTPUT": str(build)}, check=True)
+        parallel = build / "parallel"
+        parallel.mkdir()
+        write_profiles = ["cargo", "test", "--locked", "--no-default-features", "--features", "zlib",
+                          "--test", "ttree_zlib", "zlib_writer_emits_scalar_record_empty_and_object_profiles"]
+        for output, use_parallel in ((build, "0"), (parallel, "1")):
+            subprocess.run(write_profiles, cwd=repo, check=True,
+                           env={**os.environ, "FROOT_ZLIB_FIXTURE_OUTPUT": str(output),
+                                "FROOT_ZLIB_PARALLEL_FIXTURE": use_parallel})
         outputs = {name: inspect(oracle, build / (name + ".root"), name)
                    for name in ("scalar", "records", "empty", "object")}
+        parallel_records = inspect(oracle, parallel / "records.root", "records")
+        assert parallel_records == outputs["records"]
     multiblock, = [b for b in source["baskets"]["events"] if len(b["blocks"]) == 2]
     first, second = multiblock["blocks"]
     assert first["decoded"] == 0xffffff and first["decoded"] % 4 != 0
@@ -139,6 +145,11 @@ def main(mode):
         "test_oracle_dependency_features": provenance("--edges", "normal,dev", "--no-default-features", "--features", "zlib"),
         "producer": source,
         "writer": outputs,
+        "parallel_record_writer": {
+            "workers": 2,
+            "in_flight_bytes": 3_000_000,
+            "fingerprint": parallel_records["fingerprint"],
+        },
         "mutations": {
             "first_method": first["offset"] + 2,
             "first_stored_high_byte": first["offset"] + 5,
@@ -150,7 +161,7 @@ def main(mode):
         assert json.loads(manifest.read_text()) == result
     else:
         manifest.write_text(json.dumps(result, indent=2) + "\n")
-    print("Pinned ROOT verified compressed metadata, multiblock baskets, raw fallback and empty trees")
+    print("Pinned ROOT verified compressed metadata, parallel multiblock output, raw fallback and empty trees")
 
 
 if __name__ == "__main__":

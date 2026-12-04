@@ -3,6 +3,7 @@ mod counted;
 mod fixed;
 mod objects;
 use cache::BasketCache;
+mod parallel;
 mod projection;
 pub use projection::{PreparedProjection, ProjectionBatches, ProjectionReader};
 mod split;
@@ -1092,6 +1093,7 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
             next: range.start,
             end: range.end,
             cap: event_cap.min(byte_target / row_bytes),
+            fetch: None,
             failed: false,
             _charge: charge,
         })
@@ -1107,6 +1109,7 @@ pub struct BatchReader<'a, S> {
     next: u64,
     end: u64,
     cap: usize,
+    fetch: Option<parallel::FetchPlan<S>>,
     failed: bool,
     _charge: Reservation,
 }
@@ -1242,12 +1245,30 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         initial: T,
         convert: fn([u8; WIDTH]) -> Option<T>,
     ) -> Result<BudgetArray<T>, Error> {
+        match self.decode_scalar_with(count, cache, initial, convert, self.fetch.as_ref()) {
+            Err(error) if self.fetch.is_some() && error.kind == ErrorKind::ResourceLimit => {
+                // Release speculative reads before retrying the same interval.
+                self.decode_scalar_with(count, cache, initial, convert, None)
+            }
+            result => result,
+        }
+    }
+
+    fn decode_scalar_with<T: Copy, const WIDTH: usize>(
+        &self,
+        count: usize,
+        cache: &mut BasketCache,
+        initial: T,
+        convert: fn([u8; WIDTH]) -> Option<T>,
+        fetch: Option<&parallel::FetchPlan<S>>,
+    ) -> Result<BudgetArray<T>, Error> {
         let budget = self.file.memory_budget();
         let mut values = BudgetArray::filled(&budget, count, initial, self.metadata.key_offset)?;
         let branch = self.metadata.branches.as_slice()[self.physical.index];
         let has_offsets = branch.element.is_some_and(|element| element.offset_table);
         let stop = self.next + count as u64;
         let mut filled = 0;
+        let mut queue = None;
         for i in 0..branch.baskets {
             let start = indexed_u64(&self.metadata, branch.basket_entries, i);
             let end = indexed_u64(&self.metadata, branch.basket_entries, i + 1);
@@ -1259,7 +1280,16 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             } else {
                 BasketEntries::Fixed(WIDTH)
             };
-            let basket = cache.load(self.file, &self.metadata, branch, i, layout)?;
+            let fetched = match fetch {
+                Some(plan) => plan.load(&mut queue, self.file, &self.metadata, branch, i, stop)?,
+                None => None,
+            };
+            let basket = match fetched {
+                Some(data) => {
+                    BasketView::validate(self.file, &self.metadata, branch, i, layout, data)?
+                }
+                None => cache.load(self.file, &self.metadata, branch, i, layout)?,
+            };
             let view = &basket.view;
             let raw = basket.raw.as_slice();
             for entry in start.max(self.next)..end.min(stop) {
@@ -1405,9 +1435,6 @@ impl BasketView {
         layout: BasketEntries,
         reuse: Option<BudgetBuffer>,
     ) -> Result<LoadedBasket, Error> {
-        let start = indexed_u64(metadata, branch.basket_entries, basket);
-        let end = indexed_u64(metadata, branch.basket_entries, basket + 1);
-        let entries = end - start;
         let offset = indexed_u64(metadata, branch.basket_seeks, basket);
         let size = indexed_u32(metadata, branch.basket_bytes, basket) as usize;
         let budget = file.memory_budget();
@@ -1416,6 +1443,23 @@ impl BasketView {
             None => budget.allocate_at(size, "complete ROOT basket", offset)?,
         };
         file.read_at(offset, data.as_mut_slice(), "TTree basket fetch")?;
+        Self::validate(file, metadata, branch, basket, layout, data)
+    }
+
+    fn validate<S: ByteSource>(
+        file: &RootFile<S>,
+        metadata: &Metadata,
+        branch: Branch,
+        basket: usize,
+        layout: BasketEntries,
+        data: BudgetBuffer,
+    ) -> Result<LoadedBasket, Error> {
+        let start = indexed_u64(metadata, branch.basket_entries, basket);
+        let end = indexed_u64(metadata, branch.basket_entries, basket + 1);
+        let entries = end - start;
+        let offset = indexed_u64(metadata, branch.basket_seeks, basket);
+        let size = data.len();
+        let budget = file.memory_budget();
         let raw = data.as_slice();
         let names = metadata.bytes.as_slice();
         let tree =

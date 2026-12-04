@@ -1,10 +1,14 @@
 //! ROOT's compressed key units and their block codecs.
+#[cfg(not(feature = "zlib"))]
+use crate::ParallelOptions;
 use crate::{BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, cancellation};
 
 #[cfg(any(feature = "zstd", feature = "lzma"))]
 mod native;
 #[cfg(feature = "lzma")]
 mod xz;
+#[cfg(feature = "zlib")]
+mod zlib_parallel;
 #[cfg(feature = "zstd")]
 mod zstd;
 
@@ -410,19 +414,30 @@ pub(crate) struct ZlibEncoder {
     #[cfg(feature = "zlib")]
     state: Box<miniz_oxide::deflate::core::CompressorOxide>,
     #[cfg(feature = "zlib")]
+    level: u8,
+    #[cfg(feature = "zlib")]
     _workspace: crate::Reservation,
 }
+
+#[cfg(feature = "zlib")]
+const ZLIB_WORKSPACE: usize = 1024 * 1024;
+// Keep one encoded block well within ROOT's 24-bit extent fields.
+#[cfg(feature = "zlib")]
+const ZLIB_BLOCK: usize = 64 * 1024 - 1;
+
 impl ZlibEncoder {
     pub(crate) fn new(budget: &MemoryBudget, level: u8) -> Result<Self, Error> {
         require_zlib(0)?;
         #[cfg(feature = "zlib")]
         {
             use miniz_oxide::DataFormat;
-            let workspace = budget.reserve_at(1024 * 1024, "ROOT zlib encoder workspace", 0)?;
+            let workspace =
+                budget.reserve_at(ZLIB_WORKSPACE as u64, "ROOT zlib encoder workspace", 0)?;
             let mut state = Box::<miniz_oxide::deflate::core::CompressorOxide>::default();
             state.set_format_and_level(DataFormat::Zlib, level);
             Ok(Self {
                 state,
+                level,
                 _workspace: workspace,
             })
         }
@@ -444,36 +459,15 @@ impl ZlibEncoder {
     ) -> Result<Option<usize>, Error> {
         #[cfg(feature = "zlib")]
         {
-            use miniz_oxide::{MZError, MZFlush, MZStatus, deflate::stream::deflate};
-            // Keep the output chunk well within ROOT's 24-bit fields.
-            const BLOCK: usize = 64 * 1024 - 1;
             let mut used = 0;
-            for chunk in input.chunks(BLOCK) {
+            for chunk in input.chunks(ZLIB_BLOCK) {
                 cancellation::check(token, "encoding ROOT zlib block", offset)?;
-                let Some(target) = output.get_mut(used + HEADER..) else {
+                let Some(written) =
+                    encode_zlib_block(&mut self.state, chunk, &mut output[used..], offset)?
+                else {
                     return Ok(None);
                 };
-                self.state.reset();
-                let result = deflate(&mut self.state, chunk, target, MZFlush::Finish);
-                match result.status {
-                    Ok(MZStatus::StreamEnd) if result.bytes_consumed == chunk.len() => {}
-                    Ok(MZStatus::Ok) if result.bytes_written == target.len() => return Ok(None),
-                    Err(MZError::Buf) => return Ok(None),
-                    _ => {
-                        return Err(Error::new(
-                            ErrorKind::Configuration,
-                            "ROOT zlib encoder did not complete a block",
-                            offset,
-                            chunk.len() as u64,
-                        ));
-                    }
-                }
-                let stored = result.bytes_written;
-                debug_assert!(stored <= 0x00ff_ffff);
-                output[used..used + 3].copy_from_slice(ZLIB);
-                output[used + 3..used + 6].copy_from_slice(&stored.to_le_bytes()[..3]);
-                output[used + 6..used + 9].copy_from_slice(&chunk.len().to_le_bytes()[..3]);
-                used += HEADER + stored;
+                used += written;
             }
             Ok((used < input.len()).then_some(used))
         }
@@ -484,6 +478,53 @@ impl ZlibEncoder {
             unreachable!("zlib feature check")
         }
     }
+
+    #[cfg(not(feature = "zlib"))]
+    pub(crate) fn encode_parallel(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        offset: u64,
+        token: Option<&CancellationToken>,
+        _budget: &MemoryBudget,
+        _options: ParallelOptions,
+    ) -> Result<Option<usize>, Error> {
+        self.encode(input, output, offset, token)
+    }
+}
+
+#[cfg(feature = "zlib")]
+fn encode_zlib_block(
+    state: &mut miniz_oxide::deflate::core::CompressorOxide,
+    input: &[u8],
+    output: &mut [u8],
+    offset: u64,
+) -> Result<Option<usize>, Error> {
+    use miniz_oxide::{MZError, MZFlush, MZStatus, deflate::stream::deflate};
+    let Some((header, target)) = output.split_at_mut_checked(HEADER) else {
+        return Ok(None);
+    };
+    state.reset();
+    let result = deflate(state, input, target, MZFlush::Finish);
+    match result.status {
+        Ok(MZStatus::StreamEnd) if result.bytes_consumed == input.len() => {}
+        Ok(MZStatus::Ok) if result.bytes_written == target.len() => return Ok(None),
+        Err(MZError::Buf) => return Ok(None),
+        _ => {
+            return Err(Error::new(
+                ErrorKind::Configuration,
+                "ROOT zlib encoder did not complete a block",
+                offset,
+                input.len() as u64,
+            ));
+        }
+    }
+    let stored = result.bytes_written;
+    debug_assert!(stored <= 0x00ff_ffff);
+    header[..3].copy_from_slice(ZLIB);
+    header[3..6].copy_from_slice(&stored.to_le_bytes()[..3]);
+    header[6..9].copy_from_slice(&input.len().to_le_bytes()[..3]);
+    Ok(Some(HEADER + stored))
 }
 
 #[cfg(all(test, feature = "zlib"))]

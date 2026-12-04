@@ -131,13 +131,20 @@ mod enabled {
         );
 
         let target = EncodeTarget::objectwise(b"TLorentzVector", 4);
+        let parallel_fixture = std::env::var("FROOT_ZLIB_PARALLEL_FIXTURE").as_deref() == Ok("1");
+        let write_options = if parallel_fixture {
+            let parallel = froot::ParallelOptions::new(2, 3_000_000).unwrap();
+            options(6_000_000, 800).with_parallel_compression(parallel)
+        } else {
+            options(3_000_000, 800)
+        };
         let mut writer = FileWriter::new_record_tree(
             Cursor::new(Vec::new()),
             b"records",
             b"p4",
             target,
             &encoders,
-            options(3_000_000, 800),
+            write_options,
         )
         .unwrap();
         writer
@@ -149,6 +156,10 @@ mod enabled {
                     .unwrap(),
             )
             .unwrap();
+        if parallel_fixture {
+            let accounting = writer.accounting();
+            assert!(accounting.peak_bytes >= accounting.retained_bytes + 2_000_000);
+        }
         let output = writer.finish().unwrap().destination.into_inner();
         save("records.root", &output);
         let file = RootFile::from_source(

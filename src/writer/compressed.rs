@@ -4,7 +4,8 @@ use super::{
     output::Output,
 };
 use crate::{
-    BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, compression::ZlibEncoder,
+    BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, ParallelOptions,
+    compression::ZlibEncoder,
 };
 use std::io::{self, Cursor, Seek, Write};
 
@@ -12,13 +13,19 @@ pub(super) struct ZlibOutput {
     codec: ZlibEncoder,
     buffer: BudgetBuffer,
     metadata: BudgetBuffer,
+    parallel: Option<ParallelOptions>,
 }
 impl ZlibOutput {
-    pub(super) fn new(budget: &MemoryBudget, level: u8) -> Result<Self, Error> {
+    pub(super) fn new(
+        budget: &MemoryBudget,
+        level: u8,
+        parallel: Option<ParallelOptions>,
+    ) -> Result<Self, Error> {
         Ok(Self {
             codec: ZlibEncoder::new(budget, level)?,
             buffer: budget.allocate_buffer(0)?,
             metadata: budget.allocate_buffer(0)?,
+            parallel,
         })
     }
 
@@ -53,7 +60,14 @@ impl ZlibOutput {
         offset: u64,
         token: Option<&CancellationToken>,
     ) -> Result<&'a [u8], Error> {
-        encode(&mut self.codec, &mut self.buffer, input, offset, token)
+        encode(
+            &mut self.codec,
+            &mut self.buffer,
+            input,
+            offset,
+            token,
+            self.parallel,
+        )
     }
 }
 
@@ -68,7 +82,9 @@ fn encode<'a>(
     input: &'a [u8],
     offset: u64,
     token: Option<&CancellationToken>,
+    parallel: Option<ParallelOptions>,
 ) -> Result<&'a [u8], Error> {
+    let parallel = parallel.map(|options| (options, buffer.budget().clone()));
     let target = buffer
         .as_mut_slice()
         .get_mut(..input.len())
@@ -80,7 +96,12 @@ fn encode<'a>(
                 input.len() as u64,
             )
         })?;
-    let result = codec.encode(input, target, offset, token)?;
+    let result = match parallel {
+        Some((options, budget)) => {
+            codec.encode_parallel(input, target, offset, token, &budget, options)?
+        }
+        None => codec.encode(input, target, offset, token)?,
+    };
     Ok(match result {
         Some(length) => &target[..length],
         None => input,
@@ -293,6 +314,7 @@ impl KeyRecord<'_> {
                 input,
                 offset,
                 destination.sink.cancellation(),
+                compression.parallel,
             )?;
             let size = PayloadSize {
                 decoded: self.decoded,

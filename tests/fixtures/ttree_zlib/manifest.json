@@ -456,6 +456,15 @@
       }
     }
   },
+  "parallel_record_writer": {
+    "workers": 2,
+    "in_flight_bytes": 3000000,
+    "fingerprint": {
+      "file": "records.root",
+      "size": 8862,
+      "sha256": "f572d2a71b703180498fa671e9957b9f6b097bd985538154f07b5f4ac722f572"
+    }
+  },
   "mutations": {
     "first_method": 535,
     "first_stored_high_byte": 538,

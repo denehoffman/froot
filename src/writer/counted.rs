@@ -2,8 +2,8 @@ use super::compressed::{self, KeyBody, KeyRecord, ZlibOutput};
 use super::encode::{self, BasketIndex, CounterReference, Encoder, LeafSpec, Names};
 use super::metadata::Profile;
 use super::{
-    Aborted, Finished, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
-    WriteStage, WriterState, output::Output,
+    Aborted, Finished, WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage,
+    WriterState, open_compression, output::Output,
 };
 use crate::resources::BudgetArray;
 use crate::{
@@ -474,18 +474,8 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 }
             }
             let budget = crate::capacity::resolve(options.memory)?;
-            let mut compression = match options.compression {
-                WriteCompression::Raw => None,
-                WriteCompression::Zlib { level } if (1..=9).contains(&level) => {
-                    Some(ZlibOutput::new(&budget, level)?)
-                }
-                _ => {
-                    return Err(Error::codec(
-                        ErrorKind::InvalidRequest,
-                        "invalid ROOT zlib compression level",
-                    ));
-                }
-            };
+            let mut compression =
+                open_compression(&budget, options.compression, options.parallel_compression)?;
             let mut branches = BudgetArray::empty_slots(
                 &budget,
                 arrays.len().checked_add(1).ok_or_else(overflow)?,

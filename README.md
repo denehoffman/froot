@@ -244,9 +244,8 @@ preserves the old data. Dropping storage/reservations releases their charges.
 `set_limit` changes the owner's limit explicitly. Reducing it below live usage
 preserves immutable data and blocks further admission until enough storage is
 released or the caller raises the limit. Historical peaks and the opening-time
-basis remain available. Budgets, buffers, catalogs and file owners are currently
-sequential and cannot be transferred/shared between threads; qualified parallel
-execution remains a later slice.
+basis remain available. The coordinating thread owns budgets, buffer
+reservations, catalogs, and file owners during parallel work.
 
 Directory views borrow the file. `key_catalog()` returns owned immutable
 metadata: cloning a catalog shares one charged allocation, and its descriptors
@@ -891,6 +890,26 @@ releases pending output storage. Terminal abort or finish reports
 `ErrorKind::Cancelled` with entry progress. A supplied destination comes back
 with the bytes it received. If cancellation arrives during a successful path
 publication, the error reports the published file and preserves it.
+
+## Bounded parallel TTree work
+
+Reads and writes use a single worker by default. For an ordinary primitive
+branch, use `PreparedRead::parallel_reader` with `ParallelOptions`. The
+source must implement `Send + Sync`. Workers fetch complete baskets into
+independent buffers, and the caller thread validates, decodes, and publishes
+batches in entry order. Use `reader` for projections and custom decoder plans.
+
+For zlib output, set `WriteOptions::with_parallel_compression` with the same
+worker and byte limits. Workers compress independently framed blocks. Record
+encoding, cursor writes, and file finalization stay on the caller thread, so
+sequential encoders and destinations remain usable.
+
+Both routes admit worker storage through the file's memory budget before
+launch. The worker count caps each group of in-flight blocks or baskets. The
+byte limit also covers completed results waiting to be consumed. Optional
+parallel work gives way to sequential execution under memory pressure. A
+cancelled or failed group releases unpublished work after its running calls
+return.
 
 ## Development
 
