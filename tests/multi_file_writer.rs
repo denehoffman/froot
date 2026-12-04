@@ -1,10 +1,106 @@
 use froot::io::MemorySource;
 use froot::{
-    EncodeTarget, EncoderRegistry, ErrorKind, KeyCycle, MultiFileWriter, PrimitiveSlice,
-    PrimitiveType, ReadOptions, RootFile, StringEncoding, TreeWriteTarget, WriteCompression,
-    WriteOptions, WriterState,
+    CountedBranch, CountedTreeWriter, Durability, EncodeTarget, EncoderRegistry, ErrorKind,
+    FileWriter, KeyCycle, MultiFileWriter, PrimitiveSlice, PrimitiveType, ReadOptions, RootFile,
+    StringEncoding, TreeWriteTarget, WriteCompression, WriteOptions, WriteStage, WriterState,
 };
-use std::io::Cursor;
+use std::io::{self, Cursor};
+
+#[test]
+fn generic_supplied_writers_refuse_sync_requests_before_writing() {
+    let options = || {
+        WriteOptions::new(1_000_000, 3)
+            .unwrap()
+            .with_durability(Durability::FileSync)
+    };
+    let destination = || Cursor::new(Vec::new());
+    let branch = CountedBranch {
+        name: b"value",
+        primitive: PrimitiveType::I32,
+        inner_dimensions: &[],
+        basket_entries: 3,
+    };
+    for failure in [
+        MultiFileWriter::new(destination(), options())
+            .err()
+            .unwrap(),
+        FileWriter::new(destination(), b"events", b"value", options())
+            .err()
+            .unwrap(),
+        CountedTreeWriter::new(destination(), b"events", b"count", &[branch], options())
+            .err()
+            .unwrap(),
+    ] {
+        assert_eq!(failure.error.kind, ErrorKind::Unsupported);
+        assert_eq!(failure.progress.stage, WriteStage::Untouched);
+        assert!(failure.destination.into_inner().is_empty());
+    }
+}
+
+#[test]
+fn supplied_sync_failures_return_the_destination_and_achieved_stage() {
+    let options = |mode| {
+        WriteOptions::new(1_000_000, 3)
+            .unwrap()
+            .with_durability(mode)
+    };
+    let destination = || Cursor::new(Vec::new());
+    let unsupported =
+        MultiFileWriter::new_with_sync(destination(), options(Durability::Published), |_| {
+            panic!("directory sync requires a path")
+        })
+        .err()
+        .unwrap();
+    assert_eq!(unsupported.error.kind, ErrorKind::Unsupported);
+    assert_eq!(unsupported.progress.stage, WriteStage::Untouched);
+    assert!(unsupported.destination.into_inner().is_empty());
+
+    let unsupported =
+        MultiFileWriter::new_with_sync(destination(), options(Durability::FileSync), |_| {
+            Err(io::ErrorKind::Unsupported.into())
+        })
+        .err()
+        .unwrap();
+    assert_eq!(unsupported.error.kind, ErrorKind::Unsupported);
+    assert_eq!(unsupported.progress.stage, WriteStage::Untouched);
+    assert!(unsupported.destination.into_inner().is_empty());
+
+    let mut writer =
+        MultiFileWriter::new_with_sync(destination(), options(Durability::FileSync), |sink| {
+            if sink.get_ref().is_empty() {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+        })
+        .unwrap();
+    let tree = writer
+        .add_scalar_tree(&writer.root(), b"events", b"count", PrimitiveType::I32)
+        .unwrap();
+    writer
+        .append_scalars(&tree, PrimitiveSlice::I32(&[2, 3, 5]))
+        .unwrap();
+    writer.flush().unwrap();
+    let failure = writer.finish().err().unwrap();
+    let cause = std::error::Error::source(&*failure.error)
+        .unwrap()
+        .downcast_ref::<io::Error>()
+        .unwrap();
+    assert_eq!(cause.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(failure.progress.stage, WriteStage::Flushed);
+    let bytes = failure.destination.into_inner();
+    assert_eq!(failure.progress.extent, Some(bytes.len() as u64));
+    let file = RootFile::from_source(
+        MemorySource::new(bytes),
+        ReadOptions::with_budget(1_000_000).unwrap(),
+    )
+    .unwrap();
+    let keys = file.key_catalog();
+    let tree = file
+        .open_tree(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    assert_eq!(tree.entries(), 3);
+}
 
 #[test]
 fn interleaved_trees_finish_in_one_file() {

@@ -38,7 +38,20 @@ pub struct WriteOptions {
     memory: crate::ReadOptions,
     basket_entries: usize,
     compression: WriteCompression,
+    durability: Durability,
 }
+
+/// Synchronization requested on successful finalization.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Durability {
+    #[default]
+    Flushed,
+    /// Synchronize the completed file's contents and metadata.
+    FileSync,
+    /// Synchronize the completed file and then its published directory entry.
+    Published,
+}
+
 /// Physical compression preference for newly emitted ROOT keys and baskets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteCompression {
@@ -91,6 +104,7 @@ impl WriteOptions {
             memory: crate::ReadOptions::with_budget(budget)?,
             basket_entries,
             compression: WriteCompression::Raw,
+            durability: Durability::default(),
         })
     }
     /// Use the same opening-time automatic capacity policy as file readers.
@@ -106,6 +120,26 @@ impl WriteOptions {
         self.compression = compression;
         self
     }
+
+    pub fn with_durability(mut self, durability: Durability) -> Self {
+        self.durability = durability;
+        self
+    }
+
+    fn check_supplied_durability(&self, has_file_sync: bool) -> Result<(), Error> {
+        match self.durability {
+            Durability::Flushed => Ok(()),
+            Durability::FileSync if has_file_sync => Ok(()),
+            Durability::FileSync => Err(Error::codec(
+                ErrorKind::Unsupported,
+                "supplied destination requires an explicit file sync capability",
+            )),
+            Durability::Published => Err(Error::codec(
+                ErrorKind::Unsupported,
+                "durable publication requires a path writer",
+            )),
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriterState {
@@ -118,6 +152,7 @@ pub enum WriteStage {
     Incomplete,
     Finalized,
     Flushed,
+    FileSynced,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteProgress {
@@ -356,7 +391,9 @@ impl<W: Write + Seek> FileWriter<W> {
             basket_entries: options.basket_entries,
             compression: options.compression,
         };
-        let prepared = check_empty(&mut destination)
+        let prepared = options
+            .check_supplied_durability(false)
+            .and_then(|()| check_empty(&mut destination))
             .and_then(|()| crate::capacity::resolve(options.memory))
             .and_then(|budget| {
                 let owner = budget.reserve(

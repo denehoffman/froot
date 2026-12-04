@@ -1,9 +1,9 @@
 mod staging;
 
 use super::{
-    DatasetHandle, DirectoryHandle, KeyCycle, LeafValues, MultiFileWriter, MultiFinished,
-    ObjectHandle, TreeWriteTarget, WriteError, WriteOptions, WriteProgress, WriteStage,
-    WriterState,
+    DatasetHandle, DirectoryHandle, Durability, KeyCycle, LeafValues, MultiFileWriter,
+    MultiFinished, ObjectHandle, TreeWriteTarget, WriteError, WriteOptions, WriteProgress,
+    WriteStage, WriterState,
 };
 use crate::{
     Accounting, EncodeTarget, EncoderRegistry, Error, ErrorKind, MemoryBudget, PreparedEncoder,
@@ -44,7 +44,7 @@ impl PathWriteOptions {
         self
     }
 
-    /// Keep an owned staging file after explicit abort or a failed create or finish.
+    /// Keep an owned staging file after explicit abort or failure before publication.
     pub fn with_retained_staging(mut self) -> Self {
         self.retain_staging = true;
         self
@@ -57,16 +57,29 @@ impl From<WriteOptions> for PathWriteOptions {
     }
 }
 
-/// File completion and pathname publication are separate stages.
+/// File completion, pathname publication, and directory sync are separate stages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PathWriteProgress {
     pub write: WriteProgress,
     published: bool,
+    directory_synced: bool,
 }
 
 impl PathWriteProgress {
+    fn new(write: WriteProgress) -> Self {
+        Self {
+            write,
+            published: false,
+            directory_synced: false,
+        }
+    }
+
     pub fn path_published(self) -> bool {
         self.published
+    }
+
+    pub fn directory_synced(self) -> bool {
+        self.directory_synced
     }
 }
 
@@ -130,6 +143,7 @@ pub struct PathWriter {
     staging: Staging,
     replace: ReplacePolicy,
     retain_staging: bool,
+    durability: Durability,
 }
 
 impl PathWriter {
@@ -138,18 +152,20 @@ impl PathWriter {
         options: impl Into<PathWriteOptions>,
     ) -> Result<Self, PathWriteError> {
         let path = path.as_ref();
-        let options = options.into();
+        let PathWriteOptions {
+            mut write,
+            replace,
+            retain_staging,
+        } = options.into();
+        let progress = WriteProgress {
+            stage: WriteStage::Untouched,
+            accepted_entries: 0,
+            extent: None,
+        };
         let untouched = |error: Error| PathWriteError {
             path: path.to_path_buf(),
             error: Box::new(error.into()),
-            progress: PathWriteProgress {
-                write: WriteProgress {
-                    stage: WriteStage::Untouched,
-                    accepted_entries: 0,
-                    extent: None,
-                },
-                published: false,
-            },
+            progress: PathWriteProgress::new(progress),
             staging_path: None,
             cleanup_error: None,
         };
@@ -159,22 +175,28 @@ impl PathWriter {
                 "atomic path output requires Linux",
             )));
         }
-        let budget = crate::capacity::resolve(options.write.memory).map_err(untouched)?;
+        let durability = std::mem::take(&mut write.durability);
+        let budget = crate::capacity::resolve(write.memory).map_err(untouched)?;
         let mut staging = Staging::create(path, &budget).map_err(untouched)?;
-        let writer = MultiFileWriter::new_with_budget(staging.file(), options.write, Some(budget))
-            .map_err(|failure| {
+        staging.check_durability(durability).map_err(|error| {
+            terminal_error(&mut staging, error.into(), progress, retain_staging)
+        })?;
+        let writer = MultiFileWriter::open(staging.file(), write, Some(budget), None).map_err(
+            |failure| {
                 terminal_error(
                     &mut staging,
                     failure.error,
                     failure.progress,
-                    options.retain_staging,
+                    retain_staging,
                 )
-            })?;
+            },
+        )?;
         Ok(Self {
             writer,
             staging,
-            replace: options.replace,
-            retain_staging: options.retain_staging,
+            replace,
+            retain_staging,
+            durability,
         })
     }
 
@@ -330,7 +352,7 @@ impl PathWriter {
     }
 
     pub fn finish(mut self) -> Result<PathFinished, PathWriteError> {
-        let file = self.writer.finish().map_err(|failure| {
+        let mut file = self.writer.finish().map_err(|failure| {
             terminal_error(
                 &mut self.staging,
                 failure.error,
@@ -338,10 +360,18 @@ impl PathWriter {
                 self.retain_staging,
             )
         })?;
-        let mut progress = PathWriteProgress {
-            write: file.progress,
-            published: false,
-        };
+        let mut progress = PathWriteProgress::new(file.progress);
+        if self.durability != Durability::Flushed {
+            self.staging.sync_file().map_err(|cause| {
+                terminal_error(
+                    &mut self.staging,
+                    path_io("synchronizing completed ROOT file", cause).into(),
+                    progress.write,
+                    self.retain_staging,
+                )
+            })?;
+            progress.write.stage = WriteStage::FileSynced;
+        }
         if let Err(cause) = self.staging.publish(self.replace) {
             return Err(terminal_error(
                 &mut self.staging,
@@ -351,9 +381,22 @@ impl PathWriter {
             ));
         }
         progress.published = true;
-        self.staging
-            .close(false)
-            .map_err(|cause| cleanup_failure(&self.staging, progress, cause))?;
+        let cleanup_error = self.staging.close(false).err();
+        if self.durability == Durability::Published {
+            if let Err(cause) = self.staging.sync_directory() {
+                return Err(path_failure(
+                    &self.staging,
+                    path_io("synchronizing published ROOT file directory", cause).into(),
+                    progress,
+                    cleanup_error,
+                ));
+            }
+            progress.directory_synced = true;
+        }
+        if let Some(cause) = cleanup_error {
+            return Err(cleanup_failure(&self.staging, progress, cause));
+        }
+        file.progress = progress.write;
         Ok(PathFinished {
             progress,
             file: file.without_destination(),
@@ -369,10 +412,7 @@ impl PathWriter {
                 self.retain_staging,
             )
         })?;
-        let progress = PathWriteProgress {
-            write: abandoned.progress,
-            published: false,
-        };
+        let progress = PathWriteProgress::new(abandoned.progress);
         let staging_path = self
             .staging
             .close(self.retain_staging)
@@ -392,13 +432,19 @@ fn terminal_error(
     retain: bool,
 ) -> PathWriteError {
     let cleanup_error = staging.close(retain).err();
+    path_failure(staging, error, PathWriteProgress::new(write), cleanup_error)
+}
+
+fn path_failure(
+    staging: &Staging,
+    error: WriteError,
+    progress: PathWriteProgress,
+    cleanup_error: Option<io::Error>,
+) -> PathWriteError {
     PathWriteError {
         path: staging.target().to_path_buf(),
         error: Box::new(error),
-        progress: PathWriteProgress {
-            write,
-            published: false,
-        },
+        progress,
         staging_path: staging.staging_path(),
         cleanup_error,
     }
@@ -409,13 +455,12 @@ fn cleanup_failure(
     progress: PathWriteProgress,
     cause: io::Error,
 ) -> PathWriteError {
-    PathWriteError {
-        path: staging.target().to_path_buf(),
-        error: Box::new(path_io("cleaning private output staging file", cause).into()),
+    path_failure(
+        staging,
+        path_io("cleaning private output staging file", cause).into(),
         progress,
-        staging_path: staging.staging_path(),
-        cleanup_error: None,
-    }
+        None,
+    )
 }
 
 fn path_io(context: &'static str, cause: io::Error) -> Error {

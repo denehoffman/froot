@@ -1,10 +1,11 @@
 # Path writer qualification
 
 The Rust integration test generates two fresh uncompressed ROOT files through
-`PathWriter`. The no-clobber case creates `created.root` with six entries. The
-replacement case publishes `replacement.root` over an existing file with
-nineteen entries. Both files contain the scalar `events` tree and its
-`value.I` branch with three entries per full basket.
+`PathWriter`. The no-clobber case synchronizes the file and publishes
+`created.root` with six entries. The replacement case synchronizes the file,
+publishes `replacement.root` over an existing file, and synchronizes the
+directory. Its tree contains nineteen entries. Both files contain the scalar
+`events` tree and its `value.I` branch with three entries per full basket.
 
 `verify.py --verify` runs the integration test and opens both published files
 using pinned ROOT 6.40.04. It reuses the independent

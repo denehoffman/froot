@@ -1,5 +1,5 @@
 use super::{ReplacePolicy, path_io};
-use crate::{Error, ErrorKind, MemoryBudget, Reservation};
+use crate::{Durability, Error, ErrorKind, MemoryBudget, Reservation};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, Metadata, OpenOptions},
@@ -47,8 +47,10 @@ pub(super) struct Staging {
 #[cfg(all(test, target_os = "linux"))]
 #[derive(Default)]
 pub(super) struct Faults {
+    pub(super) file_sync: Option<io::Error>,
     pub(super) publish: Option<io::Error>,
     pub(super) cleanup: Option<io::Error>,
+    pub(super) directory_sync: Option<io::Error>,
 }
 
 impl Staging {
@@ -155,6 +157,36 @@ impl Staging {
         })
     }
 
+    pub(super) fn check_durability(&self, durability: Durability) -> Result<(), Error> {
+        if durability != Durability::Flushed {
+            self.file.0.sync_all().map_err(|cause| {
+                sync_probe_error("checking output file synchronization support", cause)
+            })?;
+        }
+        if durability == Durability::Published {
+            self.directory.sync_all().map_err(|cause| {
+                sync_probe_error("checking output directory synchronization support", cause)
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_file(&mut self) -> io::Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(error) = self.faults.file_sync.take() {
+            return Err(error);
+        }
+        self.file.0.sync_all()
+    }
+
+    pub(super) fn sync_directory(&mut self) -> io::Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(error) = self.faults.directory_sync.take() {
+            return Err(error);
+        }
+        self.directory.sync_all()
+    }
+
     pub(super) fn publish(&mut self, policy: ReplacePolicy) -> io::Result<()> {
         #[cfg(all(test, target_os = "linux"))]
         if let Some(error) = self.faults.publish.take() {
@@ -238,6 +270,16 @@ impl Staging {
         self.owned = false;
         Ok(())
     }
+}
+
+fn sync_probe_error(context: &'static str, cause: io::Error) -> Error {
+    // Linux fsync reports EINVAL on descriptors whose filesystem cannot sync.
+    let unsupported = cause.kind() == io::ErrorKind::InvalidInput;
+    let mut error = path_io(context, cause);
+    if unsupported {
+        error.kind = ErrorKind::Unsupported;
+    }
+    error
 }
 
 impl Drop for Staging {

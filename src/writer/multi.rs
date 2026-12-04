@@ -1,7 +1,7 @@
 use super::{
-    Aborted, FileWriter, FixedLeaf, KeyBody, KeyRecord, RecordRequest, TargetRequest, WriteError,
-    WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterConfig, WriterState, ZlibOutput,
-    check_empty,
+    Aborted, Durability, FileWriter, FixedLeaf, KeyBody, KeyRecord, RecordRequest, TargetRequest,
+    WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterConfig, WriterState,
+    ZlibOutput, check_empty,
     encode::{self, DirectoryHeader, Encoder, KeyLocation, PayloadSize},
     metadata, open_compression,
 };
@@ -123,6 +123,7 @@ impl Key {
 /// against that owner. Drop performs no finalization.
 pub struct MultiFileWriter<W> {
     destination: Option<W>,
+    sync_file: Option<fn(&mut W) -> io::Result<()>>,
     budget: MemoryBudget,
     owner: Rc<Reservation>,
     config: WriterConfig,
@@ -144,20 +145,45 @@ pub struct MultiFileWriter<W> {
 
 impl<W: Write + Seek> MultiFileWriter<W> {
     pub fn new(destination: W, options: WriteOptions) -> Result<Self, WriteFailure<W>> {
-        Self::new_with_budget(destination, options, None)
+        Self::open(destination, options, None, None)
     }
 
-    pub(super) fn new_with_budget(
+    /// Supply a file synchronization operation for `Durability::FileSync`.
+    ///
+    /// The operation must synchronize the destination's contents and metadata
+    /// without changing its contents or position. It is checked on the empty
+    /// destination before writing and called again after finalization and flush.
+    pub fn new_with_sync(
+        destination: W,
+        options: WriteOptions,
+        sync_file: fn(&mut W) -> io::Result<()>,
+    ) -> Result<Self, WriteFailure<W>> {
+        Self::open(destination, options, None, Some(sync_file))
+    }
+
+    pub(super) fn open(
         mut destination: W,
         options: WriteOptions,
         budget: Option<MemoryBudget>,
+        sync_file: Option<fn(&mut W) -> io::Result<()>>,
     ) -> Result<Self, WriteFailure<W>> {
+        let sync_file = sync_file.filter(|_| options.durability == Durability::FileSync);
         let config = WriterConfig {
             basket_entries: options.basket_entries,
             compression: options.compression,
         };
         let initialize = || {
+            options.check_supplied_durability(sync_file.is_some())?;
             check_empty(&mut destination)?;
+            if let Some(sync_file) = sync_file {
+                sync_file(&mut destination).map_err(|cause| {
+                    destination_sync_error(
+                        "checking supplied destination synchronization support",
+                        0,
+                        cause,
+                    )
+                })?;
+            }
             let budget = match budget {
                 Some(budget) => budget,
                 None => crate::capacity::resolve(options.memory)?,
@@ -214,6 +240,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         }
         Ok(Self {
             destination: Some(destination),
+            sync_file,
             budget,
             owner,
             config,
@@ -816,6 +843,19 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 self.fail(Error::io("flushing finalized destination", self.extent, 0, cause).into())
             })?;
         self.stage = WriteStage::Flushed;
+        if let Some(sync_file) = self.sync_file {
+            sync_file(self.destination.as_mut().expect("writer destination")).map_err(|cause| {
+                self.fail(
+                    destination_sync_error(
+                        "synchronizing finalized destination",
+                        self.extent,
+                        cause,
+                    )
+                    .into(),
+                )
+            })?;
+            self.stage = WriteStage::FileSynced;
+        }
         Ok(entries)
     }
 
@@ -1018,6 +1058,15 @@ fn progress(stage: WriteStage, accepted_entries: u64, extent: Option<u64>) -> Wr
         accepted_entries,
         extent,
     }
+}
+
+fn destination_sync_error(context: &'static str, extent: u64, cause: io::Error) -> Error {
+    let unsupported = cause.kind() == io::ErrorKind::Unsupported;
+    let mut error = Error::io(context, extent, 0, cause);
+    if unsupported {
+        error.kind = ErrorKind::Unsupported;
+    }
+    error
 }
 
 fn grow<T>(

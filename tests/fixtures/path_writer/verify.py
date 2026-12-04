@@ -16,8 +16,8 @@ MANIFEST = DIRECTORY / "manifest.json"
 ORACLE = DIRECTORY.parent / "ttree_write" / "verify.cxx"
 ROOT_VERSION = "6.40.04"
 CASES = (
-    ("created.root", "refuse_existing", 6),
-    ("replacement.root", "replace_existing", 19),
+    ("created.root", "refuse_existing", "file_sync", 6),
+    ("replacement.root", "replace_existing", "published", 19),
 )
 
 
@@ -51,13 +51,14 @@ def main(mode):
             check=True,
         )
         outputs = {}
-        for name, policy, entries in CASES:
+        for name, policy, durability, entries in CASES:
             path = output / name
             if mode != "--check":
                 subprocess.run([executable, path, str(entries)], check=True)
             data = path.read_bytes()
             outputs[name] = {
                 "policy": policy,
+                "durability": durability,
                 "entries": entries,
                 "size_bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
@@ -75,7 +76,7 @@ def main(mode):
     elif json.loads(MANIFEST.read_text()) != result:
         raise SystemExit("Path writer output differs from the recorded manifest")
     print("Published file hashes verified" if mode == "--check" else
-          "Pinned ROOT verified finalized output from both path publication policies")
+          "Pinned ROOT verified finalized output from both synchronization modes")
 
 
 if __name__ == "__main__":

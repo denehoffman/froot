@@ -34,10 +34,10 @@ pub use ttree::{
 };
 pub use writer::{
     Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
-    FileWriter, Finished, FixedLeaf, KeyCycle, LeafValues, MultiFileWriter, MultiFinished,
-    ObjectHandle, PathAborted, PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress,
-    PathWriter, ReplacePolicy, TreeWriteTarget, WriteCompression, WriteError, WriteFailure,
-    WriteOptions, WriteProgress, WriteStage, WriterState,
+    Durability, FileWriter, Finished, FixedLeaf, KeyCycle, LeafValues, MultiFileWriter,
+    MultiFinished, ObjectHandle, PathAborted, PathFinished, PathWriteError, PathWriteOptions,
+    PathWriteProgress, PathWriter, ReplacePolicy, TreeWriteTarget, WriteCompression, WriteError,
+    WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterState,
 };
 
 mod decoder;

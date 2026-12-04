@@ -446,6 +446,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             extent: None,
         };
         let prepared = (|| {
+            options.check_supplied_durability(false)?;
             super::check_empty(&mut destination)?;
             if tree.is_empty() || tree.contains(&0) || !valid_name(counter) || arrays.is_empty() {
                 return Err(Error::codec(

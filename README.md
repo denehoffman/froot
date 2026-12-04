@@ -721,16 +721,17 @@ created concurrently. Select `ReplacePolicy::ReplaceExisting` to let readers
 opening the path switch atomically from the old file to the completed file.
 
 ```no_run
-use froot::{PathWriteOptions, PathWriter, PrimitiveSlice, PrimitiveType, ReplacePolicy, WriteOptions};
+use froot::{Durability, PathWriteOptions, PathWriter, PrimitiveSlice, PrimitiveType, ReplacePolicy, WriteOptions};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let options = PathWriteOptions::new(WriteOptions::new(100_000, 7)?)
-    .with_replace_policy(ReplacePolicy::ReplaceExisting);
+let write = WriteOptions::new(100_000, 7)?.with_durability(Durability::Published);
+let options = PathWriteOptions::new(write).with_replace_policy(ReplacePolicy::ReplaceExisting);
 let mut writer = PathWriter::create("events.root", options)?;
 let events = writer.add_scalar_tree(&writer.root(), b"events", b"x", PrimitiveType::I32)?;
 writer.append_scalars(&events, PrimitiveSlice::I32(&[11, 12]))?;
 let finished = writer.finish()?;
 assert_eq!(finished.entries(&events)?, 2);
+assert!(finished.progress.directory_synced());
 # Ok(())
 # }
 ```
@@ -747,11 +748,26 @@ the private staging entry in place while the writer is open.
 coordinated writer. Paths returned in errors and abort receipts are
 caller-owned diagnostics.
 
-`PathWriteError::progress` reports file completion and whether publication
-already occurred, for example when removing the staging link fails afterward.
-Explicit `abort` reports cleanup errors. Dropping an open writer only attempts
-staging cleanup. Use `with_retained_staging` to keep the staging file for
-inspection after an explicit abort or terminal error.
+The default `Durability::Flushed` completes and flushes the file. With
+`Durability::FileSync`, `finish` also synchronizes the staged file before
+publishing it. `Durability::Published` additionally synchronizes the parent
+directory after publication and staging cleanup. The writer probes the
+requested operations before writing ROOT data. The guarantees depend on the
+filesystem and storage backing those operations. [Linux fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html).
+
+`PathWriteError::progress` reports file synchronization, publication, and
+directory synchronization separately. A late directory sync error can report
+a visible, complete target with its directory sync unconfirmed. If cleanup
+failed too, the error includes that cause and the remaining staging path.
+Explicit `abort` reports cleanup errors, and dropping an open writer only
+attempts staging cleanup. Use `with_retained_staging` for inspection after an
+explicit abort or a failure before publication.
+
+For a supplied seekable destination, use `MultiFileWriter::new_with_sync` to
+provide an explicit file sync operation for `Durability::FileSync`. The
+operation runs on the empty destination to check support and again after
+finalization and flush. A terminal failure returns the supplied destination
+and the stage it reached.
 
 Use `FileWriter::new_leaflist_tree` to declare the members of one fixed-width
 branch as `FixedLeaf` values in ROOT leaf order. An empty dimension slice

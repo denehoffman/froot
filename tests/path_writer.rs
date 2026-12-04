@@ -1,8 +1,8 @@
 #![cfg(target_os = "linux")]
 
 use froot::{
-    DatasetHandle, ErrorKind, PathWriteOptions, PathWriter, PrimitiveSlice, PrimitiveType,
-    ReadOptions, ReplacePolicy, RootFile, WriteOptions, WriteStage,
+    DatasetHandle, Durability, ErrorKind, MultiFileWriter, PathWriteOptions, PathWriter,
+    PrimitiveSlice, PrimitiveType, ReadOptions, ReplacePolicy, RootFile, WriteOptions, WriteStage,
 };
 use std::{
     fs::{self, OpenOptions},
@@ -76,6 +76,56 @@ fn insufficient_path_workspace_leaves_the_directory_untouched() {
     assert!(!error.progress.path_published());
     assert!(error.staging_path.is_none());
     assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+}
+
+#[test]
+fn durable_finish_syncs_the_file_and_containing_directory() {
+    let directory = TestDirectory::new();
+    let target = directory.0.join("events.root");
+    let mut writer =
+        PathWriter::create(&target, options().with_durability(Durability::Published)).unwrap();
+    let tree = stage_values(&mut writer, &[2, 3, 5]);
+    writer.flush().unwrap();
+    assert!(!target.exists());
+
+    let receipt = writer.finish().unwrap();
+    assert_eq!(receipt.progress.write.stage, WriteStage::FileSynced);
+    assert!(receipt.progress.path_published());
+    assert!(receipt.progress.directory_synced());
+    assert_eq!(receipt.entries(&tree).unwrap(), 3);
+    assert_eq!(read_values(&target), [2, 3, 5]);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+}
+
+#[test]
+fn supplied_file_sync_returns_the_written_file() {
+    let directory = TestDirectory::new();
+    let target = directory.0.join("events.root");
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .unwrap();
+    let mut writer = MultiFileWriter::new_with_sync(
+        file,
+        options().with_durability(Durability::FileSync),
+        |file| file.sync_all(),
+    )
+    .unwrap();
+    let tree = writer
+        .add_scalar_tree(&writer.root(), b"events", b"value.I", PrimitiveType::I32)
+        .unwrap();
+    writer
+        .append_scalars(&tree, PrimitiveSlice::I32(&[2, 3, 5]))
+        .unwrap();
+    let receipt = writer.finish().unwrap();
+    assert_eq!(receipt.progress.stage, WriteStage::FileSynced);
+    assert_eq!(
+        receipt.destination.metadata().unwrap().len(),
+        receipt.extent
+    );
+    assert_eq!(read_values(&target), [2, 3, 5]);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
 }
 
 #[test]
@@ -253,9 +303,19 @@ fn root_readback_outputs_are_published_by_both_policies() {
     let directory = TestDirectory::new();
     let externally_verified = std::env::var_os("FROOT_PATH_WRITER_OUTPUT").map(PathBuf::from);
     let output = externally_verified.as_deref().unwrap_or(&directory.0);
-    for (name, policy, values) in [
-        ("created.root", ReplacePolicy::RefuseExisting, &VALUES[..6]),
-        ("replacement.root", ReplacePolicy::ReplaceExisting, VALUES),
+    for (name, policy, durability, values) in [
+        (
+            "created.root",
+            ReplacePolicy::RefuseExisting,
+            Durability::FileSync,
+            &VALUES[..6],
+        ),
+        (
+            "replacement.root",
+            ReplacePolicy::ReplaceExisting,
+            Durability::Published,
+            VALUES,
+        ),
     ] {
         let target = output.join(name);
         if policy == ReplacePolicy::ReplaceExisting {
@@ -263,13 +323,18 @@ fn root_readback_outputs_are_published_by_both_policies() {
         }
         let mut writer = PathWriter::create(
             &target,
-            PathWriteOptions::new(options()).with_replace_policy(policy),
+            PathWriteOptions::new(options().with_durability(durability))
+                .with_replace_policy(policy),
         )
         .unwrap();
         let tree = stage_values(&mut writer, values);
         let receipt = writer.finish().unwrap();
         assert!(receipt.progress.path_published());
-        assert_eq!(receipt.progress.write.stage, WriteStage::Flushed);
+        assert_eq!(receipt.progress.write.stage, WriteStage::FileSynced);
+        assert_eq!(
+            receipt.progress.directory_synced(),
+            durability == Durability::Published
+        );
         assert_eq!(receipt.entries(&tree).unwrap(), values.len() as u64);
         assert_eq!(receipt.extent(), fs::metadata(&target).unwrap().len());
         assert_eq!(receipt.file_version(), 64004);

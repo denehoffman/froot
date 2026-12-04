@@ -50,6 +50,77 @@ fn io_kind(error: &PathWriteError) -> io::ErrorKind {
 }
 
 #[test]
+fn file_sync_failure_leaves_completed_staging_and_preserves_the_existing_target() {
+    let directory = TestDirectory::new();
+    let target = directory.0.join("events.root");
+    fs::write(&target, b"old published file").unwrap();
+    let options = PathWriteOptions::new(options().with_durability(Durability::Published))
+        .with_replace_policy(ReplacePolicy::ReplaceExisting)
+        .with_retained_staging();
+    let mut writer = writer_with_rows(&target, options);
+    writer.staging.faults.file_sync = Some(io::ErrorKind::Other.into());
+    writer.flush().unwrap();
+
+    let error = writer.finish().err().unwrap();
+    assert_eq!(io_kind(&error), io::ErrorKind::Other);
+    assert_eq!(error.progress.write.stage, WriteStage::Flushed);
+    assert_eq!(error.progress.write.accepted_entries, 3);
+    assert!(!error.progress.path_published());
+    assert!(!error.progress.directory_synced());
+    assert_eq!(fs::read(target).unwrap(), b"old published file");
+    let staging = error.staging_path.unwrap();
+    assert_eq!(
+        error.progress.write.extent,
+        Some(fs::metadata(&staging).unwrap().len())
+    );
+    let file = crate::RootFile::open(staging, crate::ReadOptions::with_budget(1_000_000).unwrap())
+        .unwrap();
+    let keys = file.key_catalog();
+    let tree = file
+        .open_tree(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    assert_eq!(tree.entries(), 3);
+}
+
+#[test]
+fn failed_directory_sync_preserves_the_published_target_and_reports_cleanup() {
+    for fail_cleanup in [false, true] {
+        let directory = TestDirectory::new();
+        let target = directory.0.join("events.root");
+        let mut writer =
+            writer_with_rows(&target, options().with_durability(Durability::Published));
+        writer.staging.faults.directory_sync = Some(io::ErrorKind::Other.into());
+        if fail_cleanup {
+            writer.staging.faults.cleanup = Some(io::ErrorKind::PermissionDenied.into());
+        }
+
+        let error = writer.finish().err().unwrap();
+        assert_eq!(io_kind(&error), io::ErrorKind::Other);
+        assert_eq!(error.progress.write.stage, WriteStage::FileSynced);
+        assert!(error.progress.path_published());
+        assert!(!error.progress.directory_synced());
+        assert_eq!(
+            error.cleanup_error.map(|cause| cause.kind()),
+            fail_cleanup.then_some(io::ErrorKind::PermissionDenied)
+        );
+        if let Some(staging) = error.staging_path {
+            assert!(fail_cleanup);
+            assert_eq!(fs::read(staging).unwrap(), fs::read(&target).unwrap());
+        } else {
+            assert!(!fail_cleanup);
+        }
+        let file =
+            crate::RootFile::open(target, crate::ReadOptions::with_budget(1_000_000).unwrap())
+                .unwrap();
+        let keys = file.key_catalog();
+        let tree = file
+            .open_tree(&keys.key_latest(b"events").unwrap().unwrap())
+            .unwrap();
+        assert_eq!(tree.entries(), 3);
+    }
+}
+
+#[test]
 fn unsupported_publication_leaves_completed_staging_and_never_falls_back() {
     let directory = TestDirectory::new();
     let target = directory.0.join("events.root");
@@ -84,14 +155,15 @@ fn unsupported_publication_leaves_completed_staging_and_never_falls_back() {
 fn cleanup_failure_after_publication_reports_a_visible_finalized_file() {
     let directory = TestDirectory::new();
     let target = directory.0.join("events.root");
-    let mut writer = writer_with_rows(&target, options());
+    let mut writer = writer_with_rows(&target, options().with_durability(Durability::Published));
     writer.staging.faults.cleanup = Some(io::Error::new(
         io::ErrorKind::PermissionDenied,
         "cleanup denied",
     ));
     let error = writer.finish().err().unwrap();
     assert!(error.progress.path_published());
-    assert_eq!(error.progress.write.stage, WriteStage::Flushed);
+    assert_eq!(error.progress.write.stage, WriteStage::FileSynced);
+    assert!(error.progress.directory_synced());
     assert_eq!(io_kind(&error), io::ErrorKind::PermissionDenied);
     let staging = error.staging_path.unwrap();
     assert_eq!(fs::read(&staging).unwrap(), fs::read(&target).unwrap());
