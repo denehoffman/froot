@@ -310,9 +310,8 @@ to 256 bytes with an explicit truncation flag; source catalog names remain exact
 
 The physics profile is the uncompressed producer-backed bootstrap catalog and
 counted object framing documented in the [physics corpus](tests/fixtures/physics/README.md).
-Historical versions, arbitrary metadata-driven codecs, memberwise/split
-physics, references, nested-directory object loading and encoding remain later
-slices. An unrelated key remains discoverable even when its object is unsupported.
+The standalone physics corpus covers ordinary objectwise records. An unrelated
+key remains discoverable even when its object is unsupported.
 
 Unsplit physics event fields also use retained `EventBatch` values and the
 same class plans and Record views as standalone loading:
@@ -381,12 +380,12 @@ declarations and raw ROOT schema-evolution rule strings needed by these files.
 Those declarations do not enable their payload codecs. Schema rules are never
 executed and never silently change the logical output. The
 [physics event corpus](tests/fixtures/physics_events/README.md) records exact
-framing, producer expectations, traceable mutations and exclusions. Multi-field
-projection, other object-branch classes, memberwise/split physics, reference maps,
-compression and physics writing remain later slices.
+framing, producer expectations, traceable mutations and exclusions for the
+unsplit objectwise event profile.
 
-Dense and sparse objectwise `TClonesArray` version 4 load through the same standalone
-object and unsplit TTree entry points. Its logical record contains a `TObject`
+`TClonesArray` version 4 loads through the same standalone object and unsplit
+TTree entry points for dense and sparse objectwise arrays and dense memberwise
+bypass arrays. Its logical record contains a `TObject`
 base, byte-preserving `name`, signed `lower_bound`, and general `elements`
 Sequence of Optional records. Serialized order, holes and explicitly declared
 trailing empty slots are preserved; allocation
@@ -426,10 +425,9 @@ per slot and shared native child columns. Child values under a zero validity
 byte are unspecified; record row access rejects those slots. Optional bulk
 records require explicit handling before use as nonoptional writer input.
 `RecordBuilder::sequence`, `set_bytes`, and `DecodeContext::bind_sequence` let
-external codecs populate those same checked structures. Contained decoding
-uses the existing registry and independently framed child plans. Failed element
-output is rejected before another element runs; `Error::element_index()` is
-local to the collection and separate from dataset entry coordinates.
+external codecs populate those same checked structures. Objectwise element decoding
+uses independently framed child plans. `Error::element_index()` is local to the
+collection and separate from dataset entry coordinates.
 Builders must supply every Optional slot exactly once, as absent or as a complete
 present record. `SequenceBuilder::absent` and `SequenceDecoder::absent` consume no
 child bytes or reference; missing/duplicate dispositions fail before publication.
@@ -439,19 +437,26 @@ collection. Persistent references and aliases remain unsupported in this profile
 Preparation resolves the contained class from an actual serialized header,
 including a complete first basket for TTree collections. No element class is
 invented for an empty dataset without header evidence. Every subsequent header
-must agree with the frozen contained class/version. The qualified corpus covers
+must agree with the frozen contained class, version and transport. The qualified objectwise corpora cover
 TLorentzVector 4 and TVector3 3, empty/dense/interior-hole/leading-hole/trailing-hole
 and all-hole collections, changing lengths, non-UTF-8 names and lower bound -3.
-Memberwise bypass,
-split branches, changed contained selectors, nested variable element growth and
-reference graphs fail explicitly. There is no collection-specific value enum
-or automatic owned object per element. Offsets, name arenas, element columns,
+The dense memberwise layouts for those versions read each action across all
+slots. The TLorentzVector momentum action contains independently counted
+TVector3 records. Both layouts use the same sequence views and retain the
+array's persisted bypass bit. `ObjectPlan::transport()` and
+`PreparedRead::transport()` expose the selected mode. Custom dense action layouts
+use the separate exact class/version capability in `DecoderRegistry::register_memberwise`.
+Sparse memberwise arrays, split collection branches, changed contained selectors,
+nested variable element growth and reference graphs fail explicitly.
+Offsets, name arenas, element columns,
 metadata and old/new growth coexist under the file owner's budget, and retained
 batches remain valid after reader destruction. See the
 [dense collection corpus](tests/fixtures/clones_dense/README.md) for provenance,
 independent ROOT readback and traceable failures. The
 [sparse corpus](tests/fixtures/clones_sparse/README.md) verifies serialized slot
-extent with fresh ROOT event state, including holes after dense events.
+extent with fresh ROOT event state, including holes after dense events. The
+[memberwise corpus](tests/fixtures/clones_memberwise/README.md) verifies the
+bypass flag, action grouping and embedded frames independently with ROOT.
 
 Physics writing uses an independent `EncoderRegistry`, with exact declared
 TLorentzVector 4, TVector3 3 and TObject 1 targets. Decoder registrations confer

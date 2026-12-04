@@ -120,6 +120,9 @@ impl<'a> Wire<'a> {
         Ok(inner)
     }
     pub fn tobject(&mut self) -> Result<(), Error> {
+        self.tobject_bits().map(|_| ())
+    }
+    pub fn tobject_bits(&mut self) -> Result<u32, Error> {
         if self.u16()? != 1 {
             return Err(self.unsupported("TObject version"));
         }
@@ -128,7 +131,7 @@ impl<'a> Wire<'a> {
         if bits & (1 << 4) != 0 {
             return Err(self.unsupported("persistent TObject reference"));
         }
-        Ok(())
+        Ok(bits)
     }
     pub fn named(&mut self) -> Result<&'a [u8], Error> {
         let mut inner = self.frame(1)?;

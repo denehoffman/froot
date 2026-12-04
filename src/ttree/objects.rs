@@ -99,13 +99,8 @@ impl<S: ByteSource> BatchReader<'_, S> {
                     storage.validate_row((entry - self.next) as usize)
                 })();
                 result.map_err(|error| {
-                    let mut error = crate::decoder::annotate(
-                        error,
-                        decoder.source_class(),
-                        Some(self.metadata.key_offset),
-                        "event decode",
-                        &budget,
-                    );
+                    let mut error =
+                        decoder.annotate(error, Some(self.metadata.key_offset), "event decode");
                     error.read_context = Some(crate::ReadContext {
                         dataset_key_offset: self.metadata.key_offset,
                         field_index: Some(self.physical.index),

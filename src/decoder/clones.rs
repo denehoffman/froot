@@ -1,8 +1,25 @@
 use super::*;
 
 pub(crate) struct Selector {
-    pub name: BudgetBuffer,
-    pub version: u16,
+    name: BudgetBuffer,
+    version: u16,
+    transport: DecodeTransport,
+}
+pub(crate) struct ElementSource {
+    pub(super) source: SourceClass,
+    pub(super) transport: DecodeTransport,
+}
+impl Selector {
+    pub(crate) fn transport(&self) -> DecodeTransport {
+        self.transport
+    }
+    pub(crate) fn resolve(&self, catalog: &SourceCatalog) -> Result<ElementSource, Error> {
+        let source = catalog.resolve(self.name.as_slice(), Some(self.version))?;
+        Ok(ElementSource {
+            source,
+            transport: self.transport,
+        })
+    }
 }
 fn class_selector<'a>(wire: &Wire<'_>, bytes: &'a [u8]) -> Result<(&'a [u8], u16), Error> {
     let split = bytes
@@ -25,15 +42,13 @@ fn class_selector<'a>(wire: &Wire<'_>, bytes: &'a [u8]) -> Result<(&'a [u8], u16
     }
     Ok((name, value))
 }
-fn status(wire: &Wire<'_>) -> Result<(), Error> {
-    let mut base = wire.clone();
-    base.tobject()?;
-    let mut bits = wire.clone();
-    bits.take(6)?;
-    if bits.u32()? & (1 << 12) != 0 {
-        return Err(bits.unsupported("memberwise TClonesArray bypass transport"));
-    }
-    Ok(())
+fn transport(wire: &mut Wire<'_>) -> Result<DecodeTransport, Error> {
+    const BYPASS_STREAMER: u32 = 1 << 12;
+    Ok(if wire.tobject_bits()? & BYPASS_STREAMER != 0 {
+        DecodeTransport::Memberwise
+    } else {
+        DecodeTransport::Objectwise
+    })
 }
 pub(crate) fn selector(
     class: &[u8],
@@ -45,8 +60,7 @@ pub(crate) fn selector(
     }
     let mut wire = wire.clone();
     let mut body = wire.frame(4)?;
-    status(&body)?;
-    body.tobject()?;
+    let transport = transport(&mut body)?;
     body.string()?;
     let bytes = body.string()?;
     let (name, version) = class_selector(&body, bytes)?;
@@ -55,12 +69,31 @@ pub(crate) fn selector(
     Ok(Some(Selector {
         name: owned,
         version,
+        transport,
     }))
 }
 pub(super) struct Clones;
 struct Plan {
     base: PreparedDecoder,
-    element: PreparedDecoder,
+    element: ElementPlan,
+}
+enum ElementPlan {
+    Objectwise(PreparedDecoder),
+    Memberwise(PreparedMemberwiseDecoder),
+}
+impl ElementPlan {
+    fn schema(&self) -> &Schema {
+        match self {
+            Self::Objectwise(plan) => plan.schema(),
+            Self::Memberwise(plan) => plan.schema(),
+        }
+    }
+    fn source(&self) -> &SourceClass {
+        match self {
+            Self::Objectwise(plan) => plan.source_class(),
+            Self::Memberwise(plan) => plan.source_class(),
+        }
+    }
 }
 impl DecoderFactory for Clones {
     fn prepare(&self, request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Error> {
@@ -76,7 +109,14 @@ impl DecoderFactory for Clones {
                 "collection element class requires serialized header evidence",
             )
         })?;
-        let element = request.prepare_child(element.name(), Some(element.version()))?;
+        let element = match request.transport() {
+            DecodeTransport::Objectwise => ElementPlan::Objectwise(
+                request.prepare_child(element.name(), Some(element.version()))?,
+            ),
+            DecodeTransport::Memberwise => ElementPlan::Memberwise(
+                request.prepare_memberwise_child(element.name(), element.version())?,
+            ),
+        };
         let base = request.prepare_child(b"TObject", Some(1))?;
         let schema = Schema::record(
             &request.memory_budget(),
@@ -109,28 +149,63 @@ impl DecoderPlan for Plan {
         input: &mut DecodeContext<'_>,
         output: &mut RecordBuilder<'_>,
     ) -> Result<(), Error> {
-        status(&input.wire)?;
+        if transport(&mut input.wire.clone())? != input.prepared.transport() {
+            return Err(input.error(
+                ErrorKind::Unsupported,
+                "collection transport differs from prepared layout",
+            ));
+        }
         input.decode_child(&self.base, b"TObject", output)?;
         let name = input.wire.string()?;
         output.set_bytes(b"name", name)?;
         let bytes = input.wire.string()?;
         let (name, version) = class_selector(&input.wire, bytes)?;
-        if name != self.element.source_class().name()
-            || version != self.element.source_class().version()
-        {
+        if name != self.element.source().name() || version != self.element.source().version() {
             return Err(input.error(
                 ErrorKind::Unsupported,
                 "contained class differs from prepared sequence decoder",
             ));
         }
-        let len = input.wire.count()?;
+        let len = match self.element {
+            ElementPlan::Objectwise(_) => input.wire.count()?,
+            ElementPlan::Memberwise(_) => {
+                let count = input.read_u32()? as i32;
+                usize::try_from(count).map_err(|_| {
+                    input.error(
+                        ErrorKind::Unsupported,
+                        "negative or sparse memberwise collection extent",
+                    )
+                })?
+            }
+        };
         let lower = input.wire.u32()? as i32;
         if len > input.wire.remaining() || lower as i64 + len as i64 > i32::MAX as i64 {
             return Err(input.error(ErrorKind::Malformed, "invalid collection extent"));
         }
+        if let ElementPlan::Memberwise(child) = &self.element {
+            let bytes = len
+                .checked_mul(child.bytes_per_slot())
+                .ok_or_else(|| input.wire.bad("memberwise collection extent overflow"))?;
+            match bytes.cmp(&input.wire.remaining()) {
+                std::cmp::Ordering::Less => {
+                    return Err(input.error(
+                        ErrorKind::Unsupported,
+                        "memberwise collection has data outside the admitted dense action layout",
+                    ));
+                }
+                std::cmp::Ordering::Greater => {
+                    return Err(input.wire.bad("truncated dense memberwise collection"));
+                }
+                std::cmp::Ordering::Equal => (),
+            }
+        }
         output.set(b"lower_bound", ScalarValue::I32(lower))?;
         let mut sequence = output.sequence(b"elements", len)?;
-        let mut decoder = input.bind_sequence(&self.element, &mut sequence)?;
+        let child = match &self.element {
+            ElementPlan::Objectwise(child) => child,
+            ElementPlan::Memberwise(child) => return input.decode_memberwise(child, &mut sequence),
+        };
+        let mut decoder = input.bind_sequence(child, &mut sequence)?;
         for index in 0..len {
             match input.wire.u8() {
                 Ok(1) => decoder.decode(input, index),

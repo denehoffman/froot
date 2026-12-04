@@ -32,17 +32,18 @@ fn explicit_collection_replacements_run_before_builtin_header_requirements() {
         .open_tree(&keys.key_latest(b"events").unwrap().unwrap())
         .unwrap();
     let field = tree.schema().field_named(b"p4s").unwrap().unwrap();
+    let default = file
+        .prepare_object(&key, &DecoderRegistry::standard())
+        .unwrap();
     assert_eq!(
-        file.prepare_object(&key, &DecoderRegistry::standard())
-            .err()
-            .unwrap()
-            .kind,
+        file.load_object(&default).err().unwrap().kind,
         ErrorKind::Unsupported
     );
-    assert_eq!(
-        tree.prepare(&field).err().unwrap().kind,
-        ErrorKind::Unsupported
-    );
+    let default = tree.prepare(&field).unwrap();
+    let mut reader = default.reader(0..3, 3, 50_000).unwrap();
+    let error = reader.try_next_batch().err().unwrap();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert_eq!(error.read_context.unwrap().entries, Some(1..2));
     let seen = std::rc::Rc::new(std::cell::Cell::new(0));
     let mut registry = DecoderRegistry::standard();
     registry

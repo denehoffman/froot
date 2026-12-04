@@ -1,6 +1,7 @@
 mod catalog;
 pub(crate) mod clones;
 mod conventional;
+mod memberwise;
 use crate::io::ByteSource;
 use crate::wire::Wire;
 use crate::{
@@ -9,12 +10,18 @@ use crate::{
     Schema,
 };
 pub use catalog::{SourceBasis, SourceCatalog, SourceClass, SourceCounter, SourceMember};
+pub use memberwise::{
+    DenseSequenceBuilder, MemberwiseBlock, MemberwiseDecodeContext, MemberwiseDecodeRequest,
+    MemberwiseDecoderFactory, MemberwiseDecoderPlan, PreparedMemberwiseDecoder,
+};
 use std::rc::Rc;
 
-/// Only objectwise transport is qualified by this slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeTransport {
+    /// Records serialized one object at a time.
     Objectwise,
+    /// Dense collection actions serialized one group of members at a time.
+    Memberwise,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecoderFraming {
@@ -43,6 +50,7 @@ pub enum DecoderInterpretation {
 /// concrete interpretation and never consult this registry during execution.
 pub struct DecoderRegistry {
     entries: Vec<Registration>,
+    memberwise: Vec<memberwise::Registration>,
     custom_only: Vec<Vec<u8>>,
     metadata_policy: MetadataPolicy,
     approved: Vec<(Vec<u8>, u16, u32)>,
@@ -57,6 +65,7 @@ impl DecoderRegistry {
     pub fn empty() -> Self {
         Self {
             entries: Vec::new(),
+            memberwise: Vec::new(),
             custom_only: Vec::new(),
             metadata_policy: MetadataPolicy::Strict,
             approved: Vec::new(),
@@ -83,6 +92,7 @@ impl DecoderRegistry {
             factory: Rc::new(clones::Clones),
             collection_header: true,
         });
+        registry.install_standard_memberwise();
         registry
     }
     pub fn register(
@@ -191,7 +201,7 @@ impl DecoderRegistry {
         source: SourceClass,
         budget: &MemoryBudget,
         depth: usize,
-        element: Option<SourceClass>,
+        element: Option<clones::ElementSource>,
     ) -> Result<PreparedDecoder, Error> {
         let entry = self
             .entries
@@ -239,10 +249,20 @@ impl DecoderRegistry {
             }
             conventional::prepare(&request)
         }
-        .map_err(|e| annotate(e, &request.source, None, "prepare", budget))?;
+        .map_err(|e| {
+            annotate_transport(
+                e,
+                &request.source,
+                None,
+                "prepare",
+                budget,
+                request.transport(),
+            )
+        })?;
         if !std::ptr::eq(prepared.data.budget.identity(), budget.identity())
             || !prepared.source_class().same_definition(&request.source)
             || prepared.interpretation() != request.interpretation
+            || prepared.transport() != request.transport()
         {
             return Err(request.error(
                 ErrorKind::InvalidHandle,
@@ -275,14 +295,20 @@ pub struct DecodeRequest<'a> {
     registry: &'a DecoderRegistry,
     budget: &'a MemoryBudget,
     depth: usize,
-    element: Option<SourceClass>,
+    element: Option<clones::ElementSource>,
     interpretation: DecoderInterpretation,
 }
 impl DecodeRequest<'_> {
     /// Actual contained-class evidence from an available collection header.
     /// Empty datasets may have no such evidence; no default is invented.
     pub fn element_class(&self) -> Option<&SourceClass> {
-        self.element.as_ref()
+        self.element.as_ref().map(|element| &element.source)
+    }
+    /// The transport selected for this representation during preparation.
+    pub fn transport(&self) -> DecodeTransport {
+        self.element
+            .as_ref()
+            .map_or(DecodeTransport::Objectwise, |element| element.transport)
     }
     pub fn source(&self) -> &SourceClass {
         &self.source
@@ -323,6 +349,7 @@ impl DecodeRequest<'_> {
                 schema,
                 framing,
                 interpretation: self.interpretation,
+                transport: self.transport(),
                 body: Box::new(plan),
                 budget: self.budget.clone(),
                 _charge: charge,
@@ -330,12 +357,13 @@ impl DecodeRequest<'_> {
         })
     }
     pub fn error(&self, kind: ErrorKind, context: &'static str) -> Error {
-        annotate(
+        annotate_transport(
             Error::codec(kind, context),
             &self.source,
             None,
             "prepare",
             self.budget,
+            self.transport(),
         )
     }
 }
@@ -344,6 +372,7 @@ struct PreparedData {
     schema: Schema,
     framing: DecoderFraming,
     interpretation: DecoderInterpretation,
+    transport: DecodeTransport,
     body: Box<dyn DecoderPlan>,
     budget: MemoryBudget,
     _charge: Reservation,
@@ -363,7 +392,22 @@ impl PreparedDecoder {
         &self.data.schema
     }
     pub fn transport(&self) -> DecodeTransport {
-        DecodeTransport::Objectwise
+        self.data.transport
+    }
+    pub(crate) fn annotate(
+        &self,
+        error: Error,
+        key_offset: Option<u64>,
+        stage: &'static str,
+    ) -> Error {
+        annotate_transport(
+            error,
+            self.source_class(),
+            key_offset,
+            stage,
+            &self.data.budget,
+            self.transport(),
+        )
     }
     pub(crate) fn run(
         &self,
@@ -375,12 +419,10 @@ impl PreparedDecoder {
             DecoderFraming::Counted => {
                 let (version, body) = input.frame_any()?;
                 if version != self.source_class().version() {
-                    let mut error = annotate(
+                    let mut error = self.annotate(
                         input.unsupported("nested source version differs from prepared decoder"),
-                        self.source_class(),
                         key_offset,
                         "decode",
-                        &self.data.budget,
                     );
                     error.object_context_mut().unwrap().observed_version = Some(version);
                     return Err(error);
@@ -396,12 +438,10 @@ impl PreparedDecoder {
             DecoderFraming::UncountedVersion => {
                 let version = input.u16()?;
                 if version != self.source_class().version() {
-                    let mut error = annotate(
+                    let mut error = self.annotate(
                         input.unsupported("uncounted source version differs from prepared decoder"),
-                        self.source_class(),
                         key_offset,
                         "decode",
-                        &self.data.budget,
                     );
                     error.object_context_mut().unwrap().observed_version = Some(version);
                     return Err(error);
@@ -416,15 +456,7 @@ impl PreparedDecoder {
                 Ok(())
             }
         })();
-        result.map_err(|e| {
-            annotate(
-                e,
-                self.source_class(),
-                key_offset,
-                "decode",
-                &self.data.budget,
-            )
-        })
+        result.map_err(|e| self.annotate(e, key_offset, "decode"))
     }
 }
 /// Bounded serialized input and owner-accounted workspace. It cannot traverse
@@ -592,11 +624,28 @@ pub struct ObjectContext {
     pub observed_version: Option<u16>,
 }
 pub(crate) fn annotate(
+    error: Error,
+    source: &SourceClass,
+    key_offset: Option<u64>,
+    stage: &'static str,
+    budget: &MemoryBudget,
+) -> Error {
+    annotate_transport(
+        error,
+        source,
+        key_offset,
+        stage,
+        budget,
+        DecodeTransport::Objectwise,
+    )
+}
+fn annotate_transport(
     mut error: Error,
     source: &SourceClass,
     key_offset: Option<u64>,
     stage: &'static str,
     budget: &MemoryBudget,
+    transport: DecodeTransport,
 ) -> Error {
     if let Some(context) = error.object_context_mut() {
         if context.key_offset.is_none() {
@@ -606,7 +655,7 @@ pub(crate) fn annotate(
         error.set_object_context(ObjectContext {
             source: SourceIdentity::new(source),
             key_offset,
-            transport: DecodeTransport::Objectwise,
+            transport,
             stage,
             accounting: budget.snapshot(),
             observed_version: None,
@@ -645,6 +694,7 @@ impl<S: ByteSource> RootFile<S> {
         registry: &DecoderRegistry,
     ) -> Result<ObjectPlan, Error> {
         let mut observed_version = None;
+        let mut observed_transport = DecodeTransport::Objectwise;
         let result = (|| {
             let bytes = self.payload(key, key.class_name())?;
             let origin = key.offset() + key.key_bytes() as u64;
@@ -660,6 +710,9 @@ impl<S: ByteSource> RootFile<S> {
             } else {
                 None
             };
+            if let Some(selector) = &selector {
+                observed_transport = selector.transport();
+            }
             drop(bytes);
             let (catalog_bytes, key_bytes, origin) = self.streamer_info()?;
             let catalog = SourceCatalog::parse(catalog_bytes, key_bytes, origin)?;
@@ -667,7 +720,7 @@ impl<S: ByteSource> RootFile<S> {
             let budget = self.memory_budget();
             let element = selector
                 .as_ref()
-                .map(|selector| catalog.resolve(selector.name.as_slice(), Some(selector.version)))
+                .map(|selector| selector.resolve(&catalog))
                 .transpose()?;
             let decoder = registry.prepare_with_element(source, &budget, 0, element)?;
             let charge = budget.reserve(std::mem::size_of::<ObjectPlan>() as u64)?;
@@ -695,7 +748,7 @@ impl<S: ByteSource> RootFile<S> {
                         basis: None,
                     },
                     key_offset: Some(key.offset()),
-                    transport: DecodeTransport::Objectwise,
+                    transport: observed_transport,
                     stage: "prepare",
                     accounting: self.accounting(),
                     observed_version,
@@ -746,15 +799,7 @@ impl<S: ByteSource> RootFile<S> {
                 charge,
             ))
         })();
-        result.map_err(|e| {
-            annotate(
-                e,
-                plan.source_class(),
-                Some(plan.key_offset),
-                "load",
-                &self.memory_budget(),
-            )
-        })
+        result.map_err(|e| plan.decoder.annotate(e, Some(plan.key_offset), "load"))
     }
 }
 
@@ -798,96 +843,16 @@ impl DecoderFactory for Standard {
                 },
             );
         }
-        let (checksum, dimensions) = match source.name() {
-            b"TLorentzVector" => (0xe3dec1a1, 4),
-            b"TVector3" => (0xabb6be1e, 3),
-            _ => return Err(request.error(ErrorKind::Unsupported, "standard physics class")),
-        };
-        if source.checksum() != Some(checksum) {
-            return Err(request.error(
-                ErrorKind::Unsupported,
-                "physics source checksum is not qualified",
-            ));
-        }
-        let mut members = source.members();
-        let base = members
-            .next()
-            .filter(|m| m.name == b"TObject" && m.type_code == 66 && m.base_version == Some(1))
-            .ok_or_else(|| request.error(ErrorKind::Unsupported, "physics base declaration"))?;
-        let base = request.prepare_child(base.name, base.base_version)?;
-        let momentum = if dimensions == 4 {
-            let member = members
-                .next()
-                .filter(|m| m.name == b"fP" && m.type_name == b"TVector3" && m.type_code == 61)
-                .ok_or_else(|| {
-                    request.error(ErrorKind::Unsupported, "physics momentum declaration")
-                })?;
-            Some(request.prepare_child(member.type_name, None)?)
+        let physics = PhysicsRecord::validate(source)
+            .map_err(|message| request.error(ErrorKind::Unsupported, message))?;
+        let base = request.prepare_child(b"TObject", Some(1))?;
+        let momentum = if physics == PhysicsRecord::Lorentz {
+            Some(request.prepare_child(b"TVector3", None)?)
         } else {
             None
         };
-        let scalar_names: &[&[u8]] = if dimensions == 4 {
-            &[b"fE"]
-        } else {
-            &[b"fX", b"fY", b"fZ"]
-        };
-        for name in scalar_names {
-            if !members.next().is_some_and(|m| {
-                m.name == *name
-                    && m.type_name == b"double"
-                    && m.type_code == 8
-                    && m.array_dim == 0
-                    && m.array_len == 0
-            }) {
-                return Err(request.error(ErrorKind::Unsupported, "physics scalar declaration"));
-            }
-        }
-        if members.next().is_some() {
-            return Err(request.error(ErrorKind::Unsupported, "extra physics source members"));
-        }
-        let schema = if let Some(momentum) = &momentum {
-            Schema::record(
-                &budget,
-                source.name(),
-                &[
-                    RecordField {
-                        name: b"TObject",
-                        value: FieldType::Record(base.schema()),
-                    },
-                    RecordField {
-                        name: b"fP",
-                        value: FieldType::Record(momentum.schema()),
-                    },
-                    RecordField {
-                        name: b"fE",
-                        value: FieldType::Primitive(PrimitiveType::F64),
-                    },
-                ],
-            )?
-        } else {
-            Schema::record(
-                &budget,
-                source.name(),
-                &[
-                    RecordField {
-                        name: b"TObject",
-                        value: FieldType::Record(base.schema()),
-                    },
-                    RecordField {
-                        name: b"fX",
-                        value: FieldType::Primitive(PrimitiveType::F64),
-                    },
-                    RecordField {
-                        name: b"fY",
-                        value: FieldType::Primitive(PrimitiveType::F64),
-                    },
-                    RecordField {
-                        name: b"fZ",
-                        value: FieldType::Primitive(PrimitiveType::F64),
-                    },
-                ],
-            )?
-        };
+        let dimensions = if momentum.is_some() { 4 } else { 3 };
+        let schema = PhysicsRecord::schema(source, &budget, &base, momentum.as_ref())?;
         request.finish(
             schema,
             DecoderFraming::Counted,
@@ -897,6 +862,94 @@ impl DecoderFactory for Standard {
                 dimensions,
             },
         )
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhysicsRecord {
+    Lorentz,
+    Vector,
+}
+impl PhysicsRecord {
+    fn scalar_names(self) -> &'static [&'static [u8]] {
+        match self {
+            Self::Lorentz => &[b"fE"],
+            Self::Vector => &[b"fX", b"fY", b"fZ"],
+        }
+    }
+
+    fn validate(source: &SourceClass) -> Result<Self, &'static str> {
+        let (record, checksum) = match (source.name(), source.version()) {
+            (b"TLorentzVector", 4) => (Self::Lorentz, 0xe3dec1a1),
+            (b"TVector3", 3) => (Self::Vector, 0xabb6be1e),
+            _ => return Err("standard physics class"),
+        };
+        if source.checksum() != Some(checksum) {
+            return Err("physics source checksum is not qualified");
+        }
+        let mut members = source.members();
+        if !members.next().is_some_and(|member| {
+            member.name == b"TObject" && member.type_code == 66 && member.base_version == Some(1)
+        }) {
+            return Err("physics base declaration");
+        }
+        if record == Self::Lorentz
+            && !members.next().is_some_and(|member| {
+                member.name == b"fP" && member.type_name == b"TVector3" && member.type_code == 61
+            })
+        {
+            return Err("physics momentum declaration");
+        }
+        for name in record.scalar_names() {
+            if !members.next().is_some_and(|member| {
+                member.name == *name
+                    && member.type_name == b"double"
+                    && member.type_code == 8
+                    && member.array_dim == 0
+                    && member.array_len == 0
+            }) {
+                return Err("physics scalar declaration");
+            }
+        }
+        if members.next().is_some() {
+            return Err("extra physics source members");
+        }
+        Ok(record)
+    }
+
+    fn schema(
+        source: &SourceClass,
+        budget: &MemoryBudget,
+        base: &PreparedDecoder,
+        momentum: Option<&PreparedDecoder>,
+    ) -> Result<Schema, Error> {
+        let base = RecordField {
+            name: b"TObject",
+            value: FieldType::Record(base.schema()),
+        };
+        let scalar = |name| RecordField {
+            name,
+            value: FieldType::Primitive(PrimitiveType::F64),
+        };
+        if let Some(momentum) = momentum {
+            Schema::record(
+                budget,
+                source.name(),
+                &[
+                    base,
+                    RecordField {
+                        name: b"fP",
+                        value: FieldType::Record(momentum.schema()),
+                    },
+                    scalar(b"fE"),
+                ],
+            )
+        } else {
+            Schema::record(
+                budget,
+                source.name(),
+                &[base, scalar(b"fX"), scalar(b"fY"), scalar(b"fZ")],
+            )
+        }
     }
 }
 impl DecoderPlan for Physics {

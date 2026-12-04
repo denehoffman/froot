@@ -518,7 +518,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             };
             let element = selector
                 .as_ref()
-                .map(|selector| catalog.resolve(selector.name.as_slice(), Some(selector.version)))
+                .map(|selector| selector.resolve(&catalog))
                 .transpose()?;
             Some(registry.prepare_with_element(source, &budget, 0, element)?)
         } else {
@@ -666,6 +666,10 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
             .as_ref()
             .map(|decoder| decoder.interpretation())
     }
+    /// The selected object decoder's transport when this field uses a decoder.
+    pub fn transport(&self) -> Option<crate::DecodeTransport> {
+        self.decoder.as_ref().map(|decoder| decoder.transport())
+    }
     pub fn explain(&self) -> ReadExplanation<'_> {
         let branch = self.metadata.branches.as_slice()[self.physical.index];
         ReadExplanation {
@@ -776,13 +780,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
     fn decode(&self, count: usize) -> Result<EventBatch, Error> {
         if let Some(decoder) = &self.decoder {
             return self.decode_records(count, decoder).map_err(|error| {
-                crate::decoder::annotate(
-                    error,
-                    decoder.source_class(),
-                    Some(self.metadata.key_offset),
-                    "event batch",
-                    &self.file.memory_budget(),
-                )
+                decoder.annotate(error, Some(self.metadata.key_offset), "event batch")
             });
         }
         let budget = self.file.memory_budget();

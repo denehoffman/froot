@@ -327,6 +327,16 @@ impl SequenceBuilder<'_> {
     pub(crate) fn validate_element(&self, index: usize) -> Result<(), Error> {
         self.storage.validate_row(self.start + index)
     }
+    pub(crate) fn validate_present_element(&self, index: usize) -> Result<(), Error> {
+        if self
+            .storage
+            .validity()
+            .is_some_and(|validity| validity.as_slice()[self.start + index] == 1)
+        {
+            return Err(invalid("dense sequence slot is marked absent"));
+        }
+        self.validate_element(index)
+    }
 }
 
 /// Byte-preserving bulk offsets and data; text validation remains explicit.

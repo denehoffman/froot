@@ -1,0 +1,153 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "producer_file": {
+    "file": "events.root",
+    "size": 21418,
+    "sha256": "24b89463582ffdeeedb5daa42cb01429df0be6bf21f8d2212ad12a6b6ce19d03"
+  },
+  "inventory": [
+    "class TClonesArray 4 3066088035",
+    "class TLorentzVector 4 3823026593",
+    "class TVector3 3 2880880158",
+    "key p4s 336 69 286",
+    "basket p4s 944 526 0 3",
+    "basket p4s 1882 701 3 6",
+    "basket p4s 3098 584 6 9",
+    "key v3s 691 69 184",
+    "basket v3s 1470 412 0 3",
+    "basket v3s 2583 515 3 6",
+    "basket v3s 3682 446 6 9"
+  ],
+  "standalone_headers": {
+    "p4s": {
+      "frame": 405,
+      "selector": 435,
+      "count": 451,
+      "actions": 459
+    },
+    "v3s": {
+      "frame": 760,
+      "selector": 790,
+      "count": 800,
+      "actions": 808
+    }
+  },
+  "entry_headers": {
+    "p4s/0": {
+      "frame": 1030,
+      "selector": 1059,
+      "count": 1075,
+      "actions": 1083
+    },
+    "p4s/1": {
+      "frame": 1097,
+      "selector": 1127,
+      "count": 1143,
+      "actions": 1151
+    },
+    "p4s/2": {
+      "frame": 1339,
+      "selector": 1368,
+      "count": 1384,
+      "actions": 1392
+    },
+    "p4s/3": {
+      "frame": 1968,
+      "selector": 1998,
+      "count": 2014,
+      "actions": 2022
+    },
+    "p4s/4": {
+      "frame": 2326,
+      "selector": 2355,
+      "count": 2371,
+      "actions": 2379
+    },
+    "p4s/5": {
+      "frame": 2393,
+      "selector": 2423,
+      "count": 2439,
+      "actions": 2447
+    },
+    "p4s/6": {
+      "frame": 3184,
+      "selector": 3213,
+      "count": 3229,
+      "actions": 3237
+    },
+    "p4s/7": {
+      "frame": 3483,
+      "selector": 3513,
+      "count": 3529,
+      "actions": 3537
+    },
+    "p4s/8": {
+      "frame": 3609,
+      "selector": 3638,
+      "count": 3654,
+      "actions": 3662
+    },
+    "v3s/0": {
+      "frame": 1556,
+      "selector": 1585,
+      "count": 1595,
+      "actions": 1603
+    },
+    "v3s/1": {
+      "frame": 1617,
+      "selector": 1647,
+      "count": 1657,
+      "actions": 1665
+    },
+    "v3s/2": {
+      "frame": 1781,
+      "selector": 1810,
+      "count": 1820,
+      "actions": 1828
+    },
+    "v3s/3": {
+      "frame": 2669,
+      "selector": 2699,
+      "count": 2709,
+      "actions": 2717
+    },
+    "v3s/4": {
+      "frame": 2901,
+      "selector": 2930,
+      "count": 2940,
+      "actions": 2948
+    },
+    "v3s/5": {
+      "frame": 2962,
+      "selector": 2992,
+      "count": 3002,
+      "actions": 3010
+    },
+    "v3s/6": {
+      "frame": 3768,
+      "selector": 3797,
+      "count": 3807,
+      "actions": 3815
+    },
+    "v3s/7": {
+      "frame": 3965,
+      "selector": 3995,
+      "count": 4005,
+      "actions": 4013
+    },
+    "v3s/8": {
+      "frame": 4061,
+      "selector": 4090,
+      "count": 4100,
+      "actions": 4108
+    }
+  },
+  "mutations": {
+    "negative_memberwise_count": 451,
+    "wrong_second_momentum_version": 543,
+    "changed_event_six_transport": 3198
+  }
+}
