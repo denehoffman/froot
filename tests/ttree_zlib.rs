@@ -330,7 +330,7 @@ mod enabled {
     }
 
     #[test]
-    fn decoded_metadata_errors_report_the_physical_compressed_key_extent() {
+    fn opens_preexisting_compressed_tree_with_user_info() {
         let file = RootFile::from_source(
             MemorySource::new(EVENTS),
             ReadOptions::with_budget(500_000).unwrap(),
@@ -339,11 +339,15 @@ mod enabled {
         let keys = file.key_catalog();
         let key = keys.key_latest(b"auxiliary").unwrap().unwrap();
         assert!(key.object_bytes() > key.record_bytes() - u32::from(key.key_bytes()));
-        let error = file.open_tree(&key).err().unwrap();
-        assert_eq!(error.kind, ErrorKind::Unsupported);
-        assert_eq!(error.context, "tree auxiliary object");
-        assert_eq!(error.offset, key.offset());
-        assert_eq!(error.requested_bytes, u64::from(key.record_bytes()));
+        let tree = file.open_tree(&key).unwrap();
+        let info = tree.load_user_info().unwrap().unwrap();
+        assert_eq!(info.len(), 1);
+        let froot::ObjectAvailability::Available(value) = info.entry(0).unwrap().object() else {
+            panic!("fixture TNamed is unavailable");
+        };
+        let record = value.record();
+        let name = record.field_named(b"fName").unwrap().unwrap();
+        assert_eq!(record.bytes(&name).unwrap(), b"example");
     }
 
     #[test]

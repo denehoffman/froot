@@ -7,6 +7,7 @@ mod projection;
 pub use projection::{PreparedProjection, ProjectionBatches, ProjectionReader};
 mod split;
 mod strings;
+mod user_info;
 use crate::io::ByteSource;
 use crate::leaf::LeafClass;
 use crate::resources::BudgetArray;
@@ -16,6 +17,7 @@ use crate::{
     Reservation, RootFile, Schema, Shape,
 };
 use std::{ops::Range, rc::Rc};
+pub use user_info::{ObjectAvailability, UnavailableUserObject, UserInfo, UserInfoEntry};
 
 #[derive(Clone, Copy, Default)]
 struct Branch {
@@ -113,6 +115,7 @@ struct Metadata {
     tree_name_start: usize,
     tree_name_len: usize,
     key_offset: u64,
+    user_info: Option<user_info::Location>,
     _charge: Reservation,
 }
 
@@ -207,16 +210,23 @@ impl<S: ByteSource> RootFile<S> {
             }
         }
         leaves.finish()?;
-        // Optional aliases, index, friends, UserInfo and reference branches
-        // are outside this scalar slice. A nonempty value is reported explicitly.
         if tree.u32()? != 0 || tree.u32()? != 0 || tree.u32()? != 0 {
             return Err(tree.unsupported("tree aliases or entry index"));
         }
-        for _ in 0..4 {
-            if tree.u32()? != 0 {
-                return Err(tree.unsupported("tree auxiliary object"));
-            }
+        if tree.u32()? != 0 || tree.u32()? != 0 {
+            return Err(tree.unsupported("tree auxiliary object"));
         }
+        let user_info_at = tree.at;
+        let user_info_present = !matches!(tree.pointer(&mut map)?, Pointer::Null);
+        if tree.u32()? != 0 {
+            return Err(tree.unsupported("tree auxiliary object"));
+        }
+        let user_info = user_info_present.then_some(user_info::Location {
+            at: user_info_at,
+            origin,
+            stored: key.compressed_extent(),
+            map,
+        });
         tree.finish()?;
         outer.finish()?;
         counted::qualify(&mut branches, count, bytes.as_slice());
@@ -255,6 +265,7 @@ impl<S: ByteSource> RootFile<S> {
                 tree_name_start,
                 tree_name_len,
                 key_offset: key.offset(),
+                user_info,
                 _charge: charge,
             }),
         })

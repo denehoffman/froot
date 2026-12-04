@@ -411,6 +411,17 @@ executed and never silently change the logical output. The
 framing, producer expectations, traceable mutations and exclusions for the
 unsplit objectwise event profile.
 
+`TTree::load_user_info()` explicitly loads the tree's optional ROOT `TList`.
+`None` represents an absent list and an empty `UserInfo` represents a stored list
+with zero entries. The snapshot retains list-level status and exposes links in
+stored order, including option bytes. Use `UserInfoEntry::same_target` to check
+whether two links in one snapshot point to the same object. `TNamed` and
+`TObjString` targets expose their class-specific byte fields and `TObject` base
+through the shared loaded-object API. Safely bounded targets with unavailable
+decoders carry an explicit descriptor. Snapshots and cloned loaded objects keep
+their file-owner budget charges and can be inspected after the reader is dropped.
+See the [UserInfo fixtures](tests/fixtures/ttree_user_info/README.md).
+
 `TClonesArray` version 4 loads through the same standalone object and unsplit
 TTree entry points for dense and sparse objectwise arrays and dense memberwise
 bypass arrays. Its logical record contains a `TObject`
@@ -801,6 +812,7 @@ cargo check --locked
 cargo test --locked
 python3 tests/fixtures/root_keys/generate.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
+python3 tests/fixtures/ttree_user_info/verify.py --check
 python3 tests/fixtures/physics/generate.py --check
 python3 tests/fixtures/physics_events/generate.py --check
 python3 tests/fixtures/clones_dense/generate.py --check
@@ -816,6 +828,7 @@ Pinned producer/readback checks run separately:
 ```sh
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
+direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
 direnv exec . python3 tests/fixtures/physics/generate.py --verify
 direnv exec . python3 tests/fixtures/physics_events/generate.py --verify
 direnv exec . python3 tests/fixtures/clones_dense/generate.py --verify

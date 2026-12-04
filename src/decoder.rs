@@ -2,6 +2,7 @@ mod catalog;
 pub(crate) mod clones;
 mod conventional;
 mod memberwise;
+mod metadata_objects;
 mod strings;
 mod vector;
 use crate::io::ByteSource;
@@ -115,6 +116,14 @@ impl DecoderRegistry {
                 collection_header: false,
             });
         }
+        for metadata in metadata_objects::MetadataObject::ALL {
+            registry.entries.push(Registration {
+                name: metadata.name.to_vec(),
+                version: 1,
+                factory: Rc::new(metadata),
+                collection_header: false,
+            });
+        }
         registry.install_standard_memberwise();
         registry
     }
@@ -178,6 +187,7 @@ impl DecoderRegistry {
             b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
         ) || crate::vector::VectorProfile::named(name).is_some()
             || crate::StringEncoding::named(name).is_some()
+            || metadata_objects::MetadataObject::handles(name)
             || self.custom_only.iter().any(|class| class == name)
     }
     pub fn set_metadata_policy(&mut self, policy: MetadataPolicy) {
@@ -434,6 +444,26 @@ impl PreparedDecoder {
             self.transport(),
         )
     }
+    pub(crate) fn load_value(
+        &self,
+        mut input: Wire<'_>,
+        key_offset: u64,
+    ) -> Result<LoadedObject, Error> {
+        let budget = &self.data.budget;
+        let charge = budget.reserve(LoadedObject::control_bytes())?;
+        let mut storage = crate::value::slots(budget, self.schema())?;
+        let mut builder = RecordBuilder::new(self.schema(), &mut storage);
+        self.run(&mut input, &mut builder, Some(key_offset))?;
+        input.finish()?;
+        crate::value::validate(&mut storage)?;
+        Ok(LoadedObject::new(
+            self.schema().clone(),
+            self.source_class().clone(),
+            storage,
+            charge,
+        ))
+    }
+
     pub(crate) fn run(
         &self,
         input: &mut Wire<'_>,
@@ -840,24 +870,12 @@ impl<S: ByteSource> RootFile<S> {
                     )
                 })?;
             let bytes = self.payload(&key, key.class_name())?;
-            (|| {
-                let budget = self.memory_budget();
-                let charge = budget.reserve(LoadedObject::control_bytes())?;
-                let mut slots = crate::value::slots(&budget, plan.schema())?;
-                let mut builder = RecordBuilder::new(plan.schema(), &mut slots);
-                let mut input = Wire::new(bytes.as_slice(), key.offset() + key.key_bytes() as u64);
-                plan.decoder
-                    .run(&mut input, &mut builder, Some(key.offset()))?;
-                input.finish()?;
-                crate::value::validate(&mut slots)?;
-                Ok(LoadedObject::new(
-                    plan.schema().clone(),
-                    plan.source_class().clone(),
-                    slots,
-                    charge,
-                ))
-            })()
-            .map_err(|error| key.attribute_payload_error(error))
+            plan.decoder
+                .load_value(
+                    Wire::new(bytes.as_slice(), key.offset() + key.key_bytes() as u64),
+                    key.offset(),
+                )
+                .map_err(|error| key.attribute_payload_error(error))
         })();
         result.map_err(|e| plan.decoder.annotate(e, Some(plan.key_offset), "load"))
     }

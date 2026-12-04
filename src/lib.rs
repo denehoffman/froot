@@ -28,8 +28,9 @@ pub use resources::{
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
 pub use strings::StringEncoding;
 pub use ttree::{
-    BatchReader, Batches, PreparedProjection, PreparedRead, ProjectionBatches, ProjectionReader,
-    ReadBranch, ReadExplanation, TTree,
+    BatchReader, Batches, ObjectAvailability, PreparedProjection, PreparedRead, ProjectionBatches,
+    ProjectionReader, ReadBranch, ReadExplanation, TTree, UnavailableUserObject, UserInfo,
+    UserInfoEntry,
 };
 pub use writer::{
     Aborted, CountedBranch, CountedTreeWriter, CountedValues, FileWriter, Finished, FixedLeaf,

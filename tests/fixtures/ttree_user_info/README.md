@@ -1,0 +1,32 @@
+# TTree UserInfo fixtures
+
+`events.root` and `events-zlib.root` were written by ROOT 6.40.04 and contain
+four trees. Each tree contains two ordinary scalar events.
+
+| Tree | Stored UserInfo |
+| --- | --- |
+| `absent` | Null `fUserInfo` pointer |
+| `empty` | Named `TList` with a unique ID and zero links |
+| `events` | Six ordered links to four targets, including two links to the same `TNamed`, a distinct equal-valued `TNamed`, a `TObjString`, and two links to a `TObject` |
+| `nested` | A `TObjArray` followed by a link to its enclosed `TNamed` |
+
+The files exercise raw text and option bytes, extended option lengths, persisted
+`TObject` unique IDs and status bits, and buffer-local reference tags. The
+`nested` tree exercises rejection when resolving a link requires interpreting an
+unavailable object's contents.
+
+`verify.py --verify` compiles the producer against the pinned ROOT runtime and
+reads back both files through ROOT. The C++ verifier inspects the persisted
+`fUserInfo` member directly so observing an absent list leaves it absent. The
+Python verifier independently inspects the tree payloads and checks the readback
+against `manifest.json`. Run `--check` for the ROOT-free manifest and file hash
+check.
+
+```sh
+python3 tests/fixtures/ttree_user_info/verify.py --check
+direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
+```
+
+`producer.cxx` accepts `generate <path> raw` or `generate <path> zlib`. After
+regenerating either file with the pinned runtime, run `verify.py --record-layout`
+in that environment to refresh the manifest.

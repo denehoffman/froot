@@ -304,6 +304,11 @@ impl LoadedObject {
     pub fn schema(&self) -> &Schema {
         &self.data.schema
     }
+    /// Whether these handles retain the same object in one loaded context.
+    pub fn same_instance(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.data, &other.data)
+    }
+
     pub fn source_class(&self) -> &SourceClass {
         &self.data.source
     }
