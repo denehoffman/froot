@@ -1,10 +1,14 @@
 //! ROOT's compressed key units and their block codecs.
 use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget};
 
+#[cfg(feature = "zstd")]
+mod zstd;
+
 const HEADER: usize = 9;
 const ZLIB: &[u8; 3] = b"ZL\x08";
 const LZ4: &[u8; 3] = b"L4\x01";
 const LZ4_CHECKSUM_BYTES: usize = 8;
+const ZSTD: &[u8; 3] = b"ZS\x01";
 
 /// Decompressed fields have no exact on-disk position within this unit.
 #[derive(Clone, Copy)]
@@ -56,6 +60,7 @@ struct Blocks<'a> {
 enum Algorithm {
     Zlib,
     Lz4,
+    Zstd,
 }
 struct Block<'a> {
     algorithm: Algorithm,
@@ -105,6 +110,18 @@ impl<'a> Blocks<'a> {
                     "ROOT LZ4 block exceeds stored extent",
                 )
             }
+            b"ZS" => {
+                if header[2] != ZSTD[2] {
+                    return Err(bad("invalid ROOT Zstandard compression method"));
+                }
+                require_zstd(self.offset)?;
+                (
+                    Algorithm::Zstd,
+                    9,
+                    "invalid ROOT Zstandard block lengths",
+                    "ROOT Zstandard block exceeds stored extent",
+                )
+            }
             _ => {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
@@ -150,6 +167,22 @@ fn require_lz4(offset: u64) -> Result<(), Error> {
             0,
         ))
     }
+}
+
+fn require_zstd(offset: u64) -> Result<(), Error> {
+    let reason = if !cfg!(feature = "zstd") {
+        "ROOT Zstandard feature is disabled"
+    } else if !cfg!(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        "ROOT Zstandard workspace profile is unqualified on this target"
+    } else {
+        return Ok(());
+    };
+    Err(Error::new(ErrorKind::Unsupported, reason, offset, 0))
 }
 
 /// Keep the physical header and replace one complete compressed body with fully
@@ -213,6 +246,8 @@ fn decode(
 ) -> Result<(), Error> {
     #[cfg(feature = "zlib")]
     let mut zlib: Option<ZlibDecoder> = None;
+    #[cfg(feature = "zstd")]
+    let mut zstd: Option<zstd::Decoder> = None;
     while let Some(block) = blocks.next()? {
         let (target, rest) = output.split_at_mut(block.output);
         match block.algorithm {
@@ -231,6 +266,18 @@ fn decode(
                 return require_zlib(block.offset);
             }
             Algorithm::Lz4 => decode_lz4(block, target)?,
+            Algorithm::Zstd => {
+                #[cfg(feature = "zstd")]
+                {
+                    let decoder = match &mut zstd {
+                        Some(decoder) => decoder,
+                        None => zstd.insert(zstd::Decoder::new(_budget, block.offset)?),
+                    };
+                    decoder.decode(block, target)?;
+                }
+                #[cfg(not(feature = "zstd"))]
+                return require_zstd(block.offset);
+            }
         }
         output = rest;
     }

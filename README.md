@@ -260,16 +260,20 @@ embedded baskets, displacement maps, external branch files,
 other value types and nested-directory TTree opening remain subsequent work.
 This is not the complete TTree release milestone.
 
-The default `zlib` and `lz4` features read compressed key payloads, `StreamerInfo`,
-and baskets. ROOT `ZL` blocks must finish a valid zlib stream with Adler-32
+The default `zlib`, `lz4`, and `zstd` features read compressed key payloads,
+`StreamerInfo`, and baskets. ROOT `ZL` blocks must finish a valid zlib stream with Adler-32
 integrity. ROOT `L4` blocks must pass the stored big-endian XXH64 checksum over
-the compressed bytes before raw-block decoding. Each block consumes its full
-input and produces the declared length. Basket entries and offset tables are
+the compressed bytes before raw-block decoding. A ROOT `ZS` block contains one
+Zstandard frame and verifies its frame checksum when present. Each block consumes
+its full input and produces the declared length. Basket entries and offset tables are
 interpreted after the entire unit is validated. Structure errors in decoded
 data identify the stored key or basket. Each reader codec can be enabled on its
 own. With `--no-default-features`, raw records work and required compressed
 units report `Unsupported`. The qualified zlib workspace profile uses x86-64
-with 64-bit pointers. Writer compression supports raw and zlib output.
+with 64-bit pointers. Zstandard uses statically linked, bundled Zstandard 1.5.7
+on x86-64 GNU/Linux and requires a C compiler to build. Native allocation
+callbacks admit and charge workspace to the same file owner as the stored and
+decoded buffers. Writer compression supports raw and zlib output.
 
 Standalone root-directory `TLorentzVector` version 4 and `TVector3` version 3
 objects now load as retained shared Record values, using an explicit decoder
@@ -845,6 +849,7 @@ python3 tests/fixtures/root_keys/generate.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/ttree_user_info/verify.py --check
 python3 tests/fixtures/ttree_lz4/verify.py --check
+python3 tests/fixtures/ttree_zstd/verify.py --check
 python3 tests/fixtures/multi_file_writer/verify.py --check
 python3 tests/fixtures/physics/generate.py --check
 python3 tests/fixtures/physics_events/generate.py --check
@@ -863,6 +868,7 @@ direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_lz4/verify.py --verify
+direnv exec . python3 tests/fixtures/ttree_zstd/verify.py --verify
 direnv exec . python3 tests/fixtures/multi_file_writer/verify.py --verify
 direnv exec . python3 tests/fixtures/physics/generate.py --verify
 direnv exec . python3 tests/fixtures/physics_events/generate.py --verify
@@ -896,6 +902,8 @@ The [zlib corpus](tests/fixtures/ttree_zlib/README.md) records compressed key
 and basket layouts, dependency features, and independent ROOT readback.
 The [LZ4 corpus](tests/fixtures/ttree_lz4/README.md) records stored checksums,
 compressed key and basket extents, a raw fallback key, and independent ROOT readback.
+The [Zstandard corpus](tests/fixtures/ttree_zstd/README.md) records checksummed
+and ordinary frames, native dependency provenance, and independent ROOT readback.
 The [multi-branch corpus](tests/fixtures/ttree_projection/README.md) records
 unequal basket boundaries and ROOT readback of Rust output from a projection.
 The [writer qualification](tests/fixtures/ttree_write/README.md) verifies fresh
