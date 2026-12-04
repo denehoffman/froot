@@ -353,6 +353,124 @@ impl Schema {
             }),
         })
     }
+    /// Copy checked selection graphs in caller order. A structured selection
+    /// owns a single-field projected schema, so its descendants keep one
+    /// uniform translation into that selection's native storage.
+    pub(crate) fn projection<'a, I>(
+        budget: &MemoryBudget,
+        name: &[u8],
+        dataset_classes: &[MetadataClass<'_>],
+        selected: I,
+    ) -> Result<Self, Error>
+    where
+        I: Iterator<Item = &'a FieldHandle> + Clone,
+    {
+        let overflow = || Error::codec(ErrorKind::ResourceLimit, "projection schema capacity");
+        let mut names = name.len();
+        let mut classes = dataset_classes.len();
+        for class in dataset_classes {
+            names = names.checked_add(class.name.len()).ok_or_else(overflow)?;
+        }
+        let roots = selected.clone().count();
+        let mut field_count = roots;
+        let mut node_count = 1usize;
+        for field in selected.clone() {
+            let source = &field.schema.data;
+            let old = source.fields.as_slice()[field.index];
+            if old.child.is_some() {
+                debug_assert_eq!(field.schema.len(), 1);
+                debug_assert_eq!(field.index, 0);
+                field_count = field_count
+                    .checked_add(source.fields.as_slice().len() - 1)
+                    .ok_or_else(overflow)?;
+                node_count = node_count
+                    .checked_add(source.records.as_slice().len() - 1)
+                    .ok_or_else(overflow)?;
+            }
+            for part in std::iter::once(&old).chain(
+                old.child
+                    .into_iter()
+                    .flat_map(|_| &source.fields.as_slice()[1..]),
+            ) {
+                names = names.checked_add(part.len).ok_or_else(overflow)?;
+                for class in source.class_evidence(part.classes) {
+                    names = names.checked_add(class.name.len()).ok_or_else(overflow)?;
+                    classes = classes.checked_add(1).ok_or_else(overflow)?;
+                }
+            }
+        }
+        let charge = budget.reserve(
+            (std::mem::size_of::<SchemaData>() + 2 * std::mem::size_of::<usize>()) as u64,
+        )?;
+        let mut arena = EvidenceArena {
+            names: budget.allocate_buffer(names)?,
+            classes: BudgetArray::filled(budget, classes, ClassEvidence::default(), 0)?,
+            name_at: 0,
+            class_at: 0,
+        };
+        arena.name(name);
+        let dataset_classes = arena.classes(dataset_classes.iter().copied());
+        let mut fields = BudgetArray::filled(
+            budget,
+            field_count,
+            Field {
+                start: 0,
+                len: 0,
+                shape: None,
+                classes: Span::default(),
+                child: None,
+            },
+            0,
+        )?;
+        let mut records = BudgetArray::filled(budget, node_count, RecordNode::default(), 0)?;
+        records.as_mut_slice()[0].fields.len = roots;
+        let mut field_at = roots;
+        let mut node_at = 1;
+        for (output, field) in selected.enumerate() {
+            let source = &field.schema.data;
+            let old = source.fields.as_slice()[field.index];
+            let mut copy = |entry: Field| {
+                let span =
+                    arena.name(&source.names.as_slice()[entry.start..entry.start + entry.len]);
+                Field {
+                    start: span.start,
+                    len: span.len,
+                    shape: entry.shape,
+                    classes: arena.classes(source.class_evidence(entry.classes)),
+                    child: entry.child.map(|node| node_at + node - 1),
+                }
+            };
+            fields.as_mut_slice()[output] = copy(old);
+            if old.child.is_some() {
+                let field_delta = field_at - 1;
+                for &entry in &source.fields.as_slice()[1..] {
+                    fields.as_mut_slice()[field_at] = copy(entry);
+                    field_at += 1;
+                }
+                for &entry in &source.records.as_slice()[1..] {
+                    records.as_mut_slice()[node_at] = RecordNode {
+                        fields: Span {
+                            start: entry.fields.start + field_delta,
+                            len: entry.fields.len,
+                        },
+                        optional: entry.optional,
+                    };
+                    node_at += 1;
+                }
+            }
+        }
+        Ok(Self {
+            data: Rc::new(SchemaData {
+                names: arena.names,
+                classes: arena.classes,
+                fields,
+                records,
+                dataset_name_len: name.len(),
+                dataset_classes,
+                _charge: charge,
+            }),
+        })
+    }
     pub fn fields(&self) -> Fields {
         self.fields_for(0)
     }

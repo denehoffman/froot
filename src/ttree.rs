@@ -1,4 +1,8 @@
+mod cache;
 mod objects;
+use cache::BasketCache;
+mod projection;
+pub use projection::{PreparedProjection, ProjectionBatches, ProjectionReader};
 mod split;
 use crate::io::ByteSource;
 use crate::leaf::LeafClass;
@@ -107,6 +111,21 @@ struct Metadata {
 pub struct TTree<'a, S> {
     file: &'a RootFile<S>,
     metadata: Rc<Metadata>,
+}
+struct FieldPreparation {
+    catalog: Option<crate::SourceCatalog>,
+    reserve_control: bool,
+}
+impl FieldPreparation {
+    fn catalog<S: ByteSource>(
+        &mut self,
+        file: &RootFile<S>,
+    ) -> Result<&crate::SourceCatalog, Error> {
+        if self.catalog.is_none() {
+            self.catalog = Some(file.source_catalog()?);
+        }
+        Ok(self.catalog.as_ref().expect("loaded source catalog"))
+    }
 }
 impl<S: ByteSource> RootFile<S> {
     pub fn open_tree(&self, key: &KeyDescriptor<'_>) -> Result<TTree<'_, S>, Error> {
@@ -484,7 +503,22 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         field: &FieldHandle,
         registry: &crate::DecoderRegistry,
     ) -> Result<PreparedRead<'a, S>, Error> {
-        self.prepare_selection(field, registry)
+        self.prepare_field(
+            field,
+            registry,
+            &mut FieldPreparation {
+                catalog: None,
+                reserve_control: true,
+            },
+        )
+    }
+    fn prepare_field(
+        &self,
+        field: &FieldHandle,
+        registry: &crate::DecoderRegistry,
+        preparation: &mut FieldPreparation,
+    ) -> Result<PreparedRead<'a, S>, Error> {
+        self.prepare_selection(field, registry, preparation)
             .map_err(|mut error| {
                 error.read_context = Some(crate::ReadContext {
                     dataset_key_offset: self.metadata.key_offset,
@@ -502,6 +536,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         &self,
         field: &FieldHandle,
         registry: &crate::DecoderRegistry,
+        preparation: &mut FieldPreparation,
     ) -> Result<PreparedRead<'a, S>, Error> {
         if !self.schema().owns(field) {
             return Err(Error::new(
@@ -522,8 +557,8 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         }
         let budget = self.file.memory_budget();
         let split_clones = if split::clones::is_selected(&self.metadata.branches, field.index) {
-            let catalog = self.file.source_catalog()?;
-            Some(split::clones::Plan::prepare(self, field, &catalog)?)
+            let catalog = preparation.catalog(self.file)?;
+            Some(split::clones::Plan::prepare(self, field, catalog)?)
         } else {
             validate_index(
                 &self.metadata,
@@ -535,11 +570,11 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             None
         };
         if branch.element.is_some() && split_clones.is_none() {
-            let catalog = self.file.source_catalog()?;
-            split::validate_selection(&self.metadata.branches, field.index, &catalog)?;
+            let catalog = preparation.catalog(self.file)?;
+            split::validate_selection(&self.metadata.branches, field.index, catalog)?;
         }
         let decoder = if branch.object {
-            let catalog = self.file.source_catalog()?;
+            let catalog = preparation.catalog(self.file)?;
             let source = catalog.resolve(
                 &self.metadata.bytes.as_slice()
                     [branch.class_start..branch.class_start + branch.class_len],
@@ -552,7 +587,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             };
             let element = selector
                 .as_ref()
-                .map(|selector| selector.resolve(&catalog))
+                .map(|selector| selector.resolve(catalog))
                 .transpose()?;
             Some(registry.prepare_with_element(source, &budget, 0, element)?)
         } else {
@@ -573,10 +608,10 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         } else {
             (None, field.clone())
         };
-        let charge = self
-            .file
-            .memory_budget()
-            .reserve(std::mem::size_of::<PreparedRead<'a, S>>() as u64)?;
+        let charge = preparation
+            .reserve_control
+            .then(|| budget.reserve(std::mem::size_of::<PreparedRead<'a, S>>() as u64))
+            .transpose()?;
         Ok(PreparedRead {
             file: self.file,
             metadata: self.metadata.clone(),
@@ -660,7 +695,7 @@ pub struct PreparedRead<'a, S> {
     physical: FieldHandle,
     decoder: Option<crate::PreparedDecoder>,
     split_clones: Option<split::clones::Plan>,
-    _charge: Reservation,
+    _charge: Option<Reservation>,
 }
 /// Physical work required by this prepared field selection. Event batches
 /// may cross these independently indexed, fully fetched decode units.
@@ -849,42 +884,35 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         if self.failed || self.next == self.end {
             return Ok(None);
         }
-        let mut count = self
-            .cap
-            .min(usize::try_from(self.end - self.next).unwrap_or(usize::MAX));
-        loop {
-            match self.decode(count) {
-                Ok(batch) => {
-                    self.next += count as u64;
-                    return Ok(Some(batch));
+        let (count, result) = fit_batch(self.next..self.end, self.cap, |count| self.decode(count));
+        match result {
+            Ok(batch) => {
+                self.next += count as u64;
+                Ok(Some(batch))
+            }
+            Err(mut error) => {
+                self.failed = error.kind != ErrorKind::ResourceLimit;
+                if error.read_context.is_none() {
+                    error.read_context = Some(crate::ReadContext {
+                        dataset_key_offset: self.metadata.key_offset,
+                        field_index: Some(self.physical.index),
+                        entries: Some(self.next..self.next + count as u64),
+                        accounting: self.file.accounting(),
+                    });
                 }
-                Err(error) if error.kind == ErrorKind::ResourceLimit && count > 1 => {
-                    count /= 2;
-                }
-                Err(error) => {
-                    if error.kind != ErrorKind::ResourceLimit {
-                        self.failed = true;
-                    }
-                    let mut error = error;
-                    if error.read_context.is_none() {
-                        error.read_context = Some(crate::ReadContext {
-                            dataset_key_offset: self.metadata.key_offset,
-                            field_index: Some(self.physical.index),
-                            entries: Some(self.next..self.next + count as u64),
-                            accounting: self.file.accounting(),
-                        });
-                    }
-                    return Err(error);
-                }
+                Err(error)
             }
         }
     }
     fn decode(&self, count: usize) -> Result<EventBatch, Error> {
+        self.decode_using(count, &mut BasketCache::default())
+    }
+    fn decode_using(&self, count: usize, cache: &mut BasketCache) -> Result<EventBatch, Error> {
         if let Some(plan) = &self.split_clones {
-            return plan.decode(self, count);
+            return plan.decode(self, count, cache);
         }
         if let Some(decoder) = &self.decoder {
-            return self.decode_records(count, decoder).map_err(|error| {
+            return self.decode_records(count, decoder, cache).map_err(|error| {
                 decoder.annotate(error, Some(self.metadata.key_offset), "event batch")
             });
         }
@@ -893,46 +921,48 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         use crate::batch::BatchScalar;
         let values =
             match self.field.shape() {
-                Some(Shape::Primitive(PrimitiveType::Bool)) => {
-                    BatchScalar::Bool(self.decode_scalar(count, false, |[byte]| match byte {
+                Some(Shape::Primitive(PrimitiveType::Bool)) => BatchScalar::Bool(
+                    self.decode_scalar(count, cache, false, |[byte]| match byte {
                         0 => Some(false),
                         1 => Some(true),
                         _ => None,
-                    })?)
-                }
-                Some(Shape::Primitive(PrimitiveType::I8)) => {
-                    BatchScalar::I8(
-                        self.decode_scalar(count, 0, |bytes| Some(i8::from_be_bytes(bytes)))?,
-                    )
-                }
-                Some(Shape::Primitive(PrimitiveType::U8)) => {
-                    BatchScalar::U8(
-                        self.decode_scalar(count, 0, |bytes| Some(u8::from_be_bytes(bytes)))?,
-                    )
-                }
+                    })?,
+                ),
+                Some(Shape::Primitive(PrimitiveType::I8)) => BatchScalar::I8(self.decode_scalar(
+                    count,
+                    cache,
+                    0,
+                    |bytes| Some(i8::from_be_bytes(bytes)),
+                )?),
+                Some(Shape::Primitive(PrimitiveType::U8)) => BatchScalar::U8(self.decode_scalar(
+                    count,
+                    cache,
+                    0,
+                    |bytes| Some(u8::from_be_bytes(bytes)),
+                )?),
                 Some(Shape::Primitive(PrimitiveType::I16)) => BatchScalar::I16(
-                    self.decode_scalar(count, 0, |bytes| Some(i16::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, cache, 0, |bytes| Some(i16::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::U16)) => BatchScalar::U16(
-                    self.decode_scalar(count, 0, |bytes| Some(u16::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, cache, 0, |bytes| Some(u16::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::I32)) => BatchScalar::I32(
-                    self.decode_scalar(count, 0, |bytes| Some(i32::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, cache, 0, |bytes| Some(i32::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::U32)) => BatchScalar::U32(
-                    self.decode_scalar(count, 0, |bytes| Some(u32::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, cache, 0, |bytes| Some(u32::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::I64)) => BatchScalar::I64(
-                    self.decode_scalar(count, 0, |bytes| Some(i64::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, cache, 0, |bytes| Some(i64::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::U64)) => BatchScalar::U64(
-                    self.decode_scalar(count, 0, |bytes| Some(u64::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, cache, 0, |bytes| Some(u64::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::F32)) => BatchScalar::F32(
-                    self.decode_scalar(count, 0., |bytes| Some(f32::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, cache, 0., |bytes| Some(f32::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::F64)) => BatchScalar::F64(
-                    self.decode_scalar(count, 0., |bytes| Some(f64::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, cache, 0., |bytes| Some(f64::from_be_bytes(bytes)))?,
                 ),
                 _ => {
                     return Err(Error::codec(
@@ -951,6 +981,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
     fn decode_scalar<T: Copy, const WIDTH: usize>(
         &self,
         count: usize,
+        cache: &mut BasketCache,
         initial: T,
         convert: fn([u8; WIDTH]) -> Option<T>,
     ) -> Result<BudgetArray<T>, Error> {
@@ -971,7 +1002,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             } else {
                 BasketEntries::Fixed(WIDTH)
             };
-            let basket = BasketView::load(self.file, &self.metadata, branch, i, layout)?;
+            let basket = cache.load(self.file, &self.metadata, branch, i, layout)?;
             let view = &basket.view;
             let raw = basket.raw.as_slice();
             for entry in start.max(self.next)..end.min(stop) {
@@ -1013,6 +1044,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                     })?;
                 filled += 1;
             }
+            cache.keep(branch, i, layout, basket);
         }
         if filled != count {
             return Err(Error::new(
@@ -1025,6 +1057,22 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         Ok(values)
     }
 }
+/// Try progressively smaller complete intervals. The caller advances only
+/// after success and decides how to dispose of optional work within an attempt.
+fn fit_batch(
+    range: Range<u64>,
+    cap: usize,
+    mut decode: impl FnMut(usize) -> Result<EventBatch, Error>,
+) -> (usize, Result<EventBatch, Error>) {
+    let mut count = cap.min(usize::try_from(range.end - range.start).unwrap_or(usize::MAX));
+    loop {
+        match decode(count) {
+            Err(error) if error.kind == ErrorKind::ResourceLimit && count > 1 => count /= 2,
+            result => return (count, result),
+        }
+    }
+}
+
 /// Fallible iterator adapter. It stops after one error; dropping it permits
 /// explicit retry of resource pressure on the underlying reader.
 pub struct Batches<'r, 'a, S> {
@@ -1052,7 +1100,7 @@ impl<S: ByteSource> Iterator for Batches<'_, '_, S> {
 }
 impl<S: ByteSource> std::iter::FusedIterator for Batches<'_, '_, S> {}
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum BasketEntries {
     Fixed(usize),
     Offsets,
@@ -1067,8 +1115,6 @@ struct BasketView {
 struct LoadedBasket {
     raw: BudgetBuffer,
     offset: u64,
-    start: u64,
-    end: u64,
     stored: Option<crate::compression::StoredExtent>,
     view: BasketView,
 }
@@ -1092,13 +1138,26 @@ impl BasketView {
         basket: usize,
         layout: BasketEntries,
     ) -> Result<LoadedBasket, Error> {
+        Self::load_reusing(file, metadata, branch, basket, layout, None)
+    }
+    fn load_reusing<S: ByteSource>(
+        file: &RootFile<S>,
+        metadata: &Metadata,
+        branch: Branch,
+        basket: usize,
+        layout: BasketEntries,
+        reuse: Option<BudgetBuffer>,
+    ) -> Result<LoadedBasket, Error> {
         let start = indexed_u64(metadata, branch.basket_entries, basket);
         let end = indexed_u64(metadata, branch.basket_entries, basket + 1);
         let entries = end - start;
         let offset = indexed_u64(metadata, branch.basket_seeks, basket);
         let size = indexed_u32(metadata, branch.basket_bytes, basket) as usize;
         let budget = file.memory_budget();
-        let mut data = budget.allocate_at(size, "complete ROOT basket", offset)?;
+        let mut data = match reuse {
+            Some(buffer) => buffer,
+            None => budget.allocate_at(size, "complete ROOT basket", offset)?,
+        };
         file.source()
             .read_exact_at(offset, data.as_mut_slice())
             .map_err(|cause| Error::io("TTree basket fetch", offset, size as u64, cause))?;
@@ -1206,8 +1265,6 @@ impl BasketView {
         Ok(LoadedBasket {
             raw: data,
             offset,
-            start,
-            end,
             stored,
             view: Self {
                 key_bytes,

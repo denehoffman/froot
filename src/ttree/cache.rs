@@ -1,0 +1,143 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BasketKey {
+    branch: usize,
+    basket: usize,
+    layout: BasketEntries,
+}
+struct CachedBasket {
+    key: BasketKey,
+    basket: LoadedBasket,
+}
+struct Store {
+    slots: BudgetArray<Option<CachedBasket>>,
+    next: usize,
+    bytes: usize,
+    limit: usize,
+}
+
+/// A reader-local cache of validated basket bytes. The source, tree, and
+/// physical branch inventory are fixed for its lifetime.
+#[derive(Default)]
+pub(super) struct BasketCache(Option<Store>);
+impl BasketCache {
+    pub(super) fn new(
+        budget: &crate::MemoryBudget,
+        selections: usize,
+        bytes: usize,
+    ) -> Result<Self, Error> {
+        let descriptor_bytes = std::mem::size_of::<Option<CachedBasket>>();
+        let slots = selections.min(bytes / descriptor_bytes);
+        if slots == 0 {
+            return Ok(Self::default());
+        }
+        match BudgetArray::empty_slots(budget, slots) {
+            Ok(storage) => Ok(Self(Some(Store {
+                slots: storage,
+                next: 0,
+                bytes: 0,
+                limit: bytes - slots * descriptor_bytes,
+            }))),
+            Err(error) if error.kind == ErrorKind::ResourceLimit => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.0.as_ref().map_or(0, |store| {
+            store.bytes + std::mem::size_of_val(store.slots.as_slice())
+        })
+    }
+
+    /// Drop optional cache storage, including descriptors, when necessary work
+    /// cannot fit. The same interval is retried with the cache disabled.
+    pub(super) fn release(&mut self) -> bool {
+        self.0.take().is_some()
+    }
+
+    pub(super) fn load<S: ByteSource>(
+        &mut self,
+        file: &RootFile<S>,
+        metadata: &Metadata,
+        branch: Branch,
+        basket: usize,
+        layout: BasketEntries,
+    ) -> Result<LoadedBasket, Error> {
+        let key = BasketKey {
+            branch: branch.name_start,
+            basket,
+            layout,
+        };
+        let mut reuse = None;
+        if let Some(store) = &mut self.0 {
+            if let Some(index) = store
+                .slots
+                .as_slice()
+                .iter()
+                .position(|slot| slot.as_ref().is_some_and(|cached| cached.key == key))
+            {
+                return Ok(store.take(index).expect("cache hit").basket);
+            }
+            if store.slots.as_slice().iter().all(Option::is_some) {
+                let candidate = store.take(store.next).expect("full cache").basket;
+                let size = indexed_u32(metadata, branch.basket_bytes, basket) as usize;
+                // A cache owns its bytes exclusively. Same-size storage can be
+                // filled again after eviction, with its reservation intact.
+                if candidate.stored.is_none() && candidate.raw.len() == size {
+                    reuse = Some(candidate.raw);
+                }
+            }
+        }
+        BasketView::load_reusing(file, metadata, branch, basket, layout, reuse)
+    }
+
+    pub(super) fn keep(
+        &mut self,
+        branch: Branch,
+        basket: usize,
+        layout: BasketEntries,
+        loaded: LoadedBasket,
+    ) {
+        let Some(store) = &mut self.0 else {
+            return;
+        };
+        let bytes = loaded.raw.len();
+        if bytes > store.limit {
+            return;
+        }
+        while store.bytes > store.limit - bytes {
+            store.take(store.next);
+            store.advance();
+        }
+        let index = store
+            .slots
+            .as_slice()
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(store.next);
+        store.take(index);
+        store.slots.as_mut_slice()[index] = Some(CachedBasket {
+            key: BasketKey {
+                branch: branch.name_start,
+                basket,
+                layout,
+            },
+            basket: loaded,
+        });
+        store.bytes += bytes;
+        if index == store.next {
+            store.advance();
+        }
+    }
+}
+impl Store {
+    fn take(&mut self, index: usize) -> Option<CachedBasket> {
+        let basket = self.slots.as_mut_slice()[index].take()?;
+        self.bytes -= basket.basket.raw.len();
+        Some(basket)
+    }
+    fn advance(&mut self) {
+        self.next = (self.next + 1) % self.slots.as_slice().len();
+    }
+}

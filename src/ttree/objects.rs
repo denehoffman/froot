@@ -30,6 +30,7 @@ impl<S: ByteSource> BatchReader<'_, S> {
         &self,
         count: usize,
         decoder: &crate::PreparedDecoder,
+        cache: &mut BasketCache,
     ) -> Result<EventBatch, Error> {
         let budget = self.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
@@ -44,7 +45,7 @@ impl<S: ByteSource> BatchReader<'_, S> {
                 continue;
             }
             let basket =
-                BasketView::load(self.file, &self.metadata, branch, i, BasketEntries::Offsets)?;
+                cache.load(self.file, &self.metadata, branch, i, BasketEntries::Offsets)?;
             for entry in start.max(self.next)..end.min(stop) {
                 let range = basket
                     .view
@@ -83,6 +84,7 @@ impl<S: ByteSource> BatchReader<'_, S> {
                 })?;
                 filled += 1;
             }
+            cache.keep(branch, i, BasketEntries::Offsets, basket);
         }
         if filled != count {
             return Err(Error::new(

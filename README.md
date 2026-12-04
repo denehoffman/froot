@@ -145,10 +145,22 @@ physical field, entry range and current accounting. Row views may outlive mappin
 iterators, but cannot outlive their batch. Caller mapping code is responsible for
 its declared validation and any allocations it makes.
 
-This slice still selects one top-level primitive or physics field per read plan.
-Mapping a physics record uses the plan's logical output field, preserving the
-separate source-class identity and ROOT decoder selection. It adds no implicit
-numeric conversion, owned row construction or native application-struct slice.
+`TTree::prepare_projection(&[field_a, field_b])` prepares multiple fields in
+caller order. Use the projection's schema to find output handles and its
+`explain()` iterator to inspect each field's physical branches. The same
+`EventBatch` exposes all selected columns and original entry coordinates.
+`prepare_mapping` can bind a typed view to any projected field. Per-field
+source handles and class evidence are available through `source_field_for`
+and `source_class_for` on the batch.
+
+The projection completes each branch in turn and keeps compact output while
+reading the next. Split collections stage only the member bytes for the
+requested entries, so their count and member baskets can be released in turn.
+`reader_with_cache` optionally retains recently used whole baskets within a
+caller-specified byte target and the same file-owner budget. Reused storage
+stays charged. Under pressure the reader releases the optional cache before
+reducing the interval. Results are published only after every selected field
+has been checked for the same entries.
 
 Preparation resolves one exact field and validates its required index/layout.
 `explain()` describes the physical branch, basket count/index capacity, and
@@ -764,6 +776,8 @@ The [scalar corpus](tests/fixtures/ttree_scalars/README.md) verifies every scala
 target and its exact values in fresh Rust output with pinned ROOT.
 The [zlib corpus](tests/fixtures/ttree_zlib/README.md) records compressed key
 and basket layouts, dependency features, and independent ROOT readback.
+The [multi-branch corpus](tests/fixtures/ttree_projection/README.md) records
+unequal basket boundaries and ROOT readback of Rust output from a projection.
 The [writer qualification](tests/fixtures/ttree_write/README.md) verifies fresh
 Rust outputs independently with ROOT and records reproducible output hashes.
 

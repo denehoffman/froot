@@ -269,7 +269,7 @@ pub struct RecordView<'a> {
     storage: &'a RecordStorage,
     row: usize,
     node: usize,
-    field_offset: usize,
+    field_offset: isize,
 }
 impl<'a> RecordView<'a> {
     // Schema::record copies record descriptors contiguously. Binding checks
@@ -284,7 +284,8 @@ impl<'a> RecordView<'a> {
             storage: self.storage,
             row: self.row,
             node: 0,
-            field_offset: self.field_offset + self.schema.record_start(self.node),
+            field_offset: backing_index(self.schema.record_start(self.node), self.field_offset)
+                as isize,
         }
     }
     pub(crate) fn compatible(&self, schema: &Schema) -> bool {
@@ -331,7 +332,7 @@ impl<'a> RecordView<'a> {
         }
         Ok(self
             .storage
-            .scalar(self.field_offset + field.index, self.row))
+            .scalar(backing_index(field.index, self.field_offset), self.row))
     }
     pub fn f64(&self, field: &FieldHandle) -> Result<f64, Error> {
         match self.scalar(field)? {
@@ -352,7 +353,7 @@ pub struct RecordColumns<'a> {
     schema: &'a Schema,
     storage: &'a RecordStorage,
     node: usize,
-    field_offset: usize,
+    field_offset: isize,
 }
 impl<'a> RecordColumns<'a> {
     pub fn len(&self) -> usize {
@@ -368,7 +369,7 @@ impl<'a> RecordColumns<'a> {
         schema: &'a Schema,
         storage: &'a RecordStorage,
         node: usize,
-        field_offset: usize,
+        field_offset: isize,
     ) -> Self {
         Self {
             schema,
@@ -423,6 +424,12 @@ pub trait ValueMapping {
 fn invalid(context: &'static str) -> Error {
     Error::new(ErrorKind::InvalidRequest, context, 0, 0)
 }
+pub(crate) fn backing_index(index: usize, offset: isize) -> usize {
+    index
+        .checked_add_signed(offset)
+        .expect("validated schema storage binding")
+}
+
 pub(crate) fn compatible(left: crate::Fields, right: crate::Fields, depth: usize) -> bool {
     compatible_at(left, right, depth, None)
 }

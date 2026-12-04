@@ -490,14 +490,29 @@ pub(crate) fn sequence<'a>(
     schema: &'a Schema,
     storage: &'a RecordStorage,
     field: &FieldHandle,
-    offset: usize,
+    offset: isize,
+) -> Result<SequenceColumns<'a>, Error> {
+    sequence_at(
+        schema,
+        storage,
+        field,
+        backing_index(field.index, offset),
+        offset,
+    )
+}
+pub(crate) fn sequence_at<'a>(
+    schema: &'a Schema,
+    storage: &'a RecordStorage,
+    field: &FieldHandle,
+    backing_field: usize,
+    offset: isize,
 ) -> Result<SequenceColumns<'a>, Error> {
     let VariableColumn::Sequence {
         offsets,
         elements,
         source,
         ..
-    } = storage.variable(field.index + offset)?
+    } = storage.variable(backing_field)?
     else {
         return Err(invalid("sequence field required"));
     };
@@ -515,7 +530,7 @@ pub(crate) fn sequence<'a>(
 impl<'a> RecordView<'a> {
     pub fn bytes(&self, field: &FieldHandle) -> Result<&'a [u8], Error> {
         self.check(field)?;
-        bytes(self.storage, field.index + self.field_offset)?.row(self.row)
+        bytes(self.storage, backing_index(field.index, self.field_offset))?.row(self.row)
     }
     pub fn sequence(&self, field: &FieldHandle) -> Result<SequenceView<'a>, Error> {
         self.check(field)?;

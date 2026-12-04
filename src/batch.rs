@@ -4,6 +4,7 @@ use crate::{Error, ErrorKind, FieldHandle, MemoryBudget, Reservation};
 use std::{ops::Range, rc::Rc};
 
 enum BatchValues {
+    Projection(crate::resources::BudgetArray<Option<EventBatch>>),
     Scalar(BatchScalar),
     Record {
         storage: crate::value::RecordStorage,
@@ -19,7 +20,7 @@ struct BatchData {
     _charge: Reservation,
 }
 /// Immutable decoded values with original dataset entry coordinates. Clones
-/// share one charged allocation and never retain a file/source dependency.
+/// share the charged storage and never retain a file/source dependency.
 #[derive(Clone)]
 pub struct EventBatch {
     data: Rc<BatchData>,
@@ -50,6 +51,7 @@ impl EventBatch {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// The first field in selection order. Use the schema to inspect all fields.
     pub fn field(&self) -> &FieldHandle {
         &self.data.field
     }
@@ -70,34 +72,86 @@ impl EventBatch {
         }
         Ok(self.data.start + row as u64)
     }
-    pub fn column(&self, field: &FieldHandle) -> Result<Column<'_>, Error> {
-        if !self.data.field.same(field) {
-            return Err(Error::new(
+    pub(crate) fn selected(&self, field: &FieldHandle) -> Result<&Self, Error> {
+        let selected = match &self.data.values {
+            BatchValues::Projection(columns) if self.schema().contains(0, field) => {
+                columns.as_slice()[field.index].as_ref()
+            }
+            BatchValues::Projection(_) => None,
+            _ => self.field().same(field).then_some(self),
+        };
+        selected.ok_or_else(|| {
+            Error::codec(
                 ErrorKind::InvalidHandle,
                 "field is foreign or unselected in this batch",
-                0,
-                0,
-            ));
-        }
-        match &self.data.values {
+            )
+        })
+    }
+
+    pub fn column(&self, field: &FieldHandle) -> Result<Column<'_>, Error> {
+        let selected = self.selected(field)?;
+        match &selected.data.values {
             BatchValues::Scalar(values) => Ok(Column {
                 values: ColumnValues::Primitive(values.view()),
             }),
             BatchValues::Record { storage, .. } => {
-                Column::from_record(self.schema(), storage, field, 0)
+                let selected_field = selected.field().index;
+                let offset = match (
+                    selected.schema().child(selected_field),
+                    self.schema().child(field.index),
+                ) {
+                    (Some(source), Some(target)) => {
+                        selected.schema().record_start(source) as isize
+                            - self.schema().record_start(target) as isize
+                    }
+                    _ => 0,
+                };
+                Column::from_record_at(self.schema(), storage, field, selected_field, offset)
+            }
+            BatchValues::Projection(_) => {
+                unreachable!("projection selections store individual columns")
             }
         }
     }
     pub fn source_class(&self) -> Option<&crate::SourceClass> {
-        match &self.data.values {
+        self.source_class_for(self.field())
+            .expect("first selected field")
+    }
+    pub fn source_class_for(
+        &self,
+        field: &FieldHandle,
+    ) -> Result<Option<&crate::SourceClass>, Error> {
+        Ok(match &self.selected(field)?.data.values {
             BatchValues::Record { source, .. } => Some(source),
             _ => None,
-        }
+        })
     }
     pub fn source_field(&self) -> &FieldHandle {
-        match &self.data.values {
+        self.source_field_for(self.field())
+            .expect("first selected field")
+    }
+    pub fn source_field_for(&self, field: &FieldHandle) -> Result<&FieldHandle, Error> {
+        let selected = self.selected(field)?;
+        Ok(match &selected.data.values {
             BatchValues::Record { discovery, .. } => discovery,
-            _ => self.field(),
+            _ => selected.field(),
+        })
+    }
+    pub(crate) fn projection(
+        field: FieldHandle,
+        start: u64,
+        rows: usize,
+        columns: crate::resources::BudgetArray<Option<Self>>,
+        charge: Reservation,
+    ) -> Self {
+        Self {
+            data: Rc::new(BatchData {
+                field,
+                start,
+                rows,
+                values: BatchValues::Projection(columns),
+                _charge: charge,
+            }),
         }
     }
     pub(crate) fn records(
@@ -146,12 +200,27 @@ impl<'a> Column<'a> {
         schema: &'a crate::Schema,
         storage: &'a crate::value::RecordStorage,
         field: &FieldHandle,
-        offset: usize,
+        offset: isize,
+    ) -> Result<Self, Error> {
+        Self::from_record_at(
+            schema,
+            storage,
+            field,
+            crate::value::backing_index(field.index, offset),
+            offset,
+        )
+    }
+    fn from_record_at(
+        schema: &'a crate::Schema,
+        storage: &'a crate::value::RecordStorage,
+        field: &FieldHandle,
+        backing_field: usize,
+        offset: isize,
     ) -> Result<Self, Error> {
         use crate::Shape;
         let values = match field.shape() {
             Some(Shape::Primitive(_)) => {
-                ColumnValues::Primitive(storage.primitive_column(field.index + offset))
+                ColumnValues::Primitive(storage.primitive_column(backing_field))
             }
             Some(Shape::Record) => ColumnValues::Record(crate::RecordColumns::new_at(
                 schema,
@@ -159,12 +228,15 @@ impl<'a> Column<'a> {
                 schema.child(field.index).expect("validated record node"),
                 offset,
             )),
-            Some(Shape::Bytes) => ColumnValues::Bytes(crate::value::variable::bytes(
+            Some(Shape::Bytes) => {
+                ColumnValues::Bytes(crate::value::variable::bytes(storage, backing_field)?)
+            }
+            Some(Shape::Sequence) => ColumnValues::Sequence(crate::value::variable::sequence_at(
+                schema,
                 storage,
-                field.index + offset,
-            )?),
-            Some(Shape::Sequence) => ColumnValues::Sequence(crate::value::variable::sequence(
-                schema, storage, field, offset,
+                field,
+                backing_field,
+                offset,
             )?),
             Some(Shape::Optional) | None => return Err(column_type()),
         };

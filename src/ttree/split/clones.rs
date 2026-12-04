@@ -420,79 +420,110 @@ impl Plan {
         &self,
         reader: &BatchReader<'_, S>,
         count: usize,
+        cache: &mut BasketCache,
     ) -> Result<EventBatch, Error> {
         let budget = reader.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
-        let mut storage = RecordStorage::new(&budget, reader.field.schema(), count)?;
-        let mut counts = BasketCursor::default();
-        let mut members: [BasketCursor; MAX_MEMBERS] =
-            std::array::from_fn(|_| BasketCursor::default());
-        let inventory = &reader.metadata.branches;
-        let maximum = inventory.as_slice()[self.master]
+        let offset_count = count.checked_add(1).ok_or_else(|| {
+            Error::codec(ErrorKind::ResourceLimit, "split clones batch offset count")
+        })?;
+        let mut offsets =
+            BudgetArray::filled(&budget, offset_count, 0usize, reader.metadata.key_offset)?;
+        let maximum = reader.metadata.branches.as_slice()[self.master]
             .element
             .expect("count branch")
             .maximum;
-        for row in 0..count {
-            let entry = reader.next + row as u64;
-            let mut decode = || -> Result<(), Error> {
-                let mut count = counts.entry(reader, self.master, entry, BasketEntries::Offsets)?;
-                let slots = count.u32()?;
+        let stop = reader.next + count as u64;
+        let range = reader.next..stop;
+        visit_entries(
+            reader,
+            cache,
+            self.master,
+            range.clone(),
+            BasketEntries::Offsets,
+            |row, mut input| {
+                let slots = input.u32()?;
                 if slots > maximum {
-                    return Err(count.bad("invalid split clones count"));
+                    return Err(input.bad("invalid split clones count"));
                 }
-                count.finish()?;
-                let slots = slots as usize;
-                let mut actions = [const { None }; MAX_MEMBERS];
-                for ((binding, cursor), action) in self
-                    .members
-                    .iter()
-                    .flatten()
-                    .zip(&mut members)
-                    .zip(&mut actions)
-                {
-                    let wire = cursor.entry(
-                        reader,
-                        binding.branch,
-                        entry,
-                        BasketEntries::PossiblyEmpty,
-                    )?;
-                    if slots.checked_mul(binding.spec.width()) != Some(wire.remaining()) {
-                        return Err(wire.bad("split clones member extent differs from count"));
+                let offsets = offsets.as_mut_slice();
+                offsets[row + 1] = offsets[row]
+                    .checked_add(slots as usize)
+                    .ok_or_else(|| input.bad("split clones slot extent overflow"))?;
+                input.finish()
+            },
+        )
+        .map_err(|error| self.annotate(reader, error))?;
+        let offsets = offsets.as_slice();
+        let slots = offsets[count];
+        let width = self
+            .members
+            .iter()
+            .flatten()
+            .map(|column| column.spec.width())
+            .sum::<usize>();
+        let packed_bytes = slots.checked_mul(width).ok_or_else(|| {
+            Error::codec(ErrorKind::ResourceLimit, "split clones projected columns")
+        })?;
+        let mut packed = budget.allocate_at(
+            packed_bytes,
+            "split clones projected columns",
+            reader.metadata.key_offset,
+        )?;
+        let mut starts = [0; MAX_MEMBERS];
+        let mut at = 0;
+        for (index, binding) in self.members.iter().flatten().enumerate() {
+            starts[index] = at;
+            let width = binding.spec.width();
+            visit_entries(
+                reader,
+                cache,
+                binding.branch,
+                range.clone(),
+                BasketEntries::PossiblyEmpty,
+                |row, mut input| {
+                    let begin = at + offsets[row] * width;
+                    let end = at + offsets[row + 1] * width;
+                    if input.remaining() != end - begin {
+                        return Err(input.bad("split clones member extent differs from count"));
                     }
-                    *action = Some((binding.spec, wire));
-                }
-                let mut record = RecordBuilder::for_row(reader.field.schema(), &mut storage, row);
-                let mut sequence = record.sequence(reader.field.name(), slots)?;
-                sequence.source(&self.source)?;
-                for slot in 0..slots {
-                    let result = (|| {
-                        let mut output = sequence.element(slot)?;
-                        decode_slot(&mut output, 0, &mut actions)?;
-                        sequence.validate_present_element(slot)
-                    })();
-                    result.map_err(|mut error| {
-                        error.set_element_index(slot);
-                        error
-                    })?;
-                }
-                storage.validate_row(row)
-            };
-            decode().map_err(|mut error| {
-                error.read_context = Some(crate::ReadContext {
-                    dataset_key_offset: reader.metadata.key_offset,
-                    field_index: Some(reader.physical.index),
-                    entries: Some(entry..entry + 1),
-                    accounting: budget.snapshot(),
-                });
-                crate::decoder::annotate_transport(
-                    error,
-                    &self.source,
-                    Some(reader.metadata.key_offset),
-                    "split clones event",
-                    &budget,
-                    crate::DecodeTransport::Split,
-                )
-            })?;
+                    if matches!(binding.spec.member().value, MemberValue::Bits) {
+                        let mut status = input.clone();
+                        for slot in 0..offsets[row + 1] - offsets[row] {
+                            if status.u32()? & (1 << 4) != 0 {
+                                let mut error =
+                                    status.unsupported("persistent split TObject reference");
+                                error.set_element_index(slot);
+                                return Err(error);
+                            }
+                        }
+                    }
+                    packed.as_mut_slice()[begin..end].copy_from_slice(input.take(end - begin)?);
+                    Ok(())
+                },
+            )
+            .map_err(|error| self.annotate(reader, error))?;
+            at += slots * width;
+        }
+        let mut storage = RecordStorage::new(&budget, reader.field.schema(), count)?;
+        for row in 0..count {
+            let mut actions = [const { None }; MAX_MEMBERS];
+            for (index, binding) in self.members.iter().flatten().enumerate() {
+                let at = starts[index];
+                let width = binding.spec.width();
+                let data =
+                    &packed.as_slice()[at + offsets[row] * width..at + offsets[row + 1] * width];
+                actions[index] = Some((binding.spec, Wire::new(data, 0)));
+            }
+            let mut record = RecordBuilder::for_row(reader.field.schema(), &mut storage, row);
+            let mut sequence =
+                record.sequence(reader.field.name(), offsets[row + 1] - offsets[row])?;
+            sequence.source(&self.source)?;
+            for slot in 0..sequence.len() {
+                decode_slot(&mut sequence.element(slot)?, 0, &mut actions)?;
+                sequence.validate_present_element(slot)?;
+            }
+            storage.validate_row(row)?;
         }
         crate::value::validate(&mut storage)?;
         Ok(EventBatch::records(
@@ -505,6 +536,62 @@ impl Plan {
             charge,
         ))
     }
+
+    fn annotate<S: ByteSource>(&self, reader: &BatchReader<'_, S>, error: Error) -> Error {
+        crate::decoder::annotate_transport(
+            error,
+            &self.source,
+            Some(reader.metadata.key_offset),
+            "split clones event",
+            &reader.file.memory_budget(),
+            crate::DecodeTransport::Split,
+        )
+    }
+}
+
+fn visit_entries<S: ByteSource>(
+    reader: &BatchReader<'_, S>,
+    cache: &mut BasketCache,
+    index: usize,
+    range: Range<u64>,
+    layout: BasketEntries,
+    mut visit: impl FnMut(usize, Wire<'_>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let branch = reader.metadata.branches.as_slice()[index];
+    let mut visited = 0;
+    for i in 0..branch.baskets {
+        let start = indexed_u64(&reader.metadata, branch.basket_entries, i);
+        let end = indexed_u64(&reader.metadata, branch.basket_entries, i + 1);
+        if end <= range.start || start >= range.end {
+            continue;
+        }
+        let basket = cache.load(reader.file, &reader.metadata, branch, i, layout)?;
+        for entry in start.max(range.start)..end.min(range.end) {
+            let bytes = basket
+                .view
+                .entry(basket.raw.as_slice(), (entry - start) as usize);
+            visit((entry - range.start) as usize, basket.wire(bytes)).map_err(|mut error| {
+                error.read_context = Some(crate::ReadContext {
+                    dataset_key_offset: reader.metadata.key_offset,
+                    field_index: Some(reader.physical.index),
+                    entries: Some(entry..entry + 1),
+                    accounting: reader.file.accounting(),
+                });
+                error
+            })?;
+            visited += 1;
+        }
+        cache.keep(branch, i, layout, basket);
+    }
+    if visited as u64 != range.end - range.start {
+        return Err(Error::new(
+            ErrorKind::Malformed,
+            "incomplete split clones basket coverage",
+            reader.metadata.key_offset,
+            0,
+        ));
+    }
+    Ok(())
 }
 
 fn qualified(inventory: &Inventory, index: usize) -> Qualified {
@@ -606,64 +693,9 @@ fn decode_slot(
         let value = if spec.primitive() == PrimitiveType::F64 {
             ScalarValue::F64(f64::from_bits(wire.u64()?))
         } else {
-            let bits = wire.u32()?;
-            if matches!(spec.member().value, MemberValue::Bits) && bits & (1 << 4) != 0 {
-                return Err(wire.unsupported("persistent split TObject reference"));
-            }
-            ScalarValue::U32(bits)
+            ScalarValue::U32(wire.u32()?)
         };
         output.set(name, value)?;
     }
     Ok(())
-}
-
-#[derive(Default)]
-struct BasketCursor {
-    next: usize,
-    current: Option<LoadedBasket>,
-}
-impl BasketCursor {
-    fn entry<'a, S: ByteSource>(
-        &'a mut self,
-        reader: &BatchReader<'_, S>,
-        index: usize,
-        entry: u64,
-        layout: BasketEntries,
-    ) -> Result<Wire<'a>, Error> {
-        if self
-            .current
-            .as_ref()
-            .is_none_or(|basket| basket.end <= entry)
-        {
-            self.current = None;
-            let metadata = &reader.metadata;
-            let branch = metadata.branches.as_slice()[index];
-            while self.next < branch.baskets {
-                let i = self.next;
-                self.next += 1;
-                let end = indexed_u64(metadata, branch.basket_entries, i + 1);
-                if end <= entry {
-                    continue;
-                }
-                let start = indexed_u64(metadata, branch.basket_entries, i);
-                if start > entry {
-                    break;
-                }
-                self.current = Some(BasketView::load(reader.file, metadata, branch, i, layout)?);
-                break;
-            }
-        }
-        let basket = self.current.as_ref().ok_or_else(|| {
-            Error::new(
-                ErrorKind::Malformed,
-                "missing split clones basket coverage",
-                reader.metadata.key_offset,
-                0,
-            )
-        })?;
-        let range = basket
-            .view
-            .entry(basket.raw.as_slice(), (entry - basket.start) as usize);
-        Ok(basket.wire(range))
-    }
 }

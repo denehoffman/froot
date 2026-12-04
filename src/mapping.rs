@@ -74,7 +74,7 @@ impl EventBatch {
         &self,
         mapping: &PreparedMapping<M>,
     ) -> Result<TypedBatch<'_, M>, Error> {
-        if !self.field().same(&mapping.field) {
+        if self.selected(&mapping.field).is_err() {
             return Err(Error::new(
                 ErrorKind::InvalidHandle,
                 "mapping belongs to another schema or selection",

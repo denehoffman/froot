@@ -125,11 +125,11 @@ fn selected_momentum_member_reads_only_its_baskets_and_the_count_dependency() {
     // Exact basket positions for entries 1..9 from the independent ROOT manifest.
     const BASKETS: &[(u64, usize)] = &[
         (670, 112),
-        (1348, 170),
         (3036, 96),
+        (4912, 104),
+        (1348, 170),
         (2946, 90),
         (3522, 90),
-        (4912, 104),
         (4774, 138),
     ];
     struct Source<'a> {

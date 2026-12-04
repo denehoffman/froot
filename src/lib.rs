@@ -21,7 +21,10 @@ pub use resources::{
     Reservation,
 };
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
-pub use ttree::{BatchReader, Batches, PreparedRead, ReadBranch, ReadExplanation, TTree};
+pub use ttree::{
+    BatchReader, Batches, PreparedProjection, PreparedRead, ProjectionBatches, ProjectionReader,
+    ReadBranch, ReadExplanation, TTree,
+};
 pub use writer::{
     Aborted, FileWriter, Finished, WriteCompression, WriteError, WriteFailure, WriteOptions,
     WriteProgress, WriteStage, WriterState,

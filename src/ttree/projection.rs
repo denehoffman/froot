@@ -1,0 +1,301 @@
+use super::*;
+
+struct Projection<'a, S> {
+    file: &'a RootFile<S>,
+    metadata: Rc<Metadata>,
+    schema: Schema,
+    fields: BudgetArray<Option<PreparedRead<'a, S>>>,
+    _charge: Reservation,
+}
+
+/// A frozen projection of multiple checked fields in caller order.
+pub struct PreparedProjection<'a, S> {
+    plan: Rc<Projection<'a, S>>,
+}
+impl<'a, S: ByteSource> TTree<'a, S> {
+    pub fn prepare_projection(
+        &self,
+        fields: &[FieldHandle],
+    ) -> Result<PreparedProjection<'a, S>, Error> {
+        self.prepare_projection_with_registry(fields, &crate::DecoderRegistry::standard())
+    }
+
+    pub fn prepare_projection_with_registry(
+        &self,
+        fields: &[FieldHandle],
+        registry: &crate::DecoderRegistry,
+    ) -> Result<PreparedProjection<'a, S>, Error> {
+        let invalid = |kind, reason| {
+            let mut error = Error::new(kind, reason, self.metadata.key_offset, 0);
+            error.read_context = Some(crate::ReadContext {
+                dataset_key_offset: self.metadata.key_offset,
+                field_index: None,
+                entries: None,
+                accounting: self.file.accounting(),
+            });
+            error
+        };
+        if fields.is_empty() {
+            return Err(invalid(ErrorKind::InvalidRequest, "empty TTree projection"));
+        }
+        for (index, field) in fields.iter().enumerate() {
+            if !self.schema().owns(field) {
+                return Err(invalid(
+                    ErrorKind::InvalidHandle,
+                    "projection field belongs to another schema",
+                ));
+            }
+            if fields[..index].iter().any(|prior| prior.same(field)) {
+                return Err(invalid(
+                    ErrorKind::InvalidRequest,
+                    "duplicate TTree projection field",
+                ));
+            }
+        }
+        let budget = self.file.memory_budget();
+        let charge = budget.reserve(
+            (std::mem::size_of::<Projection<'_, S>>() + 2 * std::mem::size_of::<usize>()) as u64,
+        )?;
+        let mut layouts = BudgetArray::empty_slots(&budget, fields.len())?;
+        let mut preparation = FieldPreparation {
+            catalog: None,
+            reserve_control: false,
+        };
+        for (slot, field) in layouts.as_mut_slice().iter_mut().zip(fields) {
+            *slot = Some(self.prepare_field(field, registry, &mut preparation)?);
+        }
+        let schema = Schema::projection(
+            &budget,
+            self.name(),
+            &TREE_CLASSES,
+            layouts.as_slice().iter().flatten().map(PreparedRead::field),
+        )?;
+        Ok(PreparedProjection {
+            plan: Rc::new(Projection {
+                file: self.file,
+                metadata: self.metadata.clone(),
+                schema,
+                fields: layouts,
+                _charge: charge,
+            }),
+        })
+    }
+}
+impl<'a, S: ByteSource> PreparedProjection<'a, S> {
+    pub fn schema(&self) -> &Schema {
+        &self.plan.schema
+    }
+
+    /// Bind an application view to one of the projected fields.
+    pub fn prepare_mapping<M: crate::EventMapping>(
+        &self,
+        field: &FieldHandle,
+    ) -> Result<crate::PreparedMapping<M>, Error> {
+        let source = self.source_field(field)?;
+        crate::PreparedMapping::new(
+            field,
+            crate::ReadContext {
+                dataset_key_offset: self.plan.metadata.key_offset,
+                field_index: Some(source.index),
+                entries: None,
+                accounting: self.plan.file.accounting(),
+            },
+            self.plan.file.memory_budget(),
+        )
+    }
+
+    /// Physical dependencies for each field, in the original selection order.
+    pub fn explain(&self) -> impl Iterator<Item = (FieldHandle, ReadExplanation<'_>)> {
+        self.schema().fields().zip(
+            self.plan
+                .fields
+                .as_slice()
+                .iter()
+                .flatten()
+                .map(PreparedRead::explain),
+        )
+    }
+
+    pub fn source_field(&self, field: &FieldHandle) -> Result<&FieldHandle, Error> {
+        if !self.schema().contains(0, field) {
+            return Err(Error::codec(
+                ErrorKind::InvalidHandle,
+                "field belongs to another projection",
+            ));
+        }
+        Ok(self.plan.fields.as_slice()[field.index]
+            .as_ref()
+            .expect("prepared field")
+            .source_field())
+    }
+
+    /// Begin a synchronous reader. One complete basket at a time is decoded
+    /// for each successive field plan in the projection.
+    pub fn reader(
+        &self,
+        range: Range<u64>,
+        event_cap: usize,
+        byte_target: usize,
+    ) -> Result<ProjectionReader<'a, S>, Error> {
+        self.reader_with_cache(range, event_cap, byte_target, 0)
+    }
+
+    /// Retain recently used basket bytes within a separate optional target
+    /// charged to the same file owner. If admitting a batch requires evicting
+    /// the cache, the reader continues with caching disabled.
+    pub fn reader_with_cache(
+        &self,
+        range: Range<u64>,
+        event_cap: usize,
+        byte_target: usize,
+        cache_bytes: usize,
+    ) -> Result<ProjectionReader<'a, S>, Error> {
+        let row_bytes = self.schema().row_bytes()?;
+        if range.start > range.end
+            || range.end > self.plan.metadata.entries
+            || event_cap == 0
+            || byte_target < row_bytes
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "invalid entry range or batch targets",
+                self.plan.metadata.key_offset,
+                0,
+            ));
+        }
+        let charge = self
+            .plan
+            .file
+            .memory_budget()
+            .reserve(std::mem::size_of::<ProjectionReader<'_, S>>() as u64)?;
+        let cache = BasketCache::new(
+            &self.plan.file.memory_budget(),
+            self.schema().len(),
+            cache_bytes,
+        )?;
+        Ok(ProjectionReader {
+            plan: self.plan.clone(),
+            next: range.start,
+            end: range.end,
+            cap: event_cap.min(byte_target / row_bytes),
+            failed: false,
+            cache,
+            _charge: charge,
+        })
+    }
+}
+
+/// Ordered multi-field batch reader. Resource refusal preserves its next entry.
+pub struct ProjectionReader<'a, S> {
+    plan: Rc<Projection<'a, S>>,
+    next: u64,
+    end: u64,
+    cap: usize,
+    failed: bool,
+    cache: BasketCache,
+    _charge: Reservation,
+}
+impl<'a, S: ByteSource> ProjectionReader<'a, S> {
+    pub fn batches(&mut self) -> ProjectionBatches<'_, 'a, S> {
+        ProjectionBatches {
+            reader: self,
+            stopped: false,
+        }
+    }
+
+    pub fn try_next_batch(&mut self) -> Result<Option<EventBatch>, Error> {
+        if self.failed || self.next == self.end {
+            return Ok(None);
+        }
+        let (count, result) = fit_batch(self.next..self.end, self.cap, |count| {
+            match self.decode(count) {
+                Err(error) if error.kind == ErrorKind::ResourceLimit && self.cache.release() => {
+                    self.decode(count)
+                }
+                result => result,
+            }
+        });
+        match result {
+            Ok(batch) => {
+                self.next += count as u64;
+                Ok(Some(batch))
+            }
+            Err(mut error) => {
+                self.failed = error.kind != ErrorKind::ResourceLimit;
+                if self.failed {
+                    self.cache.release();
+                }
+                self.context(&mut error, None, count);
+                Err(error)
+            }
+        }
+    }
+
+    /// Optional charged basket bytes and cache descriptors retained by this reader.
+    pub fn cached_bytes(&self) -> usize {
+        self.cache.retained_bytes()
+    }
+
+    fn context(&self, error: &mut Error, field: Option<usize>, count: usize) {
+        if error.read_context.is_none() {
+            error.read_context = Some(crate::ReadContext {
+                dataset_key_offset: self.plan.metadata.key_offset,
+                field_index: field,
+                entries: Some(self.next..self.next + count as u64),
+                accounting: self.plan.file.accounting(),
+            });
+        }
+    }
+
+    fn decode(&mut self, count: usize) -> Result<EventBatch, Error> {
+        let budget = self.plan.file.memory_budget();
+        let charge = EventBatch::reserve_control(&budget)?;
+        let mut columns = BudgetArray::empty_slots(&budget, self.plan.fields.as_slice().len())?;
+        for (slot, plan) in columns
+            .as_mut_slice()
+            .iter_mut()
+            .zip(self.plan.fields.as_slice().iter().flatten())
+        {
+            let result = plan
+                .reader(self.next..self.next + count as u64, count, usize::MAX)
+                .and_then(|reader| reader.decode_using(count, &mut self.cache));
+            *slot = Some(result.map_err(|mut error| {
+                self.context(&mut error, Some(plan.source_field().index), count);
+                error
+            })?);
+        }
+        Ok(EventBatch::projection(
+            self.plan.schema.field_at(0).expect("nonempty projection"),
+            self.next,
+            count,
+            columns,
+            charge,
+        ))
+    }
+}
+
+/// Fallible iterator over a multi-field projection.
+pub struct ProjectionBatches<'r, 'a, S> {
+    reader: &'r mut ProjectionReader<'a, S>,
+    stopped: bool,
+}
+impl<S: ByteSource> Iterator for ProjectionBatches<'_, '_, S> {
+    type Item = Result<EventBatch, Error>;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.stopped {
+            return None;
+        }
+        match self.reader.try_next_batch() {
+            Ok(Some(batch)) => Some(Ok(batch)),
+            Ok(None) => {
+                self.stopped = true;
+                None
+            }
+            Err(error) => {
+                self.stopped = true;
+                Some(Err(error))
+            }
+        }
+    }
+}
+impl<S: ByteSource> std::iter::FusedIterator for ProjectionBatches<'_, '_, S> {}
