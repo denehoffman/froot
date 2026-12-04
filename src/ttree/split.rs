@@ -102,6 +102,7 @@ pub(super) struct Element {
     kind: i32,
     streamer_type: i32,
     qualified: Option<Qualified>,
+    pub(super) vector: Option<crate::vector::VectorProfile>,
 }
 impl Element {
     fn ordinary(self) -> bool {
@@ -293,6 +294,34 @@ pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) -> 
         let Some(element) = branch.element else {
             continue;
         };
+        if let Some(profile) = crate::vector::VectorProfile::named(element.class.name(bytes)) {
+            let leaf = element.leaf;
+            if element.ordinary()
+                && element.offset_table
+                && element.parent.len == 0
+                && element.children.len == 0
+                && element.leaf_count == 1
+                && element.version == crate::vector::CLASS_VERSION
+                && element.checksum == profile.checksum
+                && element.id == -1
+                && element.kind == 0
+                && element.streamer_type == -1
+                && leaf.id == -1
+                && leaf.kind == -1
+                && leaf.len == 1
+                && leaf.width == 0
+                && leaf.scalar
+                && !leaf.unsigned
+                && leaf.count.is_none()
+                && leaf.name.name(bytes) == branch.physical_name(bytes)
+            {
+                let mut branch = branch;
+                branch.element.as_mut().expect("vector branch").vector = Some(profile);
+                branch.readable = true;
+                inventory.set(index, branch);
+            }
+            continue;
+        }
         if element.kind == 3 {
             clones::qualify(inventory, index, element, bytes)?;
             continue;
@@ -513,10 +542,13 @@ pub(super) fn schema(
         name,
         &TREE_CLASSES,
         branches.iter().enumerate().map(|(index, branch)| {
+            let vector = branch.element.and_then(|element| element.vector);
             let qualified = branch.element.and_then(|element| element.qualified);
             let shape = qualified
                 .map(|q| q.shape)
-                .or_else(|| branch.counted.map(|_| Shape::Sequence))
+                .or_else(|| {
+                    (branch.counted.is_some() || vector.is_some()).then_some(Shape::Sequence)
+                })
                 .or_else(|| branch.fixed.map(|layout| layout.shape()))
                 .or_else(|| {
                     branch
@@ -544,7 +576,8 @@ pub(super) fn schema(
                 branch
                     .metadata_classes()
                     .filter(move |_| !virtual_record)
-                    .chain(branch.split_metadata()),
+                    .chain(branch.split_metadata())
+                    .chain(vector.map(|profile| profile.evidence())),
                 child,
                 super::fixed::dimensions(branch.fixed, bytes).chain(
                     branch
@@ -552,7 +585,10 @@ pub(super) fn schema(
                         .into_iter()
                         .flat_map(move |leaf| leaf.axes(bytes)),
                 ),
-                branch.counted.map(|leaf| leaf.kind),
+                branch
+                    .counted
+                    .map(|leaf| leaf.kind)
+                    .or_else(|| vector.map(|profile| profile.kind)),
             )
         }),
         (0..branches.len() + 1).map(|node| {

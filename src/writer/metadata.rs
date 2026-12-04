@@ -72,6 +72,40 @@ impl Element {
             stl: None,
         }
     }
+    pub(super) const fn internal_string(name: &'static [u8], title: &'static [u8]) -> Self {
+        Self::member(b"TStreamerString", name, title, b"TString", 65, 24)
+    }
+    pub(super) const fn internal_object_pointer(
+        name: &'static [u8],
+        title: &'static [u8],
+        class: &'static [u8],
+    ) -> Self {
+        Self::member(b"TStreamerObjectPointer", name, title, class, 64, 8)
+    }
+    /// Declare an embedded ordinary primitive std::vector.
+    pub const fn primitive_vector(
+        name: &'static [u8],
+        title: &'static [u8],
+        kind: PrimitiveType,
+    ) -> Self {
+        let profile = crate::vector::VectorProfile::for_kind(kind);
+        let mut member = Self::member(
+            b"TStreamerSTL",
+            name,
+            title,
+            profile.name,
+            500,
+            if matches!(kind, PrimitiveType::Bool) {
+                40
+            } else {
+                24
+            },
+        );
+        member.version = 3;
+        member.stl = Some((1, profile.element_code));
+        member
+    }
+
     /// Declare an ordinary scalar data member in the class dictionary.
     pub const fn scalar(
         name: &'static [u8],
@@ -132,27 +166,29 @@ pub(crate) enum Profile {
     Fixed(u16),
     Physics,
     Clones,
+    Vector,
 }
 impl Profile {
     pub(crate) fn for_target(name: Option<&[u8]>) -> Self {
         match name {
             None => Self::Scalar(LeafClass::Int),
             Some(b"TClonesArray") => Self::Clones,
+            Some(name) if crate::vector::VectorProfile::named(name).is_some() => Self::Vector,
             Some(_) => Self::Physics,
         }
     }
     fn tables(self) -> [&'static [Class]; 3] {
         [
             CLASSES,
-            if matches!(self, Self::Scalar(_) | Self::Fixed(_)) {
+            if matches!(self, Self::Scalar(_) | Self::Fixed(_) | Self::Vector) {
                 &[]
             } else {
                 super::physics_metadata::CLASSES
             },
-            if matches!(self, Self::Clones) {
-                super::clones_metadata::CLASSES
-            } else {
-                &[]
+            match self {
+                Self::Clones => super::clones_metadata::CLASSES,
+                Self::Vector => super::vector_metadata::CLASSES,
+                _ => &[],
             },
         ]
     }
@@ -271,15 +307,22 @@ impl Class {
     }
 }
 pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
-    Profile::Clones
-        .classes()
-        .chain(&EXTRA_LEAVES)
-        .any(|class| class.name == name)
+    crate::vector::VectorProfile::named(name).is_some()
+        || Profile::Clones
+            .classes()
+            .chain(&EXTRA_LEAVES)
+            .chain(super::vector_metadata::CLASSES)
+            .any(|class| class.name == name)
 }
 pub(crate) fn declaration(name: &[u8], version: u16) -> Option<&'static Class> {
+    if let Some(profile) = crate::vector::VectorProfile::named(name) {
+        return (version == crate::vector::CLASS_VERSION)
+            .then(|| super::vector_metadata::declaration(profile));
+    }
     Profile::Clones
         .classes()
         .chain(&EXTRA_LEAVES)
+        .chain(super::vector_metadata::CLASSES)
         .find(|class| class.name == name && class.version == version as u32)
 }
 pub(super) fn target_schema(

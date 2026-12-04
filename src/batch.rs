@@ -3,7 +3,7 @@ pub(crate) use crate::primitive::PrimitiveColumn as BatchScalar;
 use crate::{Error, ErrorKind, FieldHandle, MemoryBudget, Reservation};
 use std::{ops::Range, rc::Rc};
 
-mod primitive_sequence;
+pub(crate) mod primitive_sequence;
 use primitive_sequence::PrimitiveSequenceStorage;
 pub use primitive_sequence::{PrimitiveSequenceColumns, PrimitiveSequenceView};
 
@@ -62,6 +62,7 @@ impl EventBatch {
         charge: Reservation,
     ) -> Self {
         let rows = offsets.as_slice().len() - 1;
+        let elements = field.schema().dimensions_at(field.index).iter().product();
         Self {
             data: Rc::new(BatchData {
                 field,
@@ -69,7 +70,7 @@ impl EventBatch {
                 rows,
                 _charge: charge,
                 values: BatchValues::PrimitiveSequence {
-                    values: PrimitiveSequenceStorage { offsets, values },
+                    values: PrimitiveSequenceStorage::from_parts(offsets, values, elements),
                     discovery,
                 },
             }),
@@ -147,6 +148,15 @@ impl EventBatch {
             BatchValues::Projection(_) => {
                 unreachable!("projection selections store individual columns")
             }
+        }
+    }
+    /// Borrow the fields of a batch stored as one structural record scope.
+    pub fn record_columns(&self) -> Result<crate::RecordColumns<'_>, Error> {
+        match &self.data.values {
+            BatchValues::Record { storage, .. } => {
+                Ok(crate::RecordColumns::new_at(self.schema(), storage, 0, 0))
+            }
+            _ => Err(column_type()),
         }
     }
     pub fn source_class(&self) -> Option<&crate::SourceClass> {
@@ -288,6 +298,13 @@ impl<'a> Column<'a> {
             )),
             Some(Shape::Bytes) => {
                 ColumnValues::Bytes(crate::value::variable::bytes(storage, backing_field)?)
+            }
+            Some(Shape::Sequence) if field.sequence_primitive().is_some() => {
+                ColumnValues::PrimitiveSequence(crate::value::variable::primitive_sequence_at(
+                    storage,
+                    backing_field,
+                    schema.dimensions_at(field.index),
+                )?)
             }
             Some(Shape::Sequence) => ColumnValues::Sequence(crate::value::variable::sequence_at(
                 schema,

@@ -6,6 +6,7 @@ use crate::{
 use std::rc::Rc;
 mod clones;
 mod conventional;
+mod vector;
 pub use metadata::{Class as ClassDeclaration, Element as MemberDeclaration};
 
 /// Exact wire version for an embedded member of an external class.
@@ -40,6 +41,8 @@ impl EncoderCapabilities {
 pub enum EncoderFraming {
     Counted,
     UncountedVersion,
+    /// A body without a class-version prefix.
+    Unframed,
 }
 
 /// Caller-selected exact class/version/layout. No newest-version inference.
@@ -50,6 +53,12 @@ pub struct EncodeTarget<'a> {
     pub transport: EncodeTransport,
 }
 impl<'a> EncodeTarget<'a> {
+    pub fn primitive_vector(kind: PrimitiveType) -> EncodeTarget<'static> {
+        EncodeTarget::objectwise(
+            crate::vector::VectorProfile::for_kind(kind).name,
+            crate::vector::CLASS_VERSION,
+        )
+    }
     pub fn objectwise(name: &'a [u8], version: u16) -> Self {
         Self {
             name,
@@ -142,6 +151,17 @@ impl TargetMember {
         self.element.type_code
     }
     pub fn child_target(&self) -> Option<EncodeTarget<'static>> {
+        if self.element.kind == b"TStreamerSTL" {
+            return crate::vector::VectorProfile::named(self.element.type_name)
+                .filter(|profile| {
+                    profile.qualified_member(
+                        self.element.type_name,
+                        self.element.type_code,
+                        self.element.stl,
+                    )
+                })
+                .map(|profile| EncodeTarget::primitive_vector(profile.kind));
+        }
         let name = if self.element.base_version.is_some() {
             self.element.name
         } else {
@@ -203,7 +223,7 @@ impl EncoderRegistry {
                     matches!(
                         class.name,
                         b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
-                    )
+                    ) || crate::vector::VectorProfile::named(class.name).is_some()
                 })
                 .map(|declaration| TargetClass {
                     declaration,
@@ -256,6 +276,10 @@ impl EncoderRegistry {
             .iter()
             .filter(|member| member.kind == b"TStreamerObject")
             .count();
+        let vectors = members
+            .iter()
+            .filter(|member| member.kind == b"TStreamerSTL")
+            .count();
         let bases = members
             .iter()
             .filter(|member| member.base_version.is_some())
@@ -264,7 +288,7 @@ impl EncoderRegistry {
             || declaration.name.len() > 254
             || !(1..0x4000).contains(&declaration.version)
             || members.len() > 64
-            || embedded + bases > 2
+            || embedded + bases + vectors > 2
             || embedded != objects.len()
             || members.iter().enumerate().any(|(index, member)| {
                 !valid_name(member.name)
@@ -545,21 +569,33 @@ impl EncodeRequest<'_> {
                 "encoder input schema belongs to another owner",
             ));
         }
-        if !capabilities.objectwise
-            || (self.target.name() == b"TObject") != (framing == EncoderFraming::UncountedVersion)
-        {
+        let expected = if self.target.name() == b"TObject" {
+            EncoderFraming::UncountedVersion
+        } else if crate::vector::VectorProfile::named(self.target.name()).is_some() {
+            EncoderFraming::Unframed
+        } else {
+            EncoderFraming::Counted
+        };
+        if !capabilities.objectwise || expected != framing {
             return Err(self.error(
                 ErrorKind::Unsupported,
                 "incompatible encoder framing or capabilities",
             ));
         }
         let capacity = body_capacity
-            .checked_add(if framing == EncoderFraming::Counted {
-                6
-            } else {
-                2
+            .checked_add(match framing {
+                EncoderFraming::Counted => 6,
+                EncoderFraming::UncountedVersion => 2,
+                EncoderFraming::Unframed => 0,
             })
-            .filter(|&size| size < 0x40000000)
+            .filter(|&size| {
+                let embedded_prefix = if framing == EncoderFraming::Unframed {
+                    6
+                } else {
+                    0
+                };
+                size < 0x4000_0000 - embedded_prefix
+            })
             .ok_or_else(|| {
                 self.error(
                     ErrorKind::InvalidRequest,
@@ -700,6 +736,15 @@ impl PreparedEncoder {
     pub fn encoded_capacity(&self) -> usize {
         self.data.capacity
     }
+    /// Maximum bytes this encoder writes through `EncodeContext::encode_child`.
+    pub fn embedded_capacity(&self) -> usize {
+        self.encoded_capacity()
+            + if self.vector_profile().is_some() {
+                6
+            } else {
+                0
+            }
+    }
     /// The exact bound contained class when this plan writes a collection.
     pub fn element_target(&self) -> Option<TargetClass> {
         self.data
@@ -719,6 +764,28 @@ impl PreparedEncoder {
         self.run_inner(input, bytes)
             .map_err(|error| annotate(error, self.target(), "encode", &self.data.budget))
     }
+    pub(crate) fn vector_profile(&self) -> Option<crate::vector::VectorProfile> {
+        crate::vector::VectorProfile::named(self.target().name())
+    }
+
+    pub(crate) fn run_vector_entry(
+        &self,
+        input: RecordView<'_>,
+        bytes: &mut [u8],
+    ) -> Result<usize, Error> {
+        let (header, body) = bytes.split_at_mut_checked(6).ok_or_else(|| {
+            annotate(
+                Error::codec(ErrorKind::ResourceLimit, "primitive vector frame capacity"),
+                self.target(),
+                "encode",
+                &self.data.budget,
+            )
+        })?;
+        let used = self.run(input, body)?;
+        header[..4].copy_from_slice(&((used as u32 + 2) | 0x4000_0000).to_be_bytes());
+        header[4..].copy_from_slice(&crate::vector::STREAMER_FRAME.to_be_bytes());
+        Ok(6 + used)
+    }
     fn run_inner(&self, input: RecordView<'_>, bytes: &mut [u8]) -> Result<usize, Error> {
         // Writer input binding and factory child checks establish compatibility
         // before the event loop. Reuse prepared handles over the same storage.
@@ -732,7 +799,9 @@ impl PreparedEncoder {
         if self.data.framing == EncoderFraming::Counted {
             context.write_u32(0)?;
         }
-        context.write_bytes(&self.target().version().to_be_bytes())?;
+        if self.data.framing != EncoderFraming::Unframed {
+            context.write_bytes(&self.target().version().to_be_bytes())?;
+        }
         self.data.body.encode(input, &mut context)?;
         if self.data.framing == EncoderFraming::Counted {
             let count = context.at as u32 - 4;
@@ -792,7 +861,13 @@ impl EncodeContext<'_> {
         input: RecordView<'_>,
     ) -> Result<(), Error> {
         self.check_child(child, field)?;
-        self.at += child.run(input.record(field)?, &mut self.bytes[self.at..])?;
+        let record = input.record(field)?;
+        let bytes = &mut self.bytes[self.at..];
+        self.at += if child.vector_profile().is_some() {
+            child.run_vector_entry(record, bytes)?
+        } else {
+            child.run(record, bytes)?
+        };
         Ok(())
     }
     fn check_child(&self, child: &PreparedEncoder, field: &FieldHandle) -> Result<(), Error> {

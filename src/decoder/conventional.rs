@@ -49,7 +49,7 @@ pub(super) fn prepare(request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Er
             || member.array_dim != 0
             || member.array_len != 0
             || member.counter.is_some()
-            || member.stl.is_some()
+            || (member.stl.is_some() && member.streamer_kind != b"TStreamerSTL")
         {
             return Err(unsupported());
         }
@@ -77,6 +77,16 @@ pub(super) fn prepare(request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Er
                     ));
                 }
                 Value::Object(child)
+            }
+            b"TStreamerSTL" if member.base_version.is_none() => {
+                let profile = crate::vector::VectorProfile::named(member.type_name)
+                    .filter(|profile| {
+                        profile.qualified_member(member.type_name, member.type_code, member.stl)
+                    })
+                    .ok_or_else(unsupported)?;
+                Value::Object(
+                    request.prepare_child(profile.name, Some(crate::vector::CLASS_VERSION))?,
+                )
             }
             b"TStreamerObject" if member.type_code == 61 && member.base_version.is_none() => {
                 // An embedded member carries its version in its frame. Until

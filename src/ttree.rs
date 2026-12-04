@@ -691,17 +691,28 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                 &budget,
             )?;
         }
-        if branch.element.is_some() && split_clones.is_none() {
+        let vector = branch.element.and_then(|element| element.vector);
+        if branch.element.is_some() && split_clones.is_none() && vector.is_none() {
             let catalog = preparation.catalog(self.file)?;
             split::validate_selection(&self.metadata.branches, field.index, catalog)?;
         }
-        let decoder = if branch.object {
+        let decoder = if let Some(profile) = vector {
             let catalog = preparation.catalog(self.file)?;
-            let source = catalog.resolve(
-                &self.metadata.bytes.as_slice()
-                    [branch.class_start..branch.class_start + branch.class_len],
-                None,
-            )?;
+            let source = catalog.primitive_vector(profile, Some(profile.checksum))?;
+            Some(registry.prepare(source, &budget, 0)?)
+        } else if branch.object {
+            let catalog = preparation.catalog(self.file)?;
+            let class = &self.metadata.bytes.as_slice()
+                [branch.class_start..branch.class_start + branch.class_len];
+            if crate::vector::VectorProfile::named(class).is_some() {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "primitive vector TBranchObject transport",
+                    self.metadata.key_offset,
+                    0,
+                ));
+            }
+            let source = catalog.resolve(class, None)?;
             let selector = if registry.needs_collection_header(source.name(), source.version()) {
                 self.collection_selector(branch, source.name())?
             } else {
@@ -718,15 +729,31 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         let (split_clones, output) = if let Some((plan, output)) = split_clones {
             (Some(plan), output)
         } else if let Some(decoder) = &decoder {
-            let schema = Schema::record(
-                &budget,
-                self.name(),
-                &[crate::RecordField {
-                    name: field.name(),
-                    value: crate::FieldType::Record(decoder.schema()),
-                }],
-            )?;
-            (None, schema.field_at(0).expect("one selected record"))
+            if let Some(profile) = vector
+                && decoder
+                    .schema()
+                    .single_primitive_sequence()
+                    .is_some_and(|field| {
+                        field.sequence_primitive() == Some(profile.kind)
+                            && field.inner_dimensions() == Some(&[])
+                    })
+            {
+                (
+                    None,
+                    self.schema()
+                        .leaf_selection(&budget, field, &TREE_CLASSES)?,
+                )
+            } else {
+                let schema = Schema::record(
+                    &budget,
+                    self.name(),
+                    &[crate::RecordField {
+                        name: field.name(),
+                        value: crate::FieldType::Record(decoder.schema()),
+                    }],
+                )?;
+                (None, schema.field_at(0).expect("one selected record"))
+            }
         } else if branch.fixed.is_some() || branch.counted.is_some() {
             (
                 None,

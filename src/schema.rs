@@ -58,6 +58,8 @@ impl PrimitiveType {
 pub enum FieldType<'a> {
     Primitive(PrimitiveType),
     FixedArray(PrimitiveType, &'a [usize]),
+    /// Sequence of primitive or fixed-array elements.
+    PrimitiveSequence(PrimitiveType, &'a [usize]),
     Record(&'a Schema),
     Bytes,
     Sequence(&'a Schema),
@@ -283,15 +285,17 @@ impl Schema {
                 return Err(bad());
             }
             byte_count = byte_count.checked_add(field.name.len()).ok_or_else(bad)?;
-            if let FieldType::FixedArray(kind, extents) = field.value {
-                if extents.is_empty()
+            if let FieldType::FixedArray(kind, extents)
+            | FieldType::PrimitiveSequence(kind, extents) = field.value
+            {
+                if (extents.is_empty() && matches!(field.value, FieldType::FixedArray(..)))
                     || array_elements(extents.iter().copied())
                         .and_then(|count| count.checked_mul(kind.width()))
                         .is_none()
                 {
                     return Err(Error::codec(
                         ErrorKind::InvalidRequest,
-                        "invalid fixed array dimensions",
+                        "invalid primitive array dimensions",
                     ));
                 }
                 axes = axes
@@ -363,6 +367,11 @@ impl Schema {
                 FieldType::Primitive(p) => descriptor.shape = Some(Shape::Primitive(p)),
                 FieldType::FixedArray(kind, extents) => {
                     descriptor.shape = Some(Shape::FixedArray(kind));
+                    descriptor.dimensions = dimensions.append(extents.iter().copied());
+                }
+                FieldType::PrimitiveSequence(kind, extents) => {
+                    descriptor.shape = Some(Shape::Sequence);
+                    descriptor.primitive_element = Some(kind);
                     descriptor.dimensions = dimensions.append(extents.iter().copied());
                 }
                 FieldType::Bytes => descriptor.shape = Some(Shape::Bytes),
@@ -635,6 +644,14 @@ impl Schema {
             Some(Shape::Primitive(p)) => Some(p),
             _ => None,
         }
+    }
+    pub(crate) fn seq_storage(&self, index: usize) -> Option<(PrimitiveType, usize)> {
+        let kind = self.data.fields.as_slice()[index].primitive_element?;
+        Some((kind, self.dimensions_at(index).iter().product()))
+    }
+    pub(crate) fn single_primitive_sequence(&self) -> Option<FieldHandle> {
+        let field = self.field_at(0)?;
+        (self.len() == 1 && field.sequence_primitive().is_some()).then_some(field)
     }
     pub(crate) fn primitive_extent(&self, index: usize) -> Option<(PrimitiveType, usize)> {
         match self.shape_at(index)? {

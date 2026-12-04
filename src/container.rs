@@ -161,6 +161,12 @@ impl<S: ByteSource> RootFile<S> {
     /// Bootstrap class metadata through the physical StreamerInfo key, which
     /// is not a user directory entry. Returned bytes keep the owner's charge.
     pub(crate) fn source_catalog(&self) -> Result<crate::SourceCatalog, Error> {
+        self.read_source_catalog(false)
+    }
+    pub(crate) fn collection_catalog(&self) -> Result<crate::SourceCatalog, Error> {
+        self.read_source_catalog(true)
+    }
+    fn read_source_catalog(&self, allow_empty: bool) -> Result<crate::SourceCatalog, Error> {
         let _workspace = self
             .accounting
             .reserve_at(8, "StreamerInfo header workspace", 37)?;
@@ -168,6 +174,9 @@ impl<S: ByteSource> RootFile<S> {
         read(&self.source, 37, &mut location, "StreamerInfo location")?;
         let offset = u32::from_be_bytes(location[..4].try_into().unwrap()) as u64;
         let len = u32::from_be_bytes(location[4..].try_into().unwrap()) as usize;
+        if allow_empty && offset == 0 && len == 0 {
+            return crate::SourceCatalog::empty(&self.accounting);
+        }
         if offset < self.root_offset
             || len < 26
             || offset

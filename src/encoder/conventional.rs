@@ -37,7 +37,7 @@ impl EncoderFactory for Conventional {
         for (member, slot) in target.members().zip(values.as_mut_slice()) {
             let (value, width) = if let Some(target) = member.child_target() {
                 let child = request.prepare_child(target.name, target.version)?;
-                let width = child.encoded_capacity();
+                let width = child.embedded_capacity();
                 let bound = children.get_mut(next_child).ok_or_else(|| {
                     request.error(
                         ErrorKind::Unsupported,

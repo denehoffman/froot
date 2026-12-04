@@ -1,4 +1,5 @@
 use super::*;
+use crate::batch::primitive_sequence::PrimitiveSequenceStorage;
 use crate::{BudgetBuffer, Shape};
 use std::ops::Range;
 
@@ -7,6 +8,7 @@ pub(super) enum VariableColumn {
         offsets: BudgetArray<usize>,
         bytes: BudgetBuffer,
     },
+    PrimitiveSequence(PrimitiveSequenceStorage),
     Sequence {
         offsets: BudgetArray<usize>,
         elements: Box<RecordStorage>,
@@ -49,6 +51,14 @@ pub(super) fn columns(
                 offsets: BudgetArray::filled(budget, count, 0usize, 0)?,
                 bytes: budget.allocate_buffer(0)?,
             },
+            Some(Shape::Sequence) if schema.seq_storage(index).is_some() => {
+                let (kind, elements) = schema
+                    .seq_storage(index)
+                    .expect("qualified primitive sequence");
+                VariableColumn::PrimitiveSequence(PrimitiveSequenceStorage::new(
+                    budget, kind, elements, rows,
+                )?)
+            }
             Some(Shape::Sequence) => {
                 let node = schema.child(index).ok_or_else(|| {
                     Error::codec(
@@ -89,6 +99,7 @@ impl VariableColumn {
                     return Err(invalid("invalid byte offsets"));
                 }
             }
+            Self::PrimitiveSequence(values) => values.validate_row(row)?,
             Self::Sequence {
                 offsets, elements, ..
             } => {
@@ -200,7 +211,50 @@ impl RecordStorage {
         Ok((assigned, column))
     }
 }
+pub(crate) fn primitive_sequence_at<'a>(
+    storage: &'a RecordStorage,
+    field: usize,
+    dimensions: &'a [usize],
+) -> Result<crate::PrimitiveSequenceColumns<'a>, Error> {
+    match storage.variable(field)? {
+        VariableColumn::PrimitiveSequence(values) => Ok(values.view(dimensions)),
+        _ => Err(invalid("primitive sequence field required")),
+    }
+}
+
 impl RecordBuilder<'_> {
+    /// Assign one row of a primitive sequence in row-major order.
+    pub fn set_primitive_sequence(
+        &mut self,
+        name: &[u8],
+        value: PrimitiveSlice<'_>,
+    ) -> Result<(), Error> {
+        self.set_primitive_sequence_using(name, |values, row| values.append_native(row, value))
+    }
+
+    pub(crate) fn set_primitive_sequence_wire(
+        &mut self,
+        name: &[u8],
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        self.set_primitive_sequence_using(name, |values, row| values.append_wire(row, bytes))
+    }
+
+    fn set_primitive_sequence_using(
+        &mut self,
+        name: &[u8],
+        assign: impl FnOnce(&mut PrimitiveSequenceStorage, usize) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let field = self.field_named(name)?;
+        let (assigned, column) = self.storage.variable_assignment(field.index, self.row)?;
+        let VariableColumn::PrimitiveSequence(values) = column else {
+            return Err(invalid("primitive sequence field required"));
+        };
+        assign(values, self.row)?;
+        *assigned = 1;
+        Ok(())
+    }
+
     pub fn set_bytes(&mut self, name: &[u8], value: &[u8]) -> Result<(), Error> {
         let field = self.field_named(name)?;
         if field.shape() != Some(Shape::Bytes) {

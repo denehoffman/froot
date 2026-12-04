@@ -52,21 +52,41 @@ impl<S: ByteSource> BatchReader<'_, S> {
                     .entry(basket.raw.as_slice(), (entry - start) as usize);
                 let mut wire = basket.wire(range);
                 let result = (|| {
-                    let len = wire.u8()? as usize;
-                    if wire.take(len)? != decoder.source_class().name() || wire.u8()? != 0 {
-                        return Err(
-                            wire.unsupported("entry runtime class differs from prepared source")
-                        );
+                    let row_index = (entry - self.next) as usize;
+                    let mut decode = |wire: &mut Wire<'_>| {
+                        if self.field.sequence_primitive().is_some() {
+                            // Both scopes contain one identical sequence column. The codec
+                            // uses its prepared name while the batch uses the branch name.
+                            let mut row =
+                                RecordBuilder::for_row(decoder.schema(), &mut storage, row_index);
+                            decoder.run(wire, &mut row, Some(self.metadata.key_offset))
+                        } else {
+                            let mut row = RecordBuilder::for_row(
+                                self.field.schema(),
+                                &mut storage,
+                                row_index,
+                            );
+                            decoder.run(
+                                wire,
+                                &mut row.record(self.field.name())?,
+                                Some(self.metadata.key_offset),
+                            )
+                        }
+                    };
+                    if branch.element.and_then(|element| element.vector).is_some() {
+                        let mut body = wire.frame(crate::vector::STREAMER_FRAME)?;
+                        decode(&mut body)?;
+                        body.finish()?;
+                    } else {
+                        let len = wire.u8()? as usize;
+                        if wire.take(len)? != decoder.source_class().name() || wire.u8()? != 0 {
+                            return Err(wire
+                                .unsupported("entry runtime class differs from prepared source"));
+                        }
+                        decode(&mut wire)?;
                     }
-                    let mut row = RecordBuilder::for_row(
-                        self.field.schema(),
-                        &mut storage,
-                        (entry - self.next) as usize,
-                    );
-                    let mut object = row.record(self.field.name())?;
-                    decoder.run(&mut wire, &mut object, Some(self.metadata.key_offset))?;
                     wire.finish()?;
-                    storage.validate_row((entry - self.next) as usize)
+                    storage.validate_row(row_index)
                 })();
                 result.map_err(|error| {
                     let mut error = decoder.annotate(

@@ -1,0 +1,1950 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "producer": {
+    "size": 43450,
+    "sha256": "910904bdc2df4e4993a7ee4c7184e02ad04be6ad751eeec13823afb22e2c6a5e",
+    "branches": {
+      "bool": {
+        "class": "vector<bool>",
+        "version": 6,
+        "checksum": 29929751,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 1,
+        "baskets": [
+          {
+            "seek": 328,
+            "stored": 148,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "6b24925a56feb8603b628ea2f27811dc38c6b77e54c51998413c49278f6b8b55"
+          },
+          {
+            "seek": 4352,
+            "stored": 164,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "a95667acc59b7a648e811accbea6cd93985d1ed03eb12d203839a1156cc1a241"
+          },
+          {
+            "seek": 8856,
+            "stored": 151,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "a91a7592d1a380586e7a7c7693de14da9659527f148a2c92adfb328b0317961c"
+          }
+        ]
+      },
+      "bool_default": {
+        "class": "vector<bool>",
+        "version": 6,
+        "checksum": 29929751,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 1,
+        "baskets": [
+          {
+            "seek": 476,
+            "stored": 156,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "1d377ddc0e011a7ab9ce080bd8d5795454240f45c11fcf0a0206a19a922a14c9"
+          },
+          {
+            "seek": 4516,
+            "stored": 172,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "223bdefa35d7458cdf587983665ed9543f97dffae2e3373732d166fc4fa4954d"
+          },
+          {
+            "seek": 9007,
+            "stored": 159,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "525ca34a16006625475964db52b0ebeeb7644e0a5e5e0632e2797afed51af9b3"
+          }
+        ]
+      },
+      "i8": {
+        "class": "vector<char>",
+        "version": 6,
+        "checksum": 29929535,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 1,
+        "baskets": [
+          {
+            "seek": 632,
+            "stored": 146,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "063c1b6aad7c4ee008e56788bd2636f396e03939abcf89546d66131b63d97244"
+          },
+          {
+            "seek": 4688,
+            "stored": 162,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "64fe1183253219ac5d24feded4efed513556add44594262677d43180a77004c4"
+          },
+          {
+            "seek": 9166,
+            "stored": 149,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "7ab78fd48f06af27b24de923237d0e1b03e3e342b78a1d8ffff790c6f1ac8314"
+          }
+        ]
+      },
+      "i8_default": {
+        "class": "vector<char>",
+        "version": 6,
+        "checksum": 29929535,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 1,
+        "baskets": [
+          {
+            "seek": 778,
+            "stored": 154,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "b5fb9d2e5d2c51bfbdb71109bd2572f1b1ff147540dfeeb05f5ed6bba9896283"
+          },
+          {
+            "seek": 4850,
+            "stored": 170,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "ee090e196885477a1e8314a9e0fcf9d37496cfcb118759af411dfb2f9eaae254"
+          },
+          {
+            "seek": 9315,
+            "stored": 157,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "8004dbb4ae6d58ab704c50b62f88621e1783cd05ddea526d3472a45ed5ed0582"
+          }
+        ]
+      },
+      "u8": {
+        "class": "vector<unsigned char>",
+        "version": 6,
+        "checksum": 728903898,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 1,
+        "baskets": [
+          {
+            "seek": 932,
+            "stored": 146,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "2603eb5979e7f1102eca7383df264feac03e0a35d5ee85cf6d3fa66c89a40de8"
+          },
+          {
+            "seek": 5020,
+            "stored": 162,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "74793075c6b79b43d33b606ec30e9affca9f9be134fa868b9e97d92b53623ac5"
+          },
+          {
+            "seek": 9472,
+            "stored": 149,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "8f0cd4198d42c8349fd94f67bb589c2f5a17865cdfed20d74441d9fa1d7fb060"
+          }
+        ]
+      },
+      "u8_default": {
+        "class": "vector<unsigned char>",
+        "version": 6,
+        "checksum": 728903898,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 1,
+        "baskets": [
+          {
+            "seek": 1078,
+            "stored": 154,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "aba5a2b41729308c571423f555dd8b0054d716707e63d432dcbef4d387080174"
+          },
+          {
+            "seek": 5182,
+            "stored": 170,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "c83c4f9f879c25a0ba9466abf0a88f03efd10300fabc63b9a354304ee0d6e54a"
+          },
+          {
+            "seek": 9621,
+            "stored": 157,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "8cb2af13262bf7915939370dce8158aaf569723cf2bc902ed4991fa917ebeb1b"
+          }
+        ]
+      },
+      "i16": {
+        "class": "vector<short>",
+        "version": 6,
+        "checksum": 89793095,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 2,
+        "baskets": [
+          {
+            "seek": 1232,
+            "stored": 158,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "6171676efc35100c0a680cb8631d7ec6ea729cee673d49768163a814a2811590"
+          },
+          {
+            "seek": 5352,
+            "stored": 176,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "f5ab865a578c1808a70d332931592064a0def3188098ea647e26918469548810"
+          },
+          {
+            "seek": 9778,
+            "stored": 164,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "50bae3fdc150bc0ace6e6476dfcf2367bfe7eda6a435cc90ff2f59dbe66bf1af"
+          }
+        ]
+      },
+      "i16_default": {
+        "class": "vector<short>",
+        "version": 6,
+        "checksum": 89793095,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 2,
+        "baskets": [
+          {
+            "seek": 1390,
+            "stored": 166,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "a342c6a81903d1ef6e966c177705ef9749f417c87dbe1f2e685ab8e29171d5b5"
+          },
+          {
+            "seek": 5528,
+            "stored": 184,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "7b65d0bf0d77797c4bdf167b3aed0721567bd4c85a0394fbccd59860df59fd05"
+          },
+          {
+            "seek": 9942,
+            "stored": 172,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "16a8eff8553b37ed438a75f46bbb621ec93b85dff36e11a0695807412a25578c"
+          }
+        ]
+      },
+      "u16": {
+        "class": "vector<unsigned short>",
+        "version": 6,
+        "checksum": 2186716184,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 2,
+        "baskets": [
+          {
+            "seek": 1556,
+            "stored": 158,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "a4ad26c483d0e9cac84b0f2134a8a4e7d17bc5e37a3b398ea320a86e5955e10e"
+          },
+          {
+            "seek": 5712,
+            "stored": 176,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "119a40b1b44f27396e3fa26672e620f78b69ea9ea9eed25a94bb2f3c1413f812"
+          },
+          {
+            "seek": 10114,
+            "stored": 164,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "955d5d8877edb03589cdb48cec72be52ae924c592f2bc1a4c827e785ca178a4a"
+          }
+        ]
+      },
+      "u16_default": {
+        "class": "vector<unsigned short>",
+        "version": 6,
+        "checksum": 2186716184,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 2,
+        "baskets": [
+          {
+            "seek": 1714,
+            "stored": 166,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "895d5b683eccaa5fef2ffc26b6c10cca62e5567255d7b933bc274b5a779e8a2b"
+          },
+          {
+            "seek": 5888,
+            "stored": 184,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "fe32b0447f9da6ba2ef31d4bd395f56b4f899381b213274c91b4e57746585a90"
+          },
+          {
+            "seek": 10278,
+            "stored": 172,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "acdf951abdaf30e28a77239ebc7e5796e75958c8eb31ba55dab3190359e31a8d"
+          }
+        ]
+      },
+      "i32": {
+        "class": "vector<int>",
+        "version": 6,
+        "checksum": 9976712,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 4,
+        "baskets": [
+          {
+            "seek": 1880,
+            "stored": 180,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "9b65726cd385645c0b4e7ea40322db6fd9599683e5ade52f0a95a751827ccc25"
+          },
+          {
+            "seek": 6072,
+            "stored": 202,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "05b97238c7a71b23ba65681244d551152951401fb85c66962e0cc7c11f194ddd"
+          },
+          {
+            "seek": 10450,
+            "stored": 192,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "3276e14f3e224363234b153e0cabd4f53c114a095c5f89e856571127daf509f4"
+          }
+        ]
+      },
+      "i32_default": {
+        "class": "vector<int>",
+        "version": 6,
+        "checksum": 9976712,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 4,
+        "baskets": [
+          {
+            "seek": 2060,
+            "stored": 188,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "8b1ee209137a0299eea9ed5a7a0a1c2661946bea057a88e6760d6a16fabbb8da"
+          },
+          {
+            "seek": 6274,
+            "stored": 210,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "b894506f7de4791f8bfb1e6e317d11baa41c042ca20e0ba17424cf67b236747c"
+          },
+          {
+            "seek": 10642,
+            "stored": 200,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "832280b9e227acd93e76ffef44fa1f08cfd1576c54d928d65c49337e6c4e75bc"
+          }
+        ]
+      },
+      "u32": {
+        "class": "vector<unsigned int>",
+        "version": 6,
+        "checksum": 3106279697,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 4,
+        "baskets": [
+          {
+            "seek": 2248,
+            "stored": 180,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "273dddc513968e1323273e45c7b1d20b864ed900eb562a9eb53100523c65ffdb"
+          },
+          {
+            "seek": 6484,
+            "stored": 202,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "c193fe2ca86d2fab871cf50343554391196c447eec5fb7fc5ff147e0a1d31ee8"
+          },
+          {
+            "seek": 10842,
+            "stored": 192,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "ca084f6083cc24e5762e421e10001c78c5a912620659be85fbb9c80cfb8b64b5"
+          }
+        ]
+      },
+      "u32_default": {
+        "class": "vector<unsigned int>",
+        "version": 6,
+        "checksum": 3106279697,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 4,
+        "baskets": [
+          {
+            "seek": 2428,
+            "stored": 188,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "e89f2bf4963175d07db9b3e335ed25364f355e54a07c68092397eeda3c47efbc"
+          },
+          {
+            "seek": 6686,
+            "stored": 210,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "b2e6e353dee0ed0172d2dc1aaf8b7e0c4a8bf01d91e54e7ccb94931416d7c3c4"
+          },
+          {
+            "seek": 11034,
+            "stored": 200,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "7cd27c42bb3403f65a2ccd64ffecc380b9bf3082cc5f4f46196101b9ae1d9036"
+          }
+        ]
+      },
+      "i64": {
+        "class": "vector<Long64_t>",
+        "version": 6,
+        "checksum": 2424165566,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 8,
+        "baskets": [
+          {
+            "seek": 2616,
+            "stored": 224,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "697e7b66754821a0f0279f5a36d4a2a0d9e316660534220951c2785784212909"
+          },
+          {
+            "seek": 6896,
+            "stored": 254,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "087f1a6e51883a30ee9baa50e2c979507cf2403c500baf50203f6a73ee0e331f"
+          },
+          {
+            "seek": 11234,
+            "stored": 248,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "7fa3ca14e162459416dff44c736e4ef06fea86578d77703f5e4e0b7fc94fcbee"
+          }
+        ]
+      },
+      "i64_default": {
+        "class": "vector<Long64_t>",
+        "version": 6,
+        "checksum": 2424165566,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 8,
+        "baskets": [
+          {
+            "seek": 2840,
+            "stored": 232,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "1b852a64d35469c2adeb0d103007d1a48c027afc0a53f0a803827201ff0f11b7"
+          },
+          {
+            "seek": 7150,
+            "stored": 262,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "e14ea93d9048952ca9c7d8b845146c5d054ab6f10a0ea6704362e6fb848acebe"
+          },
+          {
+            "seek": 11482,
+            "stored": 256,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "e6b3e452b8760248abc2e6fef0e861d4661cd0655733e8f17110c64f80a11526"
+          }
+        ]
+      },
+      "u64": {
+        "class": "vector<ULong64_t>",
+        "version": 6,
+        "checksum": 2977495147,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 8,
+        "baskets": [
+          {
+            "seek": 3072,
+            "stored": 224,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "5d1e484c22ca6e3e0638de305bac41ca680dd555b03baace2e67e73b16ff650e"
+          },
+          {
+            "seek": 7412,
+            "stored": 254,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "e7e9ac5a46c86b61010a8b05da498417738860d1e5fdb871300c2393881378f9"
+          },
+          {
+            "seek": 11738,
+            "stored": 248,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "e260f44e7660d15b9842c1f84146b4a6df9341c44a3e6895892c8041467e9160"
+          }
+        ]
+      },
+      "u64_default": {
+        "class": "vector<ULong64_t>",
+        "version": 6,
+        "checksum": 2977495147,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 8,
+        "baskets": [
+          {
+            "seek": 3296,
+            "stored": 232,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "86a5eef3a3566edd70e4d44c9a358061ed393f047287f01d7cb1a03cb0d66065"
+          },
+          {
+            "seek": 7666,
+            "stored": 262,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "7e67c9d52129d50720fbd036f4fe364768059711a16835fe24f2f20b971a63a5"
+          },
+          {
+            "seek": 11986,
+            "stored": 256,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "511dfb6980bbc8cdea9b992ae11314843353789a90a2816af9e60ad1d7c4bb08"
+          }
+        ]
+      },
+      "f32": {
+        "class": "vector<float>",
+        "version": 6,
+        "checksum": 89790107,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 4,
+        "baskets": [
+          {
+            "seek": 3528,
+            "stored": 180,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "6f77b8c1fb0165b34a0572513b5fa9ad5aa2dc7a8353eb62c34c240d3c0c5a0d"
+          },
+          {
+            "seek": 7928,
+            "stored": 202,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "30144ee4744290b01ce5bbb396c789274b6e13ed3d8f429e2dfe5b1c847268f8"
+          },
+          {
+            "seek": 12242,
+            "stored": 192,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "a9b2f3482719323ffa5b184a19e06e9ddde7905831ee40d8f908336c2c93f1cb"
+          }
+        ]
+      },
+      "f32_default": {
+        "class": "vector<float>",
+        "version": 6,
+        "checksum": 89790107,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 4,
+        "baskets": [
+          {
+            "seek": 3708,
+            "stored": 188,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "3576a73ddd4738a77e1a58ec308b5a59e44e40c20adf5331ac286e8336accd28"
+          },
+          {
+            "seek": 8130,
+            "stored": 210,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "039d9b10bd79298c7b835be36e0e85dfe07c4ce285c87d1532865e40c2b64c74"
+          },
+          {
+            "seek": 12434,
+            "stored": 200,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "444ab8d66536b401f304c25a69e2cc75ff1be9dc79e74bb1876694307bf244a2"
+          }
+        ]
+      },
+      "f64": {
+        "class": "vector<double>",
+        "version": 6,
+        "checksum": 269370212,
+        "split_level": 0,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 8,
+        "baskets": [
+          {
+            "seek": 3896,
+            "stored": 224,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "5dee06acc7d270f4f8b95e0260cb71f2421cc81d358ecf7e620b70449faeebaf"
+          },
+          {
+            "seek": 8340,
+            "stored": 254,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "0bad691811986a99ae84c1fa747aa02cc1964d7a599592792f3494584af147a1"
+          },
+          {
+            "seek": 12634,
+            "stored": 248,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "56671f7a4117bc770626f49e420e68cb6a655c3537613159c4fba7d23011e483"
+          }
+        ]
+      },
+      "f64_default": {
+        "class": "vector<double>",
+        "version": 6,
+        "checksum": 269370212,
+        "split_level": 99,
+        "leaf": "TLeafElement",
+        "leaf_len": 1,
+        "leaf_width": 0,
+        "primitive_width": 8,
+        "baskets": [
+          {
+            "seek": 4120,
+            "stored": 232,
+            "first": 0,
+            "stop": 4,
+            "offset_capacity": 1000,
+            "transport": "raw",
+            "body_sha256": "8653d9079e6d9028fa82de348e2e703625894082b13ac0644f3b2a0137296ea7"
+          },
+          {
+            "seek": 8594,
+            "stored": 262,
+            "first": 4,
+            "stop": 9,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "1b0ff6926feaceb3902aff92cb61059a3a5a096c253081ffc7928d74e1e5c09a"
+          },
+          {
+            "seek": 12882,
+            "stored": 256,
+            "first": 9,
+            "stop": 13,
+            "offset_capacity": 16,
+            "transport": "raw",
+            "body_sha256": "90abfab288141a71951322e770f3a3204a7bf7875f84552a570917fae32227ee"
+          }
+        ]
+      }
+    },
+    "objects": {
+      "bool": {
+        "class": "vector<bool>",
+        "seek": 25979,
+        "key_bytes": 45,
+        "stored": 50,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "060dc63e5595dffbd161c9ec98bc06fcf67cb22e2e75ecdf0003821388aeee4d"
+      },
+      "i8": {
+        "class": "vector<char>",
+        "seek": 26029,
+        "key_bytes": 43,
+        "stored": 48,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "ad8cb54a1c4020b3a094ebfa02b0642383cf053976505f392501a45a82ec5f6e"
+      },
+      "u8": {
+        "class": "vector<unsigned char>",
+        "seek": 26077,
+        "key_bytes": 52,
+        "stored": 57,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "060dc63e5595dffbd161c9ec98bc06fcf67cb22e2e75ecdf0003821388aeee4d"
+      },
+      "i16": {
+        "class": "vector<short>",
+        "seek": 26134,
+        "key_bytes": 45,
+        "stored": 51,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "3a324c73577297c4840e43bf3af8e60c6f62a96cbe32a69baf25d8b679018545"
+      },
+      "u16": {
+        "class": "vector<unsigned short>",
+        "seek": 26185,
+        "key_bytes": 54,
+        "stored": 60,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "10487d86ce3584e156874ed9b2650e8d772a8d1fdbb1c9111bf7e2fbcab18ccb"
+      },
+      "i32": {
+        "class": "vector<int>",
+        "seek": 26245,
+        "key_bytes": 43,
+        "stored": 51,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "3c258dec7ff9182db1c9ceac940453011fcc3ce440309a310f2a2c8475509c8a"
+      },
+      "u32": {
+        "class": "vector<unsigned int>",
+        "seek": 26296,
+        "key_bytes": 52,
+        "stored": 60,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "cbbc48750debb8535093b3deaf88ac7f4cff87425576a58de2bac754acdb4616"
+      },
+      "i64": {
+        "class": "vector<Long64_t>",
+        "seek": 26356,
+        "key_bytes": 48,
+        "stored": 60,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "0f08a21e094addba512439211681120096efbeff9df4d182f2997cf8ab65e279"
+      },
+      "u64": {
+        "class": "vector<ULong64_t>",
+        "seek": 26416,
+        "key_bytes": 49,
+        "stored": 61,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "9cbc73d18d70c94fe366e696035c4f2cffdbab7ea6d6c2c039ca185f9c9f2746"
+      },
+      "f32": {
+        "class": "vector<float>",
+        "seek": 26477,
+        "key_bytes": 45,
+        "stored": 53,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "cbbc48750debb8535093b3deaf88ac7f4cff87425576a58de2bac754acdb4616"
+      },
+      "f64": {
+        "class": "vector<double>",
+        "seek": 26530,
+        "key_bytes": 46,
+        "stored": 58,
+        "count": 1,
+        "transport": "raw",
+        "body_sha256": "9cbc73d18d70c94fe366e696035c4f2cffdbab7ea6d6c2c039ca185f9c9f2746"
+      }
+    },
+    "classes": {
+      "TBranchElement": [
+        10,
+        3880738403
+      ],
+      "TLeafElement": [
+        1,
+        2689566867
+      ]
+    },
+    "record": [
+      "VectorRecord",
+      "1",
+      "1750610613",
+      "24",
+      "300",
+      "vector<int>"
+    ]
+  },
+  "writer": {
+    "bool": {
+      "tree": {
+        "size": 19827,
+        "sha256": "445ef134241e6cfcdf96603cefb4283574130d163cda9db77cc5fdd2c08dac46",
+        "branches": {
+          "bool": {
+            "class": "vector<bool>",
+            "version": 6,
+            "checksum": 29929751,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 1,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 148,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "6b24925a56feb8603b628ea2f27811dc38c6b77e54c51998413c49278f6b8b55"
+              },
+              {
+                "seek": 364,
+                "stored": 147,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "e0d91b8b9c457bcc69ade9c5364df4083a02726991085277d6dcea4bb2712f49"
+              },
+              {
+                "seek": 511,
+                "stored": 153,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "76417530314712ae26ce3ee6a5b30758666c14d99aeeb9ee27a115d4bbfa1760"
+              },
+              {
+                "seek": 664,
+                "stored": 96,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "7f5f4df8e151e2149b46a65b9fe700616b6cdba13953765b022182d44411f98e"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18462,
+        "sha256": "2e1c866c7be405726620392e64ceb22d009b7efe1876372b2f133d2ae90f4af0",
+        "branches": {},
+        "objects": {
+          "bool": {
+            "class": "vector<bool>",
+            "seek": 216,
+            "key_bytes": 45,
+            "stored": 50,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "060dc63e5595dffbd161c9ec98bc06fcf67cb22e2e75ecdf0003821388aeee4d"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "i8": {
+      "tree": {
+        "size": 19811,
+        "sha256": "12dc0b7eec5aa0823ddfb64d3790cf4db7875b1724fd6693d551428918975d60",
+        "branches": {
+          "i8": {
+            "class": "vector<char>",
+            "version": 6,
+            "checksum": 29929535,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 1,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 146,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "063c1b6aad7c4ee008e56788bd2636f396e03939abcf89546d66131b63d97244"
+              },
+              {
+                "seek": 362,
+                "stored": 145,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "f6a19d706f0fd07dafdb7cc27091f1cb086ebff450a65b0526986c4f72e01932"
+              },
+              {
+                "seek": 507,
+                "stored": 151,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "8d3badbc2ac64d3dbf81064bc0c7d5a8a63aa54c3b0c0276c078c91882afc6a4"
+              },
+              {
+                "seek": 658,
+                "stored": 94,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "6e4fd0ca27da2c0b812e3d045c38c5f1fbc02515ae75ddb685a68fbf36e3d6a8"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18458,
+        "sha256": "4edd88e408b2c656cf671bc52938cc9328a85aa89d98b33561664e3a4012d161",
+        "branches": {},
+        "objects": {
+          "i8": {
+            "class": "vector<char>",
+            "seek": 216,
+            "key_bytes": 43,
+            "stored": 48,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "ad8cb54a1c4020b3a094ebfa02b0642383cf053976505f392501a45a82ec5f6e"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "u8": {
+      "tree": {
+        "size": 19820,
+        "sha256": "aa231a308609128abc86e9d5a99665095c46e6991abcbd3b24d897eaa9b08196",
+        "branches": {
+          "u8": {
+            "class": "vector<unsigned char>",
+            "version": 6,
+            "checksum": 728903898,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 1,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 146,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "2603eb5979e7f1102eca7383df264feac03e0a35d5ee85cf6d3fa66c89a40de8"
+              },
+              {
+                "seek": 362,
+                "stored": 145,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "a432ad1dbef0f8eb866eb93ea677895bd358cd8c67e7a2482c4c022f35f206dd"
+              },
+              {
+                "seek": 507,
+                "stored": 151,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "d87332a65d4fb372fe3d59d97e84fafcc23915f54cce4bf409e1f6392f956b15"
+              },
+              {
+                "seek": 658,
+                "stored": 94,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "551ef8ebbe76d126d873aa0a960e017735e57ea01941c605a740e06ce3730a9d"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18476,
+        "sha256": "7602f2a1676f533599da1546c8bf131a43ea687cc564be11aa32b5f8ee8c30a0",
+        "branches": {},
+        "objects": {
+          "u8": {
+            "class": "vector<unsigned char>",
+            "seek": 216,
+            "key_bytes": 52,
+            "stored": 57,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "060dc63e5595dffbd161c9ec98bc06fcf67cb22e2e75ecdf0003821388aeee4d"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "i16": {
+      "tree": {
+        "size": 19858,
+        "sha256": "22ce0292e1b963fd455ea39626b03c41ce0861417ae27d35eb16a9b45909c3f9",
+        "branches": {
+          "i16": {
+            "class": "vector<short>",
+            "version": 6,
+            "checksum": 89793095,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 2,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 158,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "6171676efc35100c0a680cb8631d7ec6ea729cee673d49768163a814a2811590"
+              },
+              {
+                "seek": 374,
+                "stored": 156,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "a0fec83b375f3a1a25f0ef579aa0819284b7f8e3039ea13578517ad0da831ffa"
+              },
+              {
+                "seek": 530,
+                "stored": 168,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "fd82597df7380681ab3ad0f15b3f19ca913567d5edc2f257b74f960ce0cef428"
+              },
+              {
+                "seek": 698,
+                "stored": 96,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "b05c504fbcb0afe7f54e7b232c507ed48ab615dacfe8ad2109fa9dd4c49dceaf"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18463,
+        "sha256": "ae50000e6d226362d3be7e7f4670ef8e2cadee759a236cdaab2457559389f54e",
+        "branches": {},
+        "objects": {
+          "i16": {
+            "class": "vector<short>",
+            "seek": 216,
+            "key_bytes": 45,
+            "stored": 51,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "3a324c73577297c4840e43bf3af8e60c6f62a96cbe32a69baf25d8b679018545"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "u16": {
+      "tree": {
+        "size": 19867,
+        "sha256": "1cb1feb936479839a7eb62bb23ffb3c8e72e4ee949a0ed9f69c54364cb1ce954",
+        "branches": {
+          "u16": {
+            "class": "vector<unsigned short>",
+            "version": 6,
+            "checksum": 2186716184,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 2,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 158,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "a4ad26c483d0e9cac84b0f2134a8a4e7d17bc5e37a3b398ea320a86e5955e10e"
+              },
+              {
+                "seek": 374,
+                "stored": 156,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "90cb6aad82d8b4b674c4a7c2b437f93688b2f47561e32c9c98ef809dcc43ce5d"
+              },
+              {
+                "seek": 530,
+                "stored": 168,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "1bb6b839725b80152b0cff2be94bf4cdb9eaee02b42d30e92f223e4f1575915f"
+              },
+              {
+                "seek": 698,
+                "stored": 96,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "c1d477cf2c21af626c688ea82b8574b1eb2c7d8428744a3a5bd2f155f36ba997"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18481,
+        "sha256": "210a5ff056bdd072f075c192ed32c254b6b55fdcfcb96d7cfef24a73121c2534",
+        "branches": {},
+        "objects": {
+          "u16": {
+            "class": "vector<unsigned short>",
+            "seek": 216,
+            "key_bytes": 54,
+            "stored": 60,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "10487d86ce3584e156874ed9b2650e8d772a8d1fdbb1c9111bf7e2fbcab18ccb"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "i32": {
+      "tree": {
+        "size": 5856,
+        "sha256": "b7bc2b91a2b69844392da5cb646e1df62a16bab569538c20152755be92af476f",
+        "branches": {
+          "i32": {
+            "class": "vector<int>",
+            "version": 6,
+            "checksum": 9976712,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 4,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 158,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "zlib",
+                "body_sha256": "9b65726cd385645c0b4e7ea40322db6fd9599683e5ade52f0a95a751827ccc25"
+              },
+              {
+                "seek": 374,
+                "stored": 157,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "zlib",
+                "body_sha256": "2df6273f76e5681d43a0fce92b95c625f1e762069dd65b1066d2e445961a40bc"
+              },
+              {
+                "seek": 531,
+                "stored": 162,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "zlib",
+                "body_sha256": "10dc8aaade577f9b9b636d82491a5db74895da097f300a3ffaeaea31614fca50"
+              },
+              {
+                "seek": 693,
+                "stored": 98,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "cf616cd43d5e0ebca311f692b0e1f767a655a8b94a6cc287bd5cf79555e3a67d"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18461,
+        "sha256": "6e6fef141ba393db931b3b1d40a1e329cf7c271757c06570c36d74621c6efe70",
+        "branches": {},
+        "objects": {
+          "i32": {
+            "class": "vector<int>",
+            "seek": 216,
+            "key_bytes": 43,
+            "stored": 51,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "3c258dec7ff9182db1c9ceac940453011fcc3ce440309a310f2a2c8475509c8a"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "u32": {
+      "tree": {
+        "size": 19941,
+        "sha256": "a2fe570d0c77bffee41f21d59b04dc733fe255fea2e95262463f86bf54d64ead",
+        "branches": {
+          "u32": {
+            "class": "vector<unsigned int>",
+            "version": 6,
+            "checksum": 3106279697,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 4,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 180,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "273dddc513968e1323273e45c7b1d20b864ed900eb562a9eb53100523c65ffdb"
+              },
+              {
+                "seek": 396,
+                "stored": 176,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "b00369f9d8318284fec8cba0f28d8daf14190ceb7fcebb3cb0bf2b5427938aac"
+              },
+              {
+                "seek": 572,
+                "stored": 200,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "aa29013253d929896b88f5e0867f585b10fa5e90efa79e154760941ff96801a6"
+              },
+              {
+                "seek": 772,
+                "stored": 98,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "be25c3d965df36e24e90e7a6e27e2a09a9e55ec0cfcc9af516461d875a350228"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18479,
+        "sha256": "e31b35a2ab6893ce4122f8cd2c256ec6753f1b02728e0b4e5911d2063ea2f688",
+        "branches": {},
+        "objects": {
+          "u32": {
+            "class": "vector<unsigned int>",
+            "seek": 216,
+            "key_bytes": 52,
+            "stored": 60,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "cbbc48750debb8535093b3deaf88ac7f4cff87425576a58de2bac754acdb4616"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "i64": {
+      "tree": {
+        "size": 20089,
+        "sha256": "9e8a604d7e09885fe0fa57301fdb04d5f2b3e7b7fa4621d4eee3800e7457a5c4",
+        "branches": {
+          "i64": {
+            "class": "vector<Long64_t>",
+            "version": 6,
+            "checksum": 2424165566,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 8,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 224,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "697e7b66754821a0f0279f5a36d4a2a0d9e316660534220951c2785784212909"
+              },
+              {
+                "seek": 440,
+                "stored": 216,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "1be1fed802507b4d55127af77ec5073be76b7ca1527593b691bc63de1fa82fb0"
+              },
+              {
+                "seek": 656,
+                "stored": 264,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "6687b90e4d1c022a6b2294c53e573c3fc3b185c8a81be3d590f278c59e0f9515"
+              },
+              {
+                "seek": 920,
+                "stored": 102,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "e23dc855ada54d3ec4d860de8bc9e623e97b94240dc9c5572ef77fced5fac08e"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18475,
+        "sha256": "466af8aea3bc3d356eb531ec53d2c8e4554af31ee50a8f8b3e6980318f1d5c12",
+        "branches": {},
+        "objects": {
+          "i64": {
+            "class": "vector<Long64_t>",
+            "seek": 216,
+            "key_bytes": 48,
+            "stored": 60,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "0f08a21e094addba512439211681120096efbeff9df4d182f2997cf8ab65e279"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "u64": {
+      "tree": {
+        "size": 20090,
+        "sha256": "ecb02bde6934259c09d271ddafd796420596c0940574e62868b6e21c7e2e2407",
+        "branches": {
+          "u64": {
+            "class": "vector<ULong64_t>",
+            "version": 6,
+            "checksum": 2977495147,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 8,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 224,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "5d1e484c22ca6e3e0638de305bac41ca680dd555b03baace2e67e73b16ff650e"
+              },
+              {
+                "seek": 440,
+                "stored": 216,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "46f411488266559c3ccbe64800a7163e90ec7c8b4370a005978beee3658e2fce"
+              },
+              {
+                "seek": 656,
+                "stored": 264,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "4a5ae67b67ba9b02dde55389c4ffda7498c2666921aa3fff8638943e4ced8f61"
+              },
+              {
+                "seek": 920,
+                "stored": 102,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "c0354c5ae054d10e56dbd53f59c440605b0b229b7e6f2855112dfb6d41175b3c"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18477,
+        "sha256": "121553b202068fa7461d9352cfe07f5f4f7aac604cfad936f79a25a9ba32df3b",
+        "branches": {},
+        "objects": {
+          "u64": {
+            "class": "vector<ULong64_t>",
+            "seek": 216,
+            "key_bytes": 49,
+            "stored": 61,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "9cbc73d18d70c94fe366e696035c4f2cffdbab7ea6d6c2c039ca185f9c9f2746"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "f32": {
+      "tree": {
+        "size": 19934,
+        "sha256": "d59ba0916e4e7f6d7d13e4901d871a274b2baee99f9a23cc6bc6a39d76b32946",
+        "branches": {
+          "f32": {
+            "class": "vector<float>",
+            "version": 6,
+            "checksum": 89790107,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 4,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 180,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "6f77b8c1fb0165b34a0572513b5fa9ad5aa2dc7a8353eb62c34c240d3c0c5a0d"
+              },
+              {
+                "seek": 396,
+                "stored": 176,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "2ef6a42345758952afae1b7127fe058bf3683abdf7361a5026bcd2fee95a65a2"
+              },
+              {
+                "seek": 572,
+                "stored": 200,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "90d0277fdd3d95c8bb742c884c339556b2cc5298954eb625e7e60fc6bdf66e88"
+              },
+              {
+                "seek": 772,
+                "stored": 98,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "be25c3d965df36e24e90e7a6e27e2a09a9e55ec0cfcc9af516461d875a350228"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18465,
+        "sha256": "28685772684caeef58f1ce982c94c36a1ba8a4391a811b8cf19d58766e5bbd96",
+        "branches": {},
+        "objects": {
+          "f32": {
+            "class": "vector<float>",
+            "seek": 216,
+            "key_bytes": 45,
+            "stored": 53,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "cbbc48750debb8535093b3deaf88ac7f4cff87425576a58de2bac754acdb4616"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    },
+    "f64": {
+      "tree": {
+        "size": 20087,
+        "sha256": "c73257b684c3be2f2d468ee4ba620878924050a6c4359293e3fb1fa72db1ce81",
+        "branches": {
+          "f64": {
+            "class": "vector<double>",
+            "version": 6,
+            "checksum": 269370212,
+            "split_level": 0,
+            "leaf": "TLeafElement",
+            "leaf_len": 1,
+            "leaf_width": 0,
+            "primitive_width": 8,
+            "baskets": [
+              {
+                "seek": 216,
+                "stored": 224,
+                "first": 0,
+                "stop": 4,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "5dee06acc7d270f4f8b95e0260cb71f2421cc81d358ecf7e620b70449faeebaf"
+              },
+              {
+                "seek": 440,
+                "stored": 216,
+                "first": 4,
+                "stop": 8,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "0a55c9b9e8da358a27f3b943c88798de27066197c25aa3f694c0a2f57ff57252"
+              },
+              {
+                "seek": 656,
+                "stored": 264,
+                "first": 8,
+                "stop": 12,
+                "offset_capacity": 5,
+                "transport": "raw",
+                "body_sha256": "1ca7445f75bf8a20bd300684be0b4e152369bbc2cfb9da6efe39c3924daf878a"
+              },
+              {
+                "seek": 920,
+                "stored": 102,
+                "first": 12,
+                "stop": 13,
+                "offset_capacity": 2,
+                "transport": "raw",
+                "body_sha256": "c0354c5ae054d10e56dbd53f59c440605b0b229b7e6f2855112dfb6d41175b3c"
+              }
+            ]
+          }
+        },
+        "objects": {},
+        "classes": {
+          "TBranchElement": [
+            10,
+            3880738403
+          ],
+          "TLeafElement": [
+            1,
+            2689566867
+          ]
+        },
+        "record": null
+      },
+      "object": {
+        "size": 18471,
+        "sha256": "a9aeeb36aab91da65ef6bc21d07b9dc849f163b7b01ea64eace3929f7521d16f",
+        "branches": {},
+        "objects": {
+          "f64": {
+            "class": "vector<double>",
+            "seek": 216,
+            "key_bytes": 46,
+            "stored": 58,
+            "count": 1,
+            "transport": "raw",
+            "body_sha256": "9cbc73d18d70c94fe366e696035c4f2cffdbab7ea6d6c2c039ca185f9c9f2746"
+          }
+        },
+        "classes": {},
+        "record": null
+      }
+    }
+  },
+  "record_writer": {
+    "size": 18356,
+    "sha256": "fdea8c1531fc4c60ac25a31a1f2739752710dcab23fe092dca64865d182287f6",
+    "branches": {},
+    "objects": {},
+    "classes": {},
+    "record": [
+      "VectorRecord",
+      "1",
+      "1750610613",
+      "24",
+      "300",
+      "vector<int>"
+    ]
+  }
+}

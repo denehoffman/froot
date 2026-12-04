@@ -1,4 +1,5 @@
 use crate::resources::BudgetArray;
+use crate::vector::{CLASS_VERSION, VectorProfile};
 use crate::wire::{ObjectMap, Pointer, Wire};
 use crate::{BudgetBuffer, Error, ErrorKind, Reservation};
 use std::rc::Rc;
@@ -62,11 +63,14 @@ pub struct SourceClass {
     catalog: SourceCatalog,
     index: Option<usize>,
     base_checksum: Option<u32>,
+    collection: Option<VectorProfile>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceBasis {
     StreamerInfo,
     KnownBase,
+    /// Compiled standard collection identified by a stored class or member.
+    KnownCollection,
 }
 #[derive(PartialEq, Eq)]
 pub struct SourceMember<'a> {
@@ -86,6 +90,66 @@ pub struct SourceMember<'a> {
     pub stl: Option<(u32, u32)>,
 }
 impl SourceCatalog {
+    pub(crate) fn empty(budget: &crate::MemoryBudget) -> Result<Self, Error> {
+        let charge = budget.reserve((size_of::<CatalogData>() + 2 * size_of::<usize>()) as u64)?;
+        Ok(Self {
+            data: Rc::new(CatalogData {
+                bytes: budget.allocate_buffer(0)?,
+                classes: BudgetArray::filled(budget, 0, Class::default(), 0)?,
+                members: BudgetArray::filled(budget, 0, Member::default(), 0)?,
+                rules: BudgetArray::filled(budget, 0, Span::default(), 0)?,
+                origin: 0,
+                key_bytes: 0,
+                _charge: charge,
+            }),
+        })
+    }
+
+    pub(crate) fn primitive_vector(
+        &self,
+        profile: VectorProfile,
+        checksum: Option<u32>,
+    ) -> Result<SourceClass, Error> {
+        if checksum.is_some_and(|checksum| checksum != profile.checksum) {
+            return Err(Error::codec(
+                ErrorKind::Unsupported,
+                "primitive vector branch checksum",
+            ));
+        }
+        if self.classes().any(|class| class.name() == profile.name) {
+            if !self
+                .classes()
+                .any(|class| class.name() == profile.name && class.version() == CLASS_VERSION)
+            {
+                return Err(Error::codec(
+                    ErrorKind::Unsupported,
+                    "unsupported primitive vector class version",
+                ));
+            }
+            let class = self.resolve(profile.name, Some(CLASS_VERSION))?;
+            if class.checksum() != Some(profile.checksum)
+                || class.members().len() != 1
+                || !class.members().all(|member| {
+                    member.name == b"This"
+                        && member.streamer_kind == b"TStreamerSTL"
+                        && profile.qualified_member(member.type_name, member.type_code, member.stl)
+                })
+            {
+                return Err(Error::codec(
+                    ErrorKind::Unsupported,
+                    "contradictory primitive vector StreamerInfo",
+                ));
+            }
+            return Ok(class);
+        }
+        Ok(SourceClass {
+            catalog: self.clone(),
+            index: None,
+            base_checksum: checksum,
+            collection: Some(profile),
+        })
+    }
+
     pub(crate) fn parse(bytes: BudgetBuffer, key_bytes: usize, origin: u64) -> Result<Self, Error> {
         let budget = bytes.budget().clone();
         let charge = budget.reserve(
@@ -150,6 +214,7 @@ impl SourceCatalog {
             catalog: self.clone(),
             index: Some(index),
             base_checksum: None,
+            collection: None,
         })
     }
     /// Exact version selection; missing version information is not a latest-version request.
@@ -177,6 +242,19 @@ impl SourceCatalog {
         }
         if let Some(class) = chosen {
             return Ok(class);
+        }
+        if let Some(profile) = VectorProfile::named(name)
+            && version.is_none_or(|version| version == CLASS_VERSION)
+            && self.data.members.as_slice().iter().any(|member| {
+                self.text(member.kind) == b"TStreamerSTL"
+                    && profile.qualified_member(
+                        self.text(member.type_name),
+                        member.type_code,
+                        member.stl,
+                    )
+            })
+        {
+            return self.primitive_vector(profile, None);
         }
         // TObject is an uncounted standard base in this admitted profile. A
         // known base version is required; no absent catalog checksum is invented.
@@ -214,6 +292,7 @@ impl SourceCatalog {
                 catalog: self.clone(),
                 index: None,
                 base_checksum: checksum,
+                collection: None,
             });
         }
         Err(Error::new(
@@ -238,12 +317,16 @@ impl SourceClass {
                 self.catalog
                     .text(self.catalog.data.classes.as_slice()[i].name)
             })
-            .unwrap_or(b"TObject")
+            .unwrap_or_else(|| self.collection.map_or(b"TObject", |profile| profile.name))
     }
     pub fn version(&self) -> u16 {
         self.index
             .map(|i| self.catalog.data.classes.as_slice()[i].version)
-            .unwrap_or(1)
+            .unwrap_or(if self.collection.is_some() {
+                CLASS_VERSION
+            } else {
+                1
+            })
     }
     pub fn checksum(&self) -> Option<u32> {
         self.index
@@ -253,6 +336,8 @@ impl SourceClass {
     pub fn basis(&self) -> SourceBasis {
         if self.index.is_some() {
             SourceBasis::StreamerInfo
+        } else if self.collection.is_some() {
+            SourceBasis::KnownCollection
         } else {
             SourceBasis::KnownBase
         }

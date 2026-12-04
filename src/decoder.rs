@@ -2,6 +2,7 @@ mod catalog;
 pub(crate) mod clones;
 mod conventional;
 mod memberwise;
+mod vector;
 use crate::io::ByteSource;
 use crate::wire::Wire;
 use crate::{
@@ -29,6 +30,8 @@ pub enum DecodeTransport {
 pub enum DecoderFraming {
     Counted,
     UncountedVersion,
+    /// A body without a class-version prefix.
+    Unframed,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegistrationPolicy {
@@ -94,6 +97,14 @@ impl DecoderRegistry {
             factory: Rc::new(clones::Clones),
             collection_header: true,
         });
+        for profile in crate::vector::VectorProfile::ALL {
+            registry.entries.push(Registration {
+                name: profile.name.to_vec(),
+                version: crate::vector::CLASS_VERSION,
+                factory: Rc::new(vector::VectorDecoder(profile)),
+                collection_header: false,
+            });
+        }
         registry.install_standard_memberwise();
         registry
     }
@@ -155,7 +166,8 @@ impl DecoderRegistry {
         matches!(
             name,
             b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
-        ) || self.custom_only.iter().any(|class| class == name)
+        ) || crate::vector::VectorProfile::named(name).is_some()
+            || self.custom_only.iter().any(|class| class == name)
     }
     pub fn set_metadata_policy(&mut self, policy: MetadataPolicy) {
         self.metadata_policy = policy;
@@ -437,16 +449,20 @@ impl PreparedDecoder {
                 self.data.body.decode(&mut context, output)?;
                 context.wire.finish()
             }
-            DecoderFraming::UncountedVersion => {
-                let version = input.u16()?;
-                if version != self.source_class().version() {
-                    let mut error = self.annotate(
-                        input.unsupported("uncounted source version differs from prepared decoder"),
-                        key_offset,
-                        "decode",
-                    );
-                    error.object_context_mut().unwrap().observed_version = Some(version);
-                    return Err(error);
+            framing => {
+                if framing == DecoderFraming::UncountedVersion {
+                    let version = input.u16()?;
+                    if version != self.source_class().version() {
+                        let mut error = self.annotate(
+                            input.unsupported(
+                                "uncounted source version differs from prepared decoder",
+                            ),
+                            key_offset,
+                            "decode",
+                        );
+                        error.object_context_mut().unwrap().observed_version = Some(version);
+                        return Err(error);
+                    }
                 }
                 let mut context = DecodeContext {
                     wire: input.clone(),
@@ -540,7 +556,13 @@ impl DecodeContext<'_> {
                 "nested decoder output schema mismatch",
             ));
         }
-        child.run(&mut self.wire, &mut builder, self.key_offset)
+        if crate::vector::VectorProfile::named(child.source_class().name()).is_some() {
+            let mut frame = self.wire.frame(crate::vector::STREAMER_FRAME)?;
+            child.run(&mut frame, &mut builder, self.key_offset)?;
+            frame.finish()
+        } else {
+            child.run(&mut self.wire, &mut builder, self.key_offset)
+        }
     }
     pub fn error(&self, kind: ErrorKind, context: &'static str) -> Error {
         self.wire.error(kind, context)
@@ -700,6 +722,19 @@ impl<S: ByteSource> RootFile<S> {
         let result = (|| {
             let bytes = self.payload(key, key.class_name())?;
             let origin = key.offset() + key.key_bytes() as u64;
+            if let Some(profile) = crate::vector::VectorProfile::named(key.class_name()) {
+                drop(bytes);
+                let budget = self.memory_budget();
+                let source = self.collection_catalog()?.primitive_vector(profile, None)?;
+                let decoder = registry.prepare(source, &budget, 0)?;
+                let charge = budget.reserve(size_of::<ObjectPlan>() as u64)?;
+                return Ok(ObjectPlan {
+                    decoder,
+                    keys: self.key_catalog(),
+                    key_offset: key.offset(),
+                    _charge: charge,
+                });
+            }
             let selector = (|| {
                 let mut wire = Wire::new(bytes.as_slice(), origin);
                 let (version, _) = wire.frame_any()?;

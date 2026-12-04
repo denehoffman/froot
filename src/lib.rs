@@ -10,6 +10,7 @@ mod mapping;
 mod resources;
 mod schema;
 mod ttree;
+mod vector;
 mod writer;
 
 pub use batch::{

@@ -683,6 +683,22 @@ primitive types and fixed inner dimensions before accepting the append.
 A borrowed `PrimitiveSequenceColumns` view converts directly into counted
 writer input.
 
+The same sequence views read ordinary objectwise ROOT `std::vector` values
+from TTree branches, standalone keys, and qualified embedded record members.
+A vector uses a different wire layout from a counted leaf-list array. The
+pinned dictionary covers Boolean, signed and unsigned 8-, 16-, 32- and 64-bit
+elements and both floating-point widths. The Linux producer uses
+`vector<char>` for signed 8-bit values.
+
+To write vectors, use `EncodeTarget::primitive_vector` and register the
+element type and a maximum row length with
+`EncoderRegistry::register_primitive_vector`. A standard `FileWriter`
+can append native slices using `append_primitive_vectors`, or accept a
+structural batch through `append_records(batch.record_columns()?)`.
+Use `write_primitive_vector` on a standalone object writer.
+Conventional object targets can declare vector members with
+`MemberDeclaration::primitive_vector` and use the same child registry.
+
 Declare literal tree/field names and the scalar target before appending, including
 for an empty tree. Names preserve bytes; empty/NUL names and format-incompatible
 key widths are rejected. The row count per basket is explicit and independent
@@ -811,6 +827,8 @@ The [fixed leaf-list corpus](tests/fixtures/ttree_fixed/README.md) verifies arra
 dimensions, member layouts, and exact basket bytes with pinned ROOT.
 The [counted-array corpus](tests/fixtures/ttree_counted/README.md) verifies
 shared counters and unequal basket boundaries with pinned ROOT.
+The [primitive vector corpus](tests/fixtures/ttree_vectors/README.md) verifies
+all eleven vector families and an embedded vector with pinned ROOT.
 The [zlib corpus](tests/fixtures/ttree_zlib/README.md) records compressed key
 and basket layouts, dependency features, and independent ROOT readback.
 The [multi-branch corpus](tests/fixtures/ttree_projection/README.md) records

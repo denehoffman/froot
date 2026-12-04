@@ -389,6 +389,16 @@ impl<'a> RecordView<'a> {
             .storage
             .scalar(backing_index(field.index, self.field_offset), self.row))
     }
+    pub fn primitive_sequence(
+        &self,
+        field: &FieldHandle,
+    ) -> Result<crate::PrimitiveSequenceView<'a>, Error> {
+        self.check(field)?;
+        crate::Column::from_record(self.schema, self.storage, field, self.field_offset)?
+            .as_primitive_sequence()?
+            .row(self.row)
+    }
+
     pub fn fixed_array(&self, field: &FieldHandle) -> Result<crate::FixedArrayView<'a>, Error> {
         self.check(field)?;
         crate::Column::from_record(self.schema, self.storage, field, self.field_offset)?
@@ -425,6 +435,17 @@ impl<'a> RecordColumns<'a> {
     }
     pub(crate) fn compatible(&self, schema: &Schema) -> bool {
         self.storage.validity().is_none() && compatible(self.fields(), schema.fields(), 0)
+    }
+    pub(crate) fn compatible_vector(&self, schema: &Schema) -> bool {
+        if self.storage.validity().is_some() || self.fields().len() != 1 {
+            return false;
+        }
+        let Some(expected) = schema.single_primitive_sequence() else {
+            return false;
+        };
+        let field = self.fields().next().expect("one field");
+        field.sequence_primitive() == expected.sequence_primitive()
+            && field.inner_dimensions() == expected.inner_dimensions()
     }
     pub(crate) fn new_at(
         schema: &'a Schema,

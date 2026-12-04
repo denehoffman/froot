@@ -8,6 +8,8 @@ mod fixed;
 pub use fixed::{FixedLeaf, LeafValues};
 pub(crate) mod metadata;
 mod physics_metadata;
+mod vector_metadata;
+mod vectors;
 use crate::resources::BudgetArray;
 use crate::{Accounting, BudgetBuffer, Error, ErrorKind, MemoryBudget, Reservation};
 use compressed::{KeyBody, KeyRecord, ZlibOutput};
@@ -403,12 +405,25 @@ impl<W: Write + Seek> FileWriter<W> {
                 if record.standalone {
                     record.encoder.schema().clone()
                 } else {
+                    let shape = if let Some(profile) = record.encoder.vector_profile()
+                        && record
+                            .encoder
+                            .schema()
+                            .single_primitive_sequence()
+                            .is_some_and(|field| {
+                                field.sequence_primitive() == Some(profile.kind)
+                                    && field.inner_dimensions() == Some(&[])
+                            }) {
+                        crate::FieldType::PrimitiveSequence(profile.kind, &[])
+                    } else {
+                        crate::FieldType::Record(record.encoder.schema())
+                    };
                     crate::Schema::record(
                         &budget,
                         tree,
                         &[crate::RecordField {
                             name: field,
-                            value: crate::FieldType::Record(record.encoder.schema()),
+                            value: shape,
                         }],
                     )?
                 }
@@ -806,7 +821,11 @@ impl<W: Write + Seek> FileWriter<W> {
             .as_ref()
             .map_or(self.scalar.width(), |target| target.width);
         self.record.as_ref().map_or(fixed, |record| {
-            record.encoder.encoded_capacity() + record.encoder.target().name().len() + 2
+            if record.encoder.vector_profile().is_some() {
+                record.encoder.embedded_capacity()
+            } else {
+                record.encoder.encoded_capacity() + record.encoder.target().name().len() + 2
+            }
         })
     }
     pub fn append(&mut self, values: &[i32]) -> Result<(), WriteError> {
@@ -876,7 +895,11 @@ impl<W: Write + Seek> FileWriter<W> {
                 "scalar writer requires scalar input",
             )));
         };
-        if record.standalone || !input.compatible(record.encoder.schema()) {
+        if record.standalone
+            || !(input.compatible(record.encoder.schema())
+                || record.encoder.vector_profile().is_some()
+                    && input.compatible_vector(record.encoder.schema()))
+        {
             return Err(self.preflight_error(Error::codec(
                 ErrorKind::InvalidRequest,
                 "record writer input schema or mode mismatch",
@@ -899,16 +922,24 @@ impl<W: Write + Seek> FileWriter<W> {
         let class = encoder.target().name();
         for row in 0..input.len() {
             self.offsets.as_mut_slice()[self.pending_rows] = self.used as u32;
-            let prefix = self.used;
-            self.pending.as_mut_slice()[prefix] = class.len() as u8;
-            self.pending.as_mut_slice()[prefix + 1..prefix + 1 + class.len()]
-                .copy_from_slice(class);
-            self.pending.as_mut_slice()[prefix + 1 + class.len()] = 0;
-            let start = prefix + class.len() + 2;
-            let result = encoder.run(
-                input.row(row).expect("validated record row"),
-                &mut self.pending.as_mut_slice()[start..],
-            );
+            let input = input.row(row).expect("validated record row");
+            let (start, result) = if encoder.vector_profile().is_some() {
+                (
+                    self.used,
+                    encoder.run_vector_entry(input, &mut self.pending.as_mut_slice()[self.used..]),
+                )
+            } else {
+                let prefix = self.used;
+                self.pending.as_mut_slice()[prefix] = class.len() as u8;
+                self.pending.as_mut_slice()[prefix + 1..prefix + 1 + class.len()]
+                    .copy_from_slice(class);
+                self.pending.as_mut_slice()[prefix + 1 + class.len()] = 0;
+                let start = prefix + class.len() + 2;
+                (
+                    start,
+                    encoder.run(input, &mut self.pending.as_mut_slice()[start..]),
+                )
+            };
             let bytes = result.map_err(|error| self.failed(error))?;
             self.used = start + bytes;
             self.pending_rows += 1;
