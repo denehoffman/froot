@@ -14,9 +14,42 @@ pub enum Shape {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimitiveType {
+    Bool,
+    I8,
+    U8,
+    I16,
+    U16,
     I32,
     U32,
+    I64,
+    U64,
+    F32,
     F64,
+}
+impl PrimitiveType {
+    pub(crate) const ALL: [Self; 11] = [
+        Self::Bool,
+        Self::I8,
+        Self::U8,
+        Self::I16,
+        Self::U16,
+        Self::I32,
+        Self::U32,
+        Self::I64,
+        Self::U64,
+        Self::F32,
+        Self::F64,
+    ];
+
+    /// Width in bytes for an ordinary scalar of this type.
+    pub const fn width(self) -> usize {
+        match self {
+            Self::Bool | Self::I8 | Self::U8 => 1,
+            Self::I16 | Self::U16 => 2,
+            Self::I32 | Self::U32 | Self::F32 => 4,
+            Self::I64 | Self::U64 | Self::F64 => 8,
+        }
+    }
 }
 
 /// Logical construction input, independent of ROOT class identity or encoding.
@@ -343,8 +376,7 @@ impl Schema {
             .iter()
             .try_fold(0usize, |sum, field| {
                 let width = match field.shape {
-                    Some(Shape::Primitive(PrimitiveType::F64)) => 8,
-                    Some(Shape::Primitive(_)) => 4,
+                    Some(Shape::Primitive(primitive)) => primitive.width(),
                     _ => 0,
                 };
                 sum.checked_add(width).ok_or_else(|| {

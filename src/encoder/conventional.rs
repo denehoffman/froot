@@ -135,6 +135,7 @@ impl EncoderPlan for Plan {
                 Value::Scalar(PrimitiveType::I32) => output.write_u32(input.i32(&field)? as u32)?,
                 Value::Scalar(PrimitiveType::U32) => output.write_u32(input.u32(&field)?)?,
                 Value::Scalar(PrimitiveType::F64) => output.write_f64(input.f64(&field)?)?,
+                Value::Scalar(_) => unreachable!("qualified conventional scalar"),
             }
         }
         Ok(())

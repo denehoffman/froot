@@ -16,6 +16,7 @@ pub(super) struct Names<'a> {
     pub tree: &'a [u8],
     pub field: &'a [u8],
     pub leaf_title: &'a [u8],
+    pub scalar: crate::PrimitiveType,
     pub class: Option<&'a [u8]>,
 }
 pub(super) fn string_bytes(s: &[u8]) -> usize {
@@ -208,8 +209,9 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.string(names.tree)?;
         self.u16(3)?;
         self.u32(total as u32)?;
-        self.u32(offsets.map_or(4, |o| o.len() as u32 + 1))?;
-        self.u32(offsets.map_or(data.len() / 4, |o| o.len()) as u32)?;
+        let width = names.scalar.width();
+        self.u32(offsets.map_or(width as u32, |o| o.len() as u32 + 1))?;
+        self.u32(offsets.map_or(data.len() / width, |o| o.len()) as u32)?;
         self.u32((key + data.len()) as u32)?;
         self.u8(0)?;
         self.bytes(data)?;
@@ -297,28 +299,32 @@ impl<W: Write + Seek> Encoder<'_, W> {
         let children = self.array(0)?;
         self.end_frame(children)?;
         let leaves = self.array(1)?;
+        let target = names.scalar.leaf();
         let (leaf_object, leaf_reference) = self.object(if names.class.is_some() {
             b"TLeafObject"
         } else {
-            b"TLeafI"
+            target.class.name()
         })?;
-        let leaf_i = self.begin_frame(if names.class.is_some() { 4 } else { 1 })?;
+        let leaf_frame = self.begin_frame(if names.class.is_some() { 4 } else { 1 })?;
         let leaf = self.begin_frame(2)?;
         self.named(names.field, names.class.unwrap_or(names.field))?;
         self.u32(1)?;
-        self.u32(if names.class.is_some() { 8 } else { 4 })?;
+        self.u32(if names.class.is_some() {
+            8
+        } else {
+            names.scalar.width() as u32
+        })?;
         self.u32(0)?;
         self.u8(0)?;
-        self.u8(0)?;
+        self.u8(u8::from(names.class.is_none() && target.unsigned))?;
         self.u32(0)?;
         self.end_frame(leaf)?;
         if names.class.is_some() {
             self.u8(1)?;
         } else {
-            self.u32(0)?;
-            self.u32(0)?;
+            self.bytes(&[0; 16][..2 * names.scalar.width()])?;
         }
-        self.end_frame(leaf_i)?;
+        self.end_frame(leaf_frame)?;
         self.end_frame(leaf_object)?;
         self.end_frame(leaves)?;
         let resident = self.array(0)?;

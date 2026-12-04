@@ -1,4 +1,5 @@
-use crate::resources::BudgetArray;
+use crate::PrimitiveSlice;
+pub(crate) use crate::primitive::PrimitiveColumn as BatchScalar;
 use crate::{Error, ErrorKind, FieldHandle, MemoryBudget, Reservation};
 use std::{ops::Range, rc::Rc};
 
@@ -9,27 +10,6 @@ enum BatchValues {
         source: crate::SourceClass,
         discovery: FieldHandle,
     },
-}
-pub(crate) enum BatchScalar {
-    I32(BudgetArray<i32>),
-    U32(BudgetArray<u32>),
-    F64(BudgetArray<f64>),
-}
-impl BatchScalar {
-    fn view(&self) -> ColumnValues<'_> {
-        match self {
-            Self::I32(values) => ColumnValues::I32(values.as_slice()),
-            Self::U32(values) => ColumnValues::U32(values.as_slice()),
-            Self::F64(values) => ColumnValues::F64(values.as_slice()),
-        }
-    }
-    fn len(&self) -> usize {
-        match self {
-            Self::I32(values) => values.as_slice().len(),
-            Self::U32(values) => values.as_slice().len(),
-            Self::F64(values) => values.as_slice().len(),
-        }
-    }
 }
 struct BatchData {
     field: FieldHandle,
@@ -58,7 +38,7 @@ impl EventBatch {
             data: Rc::new(BatchData {
                 field,
                 start,
-                rows: values.len(),
+                rows: values.view().len(),
                 values: BatchValues::Scalar(values),
                 _charge: charge,
             }),
@@ -101,7 +81,7 @@ impl EventBatch {
         }
         match &self.data.values {
             BatchValues::Scalar(values) => Ok(Column {
-                values: values.view(),
+                values: ColumnValues::Primitive(values.view()),
             }),
             BatchValues::Record { storage, .. } => {
                 Column::from_record(self.schema(), storage, field, 0)
@@ -153,9 +133,7 @@ impl EventBatch {
 }
 /// A borrowed dynamic column over immutable batch-owned native storage.
 enum ColumnValues<'a> {
-    I32(&'a [i32]),
-    U32(&'a [u32]),
-    F64(&'a [f64]),
+    Primitive(PrimitiveSlice<'a>),
     Record(crate::RecordColumns<'a>),
     Bytes(crate::BytesColumns<'a>),
     Sequence(crate::SequenceColumns<'a>),
@@ -170,16 +148,10 @@ impl<'a> Column<'a> {
         field: &FieldHandle,
         offset: usize,
     ) -> Result<Self, Error> {
-        use crate::{PrimitiveType, Shape};
+        use crate::Shape;
         let values = match field.shape() {
-            Some(Shape::Primitive(PrimitiveType::I32)) => {
-                ColumnValues::I32(storage.i32_column(field.index + offset))
-            }
-            Some(Shape::Primitive(PrimitiveType::U32)) => {
-                ColumnValues::U32(storage.u32_column(field.index + offset))
-            }
-            Some(Shape::Primitive(PrimitiveType::F64)) => {
-                ColumnValues::F64(storage.f64_column(field.index + offset))
+            Some(Shape::Primitive(_)) => {
+                ColumnValues::Primitive(storage.primitive_column(field.index + offset))
             }
             Some(Shape::Record) => ColumnValues::Record(crate::RecordColumns::new_at(
                 schema,
@@ -198,21 +170,75 @@ impl<'a> Column<'a> {
         };
         Ok(Self { values })
     }
-    pub fn as_i32(&self) -> Result<&'a [i32], Error> {
+    pub fn as_primitive(&self) -> Result<PrimitiveSlice<'a>, Error> {
         match self.values {
-            ColumnValues::I32(v) => Ok(v),
+            ColumnValues::Primitive(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_bool(&self) -> Result<&'a [bool], Error> {
+        match self.as_primitive()? {
+            PrimitiveSlice::Bool(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_i8(&self) -> Result<&'a [i8], Error> {
+        match self.as_primitive()? {
+            PrimitiveSlice::I8(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_u8(&self) -> Result<&'a [u8], Error> {
+        match self.as_primitive()? {
+            PrimitiveSlice::U8(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_i16(&self) -> Result<&'a [i16], Error> {
+        match self.as_primitive()? {
+            PrimitiveSlice::I16(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_u16(&self) -> Result<&'a [u16], Error> {
+        match self.as_primitive()? {
+            PrimitiveSlice::U16(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_i32(&self) -> Result<&'a [i32], Error> {
+        match self.as_primitive()? {
+            PrimitiveSlice::I32(values) => Ok(values),
             _ => Err(column_type()),
         }
     }
     pub fn as_u32(&self) -> Result<&'a [u32], Error> {
-        match self.values {
-            ColumnValues::U32(v) => Ok(v),
+        match self.as_primitive()? {
+            PrimitiveSlice::U32(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_i64(&self) -> Result<&'a [i64], Error> {
+        match self.as_primitive()? {
+            PrimitiveSlice::I64(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_u64(&self) -> Result<&'a [u64], Error> {
+        match self.as_primitive()? {
+            PrimitiveSlice::U64(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_f32(&self) -> Result<&'a [f32], Error> {
+        match self.as_primitive()? {
+            PrimitiveSlice::F32(values) => Ok(values),
             _ => Err(column_type()),
         }
     }
     pub fn as_f64(&self) -> Result<&'a [f64], Error> {
-        match self.values {
-            ColumnValues::F64(v) => Ok(v),
+        match self.as_primitive()? {
+            PrimitiveSlice::F64(values) => Ok(values),
             _ => Err(column_type()),
         }
     }
@@ -256,11 +282,42 @@ impl<'a> EventRow<'a> {
     pub fn entry(&self) -> u64 {
         self.batch.data.start + self.index as u64
     }
+    pub fn scalar(&self, field: &FieldHandle) -> Result<crate::ScalarValue, Error> {
+        self.batch
+            .column(field)?
+            .as_primitive()?
+            .get(self.index)
+            .ok_or_else(column_type)
+    }
+    pub fn bool(&self, field: &FieldHandle) -> Result<bool, Error> {
+        Ok(self.batch.column(field)?.as_bool()?[self.index])
+    }
+    pub fn i8(&self, field: &FieldHandle) -> Result<i8, Error> {
+        Ok(self.batch.column(field)?.as_i8()?[self.index])
+    }
+    pub fn u8(&self, field: &FieldHandle) -> Result<u8, Error> {
+        Ok(self.batch.column(field)?.as_u8()?[self.index])
+    }
+    pub fn i16(&self, field: &FieldHandle) -> Result<i16, Error> {
+        Ok(self.batch.column(field)?.as_i16()?[self.index])
+    }
+    pub fn u16(&self, field: &FieldHandle) -> Result<u16, Error> {
+        Ok(self.batch.column(field)?.as_u16()?[self.index])
+    }
     pub fn i32(&self, field: &FieldHandle) -> Result<i32, Error> {
         Ok(self.batch.column(field)?.as_i32()?[self.index])
     }
     pub fn u32(&self, field: &FieldHandle) -> Result<u32, Error> {
         Ok(self.batch.column(field)?.as_u32()?[self.index])
+    }
+    pub fn i64(&self, field: &FieldHandle) -> Result<i64, Error> {
+        Ok(self.batch.column(field)?.as_i64()?[self.index])
+    }
+    pub fn u64(&self, field: &FieldHandle) -> Result<u64, Error> {
+        Ok(self.batch.column(field)?.as_u64()?[self.index])
+    }
+    pub fn f32(&self, field: &FieldHandle) -> Result<f32, Error> {
+        Ok(self.batch.column(field)?.as_f32()?[self.index])
     }
     pub fn f64(&self, field: &FieldHandle) -> Result<f64, Error> {
         Ok(self.batch.column(field)?.as_f64()?[self.index])

@@ -147,6 +147,7 @@ pub struct FileWriter<W> {
     used: usize,
     pending_rows: usize,
     offsets: BudgetArray<u32>,
+    scalar: crate::PrimitiveType,
     record: Option<RecordTarget>,
     index: BudgetArray<BasketIndex>,
     baskets: usize,
@@ -176,7 +177,17 @@ impl<W: Write + Seek> FileWriter<W> {
         field: &[u8],
         options: WriteOptions,
     ) -> Result<Self, WriteFailure<W>> {
-        Self::new_inner(destination, tree, field, options, None)
+        Self::new_scalar_tree(destination, tree, field, crate::PrimitiveType::I32, options)
+    }
+    /// Create a single-field TTree with an exact ordinary scalar target.
+    pub fn new_scalar_tree(
+        destination: W,
+        tree: &[u8],
+        field: &[u8],
+        scalar: crate::PrimitiveType,
+        options: WriteOptions,
+    ) -> Result<Self, WriteFailure<W>> {
+        Self::new_inner(destination, tree, field, options, scalar, None)
     }
     pub fn new_record_tree(
         destination: W,
@@ -191,6 +202,7 @@ impl<W: Write + Seek> FileWriter<W> {
             tree,
             field,
             options,
+            crate::PrimitiveType::I32,
             Some(RecordRequest {
                 target,
                 registry,
@@ -210,6 +222,7 @@ impl<W: Write + Seek> FileWriter<W> {
             name,
             name,
             options,
+            crate::PrimitiveType::I32,
             Some(RecordRequest {
                 target,
                 registry,
@@ -222,6 +235,7 @@ impl<W: Write + Seek> FileWriter<W> {
         tree: &[u8],
         field: &[u8],
         options: WriteOptions,
+        scalar: crate::PrimitiveType,
         record_request: Option<RecordRequest<'_>>,
     ) -> Result<Self, WriteFailure<W>> {
         let untouched = WriteProgress {
@@ -288,7 +302,7 @@ impl<W: Write + Seek> FileWriter<W> {
             let declarations = budget.reserve(if record.is_some() {
                 0
             } else {
-                metadata::Profile::Scalar.resident_bytes()
+                metadata::Profile::Scalar(scalar.leaf().class).resident_bytes()
             })?;
             let mut tree_owned = budget.allocate_buffer(tree.len())?;
             tree_owned.as_mut_slice().copy_from_slice(tree);
@@ -304,7 +318,7 @@ impl<W: Write + Seek> FileWriter<W> {
                     .copy_from_slice(record.encoder.target().name());
             } else {
                 title.as_mut_slice()[..field.len()].copy_from_slice(field);
-                title.as_mut_slice()[field.len()..].copy_from_slice(b"/I");
+                title.as_mut_slice()[field.len()..].copy_from_slice(&[b'/', scalar.leaf().code]);
             }
             let pending = budget.allocate_buffer(0)?;
             let index = BudgetArray::filled(&budget, 0, BasketIndex::default(), 0)?;
@@ -323,7 +337,7 @@ impl<W: Write + Seek> FileWriter<W> {
                     )?
                 }
             } else {
-                metadata::target_schema(&budget, tree, field)?
+                metadata::target_schema(&budget, tree, field, scalar)?
             };
             Ok((
                 budget,
@@ -374,6 +388,7 @@ impl<W: Write + Seek> FileWriter<W> {
             used: 0,
             pending_rows: 0,
             offsets,
+            scalar,
             record,
             index,
             baskets: 0,
@@ -458,6 +473,7 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
+            scalar: self.scalar,
             class: self
                 .record
                 .as_ref()
@@ -618,11 +634,15 @@ impl<W: Write + Seek> FileWriter<W> {
         Ok(())
     }
     fn row_capacity(&self) -> usize {
-        self.record.as_ref().map_or(4, |record| {
+        self.record.as_ref().map_or(self.scalar.width(), |record| {
             record.encoder.encoded_capacity() + record.encoder.target().name().len() + 2
         })
     }
     pub fn append(&mut self, values: &[i32]) -> Result<(), WriteError> {
+        self.append_scalars(crate::PrimitiveSlice::I32(values))
+    }
+    /// Append borrowed values with the exact declared target type.
+    pub fn append_scalars(&mut self, values: crate::PrimitiveSlice<'_>) -> Result<(), WriteError> {
         self.check_open()?;
         if self.record.is_some() {
             return Err(self.preflight_error(Error::codec(
@@ -630,15 +650,41 @@ impl<W: Write + Seek> FileWriter<W> {
                 "record writer requires record input",
             )));
         }
+        if values.kind() != self.scalar {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "scalar writer input differs from declared target type",
+            )));
+        }
         if values.is_empty() {
             return Ok(());
         }
         self.preflight(values.len())
             .map_err(|error| self.preflight_error(error))?;
+        use crate::PrimitiveSlice::*;
+        match values {
+            Bool(values) => self.append_native(values, |value| [u8::from(value)]),
+            I8(values) => self.append_native(values, i8::to_be_bytes),
+            U8(values) => self.append_native(values, u8::to_be_bytes),
+            I16(values) => self.append_native(values, i16::to_be_bytes),
+            U16(values) => self.append_native(values, u16::to_be_bytes),
+            I32(values) => self.append_native(values, i32::to_be_bytes),
+            U32(values) => self.append_native(values, u32::to_be_bytes),
+            I64(values) => self.append_native(values, i64::to_be_bytes),
+            U64(values) => self.append_native(values, u64::to_be_bytes),
+            F32(values) => self.append_native(values, f32::to_be_bytes),
+            F64(values) => self.append_native(values, f64::to_be_bytes),
+        }
+    }
+    fn append_native<T: Copy, const WIDTH: usize>(
+        &mut self,
+        values: &[T],
+        encode: fn(T) -> [u8; WIDTH],
+    ) -> Result<(), WriteError> {
         for &value in values {
-            self.pending.as_mut_slice()[self.used..self.used + 4]
-                .copy_from_slice(&value.to_be_bytes());
-            self.used += 4;
+            self.pending.as_mut_slice()[self.used..self.used + WIDTH]
+                .copy_from_slice(&encode(value));
+            self.used += WIDTH;
             self.pending_rows += 1;
             self.entries += 1;
             if self.pending_rows == self.target {
@@ -745,6 +791,7 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
+            scalar: self.scalar,
             class: self
                 .record
                 .as_ref()
@@ -799,7 +846,10 @@ impl<W: Write + Seek> FileWriter<W> {
         Ok(())
     }
     fn metadata_profile(&self) -> metadata::Profile {
-        metadata::Profile::for_target(self.encoder().map(|encoder| encoder.target().name()))
+        match self.encoder() {
+            Some(encoder) => metadata::Profile::for_target(Some(encoder.target().name())),
+            None => metadata::Profile::Scalar(self.scalar.leaf().class),
+        }
     }
     fn extra_declarations(&self) -> &[Option<&'static metadata::Class>] {
         self.record
@@ -847,6 +897,7 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
+            scalar: self.scalar,
             class: self
                 .record
                 .as_ref()

@@ -141,18 +141,13 @@ impl RecordStorage {
         if let (Some(old), Some(new)) = (self.validity(), replacement.validity_mut()) {
             new.as_mut_slice()[..self.rows].copy_from_slice(old.as_slice());
         }
-        for (index, column) in self.columns.as_slice().iter().enumerate() {
+        for index in 0..self.columns.as_slice().len() {
             let target = replacement.columns.as_slice()[index];
-            let range = column.offset..column.offset + self.rows;
-            let output = target.offset..target.offset + self.rows;
-            match column.kind {
-                Some(PrimitiveType::I32) => replacement.i32_values.as_mut_slice()[output]
-                    .copy_from_slice(&self.i32_values.as_slice()[range]),
-                Some(PrimitiveType::U32) => replacement.u32_values.as_mut_slice()[output]
-                    .copy_from_slice(&self.u32_values.as_slice()[range]),
-                Some(PrimitiveType::F64) => replacement.f64_values.as_mut_slice()[output]
-                    .copy_from_slice(&self.f64_values.as_slice()[range]),
-                None => (),
+            if let Some(slot) = target.slot {
+                replacement.values.as_mut_slice()[slot]
+                    .as_mut()
+                    .expect("primitive storage")
+                    .copy_at(target.offset, self.primitive_column(index));
             }
             replacement.assigned.as_mut().unwrap().as_mut_slice()
                 [index * rows..index * rows + self.rows]

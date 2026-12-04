@@ -1,6 +1,7 @@
 mod objects;
 mod split;
 use crate::io::ByteSource;
+use crate::leaf::LeafClass;
 use crate::resources::BudgetArray;
 use crate::wire::{ObjectMap, Pointer, Wire};
 use crate::{
@@ -19,7 +20,8 @@ struct Branch {
     baskets: usize,
     capacity: usize,
     readable: bool,
-    leaf_classes: u8,
+    leaf_classes: u16,
+    primitive: Option<PrimitiveType>,
     object: bool,
     class_start: usize,
     class_len: usize,
@@ -31,6 +33,9 @@ enum BranchLayout {
     Object,
     Element,
 }
+
+const LEAF_OBJECT: u16 = 1 << 7;
+const LEAF_ELEMENT: u16 = 1 << 8;
 
 const fn metadata_class(name: &'static [u8], version: u16) -> crate::MetadataClass<'static> {
     crate::MetadataClass {
@@ -68,17 +73,22 @@ impl Branch {
         .chain(
             [
                 (self.leaf_classes != 0).then_some(metadata_class(b"TLeaf", 2)),
-                (self.leaf_classes & 1 != 0).then_some(metadata_class(b"TLeafI", 1)),
-                (self.leaf_classes & 2 != 0).then_some(metadata_class(b"TLeafF", 1)),
                 self.object.then_some(metadata_class(b"TLeafObject", 4)),
                 self.object.then_some(metadata_class(b"TBranchObject", 1)),
                 self.element
                     .is_some()
                     .then_some(metadata_class(b"TBranchElement", 10)),
-                (self.leaf_classes & 8 != 0).then_some(metadata_class(b"TLeafElement", 1)),
+                (self.leaf_classes & LEAF_ELEMENT != 0)
+                    .then_some(metadata_class(b"TLeafElement", 1)),
             ]
             .into_iter()
             .flatten(),
+        )
+        .chain(
+            LeafClass::ALL
+                .into_iter()
+                .filter(move |class| class.mask() & self.leaf_classes != 0)
+                .map(|class| metadata_class(class.name(), 1)),
         )
     }
 }
@@ -181,7 +191,7 @@ impl<S: ByteSource> RootFile<S> {
                 branches.as_slice().iter().map(|b| {
                     (
                         &bytes.as_slice()[b.name_start..b.name_start + b.name_len],
-                        (b.readable && !b.object).then_some(Shape::Primitive(PrimitiveType::I32)),
+                        b.primitive.filter(|_| b.readable).map(Shape::Primitive),
                         b.metadata_classes(),
                     )
                 }),
@@ -311,6 +321,7 @@ fn parse_branch(
     let (mut leaves, n) = b.array()?;
     let mut scalar = n == 1;
     let mut leaf_classes = 0;
+    let mut primitive = None;
     let mut class_start = 0;
     let mut class_len = 0;
     for _ in 0..n {
@@ -333,22 +344,19 @@ fn parse_branch(
             if class != b"TLeafElement" {
                 return Err(body.unsupported("split leaf class"));
             }
-            leaf_classes |= 8;
+            leaf_classes |= LEAF_ELEMENT;
             element.leaf = split::parse_leaf(&mut body, map, position)?;
             body.finish()?;
             continue;
         }
-        if class != b"TLeafI" && class != b"TLeafF" && !(object && class == b"TLeafObject") {
-            return Err(body.unsupported("primitive leaf class"));
-        }
-        leaf_classes |= if class == b"TLeafI" {
-            1
-        } else if class == b"TLeafF" {
-            2
-        } else {
-            4
+        let leaf_class = LeafClass::from_name(class);
+        let object_leaf = object && class == b"TLeafObject";
+        leaf_classes |= match leaf_class {
+            Some(class) => class.mask(),
+            None if object_leaf => LEAF_OBJECT,
+            None => return Err(body.unsupported("primitive leaf class")),
         };
-        let mut leaf = body.frame(if class == b"TLeafObject" { 4 } else { 1 })?;
+        let mut leaf = body.frame(if object_leaf { 4 } else { 1 })?;
         let mut base = leaf.frame(2)?;
         let mut named = base.frame(1)?;
         named.tobject()?;
@@ -368,21 +376,23 @@ fn parse_branch(
             return Err(base.bad("invalid leaf boolean"));
         }
         let count = base.pointer(map)?;
-        scalar &= (class == b"TLeafI" || (object && class == b"TLeafObject"))
+        primitive = leaf_class.and_then(|class| class.primitive(unsigned != 0));
+        scalar &= (object_leaf && unsigned == 0
+            || !object
+                && primitive.is_some()
+                && leaf_class.is_some_and(|class| class.width() == width))
             && len == 1
-            && (object || width == 4)
             && offset == 0
-            && unsigned == 0
             && matches!(count, Pointer::Null);
         base.finish()?;
-        if object {
+        if object_leaf {
             let virtual_class = leaf.u8()?;
             if virtual_class > 1 {
                 return Err(leaf.bad("invalid virtual object leaf flag"));
             }
             scalar &= virtual_class == 1;
         } else {
-            leaf.take(8)?;
+            leaf.take(2 * leaf_class.expect("ordinary scalar leaf").width())?;
         }
         leaf.finish()?;
         body.finish()?;
@@ -431,6 +441,7 @@ fn parse_branch(
         baskets,
         capacity,
         leaf_classes,
+        primitive,
         object,
         class_start,
         class_len,
@@ -772,10 +783,13 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
     ) -> Result<BatchReader<'a, S>, Error> {
         let row_bytes = if self.decoder.is_some() || self.split_clones.is_some() {
             self.schema().row_bytes()?
-        } else if self.field.shape() == Some(Shape::Primitive(PrimitiveType::F64)) {
-            8
+        } else if let Some(Shape::Primitive(kind)) = self.field.shape() {
+            kind.width()
         } else {
-            4
+            return Err(Error::codec(
+                ErrorKind::InvalidRequest,
+                "scalar plan has no primitive shape",
+            ));
         };
         if range.start > range.end
             || range.end > self.metadata.entries
@@ -874,23 +888,56 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         let budget = self.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
         use crate::batch::BatchScalar;
-        let values = match self.field.shape() {
-            Some(Shape::Primitive(PrimitiveType::I32)) => {
-                BatchScalar::I32(self.decode_scalar(count, 0, i32::from_be_bytes)?)
-            }
-            Some(Shape::Primitive(PrimitiveType::U32)) => {
-                BatchScalar::U32(self.decode_scalar(count, 0, u32::from_be_bytes)?)
-            }
-            Some(Shape::Primitive(PrimitiveType::F64)) => {
-                BatchScalar::F64(self.decode_scalar(count, 0.0, f64::from_be_bytes)?)
-            }
-            _ => {
-                return Err(Error::codec(
-                    ErrorKind::InvalidRequest,
-                    "scalar plan has no primitive shape",
-                ));
-            }
-        };
+        let values =
+            match self.field.shape() {
+                Some(Shape::Primitive(PrimitiveType::Bool)) => {
+                    BatchScalar::Bool(self.decode_scalar(count, false, |[byte]| match byte {
+                        0 => Some(false),
+                        1 => Some(true),
+                        _ => None,
+                    })?)
+                }
+                Some(Shape::Primitive(PrimitiveType::I8)) => {
+                    BatchScalar::I8(
+                        self.decode_scalar(count, 0, |bytes| Some(i8::from_be_bytes(bytes)))?,
+                    )
+                }
+                Some(Shape::Primitive(PrimitiveType::U8)) => {
+                    BatchScalar::U8(
+                        self.decode_scalar(count, 0, |bytes| Some(u8::from_be_bytes(bytes)))?,
+                    )
+                }
+                Some(Shape::Primitive(PrimitiveType::I16)) => BatchScalar::I16(
+                    self.decode_scalar(count, 0, |bytes| Some(i16::from_be_bytes(bytes)))?,
+                ),
+                Some(Shape::Primitive(PrimitiveType::U16)) => BatchScalar::U16(
+                    self.decode_scalar(count, 0, |bytes| Some(u16::from_be_bytes(bytes)))?,
+                ),
+                Some(Shape::Primitive(PrimitiveType::I32)) => BatchScalar::I32(
+                    self.decode_scalar(count, 0, |bytes| Some(i32::from_be_bytes(bytes)))?,
+                ),
+                Some(Shape::Primitive(PrimitiveType::U32)) => BatchScalar::U32(
+                    self.decode_scalar(count, 0, |bytes| Some(u32::from_be_bytes(bytes)))?,
+                ),
+                Some(Shape::Primitive(PrimitiveType::I64)) => BatchScalar::I64(
+                    self.decode_scalar(count, 0, |bytes| Some(i64::from_be_bytes(bytes)))?,
+                ),
+                Some(Shape::Primitive(PrimitiveType::U64)) => BatchScalar::U64(
+                    self.decode_scalar(count, 0, |bytes| Some(u64::from_be_bytes(bytes)))?,
+                ),
+                Some(Shape::Primitive(PrimitiveType::F32)) => BatchScalar::F32(
+                    self.decode_scalar(count, 0., |bytes| Some(f32::from_be_bytes(bytes)))?,
+                ),
+                Some(Shape::Primitive(PrimitiveType::F64)) => BatchScalar::F64(
+                    self.decode_scalar(count, 0., |bytes| Some(f64::from_be_bytes(bytes)))?,
+                ),
+                _ => {
+                    return Err(Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "scalar plan has no primitive shape",
+                    ));
+                }
+            };
         Ok(EventBatch::new(
             self.field.clone(),
             self.next,
@@ -902,7 +949,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         &self,
         count: usize,
         initial: T,
-        convert: fn([u8; WIDTH]) -> T,
+        convert: fn([u8; WIDTH]) -> Option<T>,
     ) -> Result<BudgetArray<T>, Error> {
         let budget = self.file.memory_budget();
         let mut values = BudgetArray::filled(&budget, count, initial, self.metadata.key_offset)?;
@@ -970,7 +1017,10 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                 let bytes = value
                     .try_into()
                     .map_err(|_| bad_value(ErrorKind::Malformed, "split member byte width"))?;
-                values.as_mut_slice()[(entry - self.next) as usize] = convert(bytes);
+                values.as_mut_slice()[(entry - self.next) as usize] =
+                    convert(bytes).ok_or_else(|| {
+                        bad_value(ErrorKind::Malformed, "invalid Boolean scalar byte")
+                    })?;
                 filled += 1;
             }
         }

@@ -133,6 +133,7 @@ impl DecoderPlan for Plan {
                         PrimitiveType::I32 => ScalarValue::I32(input.read_u32()? as i32),
                         PrimitiveType::U32 => ScalarValue::U32(input.read_u32()?),
                         PrimitiveType::F64 => ScalarValue::F64(input.read_f64()?),
+                        _ => unreachable!("qualified conventional scalar"),
                     };
                     output.set(field.name(), value)?;
                 }

@@ -10,10 +10,11 @@ Directory views support explicit nested navigation and literal-name lookup with
 latest or exact cycles. Missing keys return `None`; exact lookup never falls
 back to a lower cycle. `/` and `;` in names do not infer paths or cycles.
 
-The first TTree read slice selects one uncompressed signed i32 scalar field
-from a root-directory tree, prepares its checked schema handle, and returns
-retained dynamic event batches. It reads actual ROOT metadata and complete
-baskets in Rust. Batch boundaries may cross basket boundaries.
+An uncompressed scalar TTree projection prepares one checked field handle and
+returns retained event batches. It admits Boolean, signed and unsigned 8-,
+16-, 32- and 64-bit integers, and ordinary `f32` and `f64` leaves. It reads
+actual ROOT metadata and complete baskets in Rust. Batch boundaries may cross
+basket boundaries.
 
 ```rust
 use froot::{ReadOptions, RootFile};
@@ -153,11 +154,11 @@ Preparation resolves one exact field and validates its required index/layout.
 `explain()` describes the physical branch, basket count/index capacity, and
 complete-basket requirement. A schema may discover fields without a delivered
 logical interpretation (`shape() == None`); selecting those fields returns
-`Unsupported`. Unsupported float/fixed-array siblings in the admitted branch
-profile do not prevent the i32 projection. Unselected/foreign handles fail
+`Unsupported`. Fixed-array siblings in the admitted branch profile do not
+prevent a scalar projection. Unselected and foreign handles fail
 explicitly. Reopening a tree creates a distinct checked schema identity.
 
-Batches expose borrowed native i32 slices and checked row views over the same
+Batches expose exact typed native slices and checked row views over the same
 storage, their original entry range, and their retained source schema identity.
 They own compact decoded output and perform no later I/O. Clones share one
 charge; batches survive reader/file destruction. They do not retain whole
@@ -233,9 +234,10 @@ directory header version 5 and key version 4, with uncompressed key lists and
 directory headers. The admitted stored directory class label is `TDirectory`;
 it is preserved even though ROOT presents that class as `TDirectoryFile`.
 Unsupported structure produces an explicit error. The TTree profile adds TTree
-20, TBranch 13, TLeaf 2/TLeafI 1 and persisted uncompressed TBasket 3 with large
-TKey 1004 seek fields inside small files. It admits local fixed-width i32 leaves,
-ordinary zero-feature metadata, zero-based entries and fully persisted baskets.
+20, TBranch 13, TLeaf 2 and version-1 scalar leaf subclasses. It reads
+persisted uncompressed TBasket 3 with large TKey 1004 seek fields inside small
+files. Scalar fields use local fixed-width leaves, ordinary zero-feature
+metadata, zero-based entries and fully persisted baskets.
 Other branch classes/versions, nested branch layouts, tree auxiliary objects,
 compression, embedded baskets, offset/displacement maps, external branch files,
 other value types and nested-directory TTree opening remain subsequent work.
@@ -595,8 +597,9 @@ byte. Object references, memberwise writing, and split writing fall outside
 this profile. Pinned ROOT readback verifies the bytes independently for
 [standalone collections and unsplit event fields](tests/fixtures/clones_write/README.md).
 
-The scalar writer creates one fixed-schema uncompressed i32 TTree in an owned
-or exclusively borrowed, initially empty `Write + Seek` destination:
+The scalar writer creates one fixed-schema uncompressed scalar TTree in an
+owned or exclusively borrowed, initially empty `Write + Seek` destination.
+`FileWriter::new` and `append` provide the signed `i32` shorthand:
 
 ```rust
 use froot::{FileWriter, WriteOptions};
@@ -618,6 +621,13 @@ assert_eq!(finished.extent, bytes.len() as u64);
 # Ok(())
 # }
 ```
+
+Use `FileWriter::new_scalar_tree` with an exact `PrimitiveType` for any admitted
+scalar target. Append `PrimitiveSlice` values of that type with `append_scalars`.
+For example, a `PrimitiveType::U64` target takes `PrimitiveSlice::U64(&values)`.
+Reader columns expose typed accessors such as `as_u64` and `as_f32`, and
+`as_primitive` exposes the same borrowed slice with its type. Integer widths,
+signedness, and ordinary float bits are preserved through each direction.
 
 Declare literal tree/field names and the scalar target before appending, including
 for an empty tree. Names preserve bytes; empty/NUL names and format-incompatible
@@ -734,6 +744,8 @@ provenance and traceable malformed variants. Container framing follows ROOT's
 with the admitted layout checked against the pinned producer bytes.
 The [i32 TTree corpus](tests/fixtures/ttree_i32/README.md) records its pinned
 producer, expected values, framing evidence, basket inventories and exclusions.
+The [scalar corpus](tests/fixtures/ttree_scalars/README.md) verifies every scalar
+target and its exact values in fresh Rust output with pinned ROOT.
 The [writer qualification](tests/fixtures/ttree_write/README.md) verifies fresh
 Rust outputs independently with ROOT and records reproducible output hashes.
 

@@ -515,8 +515,10 @@ pub(super) fn schema(
         branches.iter().enumerate().map(|(index, branch)| {
             let qualified = branch.element.and_then(|element| element.qualified);
             let shape = qualified.map(|q| q.shape).or_else(|| {
-                (branch.readable && !branch.object && branch.element.is_none())
-                    .then_some(Shape::Primitive(PrimitiveType::I32))
+                branch
+                    .primitive
+                    .filter(|_| branch.readable && branch.element.is_none())
+                    .map(Shape::Primitive)
             });
             let logical_name = qualified
                 .and_then(|q| q.name)

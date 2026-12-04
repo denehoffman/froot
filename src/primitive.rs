@@ -1,0 +1,225 @@
+use crate::resources::BudgetArray;
+use crate::{Error, MemoryBudget, PrimitiveType};
+use std::ops::Range;
+
+/// A native logical scalar. Floating-point values retain their stored bits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScalarValue {
+    Bool(bool),
+    I8(i8),
+    U8(u8),
+    I16(i16),
+    U16(u16),
+    I32(i32),
+    U32(u32),
+    I64(i64),
+    U64(u64),
+    F32(f32),
+    F64(f64),
+}
+impl ScalarValue {
+    pub fn kind(self) -> PrimitiveType {
+        match self {
+            Self::Bool(_) => PrimitiveType::Bool,
+            Self::I8(_) => PrimitiveType::I8,
+            Self::U8(_) => PrimitiveType::U8,
+            Self::I16(_) => PrimitiveType::I16,
+            Self::U16(_) => PrimitiveType::U16,
+            Self::I32(_) => PrimitiveType::I32,
+            Self::U32(_) => PrimitiveType::U32,
+            Self::I64(_) => PrimitiveType::I64,
+            Self::U64(_) => PrimitiveType::U64,
+            Self::F32(_) => PrimitiveType::F32,
+            Self::F64(_) => PrimitiveType::F64,
+        }
+    }
+}
+
+/// A borrowed native scalar column, with exact width and signedness.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PrimitiveSlice<'a> {
+    Bool(&'a [bool]),
+    I8(&'a [i8]),
+    U8(&'a [u8]),
+    I16(&'a [i16]),
+    U16(&'a [u16]),
+    I32(&'a [i32]),
+    U32(&'a [u32]),
+    I64(&'a [i64]),
+    U64(&'a [u64]),
+    F32(&'a [f32]),
+    F64(&'a [f64]),
+}
+impl PrimitiveSlice<'_> {
+    pub fn kind(self) -> PrimitiveType {
+        match self {
+            Self::Bool(_) => PrimitiveType::Bool,
+            Self::I8(_) => PrimitiveType::I8,
+            Self::U8(_) => PrimitiveType::U8,
+            Self::I16(_) => PrimitiveType::I16,
+            Self::U16(_) => PrimitiveType::U16,
+            Self::I32(_) => PrimitiveType::I32,
+            Self::U32(_) => PrimitiveType::U32,
+            Self::I64(_) => PrimitiveType::I64,
+            Self::U64(_) => PrimitiveType::U64,
+            Self::F32(_) => PrimitiveType::F32,
+            Self::F64(_) => PrimitiveType::F64,
+        }
+    }
+    pub fn len(self) -> usize {
+        match self {
+            Self::Bool(values) => values.len(),
+            Self::I8(values) => values.len(),
+            Self::U8(values) => values.len(),
+            Self::I16(values) => values.len(),
+            Self::U16(values) => values.len(),
+            Self::I32(values) => values.len(),
+            Self::U32(values) => values.len(),
+            Self::I64(values) => values.len(),
+            Self::U64(values) => values.len(),
+            Self::F32(values) => values.len(),
+            Self::F64(values) => values.len(),
+        }
+    }
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+    pub fn get(self, index: usize) -> Option<ScalarValue> {
+        match self {
+            Self::Bool(values) => values.get(index).copied().map(ScalarValue::Bool),
+            Self::I8(values) => values.get(index).copied().map(ScalarValue::I8),
+            Self::U8(values) => values.get(index).copied().map(ScalarValue::U8),
+            Self::I16(values) => values.get(index).copied().map(ScalarValue::I16),
+            Self::U16(values) => values.get(index).copied().map(ScalarValue::U16),
+            Self::I32(values) => values.get(index).copied().map(ScalarValue::I32),
+            Self::U32(values) => values.get(index).copied().map(ScalarValue::U32),
+            Self::I64(values) => values.get(index).copied().map(ScalarValue::I64),
+            Self::U64(values) => values.get(index).copied().map(ScalarValue::U64),
+            Self::F32(values) => values.get(index).copied().map(ScalarValue::F32),
+            Self::F64(values) => values.get(index).copied().map(ScalarValue::F64),
+        }
+    }
+}
+
+pub(crate) enum PrimitiveColumn {
+    Bool(BudgetArray<bool>),
+    I8(BudgetArray<i8>),
+    U8(BudgetArray<u8>),
+    I16(BudgetArray<i16>),
+    U16(BudgetArray<u16>),
+    I32(BudgetArray<i32>),
+    U32(BudgetArray<u32>),
+    I64(BudgetArray<i64>),
+    U64(BudgetArray<u64>),
+    F32(BudgetArray<f32>),
+    F64(BudgetArray<f64>),
+}
+impl PrimitiveColumn {
+    pub(crate) fn new(
+        budget: &MemoryBudget,
+        kind: PrimitiveType,
+        len: usize,
+    ) -> Result<Self, Error> {
+        Ok(match kind {
+            PrimitiveType::Bool => Self::Bool(BudgetArray::filled(budget, len, false, 0)?),
+            PrimitiveType::I8 => Self::I8(BudgetArray::filled(budget, len, 0, 0)?),
+            PrimitiveType::U8 => Self::U8(BudgetArray::filled(budget, len, 0, 0)?),
+            PrimitiveType::I16 => Self::I16(BudgetArray::filled(budget, len, 0, 0)?),
+            PrimitiveType::U16 => Self::U16(BudgetArray::filled(budget, len, 0, 0)?),
+            PrimitiveType::I32 => Self::I32(BudgetArray::filled(budget, len, 0, 0)?),
+            PrimitiveType::U32 => Self::U32(BudgetArray::filled(budget, len, 0, 0)?),
+            PrimitiveType::I64 => Self::I64(BudgetArray::filled(budget, len, 0, 0)?),
+            PrimitiveType::U64 => Self::U64(BudgetArray::filled(budget, len, 0, 0)?),
+            PrimitiveType::F32 => Self::F32(BudgetArray::filled(budget, len, 0., 0)?),
+            PrimitiveType::F64 => Self::F64(BudgetArray::filled(budget, len, 0., 0)?),
+        })
+    }
+    pub(crate) fn view(&self) -> PrimitiveSlice<'_> {
+        self.range(0..self.len())
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Bool(values) => values.as_slice().len(),
+            Self::I8(values) => values.as_slice().len(),
+            Self::U8(values) => values.as_slice().len(),
+            Self::I16(values) => values.as_slice().len(),
+            Self::U16(values) => values.as_slice().len(),
+            Self::I32(values) => values.as_slice().len(),
+            Self::U32(values) => values.as_slice().len(),
+            Self::I64(values) => values.as_slice().len(),
+            Self::U64(values) => values.as_slice().len(),
+            Self::F32(values) => values.as_slice().len(),
+            Self::F64(values) => values.as_slice().len(),
+        }
+    }
+    pub(crate) fn range(&self, range: Range<usize>) -> PrimitiveSlice<'_> {
+        match self {
+            Self::Bool(values) => PrimitiveSlice::Bool(&values.as_slice()[range]),
+            Self::I8(values) => PrimitiveSlice::I8(&values.as_slice()[range]),
+            Self::U8(values) => PrimitiveSlice::U8(&values.as_slice()[range]),
+            Self::I16(values) => PrimitiveSlice::I16(&values.as_slice()[range]),
+            Self::U16(values) => PrimitiveSlice::U16(&values.as_slice()[range]),
+            Self::I32(values) => PrimitiveSlice::I32(&values.as_slice()[range]),
+            Self::U32(values) => PrimitiveSlice::U32(&values.as_slice()[range]),
+            Self::I64(values) => PrimitiveSlice::I64(&values.as_slice()[range]),
+            Self::U64(values) => PrimitiveSlice::U64(&values.as_slice()[range]),
+            Self::F32(values) => PrimitiveSlice::F32(&values.as_slice()[range]),
+            Self::F64(values) => PrimitiveSlice::F64(&values.as_slice()[range]),
+        }
+    }
+    pub(crate) fn set(&mut self, at: usize, value: ScalarValue) {
+        match (self, value) {
+            (Self::Bool(values), ScalarValue::Bool(value)) => values.as_mut_slice()[at] = value,
+            (Self::I8(values), ScalarValue::I8(value)) => values.as_mut_slice()[at] = value,
+            (Self::U8(values), ScalarValue::U8(value)) => values.as_mut_slice()[at] = value,
+            (Self::I16(values), ScalarValue::I16(value)) => values.as_mut_slice()[at] = value,
+            (Self::U16(values), ScalarValue::U16(value)) => values.as_mut_slice()[at] = value,
+            (Self::I32(values), ScalarValue::I32(value)) => values.as_mut_slice()[at] = value,
+            (Self::U32(values), ScalarValue::U32(value)) => values.as_mut_slice()[at] = value,
+            (Self::I64(values), ScalarValue::I64(value)) => values.as_mut_slice()[at] = value,
+            (Self::U64(values), ScalarValue::U64(value)) => values.as_mut_slice()[at] = value,
+            (Self::F32(values), ScalarValue::F32(value)) => values.as_mut_slice()[at] = value,
+            (Self::F64(values), ScalarValue::F64(value)) => values.as_mut_slice()[at] = value,
+            _ => unreachable!("validated primitive column type"),
+        }
+    }
+    pub(crate) fn copy_at(&mut self, at: usize, input: PrimitiveSlice<'_>) {
+        let range = at..at + input.len();
+        match (self, input) {
+            (Self::Bool(values), PrimitiveSlice::Bool(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::I8(values), PrimitiveSlice::I8(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::U8(values), PrimitiveSlice::U8(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::I16(values), PrimitiveSlice::I16(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::U16(values), PrimitiveSlice::U16(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::I32(values), PrimitiveSlice::I32(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::U32(values), PrimitiveSlice::U32(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::I64(values), PrimitiveSlice::I64(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::U64(values), PrimitiveSlice::U64(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::F32(values), PrimitiveSlice::F32(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            (Self::F64(values), PrimitiveSlice::F64(input)) => {
+                values.as_mut_slice()[range].copy_from_slice(input)
+            }
+            _ => unreachable!("validated primitive column type"),
+        }
+    }
+}

@@ -169,12 +169,11 @@ fn exact_schema_handles_reject_foreign_and_unselected_fields_before_io() {
     assert!(tree.schema().field_named(b"value").unwrap().is_none());
     let field = tree.schema().field_named(b"value.I").unwrap().unwrap();
     assert_eq!(field.shape(), Some(Shape::Primitive(PrimitiveType::I32)));
-    let unsupported = tree.schema().field_named(b"unselected").unwrap().unwrap();
+    let unselected = tree.schema().field_named(b"unselected").unwrap().unwrap();
     let fixed = tree.schema().field_named(b"fixed").unwrap().unwrap();
-    assert_eq!(unsupported.shape(), None);
     assert_eq!(
-        tree.prepare(&unsupported).err().unwrap().kind,
-        ErrorKind::Unsupported
+        unselected.shape(),
+        Some(Shape::Primitive(PrimitiveType::F32))
     );
     assert_eq!(
         tree.prepare(&fixed).err().unwrap().kind,
@@ -192,7 +191,7 @@ fn exact_schema_handles_reject_foreign_and_unselected_fields_before_io() {
         .unwrap();
     assert_eq!(batch.column(&field).unwrap().as_i32().unwrap(), VALUES);
     assert_eq!(
-        batch.column(&unsupported).err().unwrap().kind,
+        batch.column(&unselected).err().unwrap().kind,
         ErrorKind::InvalidHandle
     );
     let other = file.open_tree(&key).unwrap();

@@ -1,40 +1,24 @@
+use crate::primitive::PrimitiveColumn;
 use crate::resources::BudgetArray;
 use crate::{
-    Error, ErrorKind, FieldHandle, MemoryBudget, PrimitiveType, Reservation, Schema, SourceClass,
+    Error, ErrorKind, FieldHandle, MemoryBudget, PrimitiveSlice, PrimitiveType, Reservation,
+    ScalarValue, Schema, SourceClass,
 };
 use std::rc::Rc;
 pub(crate) mod variable;
 use variable::VariableColumns;
 pub use variable::{BytesColumns, OptionalColumns, SequenceBuilder, SequenceColumns, SequenceView};
 
-/// Native logical scalars; ordinary float bits are preserved without conversion.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ScalarValue {
-    I32(i32),
-    U32(u32),
-    F64(f64),
-}
-impl ScalarValue {
-    fn kind(self) -> PrimitiveType {
-        match self {
-            Self::I32(_) => PrimitiveType::I32,
-            Self::U32(_) => PrimitiveType::U32,
-            Self::F64(_) => PrimitiveType::F64,
-        }
-    }
-}
 #[derive(Clone, Copy, Default)]
 struct ColumnOffset {
-    kind: Option<PrimitiveType>,
+    slot: Option<usize>,
     offset: usize,
 }
 /// Shared native structural columns, used for standalone records and event rows.
 pub(crate) struct RecordStorage {
     rows: usize,
     columns: BudgetArray<ColumnOffset>,
-    i32_values: BudgetArray<i32>,
-    u32_values: BudgetArray<u32>,
-    f64_values: BudgetArray<f64>,
+    values: BudgetArray<Option<PrimitiveColumn>>,
     assigned: Option<crate::BudgetBuffer>,
     variables: Option<Box<VariableColumns>>,
 }
@@ -79,31 +63,31 @@ impl RecordStorage {
         };
         let mut columns =
             BudgetArray::filled(budget, schema.field_count(), ColumnOffset::default(), 0)?;
-        let (mut ni, mut nu, mut nf) = (0usize, 0usize, 0usize);
+        let mut sizes = [None::<usize>; PrimitiveType::ALL.len()];
         for (index, column) in columns.as_mut_slice().iter_mut().enumerate() {
-            if !schema.active_in(node, index) {
-                continue;
+            if schema.active_in(node, index)
+                && let Some(kind) = schema.primitive_at(index)
+            {
+                let at = sizes[kind as usize].get_or_insert(0);
+                *column = ColumnOffset {
+                    slot: Some(kind as usize),
+                    offset: *at,
+                };
+                *at = at.checked_add(rows).ok_or_else(overflow)?;
             }
-            let kind = schema.primitive_at(index);
-            let offset = match kind {
-                Some(PrimitiveType::I32) => {
-                    let at = ni;
-                    ni = ni.checked_add(rows).ok_or_else(overflow)?;
-                    at
-                }
-                Some(PrimitiveType::U32) => {
-                    let at = nu;
-                    nu = nu.checked_add(rows).ok_or_else(overflow)?;
-                    at
-                }
-                Some(PrimitiveType::F64) => {
-                    let at = nf;
-                    nf = nf.checked_add(rows).ok_or_else(overflow)?;
-                    at
-                }
-                None => 0,
-            };
-            *column = ColumnOffset { kind, offset };
+        }
+        let mut values = BudgetArray::empty_slots(budget, sizes.iter().flatten().count())?;
+        let mut slots = [0; PrimitiveType::ALL.len()];
+        let mut next = 0;
+        for kind in PrimitiveType::ALL {
+            if let Some(len) = sizes[kind as usize] {
+                slots[kind as usize] = next;
+                values.as_mut_slice()[next] = Some(PrimitiveColumn::new(budget, kind, len)?);
+                next += 1;
+            }
+        }
+        for column in columns.as_mut_slice() {
+            column.slot = column.slot.map(|kind| slots[kind]);
         }
         let mut assigned = budget.allocate_buffer(
             schema
@@ -120,9 +104,7 @@ impl RecordStorage {
         Ok(Self {
             rows,
             columns,
-            i32_values: BudgetArray::filled(budget, ni, 0, 0)?,
-            u32_values: BudgetArray::filled(budget, nu, 0, 0)?,
-            f64_values: BudgetArray::filled(budget, nf, 0., 0)?,
+            values,
             assigned: Some(assigned),
             variables,
         })
@@ -142,32 +124,23 @@ impl RecordStorage {
     fn set(&mut self, field: usize, row: usize, value: ScalarValue) -> Result<(), Error> {
         self.mark(field, row)?;
         let column = self.columns.as_slice()[field];
-        match value {
-            ScalarValue::I32(v) => self.i32_values.as_mut_slice()[column.offset + row] = v,
-            ScalarValue::U32(v) => self.u32_values.as_mut_slice()[column.offset + row] = v,
-            ScalarValue::F64(v) => self.f64_values.as_mut_slice()[column.offset + row] = v,
-        }
+        self.values.as_mut_slice()[column.slot.expect("primitive column")]
+            .as_mut()
+            .expect("primitive storage")
+            .set(column.offset + row, value);
         Ok(())
     }
     fn scalar(&self, field: usize, row: usize) -> ScalarValue {
-        let c = self.columns.as_slice()[field];
-        match c.kind.expect("validated primitive column") {
-            PrimitiveType::I32 => ScalarValue::I32(self.i32_values.as_slice()[c.offset + row]),
-            PrimitiveType::U32 => ScalarValue::U32(self.u32_values.as_slice()[c.offset + row]),
-            PrimitiveType::F64 => ScalarValue::F64(self.f64_values.as_slice()[c.offset + row]),
-        }
+        self.primitive_column(field)
+            .get(row)
+            .expect("validated primitive row")
     }
-    pub(crate) fn i32_column(&self, field: usize) -> &[i32] {
-        let c = self.columns.as_slice()[field];
-        &self.i32_values.as_slice()[c.offset..c.offset + self.rows]
-    }
-    pub(crate) fn u32_column(&self, field: usize) -> &[u32] {
-        let c = self.columns.as_slice()[field];
-        &self.u32_values.as_slice()[c.offset..c.offset + self.rows]
-    }
-    pub(crate) fn f64_column(&self, field: usize) -> &[f64] {
-        let c = self.columns.as_slice()[field];
-        &self.f64_values.as_slice()[c.offset..c.offset + self.rows]
+    pub(crate) fn primitive_column(&self, field: usize) -> PrimitiveSlice<'_> {
+        let column = self.columns.as_slice()[field];
+        self.values.as_slice()[column.slot.expect("primitive column")]
+            .as_ref()
+            .expect("primitive storage")
+            .range(column.offset..column.offset + self.rows)
     }
 }
 /// Checked working storage. Partial codec output is never a loaded value.

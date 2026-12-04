@@ -28,12 +28,15 @@ pub use writer::{
 
 mod decoder;
 mod encoder;
+mod leaf;
+mod primitive;
 mod value;
 mod wire;
 pub use decoder::*;
 pub use encoder::*;
+pub use primitive::{PrimitiveSlice, ScalarValue};
 pub use schema::{FieldType, Fields, RecordField};
 pub use value::{
     BytesColumns, LoadedObject, OptionalColumns, RecordBuilder, RecordColumns, RecordView,
-    ScalarValue, SequenceBuilder, SequenceColumns, SequenceView, ValueMapping,
+    SequenceBuilder, SequenceColumns, SequenceView, ValueMapping,
 };

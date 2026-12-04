@@ -2,6 +2,7 @@ use super::{
     builtin_metadata::CLASSES,
     encode::{Counter as ByteCounter, Encoder},
 };
+use crate::{PrimitiveType, leaf::LeafClass};
 use std::io::{self, Seek, Write};
 
 pub struct Class {
@@ -78,8 +79,16 @@ impl Element {
         primitive: crate::PrimitiveType,
     ) -> Self {
         let (type_name, code, size): (&[u8], _, _) = match primitive {
+            crate::PrimitiveType::Bool => (b"bool", 18, 1),
+            crate::PrimitiveType::I8 => (b"char", 1, 1),
+            crate::PrimitiveType::U8 => (b"unsigned char", 11, 1),
+            crate::PrimitiveType::I16 => (b"short", 2, 2),
+            crate::PrimitiveType::U16 => (b"unsigned short", 12, 2),
             crate::PrimitiveType::I32 => (b"int", 3, 4),
             crate::PrimitiveType::U32 => (b"unsigned int", 13, 4),
+            crate::PrimitiveType::I64 => (b"Long64_t", 16, 8),
+            crate::PrimitiveType::U64 => (b"ULong64_t", 17, 8),
+            crate::PrimitiveType::F32 => (b"float", 5, 4),
             crate::PrimitiveType::F64 => (b"double", 8, 8),
         };
         Self::member(b"TStreamerBasicType", name, title, type_name, code, size)
@@ -119,14 +128,14 @@ impl Element {
 /// producer bytes. Static declarations contain no offsets, references or data.
 #[derive(Clone, Copy)]
 pub(crate) enum Profile {
-    Scalar,
+    Scalar(LeafClass),
     Physics,
     Clones,
 }
 impl Profile {
     pub(crate) fn for_target(name: Option<&[u8]>) -> Self {
         match name {
-            None => Self::Scalar,
+            None => Self::Scalar(LeafClass::Int),
             Some(b"TClonesArray") => Self::Clones,
             Some(_) => Self::Physics,
         }
@@ -134,7 +143,7 @@ impl Profile {
     fn tables(self) -> [&'static [Class]; 3] {
         [
             CLASSES,
-            if matches!(self, Self::Scalar) {
+            if matches!(self, Self::Scalar(_)) {
                 &[]
             } else {
                 super::physics_metadata::CLASSES
@@ -145,6 +154,19 @@ impl Profile {
                 &[]
             },
         ]
+    }
+    fn classes<'a>(self) -> impl Iterator<Item = &'a Class> + Clone {
+        self.tables()
+            .into_iter()
+            .flatten()
+            .map(move |class| -> &'a Class {
+                if let Self::Scalar(leaf) = self
+                    && class.name == b"TLeafI"
+                {
+                    return leaf_declaration(leaf);
+                }
+                class
+            })
     }
     pub(super) fn emit<W: Write + Seek>(
         self,
@@ -161,12 +183,7 @@ impl Profile {
                 .sum::<u32>()
                 + extra.iter().flatten().count() as u32,
         )?;
-        for class in self
-            .tables()
-            .into_iter()
-            .flatten()
-            .chain(extra.iter().flatten().copied())
-        {
+        for class in self.classes().chain(extra.iter().flatten().copied()) {
             let (object, _) = e.object(b"TStreamerInfo")?;
             let info = e.begin_frame(10)?;
             e.named(class.name, b"")?;
@@ -227,9 +244,8 @@ impl Profile {
             .iter()
             .map(|table| std::mem::size_of_val(*table))
             .sum();
-        bytes += tables
-            .into_iter()
-            .flatten()
+        bytes += self
+            .classes()
             .map(|class| class.storage_bytes())
             .sum::<usize>();
         bytes as u64
@@ -252,22 +268,21 @@ impl Class {
 }
 pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
     Profile::Clones
-        .tables()
-        .into_iter()
-        .flatten()
+        .classes()
+        .chain(&EXTRA_LEAVES)
         .any(|class| class.name == name)
 }
 pub(crate) fn declaration(name: &[u8], version: u16) -> Option<&'static Class> {
     Profile::Clones
-        .tables()
-        .into_iter()
-        .flatten()
+        .classes()
+        .chain(&EXTRA_LEAVES)
         .find(|class| class.name == name && class.version == version as u32)
 }
 pub(super) fn target_schema(
     budget: &crate::MemoryBudget,
     tree: &[u8],
     field: &[u8],
+    primitive: PrimitiveType,
 ) -> Result<crate::Schema, crate::Error> {
     let evidence = |name: &'static [u8]| {
         let class = CLASSES
@@ -286,13 +301,55 @@ pub(super) fn target_schema(
         &[evidence(b"TTree")],
         std::iter::once((
             field,
-            Some(crate::Shape::Primitive(crate::PrimitiveType::I32)),
-            [
-                evidence(b"TBranch"),
-                evidence(b"TLeaf"),
-                evidence(b"TLeafI"),
-            ]
+            Some(crate::Shape::Primitive(primitive)),
+            [evidence(b"TBranch"), evidence(b"TLeaf"), {
+                let class = leaf_declaration(primitive.leaf().class);
+                crate::MetadataClass {
+                    name: class.name,
+                    version: class.version as u16,
+                    checksum: Some(class.checksum),
+                }
+            }]
             .into_iter(),
         )),
     )
 }
+
+fn leaf_declaration(leaf: LeafClass) -> &'static Class {
+    let name = leaf.name();
+    EXTRA_LEAVES
+        .iter()
+        .chain(CLASSES)
+        .find(|class| class.name == name)
+        .expect("qualified ROOT leaf declaration")
+}
+
+const fn limits(primitive: PrimitiveType) -> [Element; 3] {
+    [
+        Element::base(
+            b"TLeaf",
+            b"Leaf: description of a Branch data type",
+            2,
+            1830715730,
+            112,
+        ),
+        Element::scalar(
+            b"fMinimum",
+            b"Minimum value if leaf range is specified",
+            primitive,
+        ),
+        Element::scalar(
+            b"fMaximum",
+            b"Maximum value if leaf range is specified",
+            primitive,
+        ),
+    ]
+}
+static EXTRA_LEAVES: [Class; 6] = [
+    Class::new(b"TLeafO", 1, 44976339, &limits(PrimitiveType::Bool)),
+    Class::new(b"TLeafB", 1, 253643614, &limits(PrimitiveType::I8)),
+    Class::new(b"TLeafS", 1, 353169103, &limits(PrimitiveType::I16)),
+    Class::new(b"TLeafL", 1, 3727820898, &limits(PrimitiveType::I64)),
+    Class::new(b"TLeafF", 1, 987602290, &limits(PrimitiveType::F32)),
+    Class::new(b"TLeafD", 1, 294553462, &limits(PrimitiveType::F64)),
+];
