@@ -329,6 +329,95 @@ fn failed_batch_publishes_nothing_stops_and_keeps_earlier_views_io_free() {
 }
 
 #[test]
+fn non_send_cursor_reads_the_root_fixture_and_propagates_a_partial_basket_failure() {
+    use froot::io::CursorSource;
+    use std::error::Error;
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+
+    struct ChunkedCursor {
+        cursor: Cursor<&'static [u8]>,
+        fail_at: Rc<Cell<u64>>,
+        failure_position: Rc<Cell<Option<u64>>>,
+        interrupt: bool,
+    }
+    impl Read for ChunkedCursor {
+        fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+            let position = self.cursor.position();
+            let fail_at = self.fail_at.get();
+            if position >= fail_at {
+                self.failure_position.set(Some(position));
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "backing cursor timed out",
+                ));
+            }
+            self.interrupt = !self.interrupt;
+            if self.interrupt {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let before_failure = usize::try_from(fail_at - position).unwrap_or(usize::MAX);
+            let chunk = dst.len().min(7).min(before_failure);
+            self.cursor.read(&mut dst[..chunk])
+        }
+    }
+    impl Seek for ChunkedCursor {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.cursor.seek(position)
+        }
+    }
+
+    let fail_at = Rc::new(Cell::new(u64::MAX));
+    let failure_position = Rc::new(Cell::new(None));
+    let source = CursorSource::new(ChunkedCursor {
+        cursor: Cursor::new(EVENTS),
+        fail_at: fail_at.clone(),
+        failure_position: failure_position.clone(),
+        interrupt: false,
+    })
+    .unwrap();
+    let file = RootFile::from_source(source.clone(), ReadOptions::with_budget(1_000_000).unwrap())
+        .unwrap();
+    let keys = file.key_catalog();
+    let tree = file
+        .open_tree(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    let field = tree.schema().field_named(b"value.I").unwrap().unwrap();
+    let plan = tree.prepare(&field).unwrap();
+    let mut reader = plan.reader(0..19, 6, 24).unwrap();
+    let mut actual = Vec::new();
+    for batch in reader.batches() {
+        let batch = batch.unwrap();
+        actual.extend_from_slice(batch.column(&field).unwrap().as_i32().unwrap());
+    }
+    assert_eq!(actual, VALUES);
+
+    let mut reader = plan.reader(0..19, 6, 24).unwrap();
+    let first = reader.try_next_batch().unwrap().unwrap();
+    let live = file.accounting().retained_bytes;
+    let mut magic = [0; 4];
+    source.read_exact_at(0, &mut magic).unwrap();
+    assert_eq!(&magic, b"root");
+
+    // The independent ROOT inventory puts the second 104-byte basket at 356.
+    fail_at.set(356 + 16);
+    let error = reader.try_next_batch().err().unwrap();
+    assert_eq!(failure_position.get(), Some(372));
+    assert_eq!(error.kind, ErrorKind::Io);
+    assert_eq!(error.offset, 356);
+    assert_eq!(error.requested_bytes, 104);
+    assert_eq!(error.read_context.as_ref().unwrap().entries, Some(6..12));
+    let cause = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(cause.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(cause.to_string(), "backing cursor timed out");
+    assert_eq!(file.accounting().retained_bytes, live);
+    assert!(reader.try_next_batch().unwrap().is_none());
+    assert_eq!(
+        first.column(&field).unwrap().as_i32().unwrap(),
+        &VALUES[..6]
+    );
+}
+
+#[test]
 fn a_basket_from_another_directory_is_rejected_without_publication() {
     let mut bytes = EVENTS.to_vec();
     // ROOT inventory: first TBasket at 252, key 1004 parent seek at +26.

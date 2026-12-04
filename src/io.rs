@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 /// A synchronous, stable byte source with exact positional reads.
 ///
@@ -160,19 +161,36 @@ fn fill_exact(
     Ok(())
 }
 
-/// A serialized cursor adapter. Ownership is transferred to the adapter;
-/// separately held aliases must not change the same cursor outside this lock.
+/// A known-length source backed by one `Read + Seek` cursor.
+///
+/// Each clone shares the captured length, reader and lock. The lock covers
+/// seeking and filling the entire destination, including retries and short
+/// reads. Route all concurrent access to that cursor through clones of this
+/// adapter. The adapter can be shared across threads when `R` implements `Send`.
+/// The underlying bytes must stay stable for the reader's lifetime. A short
+/// read caused by detectable truncation returns `UnexpectedEof` if the range
+/// cannot be filled.
 #[derive(Debug)]
 pub struct CursorSource<R> {
-    reader: std::sync::Mutex<R>,
+    reader: Arc<Mutex<R>>,
     len: u64,
 }
 
+impl<R> Clone for CursorSource<R> {
+    fn clone(&self) -> Self {
+        Self {
+            reader: Arc::clone(&self.reader),
+            len: self.len,
+        }
+    }
+}
+
 impl<R: io::Read + io::Seek> CursorSource<R> {
+    /// Take ownership of a reader and capture its length by seeking to EOF.
     pub fn new(mut reader: R) -> io::Result<Self> {
         let len = seek_retry(&mut reader, io::SeekFrom::End(0))?;
         Ok(Self {
-            reader: std::sync::Mutex::new(reader),
+            reader: Arc::new(Mutex::new(reader)),
             len,
         })
     }

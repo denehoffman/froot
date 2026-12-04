@@ -60,8 +60,18 @@ assert_eq!(nested.key_latest(b"same")?.unwrap().title(), b"nested value");
 For a local file, use `RootFile::open(path, options)`. External implementations
 use the public `ByteSource` trait without mandatory `Send`/`Sync` bounds;
 `FileSource`, `MemorySource`, and `CursorSource` supply standard adapters.
-The source must have a captured length and stable contents. Failed reads have
-unspecified buffer contents and never produce a partial file inventory.
+Use `CursorSource::new(reader)` for a `Read + Seek` cursor. The adapter reads
+from the supplied stream directly and captures its length by seeking to EOF.
+Cloned adapters share one cursor and serialize each full seek-and-read operation.
+Route concurrent access to that cursor through the adapter's clones.
+Sequential readers also accept cursor types and custom sources that live on a
+single thread.
+
+The source must keep its bytes stable while the reader uses it. Empty ranges
+through the captured EOF succeed without I/O. Detectable truncation produces
+`UnexpectedEof` when a requested range becomes incomplete. `RootFile` adds the
+absolute offset and requested length to the original I/O error. Failed reads
+have unspecified buffer contents, and only complete buffers reach the parser.
 
 ```rust
 use froot::{ReadOptions, RootFile};

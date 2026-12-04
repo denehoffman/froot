@@ -70,3 +70,8 @@ Retained-schema checks also inspect class/version evidence after reader/file
 destruction, including the encountered checksum in the version-zero
 `ROOT::TIOFeatures` frame. This evidence is distinct from the primitive value's
 logical shape; unavailable class checksums are not reconstructed or invented.
+
+The cursor-source test reads all 19 oracle values through a cloned adapter
+whose cursor returns short reads and intermittent `Interrupted` errors. It
+then injects a timeout 16 bytes into the second basket's 104-byte read and
+checks the preserved I/O cause, absolute range, and previously returned batch.
