@@ -1,5 +1,5 @@
 use super::{Block, native};
-use crate::{Error, ErrorKind, MemoryBudget};
+use crate::{CancellationToken, Error, ErrorKind, MemoryBudget, cancellation};
 use lzma_sys as ffi;
 use std::{ffi::c_void, ptr};
 
@@ -49,6 +49,7 @@ pub(super) fn decode(
     block: Block<'_>,
     target: &mut [u8],
     budget: &MemoryBudget,
+    token: Option<&CancellationToken>,
 ) -> Result<(), Error> {
     let fail = |kind, context| Error::new(kind, context, block.offset, block.body.len() as u64);
     if !block.body.starts_with(STREAM_MAGIC) {
@@ -97,6 +98,7 @@ pub(super) fn decode(
     stream.raw.next_out = target.as_mut_ptr();
     stream.raw.avail_out = target.len();
     loop {
+        cancellation::check(token, "decoding ROOT XZ stream", block.offset)?;
         let before = (stream.raw.avail_in, stream.raw.avail_out);
         // SAFETY: Both pointers refer to live, disjoint slices with the stated
         // capacities. The decoder is exclusively borrowed on this thread.

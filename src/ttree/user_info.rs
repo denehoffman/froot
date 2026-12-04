@@ -215,6 +215,11 @@ impl<S: ByteSource> TTree<'_, S> {
             return Ok(None);
         };
         self.read_user_info(location, registry)
+            .and_then(|info| {
+                self.file
+                    .check_cancelled("publishing UserInfo", self.metadata.key_offset)?;
+                Ok(info)
+            })
             .map(Some)
             .map_err(|mut error| {
                 error.read_context = Some(ReadContext {
@@ -282,6 +287,8 @@ impl<S: ByteSource> TTree<'_, S> {
             key_offset: self.metadata.key_offset,
         };
         for (position, link) in links.as_mut_slice().iter_mut().enumerate() {
+            self.file
+                .check_cancelled("decoding UserInfo link", self.metadata.key_offset)?;
             let at = list.at;
             let result = (|| {
                 let pointer = list.pointer(&mut map).map_err(|error| {
@@ -372,6 +379,8 @@ impl<S: ByteSource> TargetDecoder<'_, S> {
             }
             Err(error) => return Err(error),
         };
+        self.file
+            .check_cancelled("decoding UserInfo target", self.key_offset)?;
         decoder
             .load_value(body, self.key_offset)
             .map_err(|error| decoder.annotate(error, Some(self.key_offset), "load UserInfo target"))

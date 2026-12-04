@@ -70,6 +70,8 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             &TREE_CLASSES,
             layouts.as_slice().iter().flatten().map(PreparedRead::field),
         )?;
+        self.file
+            .check_cancelled("preparing TTree projection", self.metadata.key_offset)?;
         Ok(PreparedProjection {
             plan: Rc::new(Projection {
                 file: self.file,
@@ -150,6 +152,9 @@ impl<'a, S: ByteSource> PreparedProjection<'a, S> {
         byte_target: usize,
         cache_bytes: usize,
     ) -> Result<ProjectionReader<'a, S>, Error> {
+        self.plan
+            .file
+            .check_cancelled("creating projection reader", self.plan.metadata.key_offset)?;
         let row_bytes = self.schema().row_bytes()?;
         if range.start > range.end
             || range.end > self.plan.metadata.entries
@@ -196,6 +201,11 @@ pub struct ProjectionReader<'a, S> {
     _charge: Reservation,
 }
 impl<'a, S: ByteSource> ProjectionReader<'a, S> {
+    /// Entry at which the next projection batch would start.
+    pub fn next_entry(&self) -> u64 {
+        self.next
+    }
+
     pub fn batches(&mut self) -> ProjectionBatches<'_, 'a, S> {
         ProjectionBatches {
             reader: self,
@@ -215,7 +225,12 @@ impl<'a, S: ByteSource> ProjectionReader<'a, S> {
                 result => result,
             }
         });
-        match result {
+        match result.and_then(|batch| {
+            self.plan
+                .file
+                .check_cancelled("publishing projected batch", self.plan.metadata.key_offset)?;
+            Ok(batch)
+        }) {
             Ok(batch) => {
                 self.next += count as u64;
                 Ok(Some(batch))
@@ -248,6 +263,9 @@ impl<'a, S: ByteSource> ProjectionReader<'a, S> {
     }
 
     fn decode(&mut self, count: usize) -> Result<EventBatch, Error> {
+        self.plan
+            .file
+            .check_cancelled("decoding projected batch", self.plan.metadata.key_offset)?;
         let budget = self.plan.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
         let mut columns = BudgetArray::empty_slots(&budget, self.plan.fields.as_slice().len())?;

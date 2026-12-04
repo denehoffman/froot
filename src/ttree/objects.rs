@@ -47,6 +47,8 @@ impl<S: ByteSource> BatchReader<'_, S> {
             let basket =
                 cache.load(self.file, &self.metadata, branch, i, BasketEntries::Offsets)?;
             for entry in start.max(self.next)..end.min(stop) {
+                self.file
+                    .check_cancelled("decoding event record", basket.offset)?;
                 let range = basket
                     .view
                     .entry(basket.raw.as_slice(), (entry - start) as usize);

@@ -254,6 +254,7 @@ impl<W: Write + Seek> FileWriter<W> {
         self.preflight(rows)
             .map_err(|error| self.preflight_error(error))?;
         for row in 0..rows {
+            self.check_cancelled("accepting fixed leaf-list entry")?;
             let target = self.fixed.as_ref().expect("checked fixed target");
             let output = &mut self.pending.as_mut_slice()[self.used..self.used + target.width];
             for (input, layout) in columns.iter().zip(target.leaves.as_slice()) {
@@ -274,6 +275,6 @@ impl<W: Write + Seek> FileWriter<W> {
                 self.flush_basket()?;
             }
         }
-        Ok(())
+        self.check_cancelled("completing fixed leaf-list append")
     }
 }

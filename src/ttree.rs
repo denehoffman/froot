@@ -142,8 +142,11 @@ impl FieldPreparation {
 impl<S: ByteSource> RootFile<S> {
     pub fn open_tree(&self, key: &KeyDescriptor<'_>) -> Result<TTree<'_, S>, Error> {
         let bytes = self.payload(key, b"TTree")?;
-        self.interpret_tree(key, bytes)
-            .map_err(|error| key.attribute_payload_error(error))
+        let tree = self
+            .interpret_tree(key, bytes)
+            .map_err(|error| key.attribute_payload_error(error))?;
+        self.check_cancelled("opening TTree", key.offset())?;
+        Ok(tree)
     }
     fn interpret_tree(
         &self,
@@ -669,7 +672,14 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         registry: &crate::DecoderRegistry,
         preparation: &mut FieldPreparation,
     ) -> Result<PreparedRead<'a, S>, Error> {
-        self.prepare_selection(field, registry, preparation)
+        self.file
+            .check_cancelled("preparing TTree field", self.metadata.key_offset)
+            .and_then(|()| self.prepare_selection(field, registry, preparation))
+            .and_then(|plan| {
+                self.file
+                    .check_cancelled("preparing TTree field", self.metadata.key_offset)?;
+                Ok(plan)
+            })
             .map_err(|mut error| {
                 error.read_context = Some(crate::ReadContext {
                     dataset_key_offset: self.metadata.key_offset,
@@ -1038,6 +1048,8 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
         event_cap: usize,
         byte_target: usize,
     ) -> Result<BatchReader<'a, S>, Error> {
+        self.file
+            .check_cancelled("creating event batch reader", self.metadata.key_offset)?;
         let branch = self.metadata.branches.as_slice()[self.physical.index];
         let row_bytes = if self.decoder.is_some()
             || self.split_clones.is_some()
@@ -1099,6 +1111,11 @@ pub struct BatchReader<'a, S> {
     _charge: Reservation,
 }
 impl<'a, S: ByteSource> BatchReader<'a, S> {
+    /// Entry at which the next batch would start, including after cancellation.
+    pub fn next_entry(&self) -> u64 {
+        self.next
+    }
+
     pub fn batches(&mut self) -> Batches<'_, 'a, S> {
         Batches {
             reader: self,
@@ -1110,7 +1127,11 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             return Ok(None);
         }
         let (count, result) = fit_batch(self.next..self.end, self.cap, |count| self.decode(count));
-        match result {
+        match result.and_then(|batch| {
+            self.file
+                .check_cancelled("publishing event batch", self.metadata.key_offset)?;
+            Ok(batch)
+        }) {
             Ok(batch) => {
                 self.next += count as u64;
                 Ok(Some(batch))
@@ -1133,6 +1154,8 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         self.decode_using(count, &mut BasketCache::default())
     }
     fn decode_using(&self, count: usize, cache: &mut BasketCache) -> Result<EventBatch, Error> {
+        self.file
+            .check_cancelled("decoding event batch", self.metadata.key_offset)?;
         if let Some(plan) = &self.split_clones {
             return plan.decode(self, count, cache);
         }
@@ -1392,9 +1415,7 @@ impl BasketView {
             Some(buffer) => buffer,
             None => budget.allocate_at(size, "complete ROOT basket", offset)?,
         };
-        file.source()
-            .read_exact_at(offset, data.as_mut_slice())
-            .map_err(|cause| Error::io("TTree basket fetch", offset, size as u64, cause))?;
+        file.read_at(offset, data.as_mut_slice(), "TTree basket fetch")?;
         let raw = data.as_slice();
         let names = metadata.bytes.as_slice();
         let tree =
@@ -1458,7 +1479,14 @@ impl BasketView {
             offset,
             bytes: size as u64,
         });
-        let data = crate::compression::expand(data, key_bytes, object_bytes, &budget, offset)?;
+        let data = crate::compression::expand(
+            data,
+            key_bytes,
+            object_bytes,
+            &budget,
+            offset,
+            file.cancellation(),
+        )?;
         let raw = data.as_slice();
         let table = if fixed {
             None

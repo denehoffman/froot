@@ -1,6 +1,7 @@
 //! ROOT-file inspection and retained scalar TTree batches through exact byte sources.
 #![doc = include_str!("../README.md")]
 mod batch;
+mod cancellation;
 mod capacity;
 mod compression;
 mod container;
@@ -18,6 +19,7 @@ pub use batch::{
     Column, EventBatch, EventRow, FixedArrayColumns, FixedArrayView, PrimitiveSequenceColumns,
     PrimitiveSequenceView,
 };
+pub use cancellation::CancellationToken;
 pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile};
 pub use error::{Error, ErrorKind, ReadContext};
 pub use mapping::{EventMapping, PreparedMapping, TypedBatch, TypedRows};

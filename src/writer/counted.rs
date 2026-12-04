@@ -3,7 +3,7 @@ use super::encode::{self, BasketIndex, CounterReference, Encoder, LeafSpec, Name
 use super::metadata::Profile;
 use super::{
     Aborted, Finished, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
-    WriteStage, WriterState,
+    WriteStage, WriterState, output::Output,
 };
 use crate::resources::BudgetArray;
 use crate::{
@@ -273,7 +273,7 @@ impl Branch {
 
     fn flush<W: Write + Seek>(
         &mut self,
-        output: &mut Encoder<'_, W>,
+        output: &mut Encoder<'_, Output<W>>,
         tree: &[u8],
         settings: u32,
         compression: Option<&mut ZlibOutput>,
@@ -405,7 +405,7 @@ impl TreeMetadata<'_> {
 
 /// A TTree writer for one signed i32 counter and its dependent primitive branches.
 pub struct CountedTreeWriter<W> {
-    destination: Option<W>,
+    destination: Option<Output<W>>,
     budget: MemoryBudget,
     branches: BudgetArray<Option<Branch>>,
     schema: Schema,
@@ -434,12 +434,13 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
     /// Create a fresh TTree. The writer's basket target applies to the counter.
     /// Dependent branches declare their own independent basket targets.
     pub fn new(
-        mut destination: W,
+        destination: W,
         tree: &[u8],
         counter: &[u8],
         arrays: &[CountedBranch<'_>],
-        options: WriteOptions,
+        mut options: WriteOptions,
     ) -> Result<Self, WriteFailure<W>> {
+        let mut destination = Output::new(destination, options.cancellation.take());
         let untouched = WriteProgress {
             stage: WriteStage::Untouched,
             accepted_entries: 0,
@@ -448,6 +449,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         let prepared = (|| {
             options.check_supplied_durability(false)?;
             super::check_empty(&mut destination)?;
+            destination.check("opening counted tree destination", 0)?;
             if tree.is_empty() || tree.contains(&0) || !valid_name(counter) || arrays.is_empty() {
                 return Err(Error::codec(
                     ErrorKind::InvalidRequest,
@@ -589,7 +591,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             Ok(parts) => parts,
             Err(error) => {
                 return Err(WriteFailure {
-                    destination,
+                    destination: destination.into_inner(),
                     error: error.into(),
                     progress: untouched,
                 });
@@ -602,18 +604,20 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 pos: 0,
                 base: 0,
             }
-            .prefix(settings)
+            .prefix(settings)?;
+            destination.check_io()
         })();
         if let Err(cause) = result {
+            let error = Error::io("writing counted tree bootstrap", 0, 0, cause);
             let progress = WriteProgress {
-                stage: WriteStage::Incomplete,
+                stage: destination.bootstrap_stage(&error),
                 ..untouched
             };
             return Err(WriteFailure {
-                destination,
+                destination: destination.into_inner(),
                 progress,
                 error: WriteError {
-                    error: Rc::new(Error::io("writing counted tree bootstrap", 0, 0, cause)),
+                    error: Rc::new(error),
                     schema: Some(schema),
                     progress: Some(progress),
                 },
@@ -676,13 +680,32 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
     }
 
     fn fail(&mut self, error: Error) -> WriteError {
+        if error.kind == ErrorKind::Cancelled {
+            for branch in self.branches.as_mut_slice().iter_mut().flatten() {
+                branch.pending.release();
+                branch.offsets.release();
+                branch.index.release();
+            }
+            self.compression = None;
+        }
         let error = self.wrap(error, true);
         self.failure = Some(error.clone());
         error
     }
 
-    fn check_open(&self) -> Result<(), WriteError> {
-        self.failure.clone().map_or(Ok(()), Err)
+    fn check_open(&mut self) -> Result<(), WriteError> {
+        match &self.failure {
+            Some(error) => Err(error.clone()),
+            None => self.check_cancelled("continuing counted tree output"),
+        }
+    }
+
+    fn check_cancelled(&mut self, context: &'static str) -> Result<(), WriteError> {
+        self.destination
+            .as_ref()
+            .expect("writer destination")
+            .check(context, self.extent)
+            .map_err(|error| self.fail(error))
     }
 
     fn validate(&self, counts: &[i32], columns: &[CountedValues<'_>]) -> Result<u32, Error> {
@@ -824,6 +847,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         self.preflight(counts)
             .map_err(|error| self.wrap(error, false))?;
         for (row, count) in counts.iter().copied().enumerate() {
+            self.check_cancelled("accepting counted tree entry")?;
             let (counter, branches) = self
                 .branches
                 .as_mut_slice()
@@ -846,7 +870,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 .map_err(|error| self.fail(error))?;
         }
         self.maximum = maximum;
-        Ok(())
+        self.check_cancelled("completing counted tree append")
     }
 
     fn flush_baskets(&mut self, all: bool) -> Result<(), Error> {
@@ -857,6 +881,9 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         };
         for branch in self.branches.as_mut_slice().iter_mut().flatten() {
             if all || branch.rows == branch.target {
+                output
+                    .sink
+                    .check("starting counted output basket", output.pos)?;
                 branch.flush(
                     &mut output,
                     self.tree.as_slice(),
@@ -873,7 +900,8 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
     pub fn flush(&mut self) -> Result<(), WriteError> {
         self.check_open()?;
         self.flush_baskets(true).map_err(|error| self.fail(error))?;
-        self.flush_destination()
+        self.flush_destination()?;
+        self.check_cancelled("completing counted tree flush")
     }
 
     fn flush_destination(&mut self) -> Result<(), WriteError> {
@@ -933,12 +961,17 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             .check_open()
             .and_then(|()| self.flush_baskets(true).map_err(|error| self.fail(error)))
             .and_then(|()| self.finalize().map_err(|error| self.fail(error)))
-            .and_then(|()| self.flush_destination());
-        if result.is_ok() {
-            self.stage = WriteStage::Flushed;
-        }
+            .and_then(|()| self.flush_destination())
+            .and_then(|()| {
+                self.stage = WriteStage::Flushed;
+                self.check_cancelled("completing finalized counted tree")
+            });
         let progress = self.progress(result.is_err());
-        let destination = self.destination.take().expect("writer destination");
+        let destination = self
+            .destination
+            .take()
+            .expect("writer destination")
+            .into_inner();
         match result {
             Ok(()) => Ok(Finished {
                 destination,
@@ -957,8 +990,13 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
     }
 
     pub fn abort(mut self) -> Result<Aborted<W>, WriteFailure<W>> {
+        let _ = self.check_open();
         let progress = self.progress(self.failure.is_some());
-        let destination = self.destination.take().expect("writer destination");
+        let destination = self
+            .destination
+            .take()
+            .expect("writer destination")
+            .into_inner();
         match self.failure.take() {
             Some(error) => Err(WriteFailure {
                 destination,

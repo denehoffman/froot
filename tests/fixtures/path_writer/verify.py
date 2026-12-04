@@ -16,8 +16,9 @@ MANIFEST = DIRECTORY / "manifest.json"
 ORACLE = DIRECTORY.parent / "ttree_write" / "verify.cxx"
 ROOT_VERSION = "6.40.04"
 CASES = (
-    ("created.root", "refuse_existing", "file_sync", 6),
-    ("replacement.root", "replace_existing", "published", 19),
+    ("created.root", "refuse_existing", "file_sync", 6, 3, False),
+    ("replacement.root", "replace_existing", "published", 19, 3, False),
+    ("cancelled_after_publish.root", "refuse_existing", "published", 3, 2, True),
 )
 
 
@@ -40,6 +41,8 @@ def main(mode):
         temporary = Path(temporary)
         output = temporary / "output"
         output.mkdir()
+        late_output = temporary / "late_output"
+        late_output.mkdir()
         executable = temporary / "verify"
         if mode != "--check":
             compile_oracle(executable)
@@ -50,15 +53,26 @@ def main(mode):
             env={**os.environ, "FROOT_PATH_WRITER_OUTPUT": str(output)},
             check=True,
         )
+        subprocess.run(
+            ["cargo", "test", "--locked", "--lib",
+             "writer::path::tests::cancellation_during_publication_keeps_the_published_target_and_skips_directory_sync",
+             "--", "--exact"],
+            cwd=REPOSITORY,
+            env={**os.environ, "FROOT_CANCELLED_PATH_OUTPUT": str(late_output)},
+            check=True,
+        )
         outputs = {}
-        for name, policy, durability, entries in CASES:
-            path = output / name
+        for name, policy, durability, entries, basket_entries, cancelled in CASES:
+            path = (late_output if cancelled else output) / name
             if mode != "--check":
                 subprocess.run([executable, path, str(entries)], check=True)
             data = path.read_bytes()
             outputs[name] = {
                 "policy": policy,
                 "durability": durability,
+                "directory_synced": durability == "published" and not cancelled,
+                "cancelled": cancelled,
+                "basket_target_entries": basket_entries,
                 "entries": entries,
                 "size_bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
@@ -68,7 +82,6 @@ def main(mode):
         "environment": "repository flake.lock",
         "tree_name": "events",
         "branch_name": "value.I",
-        "basket_target_entries": 3,
         "outputs": outputs,
     }
     if mode == "--generate":
@@ -76,7 +89,7 @@ def main(mode):
     elif json.loads(MANIFEST.read_text()) != result:
         raise SystemExit("Path writer output differs from the recorded manifest")
     print("Published file hashes verified" if mode == "--check" else
-          "Pinned ROOT verified finalized output from both synchronization modes")
+          "Pinned ROOT verified synchronized and cancelled-after-publication output")
 
 
 if __name__ == "__main__":

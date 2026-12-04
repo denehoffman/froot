@@ -4,6 +4,7 @@ use super::{
     ZlibOutput, check_empty,
     encode::{self, DirectoryHeader, Encoder, KeyLocation, PayloadSize},
     metadata, open_compression,
+    output::Output,
 };
 use crate::{
     Accounting, BudgetBuffer, EncodeTarget, EncoderRegistry, Error, ErrorKind, LeafValues,
@@ -122,7 +123,7 @@ impl Key {
 /// The destination and budget belong to the file, and all handles are checked
 /// against that owner. Drop performs no finalization.
 pub struct MultiFileWriter<W> {
-    destination: Option<W>,
+    destination: Option<Output<W>>,
     sync_file: Option<fn(&mut W) -> io::Result<()>>,
     budget: MemoryBudget,
     owner: Rc<Reservation>,
@@ -162,11 +163,12 @@ impl<W: Write + Seek> MultiFileWriter<W> {
     }
 
     pub(super) fn open(
-        mut destination: W,
-        options: WriteOptions,
+        destination: W,
+        mut options: WriteOptions,
         budget: Option<MemoryBudget>,
         sync_file: Option<fn(&mut W) -> io::Result<()>>,
     ) -> Result<Self, WriteFailure<W>> {
+        let mut destination = Output::new(destination, options.cancellation.take());
         let sync_file = sync_file.filter(|_| options.durability == Durability::FileSync);
         let config = WriterConfig {
             basket_entries: options.basket_entries,
@@ -176,7 +178,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             options.check_supplied_durability(sync_file.is_some())?;
             check_empty(&mut destination)?;
             if let Some(sync_file) = sync_file {
-                sync_file(&mut destination).map_err(|cause| {
+                destination.sync(sync_file).map_err(|cause| {
                     destination_sync_error(
                         "checking supplied destination synchronization support",
                         0,
@@ -184,6 +186,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                     )
                 })?;
             }
+            destination.check("opening coordinated destination", 0)?;
             let budget = match budget {
                 Some(budget) => budget,
                 None => crate::capacity::resolve(options.memory)?,
@@ -217,7 +220,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 Ok(state) => state,
                 Err(error) => {
                     return Err(WriteFailure {
-                        destination,
+                        destination: destination.into_inner(),
                         error: error.into(),
                         progress: progress(WriteStage::Untouched, 0, None),
                     });
@@ -231,11 +234,14 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         if let Err(cause) = output
             .seek(0)
             .and_then(|()| output.prefix(config.compression.settings()))
+            .and_then(|()| output.sink.check_io())
         {
+            let error = Error::io("writing file bootstrap", 0, 0, cause);
+            let stage = destination.bootstrap_stage(&error);
             return Err(WriteFailure {
-                destination,
-                error: Error::io("writing file bootstrap", 0, 0, cause).into(),
-                progress: progress(WriteStage::Incomplete, 0, None),
+                destination: destination.into_inner(),
+                error: error.into(),
+                progress: progress(stage, 0, None),
             });
         }
         Ok(Self {
@@ -334,6 +340,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         pending.key.payload = PayloadSize::raw(60);
         self.index_bytes += index_growth;
         let position = self.insert_key(pending);
+        self.check_cancelled("completing output directory")?;
         Ok(DirectoryHandle(self.handle(position + 1)))
     }
 
@@ -484,13 +491,18 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 self.fail(
                     Error::io("flushing incomplete destination", self.extent, 0, cause).into(),
                 )
-            })
+            })?;
+        self.check_cancelled("completing destination flush")
     }
 
     pub fn finish(mut self) -> Result<MultiFinished<W>, WriteFailure<W>> {
         let result = self.finalize().map_err(|error| self.with_progress(error));
         let progress = self.write_progress();
-        let destination = self.destination.take().expect("writer destination");
+        let destination = self
+            .destination
+            .take()
+            .expect("writer destination")
+            .into_inner();
         match result {
             Ok(entries) => Ok(MultiFinished {
                 destination,
@@ -509,8 +521,13 @@ impl<W: Write + Seek> MultiFileWriter<W> {
     }
 
     pub fn abort(mut self) -> Result<Aborted<W>, WriteFailure<W>> {
+        let _ = self.check_open();
         let progress = self.write_progress();
-        let destination = self.destination.take().expect("writer destination");
+        let destination = self
+            .destination
+            .take()
+            .expect("writer destination")
+            .into_inner();
         match self.failure {
             Some(error) => Err(WriteFailure {
                 destination,
@@ -634,6 +651,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         let admission = target.admit_initial_output();
         self.compression = target.compression.take();
         admission?;
+        self.check_cancelled("registering output target")?;
         let index = self.target_count;
         pending.key.target = Some(index);
         self.insert_key(pending);
@@ -734,14 +752,30 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         position
     }
 
-    fn check_open(&self) -> Result<(), WriteError> {
+    fn check_open(&mut self) -> Result<(), WriteError> {
         match &self.failure {
             Some(error) => Err(error.clone()),
-            None => Ok(()),
+            None => self.check_cancelled("continuing coordinated output"),
         }
     }
 
+    fn check_cancelled(&mut self, context: &'static str) -> Result<(), WriteError> {
+        self.destination
+            .as_ref()
+            .expect("writer destination")
+            .check(context, self.extent)
+            .map_err(|error| self.fail(error.into()))
+    }
+
     fn fail(&mut self, mut error: WriteError) -> WriteError {
+        if error.kind == ErrorKind::Cancelled {
+            for target in self.targets.as_mut_slice().iter_mut().flatten() {
+                target.release_pending();
+            }
+            self.order = None;
+            self.receipt = None;
+            self.compression = None;
+        }
         error.progress = Some(progress(
             self.stage,
             self.entries,
@@ -844,18 +878,23 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             })?;
         self.stage = WriteStage::Flushed;
         if let Some(sync_file) = self.sync_file {
-            sync_file(self.destination.as_mut().expect("writer destination")).map_err(|cause| {
-                self.fail(
-                    destination_sync_error(
-                        "synchronizing finalized destination",
-                        self.extent,
-                        cause,
+            self.destination
+                .as_mut()
+                .expect("writer destination")
+                .sync(sync_file)
+                .map_err(|cause| {
+                    self.fail(
+                        destination_sync_error(
+                            "synchronizing finalized destination",
+                            self.extent,
+                            cause,
+                        )
+                        .into(),
                     )
-                    .into(),
-                )
-            })?;
+                })?;
             self.stage = WriteStage::FileSynced;
         }
+        self.check_cancelled("completing finalized destination")?;
         Ok(entries)
     }
 
@@ -946,7 +985,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
 }
 
 fn write_directory<W: Write + Seek>(
-    output: &mut Encoder<'_, W>,
+    output: &mut Encoder<'_, Output<W>>,
     directory: usize,
     children: &[usize],
     keys: &[Option<Key>],

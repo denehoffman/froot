@@ -1,5 +1,5 @@
 use super::{Block, native};
-use crate::{Error, ErrorKind, MemoryBudget};
+use crate::{CancellationToken, Error, ErrorKind, MemoryBudget, cancellation};
 use std::ptr::NonNull;
 use zstd_sys as ffi;
 
@@ -53,7 +53,12 @@ impl Decoder {
         Ok(Self { context, allocator })
     }
 
-    pub(super) fn decode(&mut self, block: Block<'_>, target: &mut [u8]) -> Result<(), Error> {
+    pub(super) fn decode(
+        &mut self,
+        block: Block<'_>,
+        target: &mut [u8],
+        token: Option<&CancellationToken>,
+    ) -> Result<(), Error> {
         let fail = |kind, context| Error::new(kind, context, block.offset, block.body.len() as u64);
         if !block.body.starts_with(FRAME_MAGIC) {
             return Err(fail(
@@ -94,6 +99,7 @@ impl Decoder {
         };
         let mut produced = 0;
         loop {
+            cancellation::check(token, "decoding ROOT Zstandard stream", block.offset)?;
             let available = (target.len() - produced).min(OUTPUT_CHUNK);
             let destination = &mut target[produced..produced + available];
             let mut output = ffi::ZSTD_outBuffer {

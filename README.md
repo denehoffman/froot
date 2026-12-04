@@ -874,6 +874,24 @@ reference graphs and process-ID transport are outside this profile. Multiple
 datasets/directories, other values/codecs, append/update, path publication and
 durability requests remain later tickets. `Write::flush` is the achieved guarantee.
 
+## Cooperative cancellation
+
+Pass a shared `CancellationToken` through `ReadOptions::with_cancellation` or
+`WriteOptions::with_cancellation`. Calling `cancel` on any clone requests
+cancellation. An in-flight synchronous source, codec, or destination call can
+finish. froot checks the token before starting further work and before handing
+back a completed batch or publishing a path.
+
+A cancelled reader releases its pending batch and optional cache. Batches
+already returned remain usable. `next_entry()` identifies where to start a
+new read with a fresh token.
+
+After cancellation is observed on an open writer, it enters `Failed` and
+releases pending output storage. Terminal abort or finish reports
+`ErrorKind::Cancelled` with entry progress. A supplied destination comes back
+with the bytes it received. If cancellation arrives during a successful path
+publication, the error reports the published file and preserves it.
+
 ## Development
 
 The Nix flake provides Cargo, rustc, Clippy, rustfmt, rust-analyzer, ROOT,

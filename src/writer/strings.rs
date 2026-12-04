@@ -139,6 +139,7 @@ impl<W: Write + Seek> FileWriter<W> {
         self.preflight(values.len())
             .map_err(|error| self.preflight_error(error))?;
         for bytes in values {
+            self.check_cancelled("accepting character leaf entry")?;
             self.offsets.as_mut_slice()[self.pending_rows] = self.used as u32;
             if !bytes.is_empty() {
                 let (prefix, length) = crate::strings::prefix(bytes.len());
@@ -157,6 +158,6 @@ impl<W: Write + Seek> FileWriter<W> {
                 self.flush_basket()?;
             }
         }
-        Ok(())
+        self.check_cancelled("completing character leaf append")
     }
 }

@@ -1,8 +1,11 @@
 use super::{
     encode::{self, BasketIndex, BasketLayout, Encoder, KeyLocation, Names, PayloadSize},
     metadata,
+    output::Output,
 };
-use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget, compression::ZlibEncoder};
+use crate::{
+    BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, compression::ZlibEncoder,
+};
 use std::io::{self, Cursor, Seek, Write};
 
 pub(super) struct ZlibOutput {
@@ -48,8 +51,9 @@ impl ZlibOutput {
         &'a mut self,
         input: &'a [u8],
         offset: u64,
+        token: Option<&CancellationToken>,
     ) -> Result<&'a [u8], Error> {
-        encode(&mut self.codec, &mut self.buffer, input, offset)
+        encode(&mut self.codec, &mut self.buffer, input, offset, token)
     }
 }
 
@@ -63,6 +67,7 @@ fn encode<'a>(
     buffer: &'a mut BudgetBuffer,
     input: &'a [u8],
     offset: u64,
+    token: Option<&CancellationToken>,
 ) -> Result<&'a [u8], Error> {
     let target = buffer
         .as_mut_slice()
@@ -75,7 +80,7 @@ fn encode<'a>(
                 input.len() as u64,
             )
         })?;
-    let result = codec.encode(input, target, offset)?;
+    let result = codec.encode(input, target, offset, token)?;
     Ok(match result {
         Some(length) => &target[..length],
         None => input,
@@ -90,7 +95,7 @@ pub(super) struct BasketData<'a> {
 }
 
 pub(super) fn write_basket<W: Write + Seek>(
-    output: &mut Encoder<'_, W>,
+    output: &mut Encoder<'_, Output<W>>,
     names: &Names<'_>,
     data: BasketData<'_>,
     compression: Option<&mut ZlibOutput>,
@@ -118,7 +123,7 @@ pub(super) fn write_basket<W: Write + Seek>(
             bytes.copy_from_slice(&word.to_be_bytes());
         }
     }
-    let stored = compression.encode(&payload[..decoded], start)?;
+    let stored = compression.encode(&payload[..decoded], start, output.sink.cancellation())?;
     output
         .basket_header(
             names,
@@ -210,7 +215,7 @@ impl KeyRecord<'_> {
     }
     pub(super) fn write<W: Write + Seek>(
         &self,
-        destination: &mut Encoder<'_, W>,
+        destination: &mut Encoder<'_, Output<W>>,
         compression: Option<&mut ZlibOutput>,
     ) -> Result<PayloadSize, Error> {
         let location = KeyLocation {
@@ -222,7 +227,7 @@ impl KeyRecord<'_> {
     }
     pub(super) fn write_in<W: Write + Seek>(
         &self,
-        destination: &mut Encoder<'_, W>,
+        destination: &mut Encoder<'_, Output<W>>,
         location: KeyLocation,
         compression: Option<&mut ZlibOutput>,
     ) -> Result<PayloadSize, Error> {
@@ -287,6 +292,7 @@ impl KeyRecord<'_> {
                 &mut compression.buffer,
                 input,
                 offset,
+                destination.sink.cancellation(),
             )?;
             let size = PayloadSize {
                 decoded: self.decoded,
@@ -309,7 +315,7 @@ impl KeyRecord<'_> {
 }
 
 pub(super) fn finalize<W: Write + Seek>(
-    sink: &mut W,
+    sink: &mut Output<W>,
     tree_offset: u64,
     key: &KeyRecord<'_>,
     catalogue: &KeyRecord<'_>,

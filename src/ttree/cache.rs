@@ -64,6 +64,7 @@ impl BasketCache {
         basket: usize,
         layout: BasketEntries,
     ) -> Result<LoadedBasket, Error> {
+        file.check_cancelled("loading TTree basket", metadata.key_offset)?;
         let key = BasketKey {
             branch: branch.name_start,
             basket,

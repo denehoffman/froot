@@ -758,6 +758,7 @@ impl<S: ByteSource> RootFile<S> {
         key: &KeyDescriptor<'_>,
         registry: &DecoderRegistry,
     ) -> Result<ObjectPlan, Error> {
+        self.check_cancelled("preparing standalone object", key.offset())?;
         let mut observed_version = None;
         let mut observed_transport = DecodeTransport::Objectwise;
         let result = (|| {
@@ -818,31 +819,36 @@ impl<S: ByteSource> RootFile<S> {
                 _charge: charge,
             })
         })();
-        result.map_err(|mut error: Error| {
-            if let Some(context) = error.object_context_mut() {
-                context.key_offset = Some(key.offset());
-            } else {
-                let len = key.class_name().len().min(256);
-                let mut name = [0; 256];
-                name[..len].copy_from_slice(&key.class_name()[..len]);
-                error.set_object_context(ObjectContext {
-                    source: SourceIdentity {
-                        name,
-                        len,
-                        name_truncated: len != key.class_name().len(),
-                        version: observed_version,
-                        checksum: None,
-                        basis: None,
-                    },
-                    key_offset: Some(key.offset()),
-                    transport: observed_transport,
-                    stage: "prepare",
-                    accounting: self.accounting(),
-                    observed_version,
-                });
-            }
-            error
-        })
+        result
+            .and_then(|plan| {
+                self.check_cancelled("preparing standalone object", key.offset())?;
+                Ok(plan)
+            })
+            .map_err(|mut error: Error| {
+                if let Some(context) = error.object_context_mut() {
+                    context.key_offset = Some(key.offset());
+                } else {
+                    let len = key.class_name().len().min(256);
+                    let mut name = [0; 256];
+                    name[..len].copy_from_slice(&key.class_name()[..len]);
+                    error.set_object_context(ObjectContext {
+                        source: SourceIdentity {
+                            name,
+                            len,
+                            name_truncated: len != key.class_name().len(),
+                            version: observed_version,
+                            checksum: None,
+                            basis: None,
+                        },
+                        key_offset: Some(key.offset()),
+                        transport: observed_transport,
+                        stage: "prepare",
+                        accounting: self.accounting(),
+                        observed_version,
+                    });
+                }
+                error
+            })
     }
     pub fn load_object(&self, plan: &ObjectPlan) -> Result<LoadedObject, Error> {
         if !std::ptr::eq(
@@ -870,6 +876,7 @@ impl<S: ByteSource> RootFile<S> {
                     )
                 })?;
             let bytes = self.payload(&key, key.class_name())?;
+            self.check_cancelled("decoding standalone object", key.offset())?;
             plan.decoder
                 .load_value(
                     Wire::new(bytes.as_slice(), key.offset() + key.key_bytes() as u64),
@@ -877,7 +884,12 @@ impl<S: ByteSource> RootFile<S> {
                 )
                 .map_err(|error| key.attribute_payload_error(error))
         })();
-        result.map_err(|e| plan.decoder.annotate(e, Some(plan.key_offset), "load"))
+        result
+            .and_then(|value| {
+                self.check_cancelled("publishing standalone object", plan.key_offset)?;
+                Ok(value)
+            })
+            .map_err(|e| plan.decoder.annotate(e, Some(plan.key_offset), "load"))
     }
 }
 

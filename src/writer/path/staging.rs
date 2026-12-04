@@ -1,5 +1,7 @@
 use super::{ReplacePolicy, path_io};
-use crate::{Durability, Error, ErrorKind, MemoryBudget, Reservation};
+use crate::{
+    CancellationToken, Durability, Error, ErrorKind, MemoryBudget, Reservation, cancellation,
+};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, Metadata, OpenOptions},
@@ -39,6 +41,7 @@ pub(super) struct Staging {
     file: StagingFile,
     owned: bool,
     cleanup_on_drop: bool,
+    cancellation: Option<CancellationToken>,
     _charge: Reservation,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) faults: Faults,
@@ -51,10 +54,16 @@ pub(super) struct Faults {
     pub(super) publish: Option<io::Error>,
     pub(super) cleanup: Option<io::Error>,
     pub(super) directory_sync: Option<io::Error>,
+    pub(super) cancel_after_file_sync: bool,
+    pub(super) cancel_after_publish: bool,
 }
 
 impl Staging {
-    pub(super) fn create(path: &Path, budget: &MemoryBudget) -> Result<Self, Error> {
+    pub(super) fn create(
+        path: &Path,
+        budget: &MemoryBudget,
+        cancellation: Option<CancellationToken>,
+    ) -> Result<Self, Error> {
         let filename = literal_filename(path)
             .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, "invalid output filename"))?;
         if path.as_os_str().len() >= LINUX_PATH_MAX {
@@ -78,6 +87,7 @@ impl Staging {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
+        cancellation::check(cancellation.as_ref(), "resolving output directory", 0)?;
         let parent = fs::canonicalize(parent)
             .map_err(|cause| path_io("resolving output directory", cause))?;
         let mut target = PathBuf::with_capacity(parent.as_os_str().len() + 1 + filename.len());
@@ -90,13 +100,20 @@ impl Staging {
             ));
         }
         // The trailing dot makes the kernel resolve the parent as a directory.
+        cancellation::check(cancellation.as_ref(), "opening output directory", 0)?;
         let directory = File::open(parent.join("."))
             .map_err(|cause| path_io("opening output directory", cause))?;
         drop(parent);
+        cancellation::check(cancellation.as_ref(), "identifying output directory", 0)?;
         let metadata = directory
             .metadata()
             .map_err(|cause| path_io("identifying output directory", cause))?;
         let anchor = directory_anchor(&directory);
+        cancellation::check(
+            cancellation.as_ref(),
+            "anchoring output directory through procfs",
+            0,
+        )?;
         let anchored = fs::metadata(&anchor).map_err(|cause| {
             let mut error = path_io("anchoring output directory through procfs", cause);
             error.kind = ErrorKind::Unsupported;
@@ -109,6 +126,11 @@ impl Staging {
             ));
         }
         for _ in 0..128 {
+            cancellation::check(
+                cancellation.as_ref(),
+                "creating private output staging file",
+                0,
+            )?;
             let name = staging_name();
             if name == filename {
                 continue;
@@ -123,6 +145,7 @@ impl Staging {
                         file: StagingFile(Rc::new(file)),
                         owned: true,
                         cleanup_on_drop: true,
+                        cancellation,
                         _charge: charge,
                         #[cfg(all(test, target_os = "linux"))]
                         faults: Faults::default(),
@@ -158,28 +181,44 @@ impl Staging {
     }
 
     pub(super) fn check_durability(&self, durability: Durability) -> Result<(), Error> {
+        self.check_cancelled("opening output staging file")?;
         if durability != Durability::Flushed {
             self.file.0.sync_all().map_err(|cause| {
                 sync_probe_error("checking output file synchronization support", cause)
             })?;
         }
         if durability == Durability::Published {
+            self.check_cancelled("checking output directory synchronization support")?;
             self.directory.sync_all().map_err(|cause| {
                 sync_probe_error("checking output directory synchronization support", cause)
             })?;
         }
-        Ok(())
+        self.check_cancelled("opening output staging file")
+    }
+
+    pub(super) fn check_cancelled(&self, context: &'static str) -> Result<(), Error> {
+        cancellation::check(self.cancellation.as_ref(), context, 0)
     }
 
     pub(super) fn sync_file(&mut self) -> io::Result<()> {
+        cancellation::check_io(self.cancellation.as_ref())?;
         #[cfg(all(test, target_os = "linux"))]
         if let Some(error) = self.faults.file_sync.take() {
             return Err(error);
         }
-        self.file.0.sync_all()
+        self.file.0.sync_all()?;
+        #[cfg(all(test, target_os = "linux"))]
+        if self.faults.cancel_after_file_sync {
+            self.cancellation
+                .as_ref()
+                .expect("injected cancellation token")
+                .cancel();
+        }
+        Ok(())
     }
 
     pub(super) fn sync_directory(&mut self) -> io::Result<()> {
+        cancellation::check_io(self.cancellation.as_ref())?;
         #[cfg(all(test, target_os = "linux"))]
         if let Some(error) = self.faults.directory_sync.take() {
             return Err(error);
@@ -188,6 +227,7 @@ impl Staging {
     }
 
     pub(super) fn publish(&mut self, policy: ReplacePolicy) -> io::Result<()> {
+        cancellation::check_io(self.cancellation.as_ref())?;
         #[cfg(all(test, target_os = "linux"))]
         if let Some(error) = self.faults.publish.take() {
             return Err(error);
@@ -195,12 +235,14 @@ impl Staging {
 
         let expected = self.directory.metadata()?;
         let parent = self.target.parent().expect("absolute output path");
+        cancellation::check_io(self.cancellation.as_ref())?;
         if !same_inode(&expected, &fs::metadata(parent)?) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "output directory changed before publication",
             ));
         }
+        cancellation::check_io(self.cancellation.as_ref())?;
         let source = self.owned_name()?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -210,14 +252,22 @@ impl Staging {
         let target = self
             .anchor
             .join(self.target.file_name().expect("output filename"));
+        cancellation::check_io(self.cancellation.as_ref())?;
         match policy {
-            ReplacePolicy::RefuseExisting => fs::hard_link(source, target),
+            ReplacePolicy::RefuseExisting => fs::hard_link(source, target)?,
             ReplacePolicy::ReplaceExisting => {
                 fs::rename(source, target)?;
                 self.owned = false;
-                Ok(())
             }
         }
+        #[cfg(all(test, target_os = "linux"))]
+        if self.faults.cancel_after_publish {
+            self.cancellation
+                .as_ref()
+                .expect("injected cancellation token")
+                .cancel();
+        }
+        Ok(())
     }
 
     pub(super) fn close(&mut self, retain: bool) -> io::Result<Option<PathBuf>> {

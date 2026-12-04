@@ -1,7 +1,7 @@
 use crate::io::{ByteSource, FileSource, check_range};
 use crate::resources::{BudgetBuffer, MemoryBudget, OwnerIdentity, Reservation};
-use crate::{Accounting, Error, ErrorKind, ReadOptions};
-use std::{path::Path, rc::Rc};
+use crate::{Accounting, CancellationToken, Error, ErrorKind, ReadOptions, cancellation};
+use std::{io, path::Path, rc::Rc};
 
 // Fixed byte arrays used while opening. Parsing uses borrowed metadata slices.
 const OPEN_BYTES: u64 = 64 + 60;
@@ -11,7 +11,7 @@ const OPEN_BYTES: u64 = 64 + 60;
 /// Directory navigation and lookup are explicit. TTree opening adds the
 /// separately documented uncompressed scalar i32 payload profile.
 pub struct RootFile<S> {
-    source: S,
+    source: ReadSource<S>,
     version: u32,
     root_offset: u64,
     end: u64,
@@ -22,6 +22,7 @@ pub struct RootFile<S> {
 
 impl RootFile<FileSource> {
     pub fn open(path: impl AsRef<Path>, options: ReadOptions) -> Result<Self, Error> {
+        cancellation::check(options.cancellation.as_ref(), "opening local source", 0)?;
         let source = FileSource::open(path)
             .map_err(|cause| Error::io("opening local source", 0, 0, cause))?;
         Self::from_source(source, options)
@@ -29,7 +30,13 @@ impl RootFile<FileSource> {
 }
 
 impl<S: ByteSource> RootFile<S> {
-    pub fn from_source(source: S, options: ReadOptions) -> Result<Self, Error> {
+    pub fn from_source(source: S, mut options: ReadOptions) -> Result<Self, Error> {
+        let cancellation = options.cancellation.take();
+        cancellation::check(cancellation.as_ref(), "opening ROOT source", 0)?;
+        let source = ReadSource {
+            source,
+            cancellation,
+        };
         let base = (std::mem::size_of::<Self>() - std::mem::size_of::<S>()) as u64;
         let accounting = crate::capacity::resolve(options)?;
         let owner_charge = accounting.reserve_at(base, "file owner metadata", 0)?;
@@ -135,6 +142,7 @@ impl<S: ByteSource> RootFile<S> {
         let (list_start, count) =
             validate_key_list(key_data.as_slice(), list_offset, begin, begin, end)?;
         let catalog = KeyCatalog::new(key_data, list_start, list_offset, count, begin)?;
+        source.check("opening ROOT source", begin)?;
         Ok(Self {
             source,
             version,
@@ -150,7 +158,21 @@ impl<S: ByteSource> RootFile<S> {
         self.version
     }
     pub fn source(&self) -> &S {
-        &self.source
+        &self.source.source
+    }
+    pub(crate) fn check_cancelled(&self, context: &'static str, offset: u64) -> Result<(), Error> {
+        self.source.check(context, offset)
+    }
+    pub(crate) fn cancellation(&self) -> Option<&CancellationToken> {
+        self.source.cancellation.as_ref()
+    }
+    pub(crate) fn read_at(
+        &self,
+        offset: u64,
+        dst: &mut [u8],
+        context: &'static str,
+    ) -> Result<(), Error> {
+        read(&self.source, offset, dst, context)
     }
     pub(crate) fn source_end(&self) -> u64 {
         self.end
@@ -212,7 +234,14 @@ impl<S: ByteSource> RootFile<S> {
         let key_bytes = key.key_bytes as usize;
         let logical = key.object_bytes as usize;
         let stored = key.compressed_extent();
-        let data = crate::compression::expand(data, key_bytes, logical, &self.accounting, offset)?;
+        let data = crate::compression::expand(
+            data,
+            key_bytes,
+            logical,
+            &self.accounting,
+            offset,
+            self.cancellation(),
+        )?;
         crate::SourceCatalog::parse(data, key_bytes, offset).map_err(|error| match stored {
             Some(stored) => stored.attribute(error),
             None => error,
@@ -286,6 +315,7 @@ impl<S: ByteSource> RootFile<S> {
             key.object_bytes as usize,
             &self.accounting,
             offset,
+            self.cancellation(),
         )
     }
     pub fn accounting(&self) -> Accounting {
@@ -312,6 +342,29 @@ impl<S: ByteSource> RootFile<S> {
     }
     pub fn keys(&self) -> Keys<'_> {
         self.catalog.keys()
+    }
+}
+
+struct ReadSource<S> {
+    source: S,
+    cancellation: Option<CancellationToken>,
+}
+
+impl<S> ReadSource<S> {
+    fn check(&self, context: &'static str, offset: u64) -> Result<(), Error> {
+        cancellation::check(self.cancellation.as_ref(), context, offset)
+    }
+}
+
+impl<S: ByteSource> ByteSource for ReadSource<S> {
+    fn len(&self) -> u64 {
+        self.source.len()
+    }
+
+    fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> io::Result<()> {
+        cancellation::check_io(self.cancellation.as_ref())?;
+        self.source.read_exact_at(offset, dst)?;
+        cancellation::check_io(self.cancellation.as_ref())
     }
 }
 

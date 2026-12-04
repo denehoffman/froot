@@ -50,6 +50,65 @@ fn io_kind(error: &PathWriteError) -> io::ErrorKind {
 }
 
 #[test]
+fn cancellation_after_file_sync_leaves_the_old_target_and_reports_completed_staging() {
+    let directory = TestDirectory::new();
+    let target = directory.0.join("events.root");
+    fs::write(&target, b"old target").unwrap();
+    let options = options()
+        .with_durability(Durability::Published)
+        .with_cancellation(crate::CancellationToken::new());
+    let mut writer = writer_with_rows(
+        &target,
+        PathWriteOptions::new(options)
+            .with_replace_policy(ReplacePolicy::ReplaceExisting)
+            .with_retained_staging(),
+    );
+    writer.staging.faults.cancel_after_file_sync = true;
+
+    let error = writer.finish().err().unwrap();
+    assert_eq!(error.error.kind, ErrorKind::Cancelled);
+    assert_eq!(error.progress.write.stage, WriteStage::FileSynced);
+    assert!(!error.progress.path_published());
+    assert!(!error.progress.directory_synced());
+    assert_eq!(fs::read(&target).unwrap(), b"old target");
+    assert!(error.staging_path.unwrap().exists());
+}
+
+#[test]
+fn cancellation_during_publication_keeps_the_published_target_and_skips_directory_sync() {
+    let directory = TestDirectory::new();
+    let oracle_output = std::env::var_os("FROOT_CANCELLED_PATH_OUTPUT").map(PathBuf::from);
+    let output = oracle_output.as_deref().unwrap_or(&directory.0);
+    let target = output.join("cancelled_after_publish.root");
+    let options = options()
+        .with_durability(Durability::Published)
+        .with_cancellation(crate::CancellationToken::new());
+    let mut writer = PathWriter::create(&target, options).unwrap();
+    let dataset = writer
+        .add_scalar_tree(&writer.root(), b"events", b"value.I", PrimitiveType::I32)
+        .unwrap();
+    writer
+        .append_scalars(&dataset, PrimitiveSlice::I32(&[0, -1, 1]))
+        .unwrap();
+    writer.staging.faults.cancel_after_publish = true;
+
+    let error = writer.finish().err().unwrap();
+    assert_eq!(error.error.kind, ErrorKind::Cancelled);
+    assert_eq!(error.progress.write.stage, WriteStage::FileSynced);
+    assert!(error.progress.path_published());
+    assert!(!error.progress.directory_synced());
+    assert!(error.staging_path.is_none());
+    assert_eq!(fs::read_dir(output).unwrap().count(), 1);
+    let file =
+        crate::RootFile::open(target, crate::ReadOptions::with_budget(1_000_000).unwrap()).unwrap();
+    let keys = file.key_catalog();
+    let tree = file
+        .open_tree(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    assert_eq!(tree.entries(), 3);
+}
+
+#[test]
 fn file_sync_failure_leaves_completed_staging_and_preserves_the_existing_target() {
     let directory = TestDirectory::new();
     let target = directory.0.join("events.root");

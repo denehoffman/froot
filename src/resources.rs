@@ -158,13 +158,18 @@ impl Reservation {
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
-}
-impl Drop for Reservation {
-    fn drop(&mut self) {
+
+    pub(crate) fn release(&mut self) {
+        let bytes = std::mem::take(&mut self.bytes);
         self.budget
             .inner
             .retained
-            .set(self.budget.inner.retained.get() - self.bytes);
+            .set(self.budget.inner.retained.get() - bytes);
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -175,6 +180,11 @@ pub struct BudgetBuffer {
     charge: Reservation,
 }
 impl BudgetBuffer {
+    pub(crate) fn release(&mut self) {
+        self.data = Box::default();
+        self.charge.release();
+    }
+
     pub fn len(&self) -> usize {
         self.data.len()
     }
@@ -204,9 +214,10 @@ impl BudgetBuffer {
 
 /// Opening-time budget selection. Defaults sample capacity once per file;
 /// explicit limits bypass capacity detection completely.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ReadOptions {
     pub(crate) budget: Option<NonZeroU64>,
+    pub(crate) cancellation: Option<crate::CancellationToken>,
 }
 
 impl ReadOptions {
@@ -221,10 +232,17 @@ impl ReadOptions {
         })?;
         Ok(Self {
             budget: Some(budget),
+            cancellation: None,
         })
     }
-    pub fn budget_bytes(self) -> Option<u64> {
+    pub fn budget_bytes(&self) -> Option<u64> {
         self.budget.map(NonZeroU64::get)
+    }
+
+    /// Use this token for the file's reads and batch publication.
+    pub fn with_cancellation(mut self, token: crate::CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
     }
 }
 
@@ -339,6 +357,11 @@ impl<T: Copy> BudgetArray<T> {
     }
 }
 impl<T> BudgetArray<T> {
+    pub(crate) fn release(&mut self) {
+        self.data = Box::default();
+        self._charge.release();
+    }
+
     pub(crate) fn budget(&self) -> &MemoryBudget {
         &self._charge.budget
     }

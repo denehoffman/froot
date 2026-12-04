@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     Accounting, EncodeTarget, EncoderRegistry, Error, ErrorKind, MemoryBudget, PreparedEncoder,
-    PrimitiveSlice, PrimitiveType, RecordColumns, RecordView, Schema,
+    PrimitiveSlice, PrimitiveType, RecordColumns, RecordView, Schema, cancellation,
 };
 use staging::{Staging, StagingFile};
 use std::{
@@ -169,6 +169,8 @@ impl PathWriter {
             staging_path: None,
             cleanup_error: None,
         };
+        cancellation::check(write.cancellation.as_ref(), "opening path destination", 0)
+            .map_err(untouched)?;
         if !cfg!(target_os = "linux") {
             return Err(untouched(Error::codec(
                 ErrorKind::Unsupported,
@@ -176,8 +178,10 @@ impl PathWriter {
             )));
         }
         let durability = std::mem::take(&mut write.durability);
-        let budget = crate::capacity::resolve(write.memory).map_err(untouched)?;
-        let mut staging = Staging::create(path, &budget).map_err(untouched)?;
+        let budget =
+            crate::capacity::resolve(std::mem::take(&mut write.memory)).map_err(untouched)?;
+        let mut staging =
+            Staging::create(path, &budget, write.cancellation.clone()).map_err(untouched)?;
         staging.check_durability(durability).map_err(|error| {
             terminal_error(&mut staging, error.into(), progress, retain_staging)
         })?;
@@ -392,6 +396,17 @@ impl PathWriter {
                 ));
             }
             progress.directory_synced = true;
+        }
+        if let Err(error) = self
+            .staging
+            .check_cancelled("completing published ROOT file")
+        {
+            return Err(path_failure(
+                &self.staging,
+                error.into(),
+                progress,
+                cleanup_error,
+            ));
         }
         if let Some(cause) = cleanup_error {
             return Err(cleanup_failure(&self.staging, progress, cause));

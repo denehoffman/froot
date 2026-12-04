@@ -1,5 +1,5 @@
 //! ROOT's compressed key units and their block codecs.
-use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget};
+use crate::{BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, cancellation};
 
 #[cfg(any(feature = "zstd", feature = "lzma"))]
 mod native;
@@ -227,7 +227,9 @@ pub(crate) fn expand(
     logical_body: usize,
     budget: &MemoryBudget,
     origin: u64,
+    token: Option<&CancellationToken>,
 ) -> Result<BudgetBuffer, Error> {
+    cancellation::check(token, "opening ROOT record", origin)?;
     let bad = |reason| Error::new(ErrorKind::Malformed, reason, origin, stored.len() as u64);
     let input = stored
         .as_slice()
@@ -248,6 +250,7 @@ pub(crate) fn expand(
     let mut scan = blocks.clone();
     let mut total = 0;
     while let Some(block) = scan.next()? {
+        cancellation::check(token, "checking ROOT compression blocks", block.offset)?;
         total = usize::checked_add(total, block.output)
             .filter(|total| *total <= logical_body)
             .ok_or_else(|| {
@@ -269,7 +272,8 @@ pub(crate) fn expand(
         .ok_or_else(|| bad("ROOT record size overflow"))?;
     let mut decoded = budget.allocate_at(logical_len, "decompressed ROOT record", origin)?;
     decoded.as_mut_slice()[..prefix].copy_from_slice(&stored.as_slice()[..prefix]);
-    decode(blocks, &mut decoded.as_mut_slice()[prefix..], budget)?;
+    decode(blocks, &mut decoded.as_mut_slice()[prefix..], budget, token)?;
+    cancellation::check(token, "completing ROOT decompression", origin)?;
     Ok(decoded)
 }
 
@@ -277,12 +281,14 @@ fn decode(
     mut blocks: Blocks<'_>,
     mut output: &mut [u8],
     _budget: &MemoryBudget,
+    token: Option<&CancellationToken>,
 ) -> Result<(), Error> {
     #[cfg(feature = "zlib")]
     let mut zlib: Option<ZlibDecoder> = None;
     #[cfg(feature = "zstd")]
     let mut zstd: Option<zstd::Decoder> = None;
     while let Some(block) = blocks.next()? {
+        cancellation::check(token, "decoding ROOT compression block", block.offset)?;
         let (target, rest) = output.split_at_mut(block.output);
         match block.algorithm {
             Algorithm::Zlib => {
@@ -299,7 +305,7 @@ fn decode(
                 #[cfg(not(feature = "zlib"))]
                 return require_zlib(block.offset);
             }
-            Algorithm::Lz4 => decode_lz4(block, target)?,
+            Algorithm::Lz4 => decode_lz4(block, target, token)?,
             Algorithm::Zstd => {
                 #[cfg(feature = "zstd")]
                 {
@@ -307,14 +313,14 @@ fn decode(
                         Some(decoder) => decoder,
                         None => zstd.insert(zstd::Decoder::new(_budget, block.offset)?),
                     };
-                    decoder.decode(block, target)?;
+                    decoder.decode(block, target, token)?;
                 }
                 #[cfg(not(feature = "zstd"))]
                 return require_zstd(block.offset);
             }
             Algorithm::Xz => {
                 #[cfg(feature = "lzma")]
-                xz::decode(block, target, _budget)?;
+                xz::decode(block, target, _budget, token)?;
                 #[cfg(not(feature = "lzma"))]
                 return require_xz(block.offset);
             }
@@ -362,7 +368,11 @@ impl ZlibDecoder {
 }
 
 #[cfg(feature = "lz4")]
-fn decode_lz4(block: Block<'_>, target: &mut [u8]) -> Result<(), Error> {
+fn decode_lz4(
+    block: Block<'_>,
+    target: &mut [u8],
+    token: Option<&CancellationToken>,
+) -> Result<(), Error> {
     let (checksum, compressed) = block.body.split_at(LZ4_CHECKSUM_BYTES);
     if checksum != xxhash_rust::xxh64::xxh64(compressed, 0).to_be_bytes() {
         return Err(Error::new(
@@ -374,6 +384,7 @@ fn decode_lz4(block: Block<'_>, target: &mut [u8]) -> Result<(), Error> {
     }
     // The pinned safe/checked API exhausts the supplied raw block on success.
     // Both input and output already belong to the file owner.
+    cancellation::check(token, "decoding ROOT LZ4 block", block.offset)?;
     if !matches!(lz4_flex::block::decompress_into(compressed, target), Ok(bytes) if bytes == target.len())
     {
         return Err(Error::new(
@@ -387,7 +398,11 @@ fn decode_lz4(block: Block<'_>, target: &mut [u8]) -> Result<(), Error> {
 }
 
 #[cfg(not(feature = "lz4"))]
-fn decode_lz4(block: Block<'_>, _target: &mut [u8]) -> Result<(), Error> {
+fn decode_lz4(
+    block: Block<'_>,
+    _target: &mut [u8],
+    _token: Option<&CancellationToken>,
+) -> Result<(), Error> {
     require_lz4(block.offset)
 }
 
@@ -425,6 +440,7 @@ impl ZlibEncoder {
         input: &[u8],
         output: &mut [u8],
         offset: u64,
+        token: Option<&CancellationToken>,
     ) -> Result<Option<usize>, Error> {
         #[cfg(feature = "zlib")]
         {
@@ -433,6 +449,7 @@ impl ZlibEncoder {
             const BLOCK: usize = 64 * 1024 - 1;
             let mut used = 0;
             for chunk in input.chunks(BLOCK) {
+                cancellation::check(token, "encoding ROOT zlib block", offset)?;
                 let Some(target) = output.get_mut(used + HEADER..) else {
                     return Ok(None);
                 };
@@ -462,7 +479,7 @@ impl ZlibEncoder {
         }
         #[cfg(not(feature = "zlib"))]
         {
-            let _ = (input, output);
+            let _ = (input, output, token);
             require_zlib(offset)?;
             unreachable!("zlib feature check")
         }
@@ -495,7 +512,7 @@ mod tests {
             data[6..9].copy_from_slice(&expected.len().to_le_bytes()[..3]);
             data[9..9 + size].copy_from_slice(&compressed[..size]);
             data[9 + size..].copy_from_slice(suffix);
-            let decoded = expand(bytes, 0, expected.len(), &owner, 0);
+            let decoded = expand(bytes, 0, expected.len(), &owner, 0, None);
             if suffix.is_empty() {
                 assert_eq!(decoded.unwrap().as_slice(), expected);
             } else {
@@ -505,7 +522,7 @@ mod tests {
 
         let mut encoder = ZlibEncoder::new(&owner, 1).unwrap();
         let length = encoder
-            .encode(&expected, &mut compressed, 0)
+            .encode(&expected, &mut compressed, 0, None)
             .unwrap()
             .unwrap();
         let mut decoded = [0; 128];

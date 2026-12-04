@@ -12,6 +12,7 @@ pub use multi::{
     DatasetHandle, DirectoryHandle, KeyCycle, MultiFileWriter, MultiFinished, ObjectHandle,
     TreeWriteTarget,
 };
+mod output;
 mod path;
 pub use path::{
     PathAborted, PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter,
@@ -22,9 +23,12 @@ mod strings;
 mod vector_metadata;
 mod vectors;
 use crate::resources::BudgetArray;
-use crate::{Accounting, BudgetBuffer, Error, ErrorKind, MemoryBudget, Reservation};
+use crate::{
+    Accounting, BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, Reservation,
+};
 use compressed::{KeyBody, KeyRecord, ZlibOutput};
 use encode::{BasketIndex, Encoder, Names};
+use output::Output;
 use std::{
     fmt,
     io::{self, Seek, SeekFrom, Write},
@@ -39,6 +43,7 @@ pub struct WriteOptions {
     basket_entries: usize,
     compression: WriteCompression,
     durability: Durability,
+    cancellation: Option<CancellationToken>,
 }
 
 /// Synchronization requested on successful finalization.
@@ -105,6 +110,7 @@ impl WriteOptions {
             basket_entries,
             compression: WriteCompression::Raw,
             durability: Durability::default(),
+            cancellation: None,
         })
     }
     /// Use the same opening-time automatic capacity policy as file readers.
@@ -123,6 +129,12 @@ impl WriteOptions {
 
     pub fn with_durability(mut self, durability: Durability) -> Self {
         self.durability = durability;
+        self
+    }
+
+    /// Observe this token while accepting input, finishing, and publishing.
+    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
         self
     }
 
@@ -237,7 +249,7 @@ pub struct Aborted<W> {
 /// One fixed-schema TTree or declared standalone object in a new supplied
 /// destination. Drop releases resources and performs no I/O or finalization.
 pub struct FileWriter<W> {
-    destination: Option<W>,
+    destination: Option<Output<W>>,
     budget: MemoryBudget,
     tree: BudgetBuffer,
     field: BudgetBuffer,
@@ -376,12 +388,13 @@ impl<W: Write + Seek> FileWriter<W> {
         )
     }
     fn new_inner(
-        mut destination: W,
+        destination: W,
         tree: &[u8],
         field: &[u8],
-        options: WriteOptions,
+        mut options: WriteOptions,
         request: TargetRequest<'_>,
     ) -> Result<Self, WriteFailure<W>> {
+        let mut destination = Output::new(destination, options.cancellation.take());
         let untouched = WriteProgress {
             stage: WriteStage::Untouched,
             accepted_entries: 0,
@@ -394,6 +407,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let prepared = options
             .check_supplied_durability(false)
             .and_then(|()| check_empty(&mut destination))
+            .and_then(|()| destination.check("opening supplied destination", 0))
             .and_then(|()| crate::capacity::resolve(options.memory))
             .and_then(|budget| {
                 let owner = budget.reserve(
@@ -409,7 +423,7 @@ impl<W: Write + Seek> FileWriter<W> {
             Ok(writer) => writer,
             Err(error) => {
                 return Err(WriteFailure {
-                    destination,
+                    destination: destination.into_inner(),
                     error: error.into(),
                     progress: untouched,
                 });
@@ -425,6 +439,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 base: 0,
             };
             e.prefix(writer.compression_settings)?;
+            e.sink.check_io()?;
             Ok::<_, io::Error>(e.pos)
         })();
         match result {
@@ -434,12 +449,16 @@ impl<W: Write + Seek> FileWriter<W> {
                 Ok(writer)
             }
             Err(cause) => {
-                let error = writer.failed(Error::io("writing file bootstrap", 0, 0, cause));
+                let cause = Error::io("writing file bootstrap", 0, 0, cause);
+                let destination = writer.destination.take().unwrap();
+                let stage = destination.bootstrap_stage(&cause);
+                writer.progress = stage;
+                let error = writer.failed(cause);
                 Err(WriteFailure {
-                    destination: writer.destination.take().unwrap(),
+                    destination: destination.into_inner(),
                     error,
                     progress: WriteProgress {
-                        stage: WriteStage::Incomplete,
+                        stage,
                         accepted_entries: 0,
                         extent: None,
                     },
@@ -700,12 +719,26 @@ impl<W: Write + Seek> FileWriter<W> {
             progress: Some(self.write_progress()),
         }
     }
-    fn check_open(&self) -> Result<(), WriteError> {
+    fn check_open(&mut self) -> Result<(), WriteError> {
         if let Some(error) = &self.failure {
             Err(error.clone())
         } else {
-            Ok(())
+            self.check_cancelled("continuing writer output")
         }
+    }
+    fn check_cancelled(&mut self, context: &'static str) -> Result<(), WriteError> {
+        self.destination
+            .as_ref()
+            .expect("writer destination")
+            .check(context, self.extent)
+            .map_err(|error| self.failed(error))
+    }
+    fn release_pending(&mut self) {
+        self.pending.release();
+        self.offsets.release();
+        self.index.release();
+        self._finish.release();
+        self.compression = None;
     }
     fn names(&self) -> Names<'_> {
         Names {
@@ -723,6 +756,9 @@ impl<W: Write + Seek> FileWriter<W> {
         }
     }
     fn failed(&mut self, mut error: Error) -> WriteError {
+        if error.kind == ErrorKind::Cancelled {
+            self.release_pending();
+        }
         if let Some(context) = error.encode_context_mut() {
             if self
                 .record
@@ -739,11 +775,11 @@ impl<W: Write + Seek> FileWriter<W> {
             progress: Some(WriteProgress {
                 stage: self.progress,
                 accepted_entries: self.entries,
-                extent: if self.progress == WriteStage::Incomplete {
-                    None
-                } else {
-                    Some(self.extent)
-                },
+                extent: matches!(
+                    self.progress,
+                    WriteStage::Finalized | WriteStage::Flushed | WriteStage::FileSynced
+                )
+                .then_some(self.extent),
             }),
         };
         self.failure = Some(error.clone());
@@ -966,6 +1002,7 @@ impl<W: Write + Seek> FileWriter<W> {
         encode: fn(T) -> [u8; WIDTH],
     ) -> Result<(), WriteError> {
         for &value in values {
+            self.check_cancelled("accepting scalar entry")?;
             self.pending.as_mut_slice()[self.used..self.used + WIDTH]
                 .copy_from_slice(&encode(value));
             self.used += WIDTH;
@@ -975,7 +1012,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 self.flush_basket()?;
             }
         }
-        Ok(())
+        self.check_cancelled("completing scalar append")
     }
     pub fn encoder(&self) -> Option<&crate::PreparedEncoder> {
         self.record.as_ref().map(|record| &record.encoder)
@@ -1003,6 +1040,7 @@ impl<W: Write + Seek> FileWriter<W> {
         }
         let encoder = record.encoder.clone();
         for row in 0..input.len() {
+            self.check_cancelled("checking record input")?;
             encoder
                 .preflight(input.row(row).expect("validated record row"))
                 .map_err(|mut error| {
@@ -1017,6 +1055,7 @@ impl<W: Write + Seek> FileWriter<W> {
             .map_err(|error| self.preflight_error(error))?;
         let class = encoder.target().name();
         for row in 0..input.len() {
+            self.check_cancelled("encoding record entry")?;
             self.offsets.as_mut_slice()[self.pending_rows] = self.used as u32;
             let input = input.row(row).expect("validated record row");
             let (start, result) = if encoder.vector_profile().is_some() {
@@ -1042,6 +1081,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 )
             };
             let bytes = result.map_err(|error| self.failed(error))?;
+            self.check_cancelled("accepting encoded record entry")?;
             self.used = start + bytes;
             self.pending_rows += 1;
             self.entries += 1;
@@ -1049,7 +1089,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 self.flush_basket()?;
             }
         }
-        Ok(())
+        self.check_cancelled("completing record append")
     }
     /// Accept exactly one declared standalone value. Empty object output and
     /// implicit replacement of an accepted value are rejected.
@@ -1071,13 +1111,16 @@ impl<W: Write + Seek> FileWriter<W> {
         encoder
             .preflight(input)
             .map_err(|error| self.preflight_error(error))?;
+        self.check_cancelled("encoding standalone object")?;
         let pending = self
             .budget
             .allocate_buffer(encoder.encoded_capacity())
             .map_err(|error| self.preflight_error(error))?;
         self.pending = pending;
         let result = encoder.run(input, self.pending.as_mut_slice());
-        self.used = result.map_err(|error| self.failed(error))?;
+        let used = result.map_err(|error| self.failed(error))?;
+        self.check_cancelled("accepting standalone object")?;
+        self.used = used;
         self.pending_rows = 1;
         self.entries = 1;
         Ok(())
@@ -1089,6 +1132,7 @@ impl<W: Write + Seek> FileWriter<W> {
         if self.pending_rows == 0 {
             return Ok(());
         }
+        self.check_cancelled("starting output basket")?;
         let start = self.extent;
         let names = Names {
             tree: self.tree.as_slice(),
@@ -1133,7 +1177,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 self.baskets += 1;
                 self.used = 0;
                 self.pending_rows = 0;
-                Ok(())
+                self.check_cancelled("completing output basket")
             }
             Err(error) => Err(self.failed(error)),
         }
@@ -1149,7 +1193,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 cause,
             )));
         }
-        Ok(())
+        self.check_cancelled("completing destination flush")
     }
     fn metadata_profile(&self) -> metadata::Profile {
         if self.cstring.is_some() {
@@ -1288,12 +1332,12 @@ impl<W: Write + Seek> FileWriter<W> {
             )));
         }
         self.progress = WriteStage::Flushed;
-        Ok(())
+        self.check_cancelled("completing finalized destination")
     }
     pub fn finish(mut self) -> Result<Finished<W>, WriteFailure<W>> {
         let result = self.finish_inner();
         let progress = self.write_progress();
-        let destination = self.destination.take().unwrap();
+        let destination = self.destination.take().unwrap().into_inner();
         match result {
             Ok(()) => Ok(Finished {
                 destination,
@@ -1322,8 +1366,9 @@ impl<W: Write + Seek> FileWriter<W> {
         }
     }
     pub fn abort(mut self) -> Result<Aborted<W>, WriteFailure<W>> {
+        let _ = self.check_open();
         let progress = self.write_progress();
-        let destination = self.destination.take().unwrap();
+        let destination = self.destination.take().unwrap().into_inner();
         match self.failure.take() {
             Some(error) => Err(WriteFailure {
                 destination,

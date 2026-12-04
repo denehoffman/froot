@@ -22,6 +22,7 @@ pub enum ErrorKind {
     InvalidRequest,
     InvalidHandle,
     Configuration,
+    Cancelled,
 }
 
 /// Context for a failed I/O range or ROOT structure. The operation identifies
@@ -67,8 +68,16 @@ impl Error {
         requested_bytes: u64,
         cause: io::Error,
     ) -> Self {
+        let kind = if cause
+            .get_ref()
+            .is_some_and(|cause| cause.is::<crate::cancellation::CancelledIo>())
+        {
+            ErrorKind::Cancelled
+        } else {
+            ErrorKind::Io
+        };
         Self {
-            kind: ErrorKind::Io,
+            kind,
             context,
             offset,
             requested_bytes,
