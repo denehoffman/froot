@@ -37,8 +37,14 @@ fn discovers_native_fields_columns_and_entries_in_an_ordinary_root_file() {
     assert_eq!(ntuple.anchor_class_version(), 2);
     let capabilities = ntuple.capabilities();
     assert!(capabilities.discover);
-    assert!(!capabilities.read);
+    assert!(capabilities.read);
     assert!(!capabilities.write);
+    let hits = ntuple.schema().field_named(b"hits").unwrap().unwrap();
+    assert!(hits.shape().is_none());
+    assert_eq!(
+        ntuple.prepare(&hits).err().unwrap().kind,
+        ErrorKind::Unsupported
+    );
     assert_eq!(ntuple.entries(), 2);
     let fields: Vec<_> = ntuple
         .fields()
@@ -132,6 +138,7 @@ fn compressed_metadata_uses_the_existing_codec_features() {
     #[cfg(feature = "zlib")]
     {
         let ntuple = result.unwrap();
+        assert!(!ntuple.capabilities().read);
         assert_eq!(ntuple.entries(), 2);
         assert_eq!(ntuple.description(), "z".repeat(2048));
         assert_eq!(

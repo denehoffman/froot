@@ -1,4 +1,4 @@
-//! ROOT-file and RNTuple metadata inspection and retained TTree batches through exact byte sources.
+//! ROOT-file inspection and retained TTree and RNTuple batches through exact byte sources.
 #![doc = include_str!("../README.md")]
 mod batch;
 mod cancellation;
@@ -31,8 +31,9 @@ pub use resources::{
     Reservation,
 };
 pub use rntuple::{
-    RNTuple, RNTupleCapabilities, RNTupleClusterGroup, RNTupleColumnId, RNTupleEnvelopeExtent,
-    RNTupleField, RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn, RNTupleVersion,
+    RNTuple, RNTupleBatchReader, RNTupleCapabilities, RNTupleClusterGroup, RNTupleColumnId,
+    RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn,
+    RNTuplePreparedRead, RNTupleVersion,
 };
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
 pub use strings::StringEncoding;

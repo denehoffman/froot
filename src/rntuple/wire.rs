@@ -1,5 +1,6 @@
 use super::RNTupleEnvelopeExtent;
 use crate::{BudgetBuffer, Error, ErrorKind, RootFile, io::ByteSource};
+use std::ops::Range;
 use xxhash_rust::xxh3::xxh3_64;
 
 pub(super) const HEADER: u16 = 1;
@@ -34,7 +35,11 @@ impl RNTupleEnvelopeExtent {
     }
 
     pub(super) fn overlaps(self, other: Self) -> bool {
-        self.offset < other.end() && other.offset < self.end()
+        self.overlaps_range(&(other.offset..other.end()))
+    }
+
+    pub(super) fn overlaps_range(self, other: &Range<u64>) -> bool {
+        self.offset < other.end && other.start < self.end()
     }
 
     pub(super) fn read<S: ByteSource>(self, file: &RootFile<S>) -> Result<BudgetBuffer, Error> {

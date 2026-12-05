@@ -1,11 +1,16 @@
-//! Metadata discovery for RNTuples embedded as keys in a ROOT file.
+//! Metadata discovery and native reads for RNTuples embedded in ROOT files.
 
 mod layout;
+mod pages;
+mod read;
 mod wire;
 
 use crate::resources::BudgetArray;
-use crate::{BudgetBuffer, Error, KeyDescriptor, RootFile, io::ByteSource};
-use layout::{Anchor, Header, cluster_groups, validate_page_list};
+use crate::{BudgetBuffer, Error, KeyDescriptor, RootFile, Schema, io::ByteSource};
+use layout::{Anchor, Header, cluster_groups};
+use pages::validate_page_list;
+use read::ReadSchema;
+pub use read::{RNTupleBatchReader, RNTuplePreparedRead};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RNTupleCapabilities {
@@ -108,7 +113,9 @@ pub struct RNTuple<'a, S> {
     key_name: BudgetBuffer,
     anchor: Anchor,
     header: Header,
+    read_schema: ReadSchema,
     groups: BudgetArray<RNTupleClusterGroup>,
+    page_lists: BudgetArray<RNTupleEnvelopeExtent>,
     entries: u64,
 }
 
@@ -166,13 +173,18 @@ impl<S: ByteSource> RNTuple<'_, S> {
     pub fn capabilities(&self) -> RNTupleCapabilities {
         RNTupleCapabilities {
             discover: true,
-            read: false,
+            read: self.read_schema.has_readable_fields(),
             write: false,
         }
     }
 
     pub fn entries(&self) -> u64 {
         self.entries
+    }
+
+    /// Top-level fields and their currently supported logical shapes.
+    pub fn schema(&self) -> &Schema {
+        &self.read_schema.schema
     }
 
     pub fn fields(&self) -> impl ExactSizeIterator<Item = RNTupleField<'_>> {
@@ -205,9 +217,10 @@ pub(crate) fn open<'a, S: ByteSource>(
 
     let header = Header::parse(file, anchor.header)?;
     let (groups, entries) = cluster_groups(file, &anchor, header.checksum)?;
-    for group in groups.as_slice() {
+    for group in groups.groups.as_slice() {
         validate_page_list(file, group, &header)?;
     }
+    let read_schema = ReadSchema::build(file, &header, key.offset())?;
     file.check_cancelled("completing RNTuple discovery", key.offset())?;
     let mut key_name =
         file.memory_budget()
@@ -221,7 +234,9 @@ pub(crate) fn open<'a, S: ByteSource>(
         key_name,
         anchor,
         header,
-        groups,
+        read_schema,
+        groups: groups.groups,
+        page_lists: groups.page_lists,
         entries,
     })
 }

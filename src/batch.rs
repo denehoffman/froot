@@ -3,6 +3,20 @@ pub(crate) use crate::primitive::PrimitiveColumn as BatchScalar;
 use crate::{Error, ErrorKind, FieldHandle, MemoryBudget, Reservation};
 use std::{ops::Range, rc::Rc};
 
+pub(crate) fn fit_batch<T>(
+    range: Range<u64>,
+    cap: usize,
+    mut decode: impl FnMut(usize) -> Result<T, Error>,
+) -> (usize, Result<T, Error>) {
+    let mut count = cap.min(usize::try_from(range.end - range.start).unwrap_or(usize::MAX));
+    loop {
+        match decode(count) {
+            Err(error) if error.kind == ErrorKind::ResourceLimit && count > 1 => count /= 2,
+            result => return (count, result),
+        }
+    }
+}
+
 pub(crate) mod primitive_sequence;
 use primitive_sequence::PrimitiveSequenceStorage;
 pub use primitive_sequence::{PrimitiveSequenceColumns, PrimitiveSequenceView};

@@ -60,8 +60,11 @@ assert_eq!(nested.key_latest(b"same")?.unwrap().title(), b"nested value");
 Use `open_rntuple` on the directory that owns a finalized `ROOT::RNTuple` key.
 Discovery exposes the anchor version, field hierarchy, physical column encodings,
 and cluster group entry ranges. `capabilities()` reports discovery, value reads,
-and writes independently. The current epoch-1 slice provides discovery for the
-zero-feature baseline. See the [discovery fixture](tests/fixtures/rntuple_discovery/README.md).
+and writes independently. The epoch-1, zero-feature baseline supports reading
+top-level native `i32` fields stored as a single unsplit column. Select the
+field from `schema()` and read it into the same retained `EventBatch` used for
+TTree. See the [discovery fixture](tests/fixtures/rntuple_discovery/README.md)
+and the [native i32 page fixtures](tests/fixtures/rntuple_i32/README.md).
 
 ```rust
 use froot::{ReadOptions, RootFile, io::MemorySource};
@@ -74,6 +77,10 @@ let ntuple = file.open_rntuple(&keys.key_latest(b"events")?.unwrap())?;
 assert_eq!(ntuple.entries(), 2);
 assert_eq!(ntuple.fields().next().unwrap().name, "event");
 assert_eq!(ntuple.physical_columns()[0].bits_on_storage, 32);
+let field = ntuple.schema().field_named(b"event")?.unwrap();
+let mut reader = ntuple.prepare(&field)?.reader(0..ntuple.entries(), 32, 128)?;
+let batch = reader.try_next_batch()?.unwrap();
+assert_eq!(batch.column(&field)?.as_i32()?, &[42, 99]);
 # Ok(())
 # }
 ```
@@ -975,6 +982,7 @@ Routine checks require no ROOT installation:
 cargo check --locked
 cargo test --locked
 python3 tests/fixtures/root_keys/generate.py --check
+python3 tests/fixtures/rntuple_i32/verify.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/ttree_user_info/verify.py --check
 python3 tests/fixtures/ttree_lz4/verify.py --check
@@ -997,6 +1005,7 @@ Pinned producer/readback checks run separately:
 ```sh
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/rntuple_discovery/verify.py --verify
+direnv exec . python3 tests/fixtures/rntuple_i32/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_lz4/verify.py --verify

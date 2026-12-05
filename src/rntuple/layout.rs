@@ -6,6 +6,7 @@ use super::{
 use crate::{
     BudgetBuffer, Error, ErrorKind, KeyDescriptor, RootFile, io::ByteSource, resources::BudgetArray,
 };
+use std::ops::Range;
 use xxhash_rust::xxh3::xxh3_64;
 
 pub(super) struct Anchor {
@@ -19,6 +20,16 @@ pub(super) struct Anchor {
 }
 
 impl Anchor {
+    pub(super) fn max_key_size(&self) -> u64 {
+        self.max_key_size
+    }
+
+    pub(super) fn overlaps_metadata(&self, span: &Range<u64>) -> bool {
+        (self.key_start < span.end && span.start < self.key_end)
+            || self.header.overlaps_range(span)
+            || self.footer.overlaps_range(span)
+    }
+
     pub(super) fn parse<S: ByteSource>(
         file: &RootFile<S>,
         key: KeyDescriptor<'_>,
@@ -149,10 +160,10 @@ impl Header {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Field {
-    id: RNTupleFieldId,
-    parent: Option<RNTupleFieldId>,
+    pub(super) id: RNTupleFieldId,
+    pub(super) parent: Option<RNTupleFieldId>,
     role: RNTupleFieldRole,
-    name: Text,
+    pub(super) name: Text,
     type_name: Text,
     type_alias: Text,
     description: Text,
@@ -163,6 +174,14 @@ pub(super) struct Field {
 }
 
 impl Field {
+    pub(super) fn is_native_i32(self, bytes: &[u8]) -> bool {
+        self.role == RNTupleFieldRole::Plain
+            && self.type_name.bytes(bytes) == b"std::int32_t"
+            && self.repetitions.is_none()
+            && self.field_version == 0
+            && self.type_version == 0
+    }
+
     pub(super) fn view(self, bytes: &[u8]) -> RNTupleField<'_> {
         RNTupleField {
             id: self.id,
@@ -316,11 +335,16 @@ fn valid_column_width(kind: u16, bits: u16) -> bool {
     }
 }
 
+pub(super) struct Groups {
+    pub(super) groups: BudgetArray<RNTupleClusterGroup>,
+    pub(super) page_lists: BudgetArray<RNTupleEnvelopeExtent>,
+}
+
 pub(super) fn cluster_groups<S: ByteSource>(
     file: &RootFile<S>,
     anchor: &Anchor,
     header_checksum: u64,
-) -> Result<(BudgetArray<RNTupleClusterGroup>, u64), Error> {
+) -> Result<(Groups, u64), Error> {
     let footer = anchor.footer.read(file)?;
     parse_footer(file, anchor, footer.as_slice(), header_checksum)
         .map_err(|error| anchor.footer.attribute(error))
@@ -331,7 +355,7 @@ fn parse_footer<S: ByteSource>(
     anchor: &Anchor,
     footer: &[u8],
     header_checksum: u64,
-) -> Result<(BudgetArray<RNTupleClusterGroup>, u64), Error> {
+) -> Result<(Groups, u64), Error> {
     let (mut wire, _) = Wire::envelope(footer, anchor.footer, wire::FOOTER)?;
     wire.zero_features()?;
     wire.associate(header_checksum)?;
@@ -414,64 +438,11 @@ fn parse_footer<S: ByteSource>(
             "overlapping RNTuple page-list envelopes",
         ));
     }
-    Ok((groups, entries))
-}
-
-pub(super) fn validate_page_list<S: ByteSource>(
-    file: &RootFile<S>,
-    group: &RNTupleClusterGroup,
-    header: &Header,
-) -> Result<(), Error> {
-    let extent = group.page_list;
-    let bytes = extent.read(file)?;
-    let validate = || {
-        let (mut wire, _) = Wire::envelope(bytes.as_slice(), extent, wire::PAGE_LIST)?;
-        wire.associate(header.checksum)?;
-        let (mut summaries, count) = wire.list(24)?;
-        if count != group.clusters as usize {
-            return Err(summaries.bad("RNTuple cluster summary count differs from its group"));
-        }
-        let mut entry = group.first_entry;
-        for _ in 0..count {
-            file.check_cancelled("parsing RNTuple cluster summaries", summaries.offset())?;
-            let mut summary = summaries.record()?;
-            let first = summary.u64()?;
-            let word = summary.u64()?;
-            if word & (1 << 56) != 0 {
-                return Err(summary.unsupported("RNTuple sharded clusters are unsupported"));
-            }
-            let size = word & ((1 << 56) - 1);
-            if first != entry || size == 0 {
-                return Err(summary.bad("inconsistent RNTuple cluster entry range"));
-            }
-            entry = entry
-                .checked_add(size)
-                .ok_or_else(|| summary.bad("RNTuple cluster entry range overflow"))?;
-        }
-        if entry - group.first_entry != group.entry_span {
-            return Err(summaries.bad("RNTuple cluster entry ranges differ from their group"));
-        }
-
-        // Check the two levels of page-list framing and their associations.
-        // Individual page locations and column element coordinates are data-reader concerns.
-        let (mut locations, clusters) = wire.list(12)?;
-        if clusters != count {
-            return Err(locations.bad("RNTuple cluster location count differs from its group"));
-        }
-        for _ in 0..clusters {
-            file.check_cancelled("parsing RNTuple cluster locations", locations.offset())?;
-            let (mut columns, column_count) = locations.list(12)?;
-            if column_count != header.columns.as_slice().len() {
-                return Err(columns.bad("RNTuple cluster column count differs from its header"));
-            }
-            for _ in 0..column_count {
-                let (pages, _) = columns.list(4)?;
-                if pages.remaining() < 8 {
-                    return Err(pages.bad("RNTuple page range is missing its element offset"));
-                }
-            }
-        }
-        Ok(())
-    };
-    validate().map_err(|error| extent.attribute(error))
+    Ok((
+        Groups {
+            groups,
+            page_lists: ranges,
+        },
+        entries,
+    ))
 }

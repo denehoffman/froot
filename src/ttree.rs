@@ -9,6 +9,7 @@ pub use projection::{PreparedProjection, ProjectionBatches, ProjectionReader};
 mod split;
 mod strings;
 mod user_info;
+use crate::batch::fit_batch;
 use crate::io::ByteSource;
 use crate::leaf::LeafClass;
 use crate::resources::BudgetArray;
@@ -1346,20 +1347,6 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
 }
 /// Try progressively smaller complete intervals. The caller advances only
 /// after success and decides how to dispose of optional work within an attempt.
-fn fit_batch(
-    range: Range<u64>,
-    cap: usize,
-    mut decode: impl FnMut(usize) -> Result<EventBatch, Error>,
-) -> (usize, Result<EventBatch, Error>) {
-    let mut count = cap.min(usize::try_from(range.end - range.start).unwrap_or(usize::MAX));
-    loop {
-        match decode(count) {
-            Err(error) if error.kind == ErrorKind::ResourceLimit && count > 1 => count /= 2,
-            result => return (count, result),
-        }
-    }
-}
-
 /// Fallible iterator adapter. It stops after one error; dropping it permits
 /// explicit retry of resource pressure on the underlying reader.
 pub struct Batches<'r, 'a, S> {
