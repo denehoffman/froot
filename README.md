@@ -64,13 +64,19 @@ and writes independently. The epoch-1, zero-feature baseline reads native
 packed Boolean and unsplit integer and floating-point columns, including fixed
 and nested fixed arrays. Native records and `std::vector` fields use the shared
 record and sequence columns, including nested collections and fixed-array elements.
-Native strings and vectors support unsplit Index32 and Index64. Strings pair the
-index with a Char column. Select a field from `schema()` and read into the same
+Native `std::optional` and `std::variant` fields expose their states through
+`as_optional()` and `as_variant()`. For each row, `ChoiceValue` exposes an absent
+optional, a valueless variant, or a present value with its case and row within
+the compact child column.
+Native strings, vectors, and optionals support unsplit Index32 and Index64.
+Strings pair the index with a Char column. Variants use the 96-bit Switch
+column. Select a field from `schema()` and read into the same
 retained `EventBatch` used for TTree. Use `prepare_mapping()` for a typed view.
 For strings, `column.as_bytes()` preserves every byte. Call `utf8(row)` for
 checked text conversion. See the [native field fixtures](tests/fixtures/rntuple_native/README.md)
-and the [string](tests/fixtures/rntuple_strings/README.md) and
-[composite](tests/fixtures/rntuple_composites/README.md) fixtures.
+and the [string](tests/fixtures/rntuple_strings/README.md),
+[composite](tests/fixtures/rntuple_composites/README.md), and
+[optional and variant](tests/fixtures/rntuple_choices/README.md) fixtures.
 
 ```rust
 use froot::{ReadOptions, RootFile, io::MemorySource};
@@ -104,6 +110,9 @@ Declare native records, pairs, or vectors with `RNTupleWriteField`, and supply
 member columns or sequence offsets and their child input with `RNTupleInput`.
 Sequence offsets start at zero for each append and count child elements, including
 when each element is a fixed array.
+Optional input offsets advance by one for each present row. Variant inputs carry
+`RNTupleVariantTag::Valueless` or an alternative and its index within the append's
+compact child input.
 Consuming `finish()` writes the footer, anchor, and file directory, then
 returns the supplied destination with its completion receipt. Pages are raw
 and include checksums. See the [pinned ROOT readback](tests/fixtures/rntuple_write/README.md).
@@ -1026,6 +1035,7 @@ python3 tests/fixtures/rntuple_i32/verify.py --check
 python3 tests/fixtures/rntuple_native/verify.py --check
 python3 tests/fixtures/rntuple_strings/verify.py --check
 python3 tests/fixtures/rntuple_composites/verify.py --check
+python3 tests/fixtures/rntuple_choices/verify.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/ttree_user_info/verify.py --check
 python3 tests/fixtures/ttree_lz4/verify.py --check
@@ -1052,6 +1062,7 @@ direnv exec . python3 tests/fixtures/rntuple_i32/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_native/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_strings/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_composites/verify.py --verify
+direnv exec . python3 tests/fixtures/rntuple_choices/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_write/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify

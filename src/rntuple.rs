@@ -22,6 +22,22 @@ pub(crate) const PAGE_LIST: u16 = 3;
 pub(crate) const CHAR_COLUMN: u16 = 2;
 pub(crate) const INDEX32_COLUMN: u16 = 0x0e;
 pub(crate) const INDEX64_COLUMN: u16 = 0x0f;
+pub(crate) const SWITCH_COLUMN: u16 = 0x10;
+pub(crate) const MAX_VARIANT_CASES: usize = 125;
+
+pub(crate) fn variant_child_name(index: usize, buffer: &mut [u8; 4]) -> &[u8] {
+    let mut remaining = index;
+    let mut pos = buffer.len();
+    loop {
+        pos -= 1;
+        buffer[pos] = b'0' + (remaining % 10) as u8;
+        remaining /= 10;
+        if remaining == 0 {
+            buffer[pos - 1] = b'_';
+            return &buffer[pos - 1..];
+        }
+    }
+}
 
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()

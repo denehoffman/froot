@@ -1,10 +1,12 @@
 use super::{
     ColumnOutput, Encoder, Encoding, FieldValues, PAGE_CHECKSUM, PageLocation, RNTupleInput,
-    RNTupleWriteField, RNTupleWriter, WriteError, encodings, invalid, wire,
+    RNTupleVariantTag, RNTupleWriteField, RNTupleWriter, WriteError, encodings, invalid, wire,
 };
 use crate::{
     Error, ErrorKind, FieldHandle, FieldType, MemoryBudget, PrimitiveSlice, RecordField, Schema,
-    Shape, resources::BudgetArray,
+    Shape,
+    resources::BudgetArray,
+    rntuple::{MAX_VARIANT_CASES, variant_child_name},
 };
 use std::{
     io::{Seek, Write},
@@ -41,7 +43,8 @@ impl<'a> Target<'a> {
 
     pub(super) fn role(self) -> u16 {
         match self.field.shape() {
-            Shape::Sequence => 1,
+            Shape::Sequence | Shape::Optional => 1,
+            Shape::Variant => 3,
             Shape::Record => 2,
             _ => 0,
         }
@@ -88,7 +91,15 @@ pub(super) fn visit_targets<'a, E>(
                 walk(*first, b"_0", id, next, visit)?;
                 walk(*second, b"_1", id, next, visit)?;
             }
-            RNTupleWriteField::Sequence { element, .. } => walk(*element, b"_0", id, next, visit)?,
+            RNTupleWriteField::Sequence { element, .. }
+            | RNTupleWriteField::Optional { value: element, .. } => {
+                walk(*element, b"_0", id, next, visit)?
+            }
+            RNTupleWriteField::Variant { alternatives, .. } => {
+                for &field in alternatives {
+                    walk(field, field.name(), id, next, visit)?;
+                }
+            }
             _ => (),
         }
         Ok(())
@@ -130,8 +141,20 @@ pub(super) fn validate_targets<'a>(
                 validate(*first, b"_0", depth + 1, true)?;
                 validate(*second, b"_1", depth + 1, true)?;
             }
-            RNTupleWriteField::Sequence { element, .. } => {
+            RNTupleWriteField::Sequence { element, .. }
+            | RNTupleWriteField::Optional { value: element, .. } => {
                 validate(*element, b"_0", depth + 1, true)?
+            }
+            RNTupleWriteField::Variant { alternatives, .. } => {
+                if alternatives.is_empty() || alternatives.len() > MAX_VARIANT_CASES {
+                    return Err(invalid("invalid RNTuple variant alternative count"));
+                }
+                for (index, &field) in alternatives.iter().enumerate() {
+                    if field.name() != variant_child_name(index, &mut [0; 4]) {
+                        return Err(invalid("invalid RNTuple variant alternative name or order"));
+                    }
+                    validate(field, field.name(), depth + 1, true)?;
+                }
             }
             _ => (),
         }
@@ -178,6 +201,14 @@ fn scope<'a>(
             {
                 Some(elements(budget, *element)?)
             }
+            RNTupleWriteField::Optional { value, .. } => Some(scope(
+                budget,
+                b"",
+                std::iter::once((*value, b"_0".as_slice())),
+            )?),
+            RNTupleWriteField::Variant { alternatives, .. } => {
+                Some(schema(budget, b"", alternatives.iter().copied())?)
+            }
             _ => None,
         };
     }
@@ -207,7 +238,8 @@ fn scope<'a>(
                 _ => FieldType::Sequence(child.as_ref().unwrap()),
             },
             Shape::Bytes => FieldType::Bytes,
-            Shape::Optional => unreachable!("bound RNTuple writer target"),
+            Shape::Optional => FieldType::Optional(child.as_ref().unwrap()),
+            Shape::Variant => FieldType::Variant(child.as_ref().unwrap()),
         };
         *member = RecordField { name, value };
     }
@@ -215,7 +247,10 @@ fn scope<'a>(
     for (index, (field, _)) in fields.enumerate() {
         if let RNTupleWriteField::Sequence { element, .. } = field {
             let shape = element.shape();
-            if matches!(shape, Shape::Sequence | Shape::Bytes) {
+            if matches!(
+                shape,
+                Shape::Sequence | Shape::Bytes | Shape::Optional | Shape::Variant
+            ) {
                 result.set_direct_element(index, shape);
             }
         }
@@ -295,6 +330,52 @@ fn field_rows(field: &FieldHandle, value: RNTupleInput<'_>) -> Result<usize, Err
             }
             Ok(offsets.len() - 1)
         }
+        (Some(Shape::Optional), RNTupleInput::Optional { offsets, values }) => {
+            let child = field.children().unwrap().next().unwrap();
+            let count = field_rows(&child, *values)?;
+            if offsets.first() != Some(&0)
+                || offsets.last() != Some(&count)
+                || offsets
+                    .windows(2)
+                    .any(|pair| pair[1].checked_sub(pair[0]).is_none_or(|n| n > 1))
+            {
+                return Err(bad());
+            }
+            Ok(offsets.len() - 1)
+        }
+        (
+            Some(Shape::Variant),
+            RNTupleInput::Variant {
+                switches,
+                alternatives,
+            },
+        ) => {
+            let children = field.children().unwrap();
+            let count = children.len();
+            if count != alternatives.len() {
+                return Err(bad());
+            }
+            let mut next = [0; MAX_VARIANT_CASES];
+            for switch in switches {
+                if let RNTupleVariantTag::Present { alternative, index } = *switch {
+                    let slot = next[..count].get_mut(alternative).ok_or_else(bad)?;
+                    if index != *slot {
+                        return Err(invalid(
+                            "RNTuple variant input indexes must follow case row order",
+                        ));
+                    }
+                    *slot += 1;
+                }
+            }
+            for ((child, &input), expected) in children.zip(alternatives).zip(next) {
+                if field_rows(&child, input)? != expected {
+                    return Err(invalid(
+                        "RNTuple variant child count differs from its switches",
+                    ));
+                }
+            }
+            Ok(switches.len())
+        }
         _ => Err(bad()),
     }
 }
@@ -303,6 +384,7 @@ fn field_rows(field: &FieldHandle, value: RNTupleInput<'_>) -> Result<usize, Err
 enum InputColumn<'a> {
     Primitive(PrimitiveSlice<'a>),
     Index(&'a [usize]),
+    Switch(&'a [RNTupleVariantTag]),
     StringIndex(&'a [&'a [u8]]),
     Char(&'a [&'a [u8]]),
 }
@@ -312,6 +394,7 @@ impl InputColumn<'_> {
         match self {
             Self::Primitive(values) => values.len() as u128,
             Self::Index(offsets) => (offsets.len() - 1) as u128,
+            Self::Switch(switches) => switches.len() as u128,
             Self::StringIndex(values) => values.len() as u128,
             Self::Char(values) => values.iter().map(|value| value.len() as u128).sum(),
         }
@@ -340,7 +423,11 @@ fn visit_input<'a, E>(
             RNTupleInput::Record(fields) => {
                 visit_input(fields.iter().copied(), span.clone(), visit)?
             }
-            RNTupleInput::Sequence { offsets, elements } => {
+            RNTupleInput::Sequence { offsets, elements }
+            | RNTupleInput::Optional {
+                offsets,
+                values: elements,
+            } => {
                 let offsets = &offsets[span.start..=span.end];
                 visit(InputColumn::Index(offsets))?;
                 visit_input(
@@ -348,6 +435,26 @@ fn visit_input<'a, E>(
                     offsets[0]..*offsets.last().unwrap(),
                     visit,
                 )?;
+            }
+            RNTupleInput::Variant {
+                switches,
+                alternatives,
+            } => {
+                let switches = &switches[span.clone()];
+                visit(InputColumn::Switch(switches))?;
+                let mut ranges = [(0, 0); MAX_VARIANT_CASES];
+                for &switch in switches {
+                    if let RNTupleVariantTag::Present { alternative, index } = switch {
+                        let (start, end) = &mut ranges[alternative];
+                        if *end == 0 {
+                            *start = index;
+                        }
+                        *end = index + 1;
+                    }
+                }
+                for (&input, (start, end)) in alternatives.iter().zip(ranges) {
+                    visit_input(std::iter::once(input), start..end, visit)?;
+                }
             }
         }
     }
@@ -507,6 +614,28 @@ impl ColumnOutput {
             InputColumn::Index(offsets) => {
                 for pair in offsets.windows(2) {
                     self.append_index(output, pair[1] - pair[0])?;
+                }
+            }
+            InputColumn::Switch(switches) => {
+                for &switch in switches {
+                    let (index, tag) = match switch {
+                        RNTupleVariantTag::Valueless => (0u64, 0u32),
+                        RNTupleVariantTag::Present { alternative, .. } => {
+                            let indexes = self
+                                .switch_indexes
+                                .as_mut()
+                                .expect("switch column counters");
+                            let next = &mut indexes.as_mut_slice()[alternative];
+                            let index = *next;
+                            *next += 1;
+                            (index, (alternative + 1) as u32)
+                        }
+                    };
+                    let from = self.pending_elements * 12;
+                    let bytes = self.pending.as_mut_slice();
+                    bytes[from..from + 8].copy_from_slice(&index.to_le_bytes());
+                    bytes[from + 8..from + 12].copy_from_slice(&tag.to_le_bytes());
+                    self.count_composite(output, 1)?;
                 }
             }
             InputColumn::StringIndex(values) => {

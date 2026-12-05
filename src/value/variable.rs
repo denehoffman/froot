@@ -1,3 +1,4 @@
+use super::choice::{ChoiceColumns, ChoiceStorage};
 use super::*;
 use crate::batch::primitive_sequence::PrimitiveSequenceStorage;
 use crate::{BudgetBuffer, Shape};
@@ -10,6 +11,7 @@ pub(super) enum VariableColumn {
         used: usize,
     },
     PrimitiveSequence(PrimitiveSequenceStorage),
+    Choice(ChoiceStorage),
     Sequence {
         offsets: BudgetArray<usize>,
         elements: Box<RecordStorage>,
@@ -32,7 +34,11 @@ pub(super) fn columns(
     active: impl Fn(usize) -> bool,
 ) -> Result<Option<Box<VariableColumns>>, Error> {
     let variable = (0..schema.field_count()).any(|index| {
-        active(index) && matches!(schema.shape_at(index), Some(Shape::Bytes | Shape::Sequence))
+        active(index)
+            && matches!(
+                schema.shape_at(index),
+                Some(Shape::Bytes | Shape::Sequence | Shape::Optional | Shape::Variant)
+            )
     });
     if !variable && !schema.optional_node(node) {
         return Ok(None);
@@ -102,6 +108,7 @@ impl VariableColumn {
                 }
             }
             Self::PrimitiveSequence(values) => values.validate_row(row)?,
+            Self::Choice(values) => values.validate_row(row)?,
             Self::Sequence {
                 offsets, elements, ..
             } => {
@@ -118,13 +125,19 @@ impl VariableColumn {
         Ok(())
     }
     pub(super) fn finish(&mut self) -> Result<(), Error> {
-        if let Self::Sequence { elements, .. } = self {
-            super::validate(elements)?;
+        match self {
+            Self::Sequence { elements, .. } => super::validate(elements)?,
+            Self::Choice(values) => values.finish()?,
+            _ => (),
         }
         Ok(())
     }
 }
 impl RecordStorage {
+    pub(crate) fn replace_choice(&mut self, field: usize, choice: ChoiceStorage) {
+        self.variables_mut()[field] = Some(VariableColumn::Choice(choice));
+        self.mark_column(field);
+    }
     pub(crate) fn replace_primitive_sequence(
         &mut self,
         field: usize,
@@ -618,6 +631,25 @@ pub(crate) fn bytes(storage: &RecordStorage, index: usize) -> Result<BytesColumn
     Ok(BytesColumns {
         offsets: offsets.as_slice(),
         bytes: &bytes.as_slice()[..*used],
+    })
+}
+
+pub(crate) fn choice<'a>(
+    schema: &'a Schema,
+    storage: &'a RecordStorage,
+    field: &FieldHandle,
+    backing_field: usize,
+    offset: isize,
+) -> Result<ChoiceColumns<'a>, Error> {
+    let VariableColumn::Choice(values) = storage.variable(backing_field)? else {
+        return Err(invalid("choice field required"));
+    };
+    Ok(ChoiceColumns {
+        schema,
+        values,
+        offset,
+        node: schema.child(field.index).expect("choice child node"),
+        shape: field.shape().expect("choice shape"),
     })
 }
 pub(crate) fn sequence<'a>(

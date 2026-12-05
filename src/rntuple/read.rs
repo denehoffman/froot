@@ -112,6 +112,8 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             Selection::Bytes(_)
             | Selection::Record(_)
             | Selection::Sequence(_)
+            | Selection::Optional(_)
+            | Selection::Variant(_)
             | Selection::PrimitiveSequence { .. } => size_of::<usize>(),
         };
         if range.start > range.end
@@ -225,16 +227,18 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                 self.previous_pages,
             )
             .map(|(batch, tails)| (batch, Progress::Leaf(tails))),
-            Selection::Record(_) | Selection::Sequence(_) | Selection::PrimitiveSequence { .. } => {
-                composites::decode(
-                    self.ntuple,
-                    &self.field,
-                    entries,
-                    self.byte_target,
-                    self.composite_tails.as_ref(),
-                )
-                .map(|(batch, tails)| (batch, Progress::Composite(tails)))
-            }
+            Selection::Record(_)
+            | Selection::Sequence(_)
+            | Selection::Optional(_)
+            | Selection::Variant(_)
+            | Selection::PrimitiveSequence { .. } => composites::decode(
+                self.ntuple,
+                &self.field,
+                entries,
+                self.byte_target,
+                self.composite_tails.as_ref(),
+            )
+            .map(|(batch, tails)| (batch, Progress::Composite(tails))),
         }
     }
 

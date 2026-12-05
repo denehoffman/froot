@@ -12,6 +12,7 @@ pub enum Shape {
     Bytes,
     Sequence,
     Optional,
+    Variant,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimitiveType {
@@ -65,6 +66,10 @@ pub enum FieldType<'a> {
     Sequence(&'a Schema),
     /// Sequence(Optional(Record)), preserving one indexed slot per source slot.
     SequenceOptional(&'a Schema),
+    /// Optional value with one child field.
+    Optional(&'a Schema),
+    /// Ordered variant alternatives, each described by its own child field.
+    Variant(&'a Schema),
 }
 #[derive(Clone, Copy)]
 pub struct RecordField<'a> {
@@ -307,8 +312,15 @@ impl Schema {
             }
             if let FieldType::Record(child)
             | FieldType::Sequence(child)
-            | FieldType::SequenceOptional(child) = field.value
+            | FieldType::SequenceOptional(child)
+            | FieldType::Optional(child)
+            | FieldType::Variant(child) = field.value
             {
+                if matches!(field.value, FieldType::Optional(_)) && child.len() != 1
+                    || matches!(field.value, FieldType::Variant(_)) && child.is_empty()
+                {
+                    return Err(bad());
+                }
                 field_count = field_count
                     .checked_add(child.data.fields.as_slice().len())
                     .ok_or_else(bad)?;
@@ -382,11 +394,14 @@ impl Schema {
                 FieldType::Bytes => descriptor.shape = Some(Shape::Bytes),
                 FieldType::Record(child)
                 | FieldType::Sequence(child)
-                | FieldType::SequenceOptional(child) => {
-                    descriptor.shape = Some(if matches!(field.value, FieldType::Record(_)) {
-                        Shape::Record
-                    } else {
-                        Shape::Sequence
+                | FieldType::SequenceOptional(child)
+                | FieldType::Optional(child)
+                | FieldType::Variant(child) => {
+                    descriptor.shape = Some(match field.value {
+                        FieldType::Record(_) => Shape::Record,
+                        FieldType::Optional(_) => Shape::Optional,
+                        FieldType::Variant(_) => Shape::Variant,
+                        _ => Shape::Sequence,
                     });
                     descriptor.child = Some(node_at);
                     let source = &child.data;
@@ -798,6 +813,9 @@ impl FieldHandle {
             } else {
                 Shape::FixedArray(kind)
             });
+        }
+        if self.shape() == Some(Shape::Optional) {
+            return self.children()?.next()?.shape();
         }
         if self.shape() != Some(Shape::Sequence) {
             return None;

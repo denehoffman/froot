@@ -92,6 +92,13 @@ fn type_size(target: Target<'_>) -> Option<usize> {
         RNTupleWriteField::Sequence { element, .. } => {
             13usize.checked_add(type_size(Target::root(*element))?)?
         }
+        RNTupleWriteField::Optional { value, .. } => {
+            15usize.checked_add(type_size(Target::root(*value))?)?
+        }
+        RNTupleWriteField::Variant { alternatives, .. } => alternatives.iter().try_fold(
+            14usize + alternatives.len().saturating_sub(1),
+            |len, &field| len.checked_add(type_size(Target::root(field))?),
+        )?,
         RNTupleWriteField::Pair { first, second, .. } => 12usize
             .checked_add(type_size(Target::root(*first))?)?
             .checked_add(type_size(Target::root(*second))?)?,
@@ -196,6 +203,21 @@ fn write_type<W: Write + Seek>(w: &mut Envelope<'_, '_, W>, target: Target<'_>) 
         RNTupleWriteField::Sequence { element, .. } => {
             w.bytes(b"std::vector<")?;
             write_type(w, Target::root(*element))?;
+            w.bytes(b">")?;
+        }
+        RNTupleWriteField::Optional { value, .. } => {
+            w.bytes(b"std::optional<")?;
+            write_type(w, Target::root(*value))?;
+            w.bytes(b">")?;
+        }
+        RNTupleWriteField::Variant { alternatives, .. } => {
+            w.bytes(b"std::variant<")?;
+            for (index, &field) in alternatives.iter().enumerate() {
+                if index > 0 {
+                    w.bytes(b",")?;
+                }
+                write_type(w, Target::root(field))?;
+            }
             w.bytes(b">")?;
         }
         RNTupleWriteField::Pair { first, second, .. } => {

@@ -1,6 +1,6 @@
 use super::{
-    CHAR_COLUMN, INDEX32_COLUMN, INDEX64_COLUMN, RNTupleFieldRole, RNTuplePhysicalColumn,
-    layout::Header, native::Native,
+    CHAR_COLUMN, INDEX32_COLUMN, INDEX64_COLUMN, MAX_VARIANT_CASES, RNTupleFieldRole,
+    RNTuplePhysicalColumn, SWITCH_COLUMN, layout::Header, native::Native, variant_child_name,
 };
 use crate::{Error, ErrorKind, RootFile, Schema, Shape, io::ByteSource, resources::BudgetArray};
 use std::ops::Range;
@@ -40,6 +40,8 @@ pub(super) enum Selection {
     Bytes(StringColumns),
     Record(RNTuplePhysicalColumn),
     Sequence(RNTuplePhysicalColumn),
+    Optional(RNTuplePhysicalColumn),
+    Variant(RNTuplePhysicalColumn),
     PrimitiveSequence {
         index: RNTuplePhysicalColumn,
         child: FixedSelection,
@@ -51,7 +53,10 @@ impl Selection {
         match self {
             Self::Fixed(fixed) => fixed.column,
             Self::Bytes(string) => string.index,
-            Self::Record(first) | Self::Sequence(first) => first,
+            Self::Record(first)
+            | Self::Sequence(first)
+            | Self::Optional(first)
+            | Self::Variant(first) => first,
             Self::PrimitiveSequence { index, .. } => index,
         }
     }
@@ -164,8 +169,36 @@ impl ReadSchema {
                     depth = depth.max(binding[child].depth + 1);
                 }
                 first.map(Selection::Record)
+            } else if field.is_composite_v0(RNTupleFieldRole::Variant)
+                && field.type_name.bytes(bytes).starts_with(b"std::variant<")
+                && !relation.multiple
+                && relation.second.is_none()
+            {
+                relation
+                    .column
+                    .filter(|column| {
+                        if column.type_code != SWITCH_COLUMN
+                            || column.representation_index != 0
+                            || relation.child.is_none()
+                        {
+                            return false;
+                        }
+                        for (index, child) in siblings(relation.child).enumerate() {
+                            if index == MAX_VARIANT_CASES
+                                || binding[child].selection.is_none()
+                                || stored[child].name.bytes(bytes)
+                                    != variant_child_name(index, &mut [0; 4])
+                            {
+                                return false;
+                            }
+                            depth = depth.max(binding[child].depth + 1);
+                        }
+                        true
+                    })
+                    .map(Selection::Variant)
             } else if field.is_composite_v0(RNTupleFieldRole::Collection)
-                && field.type_name.bytes(bytes).starts_with(b"std::vector<")
+                && (field.type_name.bytes(bytes).starts_with(b"std::vector<")
+                    || field.type_name.bytes(bytes).starts_with(b"std::optional<"))
                 && !relation.multiple
                 && relation.second.is_none()
             {
@@ -180,7 +213,9 @@ impl ReadSchema {
                         return None;
                     }
                     depth = binding[child].depth + 1;
-                    if let Some(Selection::Fixed(fixed)) = binding[child].selection {
+                    if field.type_name.bytes(bytes).starts_with(b"std::optional<") {
+                        Some(Selection::Optional(column))
+                    } else if let Some(Selection::Fixed(fixed)) = binding[child].selection {
                         span = binding[child].axes;
                         Some(Selection::PrimitiveSequence {
                             index: column,
@@ -217,7 +252,7 @@ impl ReadSchema {
         while at < next {
             let current = fields.as_slice()[at];
             let children = match current.selection {
-                Some(Selection::Record(_)) => {
+                Some(Selection::Record(_) | Selection::Optional(_) | Selection::Variant(_)) => {
                     mapping[current.source].child.map(|first| (first, true))
                 }
                 Some(Selection::Sequence(_)) => {
@@ -261,6 +296,8 @@ impl ReadSchema {
                     Selection::Fixed(fixed) => Shape::FixedArray(fixed.native.primitive),
                     Selection::Bytes(_) => Shape::Bytes,
                     Selection::Record(_) => Shape::Record,
+                    Selection::Optional(_) => Shape::Optional,
+                    Selection::Variant(_) => Shape::Variant,
                     Selection::Sequence(_) | Selection::PrimitiveSequence { .. } => Shape::Sequence,
                 });
                 (

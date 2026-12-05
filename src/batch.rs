@@ -295,6 +295,8 @@ enum ColumnValues<'a> {
     Record(crate::RecordColumns<'a>),
     Bytes(crate::BytesColumns<'a>),
     Sequence(crate::SequenceColumns<'a>),
+    Optional(crate::ChoiceColumns<'a>),
+    Variant(crate::ChoiceColumns<'a>),
 }
 impl<'a> ColumnValues<'a> {
     fn from_primitive(
@@ -367,13 +369,34 @@ impl<'a> Column<'a> {
                 backing_field,
                 offset,
             )?),
-            Some(Shape::Optional) | None => return Err(column_type()),
+            Some(Shape::Optional | Shape::Variant) => {
+                let values =
+                    crate::value::variable::choice(schema, storage, field, backing_field, offset)?;
+                if field.shape() == Some(Shape::Optional) {
+                    ColumnValues::Optional(values)
+                } else {
+                    ColumnValues::Variant(values)
+                }
+            }
+            None => return Err(column_type()),
         };
         Ok(Self { values })
     }
     pub fn as_primitive(&self) -> Result<PrimitiveSlice<'a>, Error> {
         match self.values {
             ColumnValues::Primitive(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_optional(&self) -> Result<crate::ChoiceColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::Optional(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_variant(&self) -> Result<crate::ChoiceColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::Variant(values) => Ok(values),
             _ => Err(column_type()),
         }
     }
@@ -543,6 +566,15 @@ pub struct EventRow<'a> {
     index: usize,
 }
 impl<'a> EventRow<'a> {
+    pub fn choice(&self, field: &FieldHandle) -> Result<crate::ChoiceValue<'a>, Error> {
+        let column = self.batch.column(field)?;
+        match column.values {
+            ColumnValues::Optional(values) | ColumnValues::Variant(values) => {
+                values.row(self.index)
+            }
+            _ => Err(column_type()),
+        }
+    }
     pub fn bytes(&self, field: &FieldHandle) -> Result<&'a [u8], Error> {
         self.batch.column(field)?.as_bytes()?.row(self.index)
     }

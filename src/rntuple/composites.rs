@@ -5,14 +5,21 @@ use super::{
     strings::index_value,
 };
 use crate::{
-    Error, ErrorKind, EventBatch, FieldHandle, io::ByteSource, primitive::PrimitiveColumn,
-    resources::BudgetArray, value::RecordStorage,
+    Error, ErrorKind, EventBatch, FieldHandle,
+    io::ByteSource,
+    primitive::PrimitiveColumn,
+    resources::BudgetArray,
+    value::{
+        RecordStorage,
+        choice::{CaseSlot, ChoiceStorage},
+    },
 };
 use std::{cell::Cell, ops::Range};
 
 #[derive(Clone, Copy)]
 pub(super) struct ColumnTail {
     cluster: u64,
+    cluster_end: u64,
     start: u64,
     end: u64,
     page: Option<Page>,
@@ -142,6 +149,43 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
                 let (start, output) = storage.primitive_output(field);
                 self.unpack(fixed, &column, selected, output, start)?;
             }
+            Selection::Optional(index) => {
+                let child = schema
+                    .fields_for(schema.child(field).unwrap())
+                    .next()
+                    .unwrap();
+                let indexes = self.offsets(index, domain)?;
+                if indexes.child.count > domain.count {
+                    return Err(
+                        self.bad("RNTuple optional child count exceeds its parent elements")
+                    );
+                }
+                let count = indexes.offsets.as_slice().len() - 1;
+                let budget = self.ntuple.file.memory_budget();
+                let mut slots =
+                    BudgetArray::filled(&budget, count, CaseSlot::default(), self.extent.offset)?;
+                for (slot, span) in slots
+                    .as_mut_slice()
+                    .iter_mut()
+                    .zip(indexes.offsets.as_slice().windows(2))
+                {
+                    match span[1] - span[0] {
+                        0 => (),
+                        1 => *slot = CaseSlot::present(1, span[0]),
+                        _ => {
+                            return Err(self.bad("RNTuple optional contains more than one element"));
+                        }
+                    }
+                }
+                let mut cases = BudgetArray::empty_slots(&budget, 1)?;
+                cases.as_mut_slice()[0] = self.read_case(child.index, &indexes.child)?;
+                storage.replace_choice(field, ChoiceStorage { slots, cases });
+            }
+            Selection::Variant(switch) => {
+                let children = schema.fields_for(schema.child(field).unwrap());
+                let choice = self.variant(switch, domain, children)?;
+                storage.replace_choice(field, choice);
+            }
             Selection::PrimitiveSequence { index, child } => {
                 let index = self.offsets(index, domain)?;
                 let (column, selected) = self.fixed_plan(child, &index.child)?;
@@ -203,6 +247,99 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             }
         }
         Ok(())
+    }
+
+    fn read_case(&mut self, field: usize, domain: &Domain) -> Result<Option<RecordStorage>, Error> {
+        self.check_element_extent(field, domain)?;
+        if domain.selected.is_empty() {
+            return Ok(None);
+        }
+        let len = usize::try_from(domain.selected.end - domain.selected.start).map_err(|_| {
+            self.extent.error(
+                ErrorKind::ResourceLimit,
+                "RNTuple choice exceeds addressable memory",
+            )
+        })?;
+        let mut storage = RecordStorage::new_field(
+            &self.ntuple.file.memory_budget(),
+            self.ntuple.schema(),
+            field,
+            len,
+        )?;
+        self.read_field(field, domain, &mut storage)?;
+        Ok(Some(storage))
+    }
+
+    fn variant(
+        &mut self,
+        switch: RNTuplePhysicalColumn,
+        domain: &Domain,
+        children: crate::Fields,
+    ) -> Result<ChoiceStorage, Error> {
+        let switches = self.column(switch, domain.count, domain, 1)?;
+        let budget = self.ntuple.file.memory_budget();
+        let mut ranges = BudgetArray::filled(
+            &budget,
+            children.len(),
+            CaseRange::default(),
+            self.extent.offset,
+        )?;
+        let rows = (domain.selected.end - domain.selected.start) as usize;
+        let mut slots =
+            BudgetArray::filled(&budget, rows, CaseSlot::default(), self.extent.offset)?;
+        let base = switches.elements.start;
+        // Each case has its own cluster-local coordinates. Establish the full
+        // child counts and the selected intervals from the same switch scan.
+        self.visit(
+            switch,
+            &switches,
+            switches.elements.clone(),
+            |page, bytes, span| {
+                for element in span {
+                    let offset = (element - page.first) as usize * 12;
+                    let index = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+                    let tag =
+                        u32::from_le_bytes(bytes[offset + 8..offset + 12].try_into().unwrap());
+                    if tag == 0 {
+                        continue;
+                    }
+                    let case = ranges
+                        .as_mut_slice()
+                        .get_mut((tag - 1) as usize)
+                        .ok_or_else(|| {
+                            self.bad("RNTuple variant tag exceeds declared alternatives")
+                        })?;
+                    if index != case.count {
+                        return Err(
+                            self.bad("RNTuple variant index differs from its case coordinate")
+                        );
+                    }
+                    case.count += 1;
+                    let row = element - base;
+                    if row < domain.selected.start {
+                        case.start = case.count;
+                        case.end = case.count;
+                    } else if row < domain.selected.end {
+                        case.end = case.count;
+                        slots.as_mut_slice()[(row - domain.selected.start) as usize] =
+                            CaseSlot::present(tag as u8, (index - case.start) as usize);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        let mut cases = BudgetArray::empty_slots(&budget, children.len())?;
+        for ((field, range), case) in children.zip(ranges.as_slice()).zip(cases.as_mut_slice()) {
+            *case = self.read_case(
+                field.index,
+                &Domain {
+                    count: range.count,
+                    selected: range.start..range.end,
+                    base: Cell::new(None),
+                },
+            )?;
+        }
+        Ok(ChoiceStorage { slots, cases })
     }
 
     fn check_element_extent(&self, mut field: usize, domain: &Domain) -> Result<(), Error> {
@@ -288,11 +425,13 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         let cluster = self.cluster.entries.start;
         let lane = physical.id.index() as usize;
         let previous = self.tails.as_slice()[lane];
-        let expected = previous.map(|tail| {
+        let expected = previous.and_then(|tail| {
             if tail.cluster == cluster {
-                tail.start
+                Some(tail.start)
+            } else if tail.cluster_end == cluster {
+                Some(tail.end)
             } else {
-                tail.end
+                None
             }
         });
         if base % scale != 0
@@ -311,6 +450,7 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         }
         self.tails.as_mut_slice()[lane] = Some(ColumnTail {
             cluster,
+            cluster_end: self.cluster.entries.end,
             start: base,
             end: column.elements.end,
             page: pages
@@ -411,4 +551,11 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
 struct Indexes {
     offsets: BudgetArray<usize>,
     child: Domain,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CaseRange {
+    count: u64,
+    start: u64,
+    end: u64,
 }

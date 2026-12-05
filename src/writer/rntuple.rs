@@ -15,7 +15,7 @@ use crate::{
     PrimitiveSlice, PrimitiveType, RNTupleColumnId, RNTupleFieldId, RNTuplePhysicalColumn,
     ReadOptions, Reservation, Schema, Shape,
     resources::BudgetArray,
-    rntuple::{CHAR_COLUMN, INDEX64_COLUMN, native::Native},
+    rntuple::{CHAR_COLUMN, INDEX64_COLUMN, SWITCH_COLUMN, native::Native},
 };
 use std::{
     io::{self, Seek, Write},
@@ -112,6 +112,16 @@ pub enum RNTupleWriteField<'a> {
         name: &'a [u8],
         element: &'a Self,
     },
+    /// A native C++ optional.
+    Optional {
+        name: &'a [u8],
+        value: &'a Self,
+    },
+    /// A native C++ variant. Name alternatives `_0`, `_1`, and so on in order.
+    Variant {
+        name: &'a [u8],
+        alternatives: &'a [Self],
+    },
 }
 
 impl<'a> RNTupleWriteField<'a> {
@@ -119,9 +129,11 @@ impl<'a> RNTupleWriteField<'a> {
         match self {
             Self::Native(native) => native.name,
             Self::Bytes(name) => name,
-            Self::Record { name, .. } | Self::Pair { name, .. } | Self::Sequence { name, .. } => {
-                name
-            }
+            Self::Record { name, .. }
+            | Self::Pair { name, .. }
+            | Self::Sequence { name, .. }
+            | Self::Optional { name, .. }
+            | Self::Variant { name, .. } => name,
         }
     }
 
@@ -131,6 +143,8 @@ impl<'a> RNTupleWriteField<'a> {
             Self::Bytes(_) => Shape::Bytes,
             Self::Record { .. } | Self::Pair { .. } => Shape::Record,
             Self::Sequence { .. } => Shape::Sequence,
+            Self::Optional { .. } => Shape::Optional,
+            Self::Variant { .. } => Shape::Variant,
         }
     }
 
@@ -162,6 +176,23 @@ pub enum RNTupleInput<'a> {
         offsets: &'a [usize],
         elements: &'a Self,
     },
+    /// One cumulative child offset per row boundary, advancing once for each present value.
+    Optional {
+        offsets: &'a [usize],
+        values: &'a Self,
+    },
+    /// One switch per row and compact inputs for the declared alternatives.
+    Variant {
+        switches: &'a [RNTupleVariantTag],
+        alternatives: &'a [Self],
+    },
+}
+
+/// One variant's state and position in the current append's alternative input.
+#[derive(Clone, Copy)]
+pub enum RNTupleVariantTag {
+    Valueless,
+    Present { alternative: usize, index: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -169,6 +200,7 @@ enum Encoding {
     Native(Native),
     Index,
     Bytes,
+    Switch,
 }
 
 impl Encoding {
@@ -177,6 +209,7 @@ impl Encoding {
             Self::Native(native) => native.code,
             Self::Index => INDEX64_COLUMN,
             Self::Bytes => CHAR_COLUMN,
+            Self::Switch => SWITCH_COLUMN,
         }
     }
 
@@ -185,6 +218,7 @@ impl Encoding {
             Self::Native(native) => native.bits,
             Self::Index => 64,
             Self::Bytes => 8,
+            Self::Switch => 96,
         }
     }
 }
@@ -203,9 +237,10 @@ struct ColumnOutput {
     cluster_elements: u64,
     first_element: u64,
     index_end: u64,
+    switch_indexes: Option<BudgetArray<u64>>,
 }
 
-/// A supplied destination with a fixed schema of native scalars, arrays, and byte strings.
+/// A supplied destination with a fixed native RNTuple schema.
 /// Finished output contains checksummed pages. Drop performs no output I/O.
 pub struct RNTupleWriter<W> {
     destination: Output<W>,
@@ -305,7 +340,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         )
     }
 
-    /// Declare scalar, fixed array and byte string fields in append order.
+    /// Declare native fields in append order.
     pub fn new_fields(
         destination: W,
         name: &[u8],
@@ -357,9 +392,12 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 return Err(invalid("invalid RNTuple dataset or field names"));
             }
             let budget = crate::capacity::resolve(options.memory)?;
-            let composite = fields
-                .clone()
-                .any(|field| matches!(field.shape(), Shape::Record | Shape::Sequence));
+            let composite = fields.clone().any(|field| {
+                matches!(
+                    field.shape(),
+                    Shape::Record | Shape::Sequence | Shape::Optional | Shape::Variant
+                )
+            });
             if composite {
                 composites::validate_targets(fields.clone())?;
             }
@@ -522,6 +560,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             for column in self.columns.as_mut_slice().iter_mut().flatten() {
                 column.pending.release();
                 column.pages.release();
+                column.switch_indexes = None;
             }
             self.groups.release();
         }
@@ -877,6 +916,9 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             column.cluster_elements = 0;
             column.page_count = 0;
             column.index_end = 0;
+            if let Some(indexes) = &mut column.switch_indexes {
+                indexes.as_mut_slice().fill(0);
+            }
         }
         Ok(())
     }
@@ -1081,8 +1123,8 @@ fn encodings(shape: Shape) -> [Option<Encoding>; 2] {
         }
         Shape::Bytes => [Some(Encoding::Index), Some(Encoding::Bytes)],
         Shape::Record => [None, None],
-        Shape::Sequence => [Some(Encoding::Index), None],
-        Shape::Optional => unreachable!("validated RNTuple writer shape"),
+        Shape::Sequence | Shape::Optional => [Some(Encoding::Index), None],
+        Shape::Variant => [Some(Encoding::Switch), None],
     }
 }
 
@@ -1174,6 +1216,13 @@ fn prepare_columns<'t>(
                 cluster_elements: 0,
                 first_element: 0,
                 index_end: 0,
+                switch_indexes: if let RNTupleWriteField::Variant { alternatives, .. } =
+                    target.field
+                {
+                    Some(BudgetArray::filled(budget, alternatives.len(), 0u64, 0)?)
+                } else {
+                    None
+                },
             });
         }
         Ok(())

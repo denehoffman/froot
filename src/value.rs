@@ -5,7 +5,9 @@ use crate::{
     ScalarValue, Schema, SourceClass,
 };
 use std::rc::Rc;
+pub(crate) mod choice;
 pub(crate) mod variable;
+pub use choice::{ChoiceColumns, ChoiceValue};
 use variable::VariableColumns;
 pub use variable::{BytesColumns, OptionalColumns, SequenceBuilder, SequenceColumns, SequenceView};
 
