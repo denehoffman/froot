@@ -3,9 +3,7 @@ use crate::{BudgetBuffer, Error, ErrorKind, RootFile, io::ByteSource};
 use std::ops::Range;
 use xxhash_rust::xxh3::xxh3_64;
 
-pub(super) const HEADER: u16 = 1;
-pub(super) const FOOTER: u16 = 2;
-pub(super) const PAGE_LIST: u16 = 3;
+pub(super) use super::{FOOTER, HEADER, PAGE_LIST};
 
 impl RNTupleEnvelopeExtent {
     pub(super) fn end(self) -> u64 {
@@ -179,11 +177,7 @@ impl<'a> Wire<'a> {
     pub(super) fn name(&mut self) -> Result<Text, Error> {
         let span = self.text()?;
         let name = span.get(self.bytes);
-        if name.is_empty()
-            || name
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '.' | ' ' | '\\' | '/'))
-        {
+        if !super::valid_name(name) {
             return Err(Error::new(
                 ErrorKind::Malformed,
                 "invalid RNTuple metadata name",

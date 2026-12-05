@@ -85,6 +85,30 @@ assert_eq!(batch.column(&field)?.as_i32()?, &[42, 99]);
 # }
 ```
 
+`RNTupleWriter` creates an ordinary ROOT file with one fixed native `i32`
+field. The options set the owner budget, page entry target, and cluster entry
+target. `flush()` seals the pending cluster and keeps the writer open.
+Consuming `finish()` writes the footer, anchor, and file directory, then
+returns the supplied destination with its completion receipt. Pages are raw
+and include checksums. See the [pinned ROOT readback](tests/fixtures/rntuple_write/README.md).
+
+```rust
+use froot::{RNTupleWriteOptions, RNTupleWriter};
+use std::io::Cursor;
+
+# fn main() {
+let options = RNTupleWriteOptions::new(32_768, 3, 5).unwrap();
+let sink = Cursor::new(Vec::new());
+let mut writer = RNTupleWriter::new(sink, b"events", b"value", options).unwrap();
+writer.append(&[-5, 0, 9]).unwrap();
+writer.append(&[12]).unwrap();
+let finished = writer.finish().unwrap();
+assert_eq!(finished.entries, 4);
+let bytes = finished.destination.into_inner();
+assert_eq!(bytes.len() as u64, finished.extent);
+# }
+```
+
 For a local file, use `RootFile::open(path, options)`. External implementations
 use the public `ByteSource` trait without mandatory `Send`/`Sync` bounds;
 `FileSource`, `MemorySource`, and `CursorSource` supply standard adapters.
@@ -1006,6 +1030,7 @@ Pinned producer/readback checks run separately:
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/rntuple_discovery/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_i32/verify.py --verify
+direnv exec . python3 tests/fixtures/rntuple_write/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_lz4/verify.py --verify

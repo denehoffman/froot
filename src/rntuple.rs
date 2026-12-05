@@ -12,10 +12,23 @@ use pages::validate_page_list;
 use read::ReadSchema;
 pub use read::{RNTupleBatchReader, RNTuplePreparedRead};
 
+pub(crate) const HEADER: u16 = 1;
+pub(crate) const FOOTER: u16 = 2;
+pub(crate) const PAGE_LIST: u16 = 3;
+pub(crate) const INT32_COLUMN: u16 = 7;
+
+pub(crate) fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '.' | ' ' | '\\' | '/'))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RNTupleCapabilities {
     pub discover: bool,
     pub read: bool,
+    /// Write access through this opened handle. New files use `crate::RNTupleWriter`.
     pub write: bool,
 }
 

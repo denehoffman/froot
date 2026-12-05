@@ -178,13 +178,11 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             options.check_supplied_durability(sync_file.is_some())?;
             check_empty(&mut destination)?;
             if let Some(sync_file) = sync_file {
-                destination.sync(sync_file).map_err(|cause| {
-                    destination_sync_error(
-                        "checking supplied destination synchronization support",
-                        0,
-                        cause,
-                    )
-                })?;
+                destination.sync(
+                    sync_file,
+                    "checking supplied destination synchronization support",
+                    0,
+                )?;
             }
             destination.check("opening coordinated destination", 0)?;
             let budget = match budget {
@@ -882,17 +880,12 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             self.destination
                 .as_mut()
                 .expect("writer destination")
-                .sync(sync_file)
-                .map_err(|cause| {
-                    self.fail(
-                        destination_sync_error(
-                            "synchronizing finalized destination",
-                            self.extent,
-                            cause,
-                        )
-                        .into(),
-                    )
-                })?;
+                .sync(
+                    sync_file,
+                    "synchronizing finalized destination",
+                    self.extent,
+                )
+                .map_err(|error| self.fail(error.into()))?;
             self.stage = WriteStage::FileSynced;
         }
         self.check_cancelled("completing finalized destination")?;
@@ -1098,15 +1091,6 @@ fn progress(stage: WriteStage, accepted_entries: u64, extent: Option<u64>) -> Wr
         accepted_entries,
         extent,
     }
-}
-
-fn destination_sync_error(context: &'static str, extent: u64, cause: io::Error) -> Error {
-    let unsupported = cause.kind() == io::ErrorKind::Unsupported;
-    let mut error = Error::io(context, extent, 0, cause);
-    if unsupported {
-        error.kind = ErrorKind::Unsupported;
-    }
-    error
 }
 
 fn grow<T>(

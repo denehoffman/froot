@@ -142,10 +142,10 @@ pub(super) fn offset_words(offsets: &[u32], key: usize) -> impl Iterator<Item = 
         .chain(offsets.iter().map(move |offset| key as u32 + offset))
         .chain(std::iter::once(0))
 }
-pub(super) fn string_bytes(s: &[u8]) -> usize {
+pub(super) const fn string_bytes(s: &[u8]) -> usize {
     s.len() + if s.len() >= 255 { 5 } else { 1 }
 }
-pub(super) fn key_bytes(class: &[u8], name: &[u8], title: &[u8], large: bool) -> usize {
+pub(super) const fn key_bytes(class: &[u8], name: &[u8], title: &[u8], large: bool) -> usize {
     (if large { 34 } else { 26 }) + string_bytes(class) + string_bytes(name) + string_bytes(title)
 }
 pub(super) struct Encoder<'a, W> {

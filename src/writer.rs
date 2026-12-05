@@ -19,6 +19,8 @@ pub use path::{
     ReplacePolicy,
 };
 mod physics_metadata;
+mod rntuple;
+pub use rntuple::{RNTupleWriteOptions, RNTupleWriter};
 mod strings;
 mod vector_metadata;
 mod vectors;
@@ -154,18 +156,22 @@ impl WriteOptions {
     }
 
     fn check_supplied_durability(&self, has_file_sync: bool) -> Result<(), Error> {
-        match self.durability {
-            Durability::Flushed => Ok(()),
-            Durability::FileSync if has_file_sync => Ok(()),
-            Durability::FileSync => Err(Error::codec(
-                ErrorKind::Unsupported,
-                "supplied destination requires an explicit file sync capability",
-            )),
-            Durability::Published => Err(Error::codec(
-                ErrorKind::Unsupported,
-                "durable publication requires a path writer",
-            )),
-        }
+        check_supplied_durability(self.durability, has_file_sync)
+    }
+}
+
+fn check_supplied_durability(durability: Durability, has_file_sync: bool) -> Result<(), Error> {
+    match durability {
+        Durability::Flushed => Ok(()),
+        Durability::FileSync if has_file_sync => Ok(()),
+        Durability::FileSync => Err(Error::codec(
+            ErrorKind::Unsupported,
+            "supplied destination requires an explicit file sync capability",
+        )),
+        Durability::Published => Err(Error::codec(
+            ErrorKind::Unsupported,
+            "durable publication requires a path writer",
+        )),
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

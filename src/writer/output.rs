@@ -35,9 +35,22 @@ impl<W> Output<W> {
         self.cancellation.as_ref()
     }
 
-    pub(super) fn sync(&mut self, operation: fn(&mut W) -> io::Result<()>) -> io::Result<()> {
-        self.check_io()?;
-        operation(&mut self.inner)
+    pub(super) fn sync(
+        &mut self,
+        operation: fn(&mut W) -> io::Result<()>,
+        context: &'static str,
+        extent: u64,
+    ) -> Result<(), Error> {
+        self.check_io()
+            .and_then(|()| operation(&mut self.inner))
+            .map_err(|cause| {
+                let unsupported = cause.kind() == io::ErrorKind::Unsupported;
+                let mut error = Error::io(context, extent, 0, cause);
+                if unsupported {
+                    error.kind = ErrorKind::Unsupported;
+                }
+                error
+            })
     }
 
     pub(super) fn bootstrap_stage(&self, error: &Error) -> WriteStage {

@@ -39,7 +39,7 @@ impl ReadSchema {
             file.check_cancelled("binding RNTuple schema columns", key_offset)?;
             let candidate = &mut candidates.as_mut_slice()[column.field.index() as usize];
             *candidate = if matches!(candidate, ColumnCandidate::Empty)
-                && column.type_code == 0x07
+                && column.type_code == super::INT32_COLUMN
                 && column.representation_index == 0
             {
                 ColumnCandidate::Scalar(column)
