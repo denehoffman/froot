@@ -913,6 +913,9 @@ return.
 
 ## Development
 
+The [primitive TTree benchmark](benchmarks/ttree_primitives/README.md) reproduces
+qualified froot, ROOT, and uproot timings from fresh processes.
+
 The Nix flake provides Cargo, rustc, Clippy, rustfmt, rust-analyzer, ROOT,
 CMake, pkg-config, and a C++ compiler. `flake.lock` pins the environment.
 

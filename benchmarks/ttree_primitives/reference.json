@@ -1,0 +1,4127 @@
+{
+  "captured_at_utc": "2026-12-04T22:14:19.021876+00:00",
+  "froot_revision": "10ba222bd4197b449cf55e6d96173cee230cc9b3",
+  "runtime_tree_modified": false,
+  "sources": {
+    "benchmarks/ttree_primitives/run.py": {
+      "sha256": "18ddc9d095f27662ecd7ba5e7667cafb796667a4383bd6987291e319ad231183",
+      "size_bytes": 15267
+    },
+    "benchmarks/ttree_primitives/root_primitives.cxx": {
+      "sha256": "ef4725fc3c2c5066bd773a42fb03c62d88426adc622e7b117facbbfc97cd6f1a",
+      "size_bytes": 10297
+    },
+    "benchmarks/ttree_primitives/uproot_primitives.py": {
+      "sha256": "3e79c5311576ac4b977e3d371f6017d044e12cea8f20b547db3f249fe71f8408",
+      "size_bytes": 4768
+    },
+    "benchmarks/ttree_primitives/requirements.txt": {
+      "sha256": "c21234720c4ecd58d1b066e3829f8d0d3016b700c36a880d078bc0d7b8058914",
+      "size_bytes": 122
+    },
+    "examples/bench_primitives.rs": {
+      "sha256": "af77af2be4de7e7db5d0dd058f04c74cba90bf92a7863a4553df6bc8441bec49",
+      "size_bytes": 7533
+    },
+    "Cargo.lock": {
+      "sha256": "e1caab1b1f2c1cef3b928a77e7d6c6d1e8ad57eaea7e15ac4af47531c259c3ac",
+      "size_bytes": 4141
+    },
+    "flake.lock": {
+      "sha256": "7d8bdb9fd6861b0773111feecd2b3e313b4092060b8f6a4cedf70090a6062014",
+      "size_bytes": 567
+    }
+  },
+  "software": {
+    "ROOT": "6.40.04",
+    "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+    "cxx": "g++ (GCC) 16.2.0",
+    "root_cflags": [
+      "-pthread",
+      "-std=c++20",
+      "-m64",
+      "-fsized-deallocation",
+      "-I/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/include"
+    ],
+    "root_libraries": [
+      "-L/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/lib",
+      "-lCore",
+      "-lImt",
+      "-lRIO",
+      "-lNet",
+      "-lHist",
+      "-lGraf",
+      "-lGraf3d",
+      "-lGpad",
+      "-lROOTVecOps",
+      "-lTree",
+      "-lTreePlayer",
+      "-lRint",
+      "-lPostscript",
+      "-lMatrix",
+      "-lPhysics",
+      "-lMathCore",
+      "-lThread",
+      "-lROOTNTuple",
+      "-lROOTNTupleUtil",
+      "-lMultiProc",
+      "-lROOTDataFrame",
+      "-Wl,-rpath,/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/lib",
+      "-pthread",
+      "-lm",
+      "-ldl",
+      "-rdynamic"
+    ],
+    "cxx_optimization": "-O3",
+    "cargo": "cargo 1.98.0 (797e8a9bc 2026-08-05)",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01) (built from a source tarball)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\nLLVM version: 21.1.8",
+    "cargo_flags": [
+      "--locked",
+      "--release",
+      "--no-default-features",
+      "--features",
+      "zlib"
+    ],
+    "rustflags": null,
+    "froot_dependencies": "froot v0.1.0 (/home/dene/research/froot)\n\u251c\u2500\u2500 adler2 v2.0.1\n\u251c\u2500\u2500 miniz_oxide v0.9.1\n\u2502   \u251c\u2500\u2500 adler2 v2.0.1\n\u2502   \u2514\u2500\u2500 simd-adler32 v0.3.10\n\u2514\u2500\u2500 simd-adler32 v0.3.10",
+    "python": {
+      "runtime": "3.13.18 (main, Oct 25 2026, 18:31:23) [GCC 15.3.0]",
+      "uproot": "5.7.7",
+      "numpy": "2.5.5",
+      "awkward": "2.15.1",
+      "awkward-cpp": "59",
+      "cramjam": "2.14.0",
+      "fsspec": "2026.9.0",
+      "packaging": "26.4",
+      "xxhash": "4.1.0"
+    }
+  },
+  "environment": {
+    "platform": "Linux-6.18.63-x86_64-with-glibc2.42",
+    "machine": "x86_64",
+    "cpu_model": "AMD Ryzen 7 3700X 8-Core Processor",
+    "affinity_cpus": [
+      2
+    ],
+    "cpu_quota": null,
+    "memory_limit": "max",
+    "host_memory": "131851504 kB",
+    "storage_filesystem": "ext2/ext3",
+    "storage_mount": "ext4 /dev/nvme1n1p1[/tmp]"
+  },
+  "settings": {
+    "trial_count": 7,
+    "profiles": {
+      "startup": 4096,
+      "sustained": 1048593
+    },
+    "batch_and_write_basket_entries": 16384,
+    "writer_compression": "zlib",
+    "compression_level": 4,
+    "froot_owner_limit_bytes": 67108864,
+    "tree": "events",
+    "selected": {
+      "value": "i32"
+    },
+    "source_additional_branches": {
+      "unused": "i32"
+    },
+    "write_completion": "finalized with file data and metadata synchronized",
+    "read_cache": "fresh-process warm attempt, whole input pre-read before each trial",
+    "read_timing": "file open and preparation through full reduction, before teardown",
+    "write_timing": "destination creation and setup through finalization, file sync and close",
+    "write_input": "same complete native int32 input prepared and reduced before file timing",
+    "startup_phase": "from open to prepared scan or declared writer; first result includes its reduction",
+    "counter_notes": {
+      "storage_bytes": "Linux /proc/self/io read_bytes and write_bytes around the operation",
+      "source_requested_bytes": "froot exact-range requests or uproot source requests",
+      "source_fetched_bytes": "froot successfully completed exact ranges or ROOT TFile bytes read",
+      "stored_basket_bytes": "ROOT branch compressed disk bytes including basket key headers"
+    },
+    "rss": "fresh worker /proc/self/status VmHWM in KiB after measured operation",
+    "threads": "single-worker; ROOT read cache off; uproot MemmapSource, trivial executors and caches off",
+    "write_settings": {
+      "froot": "exact basket entry target; explicit file-sync probe and final sync",
+      "ROOT": "AutoSave and AutoFlush off; explicit basket flush per chunk; ordinary ROOT Write and Close sync",
+      "uproot": "mktree and extend per chunk; basket capacity 10, resize factor 10; explicit fsync after close"
+    },
+    "logical_MB": 1000000,
+    "MiB": 1048576
+  },
+  "profiles": {
+    "startup": {
+      "expected": {
+        "entries": 4096,
+        "sum": -120832,
+        "weighted_sum": -172300288
+      },
+      "logical_bytes": 16384,
+      "fixture": {
+        "file": {
+          "sha256": "f72139a3b0e0b89a9d19ab0fcd0f44a80918fc3b1d85a8055b2814379f20c648",
+          "size_bytes": 23799
+        },
+        "inventory": {
+          "finalized": true,
+          "tree_class": "TTree",
+          "logical_file_end": 23799,
+          "file_version": 64004,
+          "compression_settings": 104,
+          "branches": {
+            "value": {
+              "type": "i32",
+              "entries": 4096,
+              "baskets": 1,
+              "stored_basket_bytes": 9330,
+              "uncompressed_basket_bytes": 16458
+            },
+            "unused": {
+              "type": "i32",
+              "entries": 4096,
+              "baskets": 1,
+              "stored_basket_bytes": 9337,
+              "uncompressed_basket_bytes": 16459
+            }
+          },
+          "reduction": {
+            "entries": 4096,
+            "sum": -120832,
+            "weighted_sum": -172300288
+          }
+        },
+        "generation_wall_ns": 360079242
+      },
+      "samples": [
+        {
+          "operation": "read",
+          "trial": 1,
+          "position": 1,
+          "engine": "froot",
+          "cache_preparation_ns": 89710,
+          "measurement": {
+            "elapsed_ns": 203886,
+            "setup_ns": 108916,
+            "first_batch_ns": 203435,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3240,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 309546,
+            "source_requests": 7,
+            "source_requested_bytes": 9982,
+            "source_fetched_bytes": 9982,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 1,
+          "position": 2,
+          "engine": "ROOT",
+          "cache_preparation_ns": 28614,
+          "measurement": {
+            "elapsed_ns": 93627190,
+            "setup_ns": 93473900,
+            "first_batch_ns": 93627170,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360136,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 14477,
+            "source_requests": 5,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 1,
+          "position": 3,
+          "engine": "uproot",
+          "cache_preparation_ns": 52810,
+          "measurement": {
+            "elapsed_ns": 10035526,
+            "setup_ns": 9617385,
+            "first_batch_ns": 10032210,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": 6,
+            "source_requested_bytes": 14518,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 64200
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 2,
+          "position": 1,
+          "engine": "uproot",
+          "cache_preparation_ns": 43773,
+          "measurement": {
+            "elapsed_ns": 10017952,
+            "setup_ns": 9601404,
+            "first_batch_ns": 10014616,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": 6,
+            "source_requested_bytes": 14518,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 64220
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 2,
+          "position": 2,
+          "engine": "ROOT",
+          "cache_preparation_ns": 42941,
+          "measurement": {
+            "elapsed_ns": 93098630,
+            "setup_ns": 92947554,
+            "first_batch_ns": 93098600,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360448,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 14477,
+            "source_requests": 5,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 2,
+          "position": 3,
+          "engine": "froot",
+          "cache_preparation_ns": 43362,
+          "measurement": {
+            "elapsed_ns": 201862,
+            "setup_ns": 112894,
+            "first_batch_ns": 201391,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3204,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 309546,
+            "source_requests": 7,
+            "source_requested_bytes": 9982,
+            "source_fetched_bytes": 9982,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 3,
+          "position": 1,
+          "engine": "ROOT",
+          "cache_preparation_ns": 23324,
+          "measurement": {
+            "elapsed_ns": 93585001,
+            "setup_ns": 93439736,
+            "first_batch_ns": 93584971,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360420,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 14477,
+            "source_requests": 5,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 3,
+          "position": 2,
+          "engine": "uproot",
+          "cache_preparation_ns": 52690,
+          "measurement": {
+            "elapsed_ns": 10062798,
+            "setup_ns": 9649175,
+            "first_batch_ns": 10059371,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": 6,
+            "source_requested_bytes": 14518,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 64212
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 3,
+          "position": 3,
+          "engine": "froot",
+          "cache_preparation_ns": 42531,
+          "measurement": {
+            "elapsed_ns": 203445,
+            "setup_ns": 116660,
+            "first_batch_ns": 202894,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3208,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 309546,
+            "source_requests": 7,
+            "source_requested_bytes": 9982,
+            "source_fetched_bytes": 9982,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 4,
+          "position": 1,
+          "engine": "froot",
+          "cache_preparation_ns": 22372,
+          "measurement": {
+            "elapsed_ns": 169400,
+            "setup_ns": 89258,
+            "first_batch_ns": 169210,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3200,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 309546,
+            "source_requests": 7,
+            "source_requested_bytes": 9982,
+            "source_fetched_bytes": 9982,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 4,
+          "position": 2,
+          "engine": "uproot",
+          "cache_preparation_ns": 25759,
+          "measurement": {
+            "elapsed_ns": 10041988,
+            "setup_ns": 9612625,
+            "first_batch_ns": 10038702,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": 6,
+            "source_requested_bytes": 14518,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 64252
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 4,
+          "position": 3,
+          "engine": "ROOT",
+          "cache_preparation_ns": 54172,
+          "measurement": {
+            "elapsed_ns": 93344926,
+            "setup_ns": 93193019,
+            "first_batch_ns": 93344896,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360176,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 14477,
+            "source_requests": 5,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 5,
+          "position": 1,
+          "engine": "uproot",
+          "cache_preparation_ns": 54613,
+          "measurement": {
+            "elapsed_ns": 10100048,
+            "setup_ns": 9676817,
+            "first_batch_ns": 10096702,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": 6,
+            "source_requested_bytes": 14518,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 64248
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 5,
+          "position": 2,
+          "engine": "froot",
+          "cache_preparation_ns": 51938,
+          "measurement": {
+            "elapsed_ns": 196532,
+            "setup_ns": 110219,
+            "first_batch_ns": 196081,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3240,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 309546,
+            "source_requests": 7,
+            "source_requested_bytes": 9982,
+            "source_fetched_bytes": 9982,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 5,
+          "position": 3,
+          "engine": "ROOT",
+          "cache_preparation_ns": 22492,
+          "measurement": {
+            "elapsed_ns": 93676444,
+            "setup_ns": 93523925,
+            "first_batch_ns": 93676424,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360200,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 14477,
+            "source_requests": 5,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 6,
+          "position": 1,
+          "engine": "ROOT",
+          "cache_preparation_ns": 51267,
+          "measurement": {
+            "elapsed_ns": 95043250,
+            "setup_ns": 94886884,
+            "first_batch_ns": 95043230,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360172,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 14477,
+            "source_requests": 5,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 6,
+          "position": 2,
+          "engine": "froot",
+          "cache_preparation_ns": 57328,
+          "measurement": {
+            "elapsed_ns": 198856,
+            "setup_ns": 112342,
+            "first_batch_ns": 198415,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3252,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 309546,
+            "source_requests": 7,
+            "source_requested_bytes": 9982,
+            "source_fetched_bytes": 9982,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 6,
+          "position": 3,
+          "engine": "uproot",
+          "cache_preparation_ns": 22422,
+          "measurement": {
+            "elapsed_ns": 10098915,
+            "setup_ns": 9674553,
+            "first_batch_ns": 10095749,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": 6,
+            "source_requested_bytes": 14518,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 64200
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 7,
+          "position": 1,
+          "engine": "froot",
+          "cache_preparation_ns": 50475,
+          "measurement": {
+            "elapsed_ns": 200620,
+            "setup_ns": 110299,
+            "first_batch_ns": 200159,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3204,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 309546,
+            "source_requests": 7,
+            "source_requested_bytes": 9982,
+            "source_fetched_bytes": 9982,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 7,
+          "position": 2,
+          "engine": "ROOT",
+          "cache_preparation_ns": 23835,
+          "measurement": {
+            "elapsed_ns": 93031693,
+            "setup_ns": 92879596,
+            "first_batch_ns": 93031663,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360148,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 14477,
+            "source_requests": 5,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 7,
+          "position": 3,
+          "engine": "uproot",
+          "cache_preparation_ns": 43653,
+          "measurement": {
+            "elapsed_ns": 10082745,
+            "setup_ns": 9642142,
+            "first_batch_ns": 10079299,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": 6,
+            "source_requested_bytes": 14518,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 64196
+          },
+          "valid": true
+        },
+        {
+          "operation": "write",
+          "trial": 1,
+          "position": 1,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 10018814,
+            "setup_ns": 5122190,
+            "first_batch_ns": null,
+            "finish_ns": 4856648,
+            "input_preparation_ns": 8266,
+            "rss_kib": 3432,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 24576,
+            "accounted_peak_bytes": 1138308,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 24471,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 8049,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "604bcff2e4a7a4c1ec01134225960ad0ccf2b7e1f5a70d411077e5b687828150",
+              "size_bytes": 24471
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 1,
+          "position": 2,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 145025029,
+            "setup_ns": 49817128,
+            "first_batch_ns": null,
+            "finish_ns": 94964240,
+            "input_preparation_ns": 8586,
+            "rss_kib": 364196,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 20480,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 14523,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "b8a2d93908d220f67e51d3c26cb1760094b2e7087306e03f14d846112798bd35",
+              "size_bytes": 14523
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 1,
+          "position": 3,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 6567234,
+            "setup_ns": 1254313,
+            "first_batch_ns": null,
+            "finish_ns": 4680945,
+            "input_preparation_ns": 120528,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 32768,
+            "rss_kib": 63960
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 31410,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "99f06e342e8a983fbb137e9915dacfc107ff4ca487b47228a8799ba3889ed315",
+              "size_bytes": 31410
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 2,
+          "position": 1,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 10291450,
+            "setup_ns": 1274410,
+            "first_batch_ns": null,
+            "finish_ns": 8371368,
+            "input_preparation_ns": 120278,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 32768,
+            "rss_kib": 63896
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 31410,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "d9f427a9a96f9fe38eacedc392dad4047299a5af1425953528ca1975eb769e62",
+              "size_bytes": 31410
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 2,
+          "position": 2,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 107372285,
+            "setup_ns": 49823921,
+            "first_batch_ns": null,
+            "finish_ns": 57295877,
+            "input_preparation_ns": 12253,
+            "rss_kib": 364068,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 20480,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 14523,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "05eedaf322787393f69f6d114e0ea1eff2eb129579f57d0728991ad166f3f475",
+              "size_bytes": 14523
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 2,
+          "position": 3,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 10013835,
+            "setup_ns": 5087836,
+            "first_batch_ns": null,
+            "finish_ns": 4885032,
+            "input_preparation_ns": 8456,
+            "rss_kib": 3432,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 24576,
+            "accounted_peak_bytes": 1138308,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 24471,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 8049,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "604bcff2e4a7a4c1ec01134225960ad0ccf2b7e1f5a70d411077e5b687828150",
+              "size_bytes": 24471
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 3,
+          "position": 1,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 111630010,
+            "setup_ns": 53808850,
+            "first_batch_ns": null,
+            "finish_ns": 57573773,
+            "input_preparation_ns": 8546,
+            "rss_kib": 363964,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 20480,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 14523,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "bb4732201b84ef303cba0abb0e5205f2605921045d51503730d7a12e5bdc64a3",
+              "size_bytes": 14523
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 3,
+          "position": 2,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 11416228,
+            "setup_ns": 1275373,
+            "first_batch_ns": null,
+            "finish_ns": 9500083,
+            "input_preparation_ns": 119796,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 32768,
+            "rss_kib": 63916
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 31410,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "a0740abbeec9fb5fb2a51094fc143d9923bcf50fc4b1c4cc00cb2ec525ac8ef1",
+              "size_bytes": 31410
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 3,
+          "position": 3,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 9424480,
+            "setup_ns": 4407118,
+            "first_batch_ns": null,
+            "finish_ns": 4976996,
+            "input_preparation_ns": 8335,
+            "rss_kib": 3508,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 24576,
+            "accounted_peak_bytes": 1138308,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 24471,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 8049,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "604bcff2e4a7a4c1ec01134225960ad0ccf2b7e1f5a70d411077e5b687828150",
+              "size_bytes": 24471
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 4,
+          "position": 1,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 85401008,
+            "setup_ns": 53219505,
+            "first_batch_ns": null,
+            "finish_ns": 32141588,
+            "input_preparation_ns": 9668,
+            "rss_kib": 3536,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 24576,
+            "accounted_peak_bytes": 1138308,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 24471,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 8049,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "604bcff2e4a7a4c1ec01134225960ad0ccf2b7e1f5a70d411077e5b687828150",
+              "size_bytes": 24471
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 4,
+          "position": 2,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 6623541,
+            "setup_ns": 1324225,
+            "first_batch_ns": null,
+            "finish_ns": 4661289,
+            "input_preparation_ns": 121379,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 32768,
+            "rss_kib": 63888
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 31410,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "2af2c46d20b41ba6acce0af966f3d6f701c2311b23e752a2251ce1063c134a5d",
+              "size_bytes": 31410
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 4,
+          "position": 3,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 122011170,
+            "setup_ns": 63667351,
+            "first_batch_ns": null,
+            "finish_ns": 58095760,
+            "input_preparation_ns": 8576,
+            "rss_kib": 364040,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 20480,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 14523,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "18e0746b1137d1c794ab8ca9350efb1d539af92bdd54012d52fa973885d1f725",
+              "size_bytes": 14523
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 5,
+          "position": 1,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 6685768,
+            "setup_ns": 1318755,
+            "first_batch_ns": null,
+            "finish_ns": 4731852,
+            "input_preparation_ns": 120949,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 32768,
+            "rss_kib": 63956
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 31410,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "ad5335abd516c2994f0905cbaa6d48e5928b42b98ce03f11d614d0dfbcb49d88",
+              "size_bytes": 31410
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 5,
+          "position": 2,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 94489503,
+            "setup_ns": 86254784,
+            "first_batch_ns": null,
+            "finish_ns": 8186257,
+            "input_preparation_ns": 9027,
+            "rss_kib": 3504,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 24576,
+            "accounted_peak_bytes": 1138308,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 24471,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 8049,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "604bcff2e4a7a4c1ec01134225960ad0ccf2b7e1f5a70d411077e5b687828150",
+              "size_bytes": 24471
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 5,
+          "position": 3,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 124266678,
+            "setup_ns": 65272137,
+            "first_batch_ns": null,
+            "finish_ns": 58740510,
+            "input_preparation_ns": 9128,
+            "rss_kib": 364104,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 20480,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 14523,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "c834e8764edd027eb4cfa631a138c3271668867f6d0b5ddbb623b9f71da28017",
+              "size_bytes": 14523
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 6,
+          "position": 1,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 157421412,
+            "setup_ns": 100044111,
+            "first_batch_ns": null,
+            "finish_ns": 57137186,
+            "input_preparation_ns": 8656,
+            "rss_kib": 364208,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 20480,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 14523,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "fff07ff6e805876ea4075856aad266c58a52552cf83af7ec0932ac3f1b749361",
+              "size_bytes": 14523
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 6,
+          "position": 2,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 9553785,
+            "setup_ns": 4654866,
+            "first_batch_ns": null,
+            "finish_ns": 4858242,
+            "input_preparation_ns": 8637,
+            "rss_kib": 3548,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 24576,
+            "accounted_peak_bytes": 1138308,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 24471,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 8049,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "604bcff2e4a7a4c1ec01134225960ad0ccf2b7e1f5a70d411077e5b687828150",
+              "size_bytes": 24471
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 6,
+          "position": 3,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 94340711,
+            "setup_ns": 1280983,
+            "first_batch_ns": null,
+            "finish_ns": 92418665,
+            "input_preparation_ns": 118164,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 32768,
+            "rss_kib": 63884
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 31410,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "4c8fe7bf9d5e73d4ce62fcf19cba097ee66ac937b086ac3db70630a7d0fdbe56",
+              "size_bytes": 31410
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 7,
+          "position": 1,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 27345134,
+            "setup_ns": 22517200,
+            "first_batch_ns": null,
+            "finish_ns": 4780374,
+            "input_preparation_ns": 8816,
+            "rss_kib": 3548,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 24576,
+            "accounted_peak_bytes": 1138308,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 24471,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 8049,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "604bcff2e4a7a4c1ec01134225960ad0ccf2b7e1f5a70d411077e5b687828150",
+              "size_bytes": 24471
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 7,
+          "position": 2,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 104419529,
+            "setup_ns": 47159971,
+            "first_batch_ns": null,
+            "finish_ns": 57015116,
+            "input_preparation_ns": 17534,
+            "rss_kib": 364048,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 20480,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 14523,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "47c3edc06346fe739b35b6baef60d15c3a886a7b0fd7142753845c688cd020b8",
+              "size_bytes": 14523
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 7,
+          "position": 3,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 103548582,
+            "setup_ns": 1306101,
+            "first_batch_ns": null,
+            "finish_ns": 101598282,
+            "input_preparation_ns": 132821,
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 32768,
+            "rss_kib": 63956
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 31410,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 4096,
+                "baskets": 1,
+                "stored_basket_bytes": 9330,
+                "uncompressed_basket_bytes": 16458
+              }
+            },
+            "reduction": {
+              "entries": 4096,
+              "sum": -120832,
+              "weighted_sum": -172300288
+            },
+            "file": {
+              "sha256": "b963fe42d8c3c0a325b1ad66c3f8ef5014d151e42edb267fac3b8eb4a0d5f56c",
+              "size_bytes": 31410
+            }
+          }
+        }
+      ],
+      "summary": {
+        "read": {
+          "froot": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 200620,
+              "min": 169400,
+              "max": 203886,
+              "mad": 2825
+            },
+            "entries_per_second": {
+              "median": 20416708.204565845,
+              "min": 20089657.946107138,
+              "max": 24179456.906729635,
+              "mad": 283502.6699004583
+            },
+            "logical_MB_per_second": {
+              "median": 81.66683281826339,
+              "min": 80.35863178442855,
+              "max": 96.71782762691853,
+              "mad": 1.134010679601829
+            },
+            "setup_ns": {
+              "median": 110299,
+              "min": 89258,
+              "max": 116660,
+              "mad": 2043
+            },
+            "first_batch_ns": {
+              "median": 200159,
+              "min": 169210,
+              "max": 203435,
+              "mad": 2735
+            },
+            "rss_kib": {
+              "median": 3208,
+              "min": 3200,
+              "max": 3252,
+              "mad": 8
+            },
+            "accounted_peak_bytes": {
+              "median": 309546,
+              "min": 309546,
+              "max": 309546,
+              "mad": 0
+            }
+          },
+          "ROOT": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 93585001,
+              "min": 93031693,
+              "max": 95043250,
+              "mad": 240075
+            },
+            "entries_per_second": {
+              "median": 43767.697347142195,
+              "min": 43096.169375521145,
+              "max": 44028.00667080196,
+              "mad": 112.56669634742866
+            },
+            "logical_MB_per_second": {
+              "median": 0.1750707893885688,
+              "min": 0.17238467750208458,
+              "max": 0.17611202668320783,
+              "mad": 0.00045026678538970244
+            },
+            "setup_ns": {
+              "median": 93439736,
+              "min": 92879596,
+              "max": 94886884,
+              "mad": 246717
+            },
+            "first_batch_ns": {
+              "median": 93584971,
+              "min": 93031663,
+              "max": 95043230,
+              "mad": 240075
+            },
+            "rss_kib": {
+              "median": 360176,
+              "min": 360136,
+              "max": 360448,
+              "mad": 28
+            }
+          },
+          "uproot": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 10062798,
+              "min": 10017952,
+              "max": 10100048,
+              "mad": 27272
+            },
+            "entries_per_second": {
+              "median": 407043.84605554043,
+              "min": 405542.6271241483,
+              "max": 408866.0037500679,
+              "mad": 1106.160232121998
+            },
+            "logical_MB_per_second": {
+              "median": 1.6281753842221616,
+              "min": 1.6221705084965934,
+              "max": 1.6354640150002715,
+              "mad": 0.004424640928488266
+            },
+            "setup_ns": {
+              "median": 9642142,
+              "min": 9601404,
+              "max": 9676817,
+              "mad": 29517
+            },
+            "first_batch_ns": {
+              "median": 10059371,
+              "min": 10014616,
+              "max": 10096702,
+              "mad": 27161
+            },
+            "rss_kib": {
+              "median": 64212,
+              "min": 64196,
+              "max": 64252,
+              "mad": 12
+            }
+          }
+        },
+        "write": {
+          "froot": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 10018814,
+              "min": 9424480,
+              "max": 94489503,
+              "mad": 594334
+            },
+            "entries_per_second": {
+              "median": 408830.8256845571,
+              "min": 43348.730493375544,
+              "max": 434612.8380557866,
+              "mad": 25782.01237122953
+            },
+            "logical_MB_per_second": {
+              "median": 1.6353233027382283,
+              "min": 0.17339492197350218,
+              "max": 1.7384513522231466,
+              "mad": 0.10312804948491827
+            },
+            "setup_ns": {
+              "median": 5122190,
+              "min": 4407118,
+              "max": 86254784,
+              "mad": 715072
+            },
+            "finish_ns": {
+              "median": 4885032,
+              "min": 4780374,
+              "max": 32141588,
+              "mad": 91964
+            },
+            "input_preparation_ns": {
+              "median": 8637,
+              "min": 8266,
+              "max": 9668,
+              "mad": 302
+            },
+            "rss_kib": {
+              "median": 3508,
+              "min": 3432,
+              "max": 3548,
+              "mad": 40
+            },
+            "accounted_peak_bytes": {
+              "median": 1138308,
+              "min": 1138308,
+              "max": 1138308,
+              "mad": 0
+            }
+          },
+          "ROOT": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 122011170,
+              "min": 104419529,
+              "max": 157421412,
+              "mad": 14638885
+            },
+            "entries_per_second": {
+              "median": 33570.69684685427,
+              "min": 26019.33210966244,
+              "max": 39226.3788127219,
+              "mad": 4576.949913201177
+            },
+            "logical_MB_per_second": {
+              "median": 0.13428278738741706,
+              "min": 0.10407732843864975,
+              "max": 0.1569055152508876,
+              "mad": 0.01830779965280474
+            },
+            "setup_ns": {
+              "median": 53808850,
+              "min": 47159971,
+              "max": 100044111,
+              "mad": 6648879
+            },
+            "finish_ns": {
+              "median": 57573773,
+              "min": 57015116,
+              "max": 94964240,
+              "mad": 521987
+            },
+            "input_preparation_ns": {
+              "median": 8656,
+              "min": 8546,
+              "max": 17534,
+              "mad": 110
+            },
+            "rss_kib": {
+              "median": 364068,
+              "min": 363964,
+              "max": 364208,
+              "mad": 36
+            }
+          },
+          "uproot": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 10291450,
+              "min": 6567234,
+              "max": 103548582,
+              "mad": 3667909
+            },
+            "entries_per_second": {
+              "median": 398000.28178730886,
+              "min": 39556.3118382442,
+              "max": 623702.4598179386,
+              "mad": 220400.0572458458
+            },
+            "logical_MB_per_second": {
+              "median": 1.5920011271492356,
+              "min": 0.1582252473529768,
+              "max": 2.4948098392717544,
+              "mad": 0.8816002289833829
+            },
+            "setup_ns": {
+              "median": 1280983,
+              "min": 1254313,
+              "max": 1324225,
+              "mad": 25118
+            },
+            "finish_ns": {
+              "median": 8371368,
+              "min": 4661289,
+              "max": 101598282,
+              "mad": 3690423
+            },
+            "input_preparation_ns": {
+              "median": 120528,
+              "min": 118164,
+              "max": 132821,
+              "mad": 732
+            },
+            "rss_kib": {
+              "median": 63916,
+              "min": 63884,
+              "max": 63960,
+              "mad": 32
+            }
+          }
+        }
+      }
+    },
+    "sustained": {
+      "expected": {
+        "entries": 1048593,
+        "sum": -583669,
+        "weighted_sum": -255462454085
+      },
+      "logical_bytes": 4194372,
+      "fixture": {
+        "file": {
+          "sha256": "b7cb0edf27f848a3eb2775f7bbee399a1f2646b430ac418e447879c30081ea67",
+          "size_bytes": 4704656
+        },
+        "inventory": {
+          "finalized": true,
+          "tree_class": "TTree",
+          "logical_file_end": 4704656,
+          "file_version": 64004,
+          "compression_settings": 104,
+          "branches": {
+            "value": {
+              "type": "i32",
+              "entries": 1048593,
+              "baskets": 65,
+              "stored_basket_bytes": 2348812,
+              "uncompressed_basket_bytes": 4199182
+            },
+            "unused": {
+              "type": "i32",
+              "entries": 1048593,
+              "baskets": 65,
+              "stored_basket_bytes": 2349839,
+              "uncompressed_basket_bytes": 4199247
+            }
+          },
+          "reduction": {
+            "entries": 1048593,
+            "sum": -583669,
+            "weighted_sum": -255462454085
+          }
+        },
+        "generation_wall_ns": 563401420
+      },
+      "samples": [
+        {
+          "operation": "read",
+          "trial": 1,
+          "position": 1,
+          "engine": "froot",
+          "cache_preparation_ns": 717618,
+          "measurement": {
+            "elapsed_ns": 16863754,
+            "setup_ns": 121490,
+            "first_batch_ns": 435033,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3256,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 438994,
+            "source_requests": 71,
+            "source_requested_bytes": 2350337,
+            "source_fetched_bytes": 2350337,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 1,
+          "position": 2,
+          "engine": "ROOT",
+          "cache_preparation_ns": 415777,
+          "measurement": {
+            "elapsed_ns": 106186583,
+            "setup_ns": 92669300,
+            "first_batch_ns": 93011788,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360284,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 2354832,
+            "source_requests": 69,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 1,
+          "position": 3,
+          "engine": "uproot",
+          "cache_preparation_ns": 581289,
+          "measurement": {
+            "elapsed_ns": 30322977,
+            "setup_ns": 9549797,
+            "first_batch_ns": 10161695,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": 70,
+            "source_requested_bytes": 2354873,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 68900
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 2,
+          "position": 1,
+          "engine": "uproot",
+          "cache_preparation_ns": 581820,
+          "measurement": {
+            "elapsed_ns": 30468643,
+            "setup_ns": 9577951,
+            "first_batch_ns": 10182424,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": 70,
+            "source_requested_bytes": 2354873,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 68988
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 2,
+          "position": 2,
+          "engine": "ROOT",
+          "cache_preparation_ns": 540483,
+          "measurement": {
+            "elapsed_ns": 106919440,
+            "setup_ns": 93366199,
+            "first_batch_ns": 93702725,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360248,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 2354832,
+            "source_requests": 69,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 2,
+          "position": 3,
+          "engine": "froot",
+          "cache_preparation_ns": 564578,
+          "measurement": {
+            "elapsed_ns": 16928116,
+            "setup_ns": 121219,
+            "first_batch_ns": 436175,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3248,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 438994,
+            "source_requests": 71,
+            "source_requested_bytes": 2350337,
+            "source_fetched_bytes": 2350337,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 3,
+          "position": 1,
+          "engine": "ROOT",
+          "cache_preparation_ns": 383305,
+          "measurement": {
+            "elapsed_ns": 106374248,
+            "setup_ns": 92843229,
+            "first_batch_ns": 93186669,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360252,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 2354832,
+            "source_requests": 69,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 3,
+          "position": 2,
+          "engine": "uproot",
+          "cache_preparation_ns": 536866,
+          "measurement": {
+            "elapsed_ns": 30481517,
+            "setup_ns": 9619408,
+            "first_batch_ns": 10228320,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": 70,
+            "source_requested_bytes": 2354873,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 68884
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 3,
+          "position": 3,
+          "engine": "froot",
+          "cache_preparation_ns": 520665,
+          "measurement": {
+            "elapsed_ns": 16969675,
+            "setup_ns": 121630,
+            "first_batch_ns": 425295,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3288,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 438994,
+            "source_requests": 71,
+            "source_requested_bytes": 2350337,
+            "source_fetched_bytes": 2350337,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 4,
+          "position": 1,
+          "engine": "froot",
+          "cache_preparation_ns": 389026,
+          "measurement": {
+            "elapsed_ns": 17014980,
+            "setup_ns": 102303,
+            "first_batch_ns": 403553,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3264,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 438994,
+            "source_requests": 71,
+            "source_requested_bytes": 2350337,
+            "source_fetched_bytes": 2350337,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 4,
+          "position": 2,
+          "engine": "uproot",
+          "cache_preparation_ns": 385389,
+          "measurement": {
+            "elapsed_ns": 31490957,
+            "setup_ns": 9913705,
+            "first_batch_ns": 10546582,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": 70,
+            "source_requested_bytes": 2354873,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 68884
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 4,
+          "position": 3,
+          "engine": "ROOT",
+          "cache_preparation_ns": 563156,
+          "measurement": {
+            "elapsed_ns": 110921982,
+            "setup_ns": 97263311,
+            "first_batch_ns": 97606971,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360228,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 2354832,
+            "source_requests": 69,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 5,
+          "position": 1,
+          "engine": "uproot",
+          "cache_preparation_ns": 564258,
+          "measurement": {
+            "elapsed_ns": 30672950,
+            "setup_ns": 9685664,
+            "first_batch_ns": 10294326,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": 70,
+            "source_requested_bytes": 2354873,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 68968
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 5,
+          "position": 2,
+          "engine": "froot",
+          "cache_preparation_ns": 538289,
+          "measurement": {
+            "elapsed_ns": 17010933,
+            "setup_ns": 122031,
+            "first_batch_ns": 430194,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3252,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 438994,
+            "source_requests": 71,
+            "source_requested_bytes": 2350337,
+            "source_fetched_bytes": 2350337,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 5,
+          "position": 3,
+          "engine": "ROOT",
+          "cache_preparation_ns": 404155,
+          "measurement": {
+            "elapsed_ns": 106734660,
+            "setup_ns": 93336201,
+            "first_batch_ns": 93690792,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360352,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 2354832,
+            "source_requests": 69,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 6,
+          "position": 1,
+          "engine": "ROOT",
+          "cache_preparation_ns": 531817,
+          "measurement": {
+            "elapsed_ns": 112113346,
+            "setup_ns": 98504821,
+            "first_batch_ns": 98849453,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360224,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 2354832,
+            "source_requests": 69,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 6,
+          "position": 2,
+          "engine": "froot",
+          "cache_preparation_ns": 537627,
+          "measurement": {
+            "elapsed_ns": 17005272,
+            "setup_ns": 126079,
+            "first_batch_ns": 429342,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3252,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 438994,
+            "source_requests": 71,
+            "source_requested_bytes": 2350337,
+            "source_fetched_bytes": 2350337,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 6,
+          "position": 3,
+          "engine": "uproot",
+          "cache_preparation_ns": 372865,
+          "measurement": {
+            "elapsed_ns": 30846158,
+            "setup_ns": 9755496,
+            "first_batch_ns": 10376962,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": 70,
+            "source_requested_bytes": 2354873,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 68960
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 7,
+          "position": 1,
+          "engine": "froot",
+          "cache_preparation_ns": 537306,
+          "measurement": {
+            "elapsed_ns": 16919891,
+            "setup_ns": 120999,
+            "first_batch_ns": 430665,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 3292,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "accounted_peak_bytes": 438994,
+            "source_requests": 71,
+            "source_requested_bytes": 2350337,
+            "source_fetched_bytes": 2350337,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 7,
+          "position": 2,
+          "engine": "ROOT",
+          "cache_preparation_ns": 370781,
+          "measurement": {
+            "elapsed_ns": 170040729,
+            "setup_ns": 148820552,
+            "first_batch_ns": 149334344,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "rss_kib": 360212,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": 2354832,
+            "source_requests": 69,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true
+        },
+        {
+          "operation": "read",
+          "trial": 7,
+          "position": 3,
+          "engine": "uproot",
+          "cache_preparation_ns": 763284,
+          "measurement": {
+            "elapsed_ns": 31850588,
+            "setup_ns": 10231166,
+            "first_batch_ns": 10936240,
+            "finish_ns": null,
+            "input_preparation_ns": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": 70,
+            "source_requested_bytes": 2354873,
+            "source_handler": "MemmapSource",
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 0,
+            "rss_kib": 68472
+          },
+          "valid": true
+        },
+        {
+          "operation": "write",
+          "trial": 1,
+          "position": 1,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 160505589,
+            "setup_ns": 7622130,
+            "first_batch_ns": null,
+            "finish_ns": 11446215,
+            "input_preparation_ns": 2219899,
+            "rss_kib": 7528,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2056192,
+            "accounted_peak_bytes": 1236612,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2055278,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2038475,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "f1fecf200d723334e71a6716016b5cfaf73e0332bb1682eb71cd350bbb7f0e06",
+              "size_bytes": 2055278
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 1,
+          "position": 2,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 320832360,
+            "setup_ns": 100106480,
+            "first_batch_ns": null,
+            "finish_ns": 64374329,
+            "input_preparation_ns": 2783856,
+            "rss_kib": 368088,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2359296,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2354560,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "27384fabcd9bab28c8ba5dd3f5c062112709928b507dbd11c48754e03381c859",
+              "size_bytes": 2354560
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 1,
+          "position": 3,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 179846931,
+            "setup_ns": 1440926,
+            "first_batch_ns": null,
+            "finish_ns": 54320308,
+            "input_preparation_ns": 12911999,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2375680,
+            "rss_kib": 87844
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2373396,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "27d201b1be966f627fca717be36917762768ca28e8b504608b5cb2648ebe164b",
+              "size_bytes": 2373396
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 2,
+          "position": 1,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 186653148,
+            "setup_ns": 1468478,
+            "first_batch_ns": null,
+            "finish_ns": 60216664,
+            "input_preparation_ns": 14113682,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2375680,
+            "rss_kib": 87832
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2373396,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "5afc96e5c318775472a0114cc0b0f91ffbfe007cf9f71769fa811f5f4949d20f",
+              "size_bytes": 2373396
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 2,
+          "position": 2,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 269206049,
+            "setup_ns": 52627476,
+            "first_batch_ns": null,
+            "finish_ns": 61314370,
+            "input_preparation_ns": 2737869,
+            "rss_kib": 368172,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2359296,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2354560,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "1a67861825de4fe499719546adfe383b252bafec2b89e149d8d18b34acfe9a1c",
+              "size_bytes": 2354560
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 2,
+          "position": 3,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 123278581,
+            "setup_ns": 4732063,
+            "first_batch_ns": null,
+            "finish_ns": 12758218,
+            "input_preparation_ns": 2252411,
+            "rss_kib": 7564,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2056192,
+            "accounted_peak_bytes": 1236612,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2055278,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2038475,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "f1fecf200d723334e71a6716016b5cfaf73e0332bb1682eb71cd350bbb7f0e06",
+              "size_bytes": 2055278
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 3,
+          "position": 1,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 311625933,
+            "setup_ns": 100494876,
+            "first_batch_ns": null,
+            "finish_ns": 60078723,
+            "input_preparation_ns": 2743972,
+            "rss_kib": 368436,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2359296,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2354560,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "be628f3867abdd7e4a9c16499a225e863ed799b96182fd3cb501d40719409630",
+              "size_bytes": 2354560
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 3,
+          "position": 2,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 133245116,
+            "setup_ns": 1478157,
+            "first_batch_ns": null,
+            "finish_ns": 6280622,
+            "input_preparation_ns": 14261592,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2375680,
+            "rss_kib": 87824
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2373396,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "759b6921320ca7a25f1799d08deb53973cc1723cdf596042fa5af1b4c61464e2",
+              "size_bytes": 2373396
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 3,
+          "position": 3,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 133066429,
+            "setup_ns": 18282880,
+            "first_batch_ns": null,
+            "finish_ns": 8544235,
+            "input_preparation_ns": 2238855,
+            "rss_kib": 7596,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2056192,
+            "accounted_peak_bytes": 1236612,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2055278,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2038475,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "f1fecf200d723334e71a6716016b5cfaf73e0332bb1682eb71cd350bbb7f0e06",
+              "size_bytes": 2055278
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 4,
+          "position": 1,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 135041524,
+            "setup_ns": 1838207,
+            "first_batch_ns": null,
+            "finish_ns": 26808088,
+            "input_preparation_ns": 2270105,
+            "rss_kib": 7584,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2056192,
+            "accounted_peak_bytes": 1236612,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2055278,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2038475,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "f1fecf200d723334e71a6716016b5cfaf73e0332bb1682eb71cd350bbb7f0e06",
+              "size_bytes": 2055278
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 4,
+          "position": 2,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 131696627,
+            "setup_ns": 1510588,
+            "first_batch_ns": null,
+            "finish_ns": 6277456,
+            "input_preparation_ns": 15443348,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2375680,
+            "rss_kib": 87808
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2373396,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "7fa3c3407a6f55366d1a3b7fca5dbe220846626003fc01056cc70fdd2cc4c090",
+              "size_bytes": 2373396
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 4,
+          "position": 3,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 284233852,
+            "setup_ns": 49958066,
+            "first_batch_ns": null,
+            "finish_ns": 80671052,
+            "input_preparation_ns": 2806049,
+            "rss_kib": 368160,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2359296,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2354560,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "e0295a7ea17e480b7f39ce2f4bbd96692a6aa7b2702bf2a3c9f821d4ff3e747b",
+              "size_bytes": 2354560
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 5,
+          "position": 1,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 176892553,
+            "setup_ns": 1459421,
+            "first_batch_ns": null,
+            "finish_ns": 54122595,
+            "input_preparation_ns": 13977534,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2375680,
+            "rss_kib": 87808
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2373396,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "07cbbb398ee0283cfb44b92baeb7b8fc62c02b3c459b3ea457ece855ac97a8d1",
+              "size_bytes": 2373396
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 5,
+          "position": 2,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 116289358,
+            "setup_ns": 5619051,
+            "first_batch_ns": null,
+            "finish_ns": 6690958,
+            "input_preparation_ns": 2374783,
+            "rss_kib": 7600,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2056192,
+            "accounted_peak_bytes": 1236612,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2055278,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2038475,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "f1fecf200d723334e71a6716016b5cfaf73e0332bb1682eb71cd350bbb7f0e06",
+              "size_bytes": 2055278
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 5,
+          "position": 3,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 270595981,
+            "setup_ns": 52925580,
+            "first_batch_ns": null,
+            "finish_ns": 61114082,
+            "input_preparation_ns": 2752448,
+            "rss_kib": 368152,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2359296,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2354560,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "3301f32c609db03dbaa745e049e37c881e7b2370d4ead2dd1aff42ba8c4e2646",
+              "size_bytes": 2354560
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 6,
+          "position": 1,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 311747957,
+            "setup_ns": 49306554,
+            "first_batch_ns": null,
+            "finish_ns": 106972271,
+            "input_preparation_ns": 2706791,
+            "rss_kib": 368160,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2359296,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2354560,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "8060df150fe6322fd5ba8a5d1ed4905e38c6d6ce5b32b3aa15fc457845f9f185",
+              "size_bytes": 2354560
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 6,
+          "position": 2,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 122978563,
+            "setup_ns": 6747325,
+            "first_batch_ns": null,
+            "finish_ns": 8481616,
+            "input_preparation_ns": 2381035,
+            "rss_kib": 7588,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2056192,
+            "accounted_peak_bytes": 1236612,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2055278,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2038475,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "f1fecf200d723334e71a6716016b5cfaf73e0332bb1682eb71cd350bbb7f0e06",
+              "size_bytes": 2055278
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 6,
+          "position": 3,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 136225795,
+            "setup_ns": 1522420,
+            "first_batch_ns": null,
+            "finish_ns": 5450622,
+            "input_preparation_ns": 14112289,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2375680,
+            "rss_kib": 87860
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2373396,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "f445d155242d1340888e99aaa694fb8734bd5204c0cb815034f4a61942759f78",
+              "size_bytes": 2373396
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 7,
+          "position": 1,
+          "engine": "froot",
+          "measurement": {
+            "elapsed_ns": 118266018,
+            "setup_ns": 6627489,
+            "first_batch_ns": null,
+            "finish_ns": 6935912,
+            "input_preparation_ns": 2270927,
+            "rss_kib": 7456,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2056192,
+            "accounted_peak_bytes": 1236612,
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2055278,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2038475,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "f1fecf200d723334e71a6716016b5cfaf73e0332bb1682eb71cd350bbb7f0e06",
+              "size_bytes": 2055278
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 7,
+          "position": 2,
+          "engine": "ROOT",
+          "measurement": {
+            "elapsed_ns": 309344120,
+            "setup_ns": 98132207,
+            "first_batch_ns": null,
+            "finish_ns": 56987806,
+            "input_preparation_ns": 2731458,
+            "rss_kib": 368216,
+            "storage_read_bytes": 4096,
+            "storage_write_bytes": 2359296,
+            "source_requested_bytes": null,
+            "source_fetched_bytes": null,
+            "source_requests": null,
+            "accounted_peak_bytes": null,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            }
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2354560,
+            "file_version": 64004,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "b7f96b706c7b090bbaf59beca513df4aa6f90feb922737515279b84b76f4c937",
+              "size_bytes": 2354560
+            }
+          }
+        },
+        {
+          "operation": "write",
+          "trial": 7,
+          "position": 3,
+          "engine": "uproot",
+          "measurement": {
+            "elapsed_ns": 132280232,
+            "setup_ns": 1485511,
+            "first_batch_ns": null,
+            "finish_ns": 7549623,
+            "input_preparation_ns": 15489285,
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "source_requests": null,
+            "source_requested_bytes": null,
+            "accounted_peak_bytes": null,
+            "source_fetched_bytes": null,
+            "storage_read_bytes": 0,
+            "storage_write_bytes": 2375680,
+            "rss_kib": 87916
+          },
+          "valid": true,
+          "error": "independent ROOT validation did not qualify the output",
+          "verification": {
+            "finalized": true,
+            "tree_class": "TTree",
+            "logical_file_end": 2373396,
+            "file_version": 62400,
+            "compression_settings": 104,
+            "branches": {
+              "value": {
+                "type": "i32",
+                "entries": 1048593,
+                "baskets": 65,
+                "stored_basket_bytes": 2348812,
+                "uncompressed_basket_bytes": 4199182
+              }
+            },
+            "reduction": {
+              "entries": 1048593,
+              "sum": -583669,
+              "weighted_sum": -255462454085
+            },
+            "file": {
+              "sha256": "f951681073cc52346297b6e90a03d5b3f6da05e788575cad715f73f818aa1815",
+              "size_bytes": 2373396
+            }
+          }
+        }
+      ],
+      "summary": {
+        "read": {
+          "froot": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 16969675,
+              "min": 16863754,
+              "max": 17014980,
+              "mad": 41559
+            },
+            "entries_per_second": {
+              "median": 61792167.49878828,
+              "min": 61627636.35337802,
+              "max": 62180283.227566056,
+              "mad": 151701.5058900863
+            },
+            "logical_MB_per_second": {
+              "median": 247.16866999515312,
+              "min": 246.5105454135121,
+              "max": 248.72113291026423,
+              "mad": 0.6068060235603525
+            },
+            "setup_ns": {
+              "median": 121490,
+              "min": 102303,
+              "max": 126079,
+              "mad": 491
+            },
+            "first_batch_ns": {
+              "median": 430194,
+              "min": 403553,
+              "max": 436175,
+              "mad": 4839
+            },
+            "rss_kib": {
+              "median": 3256,
+              "min": 3248,
+              "max": 3292,
+              "mad": 8
+            },
+            "accounted_peak_bytes": {
+              "median": 438994,
+              "min": 438994,
+              "max": 438994,
+              "mad": 0
+            }
+          },
+          "ROOT": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 106919440,
+              "min": 106186583,
+              "max": 170040729,
+              "mad": 732857
+            },
+            "entries_per_second": {
+              "median": 9807318.482027216,
+              "min": 6166716.6811546665,
+              "max": 9875004.641593939,
+              "mad": 67686.15956672281
+            },
+            "logical_MB_per_second": {
+              "median": 39.22927392810887,
+              "min": 24.666866724618664,
+              "max": 39.50001856637575,
+              "mad": 0.27074463826688344
+            },
+            "setup_ns": {
+              "median": 93366199,
+              "min": 92669300,
+              "max": 148820552,
+              "mad": 696899
+            },
+            "first_batch_ns": {
+              "median": 93702725,
+              "min": 93011788,
+              "max": 149334344,
+              "mad": 690937
+            },
+            "rss_kib": {
+              "median": 360248,
+              "min": 360212,
+              "max": 360352,
+              "mad": 24
+            }
+          },
+          "uproot": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 30672950,
+              "min": 30322977,
+              "max": 31850588,
+              "mad": 204307
+            },
+            "entries_per_second": {
+              "median": 34186245.535561465,
+              "min": 32922249.347484574,
+              "max": 34580806.495351695,
+              "mad": 229235.3245477304
+            },
+            "logical_MB_per_second": {
+              "median": 136.74498214224585,
+              "min": 131.6889973899383,
+              "max": 138.32322598140678,
+              "mad": 0.9169412981909204
+            },
+            "setup_ns": {
+              "median": 9685664,
+              "min": 9549797,
+              "max": 10231166,
+              "mad": 107713
+            },
+            "first_batch_ns": {
+              "median": 10294326,
+              "min": 10161695,
+              "max": 10936240,
+              "mad": 111902
+            },
+            "rss_kib": {
+              "median": 68900,
+              "min": 68472,
+              "max": 68988,
+              "mad": 60
+            }
+          }
+        },
+        "write": {
+          "froot": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 123278581,
+              "min": 116289358,
+              "max": 160505589,
+              "mad": 6989223
+            },
+            "entries_per_second": {
+              "median": 8505881.488042112,
+              "min": 6533062.22252485,
+              "max": 9017101.97763754,
+              "mad": 511220.4895954281
+            },
+            "logical_MB_per_second": {
+              "median": 34.02352595216845,
+              "min": 26.132248890099397,
+              "max": 36.068407910550164,
+              "mad": 2.0448819583817155
+            },
+            "setup_ns": {
+              "median": 6627489,
+              "min": 1838207,
+              "max": 18282880,
+              "mad": 1008438
+            },
+            "finish_ns": {
+              "median": 8544235,
+              "min": 6690958,
+              "max": 26808088,
+              "mad": 1853277
+            },
+            "input_preparation_ns": {
+              "median": 2270105,
+              "min": 2219899,
+              "max": 2381035,
+              "mad": 31250
+            },
+            "rss_kib": {
+              "median": 7584,
+              "min": 7456,
+              "max": 7600,
+              "mad": 16
+            },
+            "accounted_peak_bytes": {
+              "median": 1236612,
+              "min": 1236612,
+              "max": 1236612,
+              "mad": 0
+            }
+          },
+          "ROOT": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 309344120,
+              "min": 269206049,
+              "max": 320832360,
+              "mad": 11488240
+            },
+            "entries_per_second": {
+              "median": 3389729.85812693,
+              "min": 3268351.7335969475,
+              "max": 3895131.643197215,
+              "mad": 121378.12452998245
+            },
+            "logical_MB_per_second": {
+              "median": 13.55891943250772,
+              "min": 13.07340693438779,
+              "max": 15.58052657278886,
+              "mad": 0.48551249811992925
+            },
+            "setup_ns": {
+              "median": 52925580,
+              "min": 49306554,
+              "max": 100494876,
+              "mad": 3619026
+            },
+            "finish_ns": {
+              "median": 61314370,
+              "min": 56987806,
+              "max": 106972271,
+              "mad": 3059959
+            },
+            "input_preparation_ns": {
+              "median": 2743972,
+              "min": 2706791,
+              "max": 2806049,
+              "mad": 12514
+            },
+            "rss_kib": {
+              "median": 368160,
+              "min": 368088,
+              "max": 368436,
+              "mad": 12
+            }
+          },
+          "uproot": {
+            "valid_trials": 7,
+            "invalid_trials": 0,
+            "elapsed_ns": {
+              "median": 136225795,
+              "min": 131696627,
+              "max": 186653148,
+              "mad": 4529168
+            },
+            "entries_per_second": {
+              "median": 7697462.877717102,
+              "min": 5617869.354124153,
+              "max": 7962185.698195596,
+              "mad": 264722.8204784943
+            },
+            "logical_MB_per_second": {
+              "median": 30.78985151086841,
+              "min": 22.47147741649661,
+              "max": 31.848742792782385,
+              "mad": 1.0588912819139757
+            },
+            "setup_ns": {
+              "median": 1478157,
+              "min": 1440926,
+              "max": 1522420,
+              "mad": 18736
+            },
+            "finish_ns": {
+              "median": 7549623,
+              "min": 5450622,
+              "max": 60216664,
+              "mad": 2099001
+            },
+            "input_preparation_ns": {
+              "median": 14113682,
+              "min": 12911999,
+              "max": 15489285,
+              "mad": 147910
+            },
+            "rss_kib": {
+              "median": 87832,
+              "min": 87808,
+              "max": 87916,
+              "mad": 24
+            }
+          }
+        }
+      }
+    }
+  }
+}
