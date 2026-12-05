@@ -1,0 +1,46 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "files": {
+    "mixed-raw": {
+      "size_bytes": 22801,
+      "sha256": "413482c7afee67ffafb99944f4e965a1d4f22f07eaeecc8cabb46cbc1d6e0ef4",
+      "inventory": [
+        "ntuple events entries 2 header 266 495 495 footer 1551 208 208",
+        "field 0 18446744073709551614 event std::int32_t",
+        "field 1 18446744073709551614 hits std::vector<std::int32_t>",
+        "field 2 1 _0 std::int32_t",
+        "field 3 18446744073709551614 pair std::array<float,2>",
+        "field 4 3 _0 float",
+        "column 0 0 7 32",
+        "column 1 1 15 64",
+        "column 2 2 7 32",
+        "column 3 4 12 32",
+        "group 0 1 1",
+        "group 1 1 1",
+        "ntuple empty entries 0 header 4543 179 179 footer 4764 112 112",
+        "field 0 18446744073709551614 value std::int32_t",
+        "column 0 0 7 32"
+      ]
+    },
+    "compressed": {
+      "size_bytes": 2688,
+      "sha256": "9f584174473bc32d4aa0f32cb573c3e2980b7a2a23f387662efba2ebdd9ac041",
+      "inventory": [
+        "ntuple events entries 2 header 266 229 2529 footer 1003 83 208",
+        "field 0 18446744073709551614 event std::int32_t",
+        "field 1 18446744073709551614 hits std::vector<std::int32_t>",
+        "field 2 1 _0 std::int32_t",
+        "field 3 18446744073709551614 pair std::array<float,2>",
+        "field 4 3 _0 float",
+        "column 0 0 19 32",
+        "column 1 1 27 64",
+        "column 2 2 19 32",
+        "column 3 4 24 32",
+        "group 0 1 1",
+        "group 1 1 1"
+      ]
+    }
+  }
+}

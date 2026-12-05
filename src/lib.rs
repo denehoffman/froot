@@ -1,4 +1,4 @@
-//! ROOT-file inspection and retained scalar TTree batches through exact byte sources.
+//! ROOT-file and RNTuple metadata inspection and retained TTree batches through exact byte sources.
 #![doc = include_str!("../README.md")]
 mod batch;
 mod cancellation;
@@ -10,6 +10,7 @@ pub mod io;
 mod mapping;
 mod parallel;
 mod resources;
+mod rntuple;
 mod schema;
 mod strings;
 mod ttree;
@@ -28,6 +29,10 @@ pub use parallel::ParallelOptions;
 pub use resources::{
     Accounting, BudgetBasis, BudgetBuffer, CapacityBasis, CgroupKind, MemoryBudget, ReadOptions,
     Reservation,
+};
+pub use rntuple::{
+    RNTuple, RNTupleCapabilities, RNTupleClusterGroup, RNTupleColumnId, RNTupleEnvelopeExtent,
+    RNTupleField, RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn, RNTupleVersion,
 };
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
 pub use strings::StringEncoding;

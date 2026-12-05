@@ -4,10 +4,11 @@
   "lz4_dependency_features": [
     "froot v0.1.0 [lz4]",
     "lz4_flex v0.14.0 [checked-decode,safe-decode]",
-    "xxhash-rust v0.8.19 [xxh64]"
+    "xxhash-rust v0.8.19 [xxh3,xxh64]"
   ],
   "raw_dependency_features": [
-    "froot v0.1.0 []"
+    "froot v0.1.0 []",
+    "xxhash-rust v0.8.19 [xxh3]"
   ],
   "size_bytes": 72469,
   "sha256": "3c5538801869f06c6feaab17ea294ddbb99ca5e36ef863de1ecf7d9c52ac8fd1",

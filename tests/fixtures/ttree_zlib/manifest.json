@@ -9,10 +9,12 @@
     "miniz_oxide v0.9.1 [simd,simd-adler32,with-alloc]",
     "adler2 v2.0.1 []",
     "simd-adler32 v0.3.10 []",
-    "simd-adler32 v0.3.10 []"
+    "simd-adler32 v0.3.10 []",
+    "xxhash-rust v0.8.19 [xxh3]"
   ],
   "raw_dependency_features": [
-    "froot v0.1.0 []"
+    "froot v0.1.0 []",
+    "xxhash-rust v0.8.19 [xxh3]"
   ],
   "test_oracle_dependency_features": [
     "froot v0.1.0 [zlib]",
@@ -21,6 +23,7 @@
     "adler2 v2.0.1 []",
     "simd-adler32 v0.3.10 []",
     "simd-adler32 v0.3.10 []",
+    "xxhash-rust v0.8.19 [xxh3]",
     "flate2 v1.1.10 [any_impl,miniz_oxide]",
     "crc32fast v1.5.2 []",
     "cfg-if v1.0.5 []",

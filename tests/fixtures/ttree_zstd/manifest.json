@@ -4,6 +4,7 @@
   "root_native_zstd_version": 10507,
   "bundled_dependency_features": [
     "froot v0.1.0 [zstd]",
+    "xxhash-rust v0.8.19 [xxh3]",
     "zstd-sys v2.1.1+zstd.1.5.7 [experimental,std,vendored]",
     "cc v1.12.0 [parallel]",
     "find-msvc-tools v0.1.16 []",
@@ -14,7 +15,8 @@
     "pkg-config v0.3.34 []"
   ],
   "raw_dependency_features": [
-    "froot v0.1.0 []"
+    "froot v0.1.0 []",
+    "xxhash-rust v0.8.19 [xxh3]"
   ],
   "files": {
     "ordinary": {

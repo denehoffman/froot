@@ -254,10 +254,19 @@ impl<S: ByteSource> RootFile<S> {
         key: &KeyDescriptor<'_>,
         class: &[u8],
     ) -> Result<BudgetBuffer, Error> {
+        self.payload_in(key, class, self.root_offset)
+    }
+
+    pub(crate) fn payload_in(
+        &self,
+        key: &KeyDescriptor<'_>,
+        class: &[u8],
+        directory_offset: u64,
+    ) -> Result<BudgetBuffer, Error> {
         if !key
             .owner
             .is_some_and(|owner| std::ptr::eq(owner, self.accounting.identity()))
-            || key.parent_offset != self.root_offset
+            || key.parent_offset != directory_offset
         {
             return Err(Error::new(
                 ErrorKind::InvalidHandle,
@@ -340,6 +349,12 @@ impl<S: ByteSource> RootFile<S> {
             catalog: self.catalog.clone(),
         }
     }
+
+    /// Inspect a finalized RNTuple key from the root directory of this file.
+    pub fn open_rntuple(&self, key: &KeyDescriptor<'_>) -> Result<crate::RNTuple<'_, S>, Error> {
+        crate::rntuple::open(self, self.root_offset, key)
+    }
+
     pub fn keys(&self) -> Keys<'_> {
         self.catalog.keys()
     }
@@ -386,6 +401,11 @@ impl<'a, S: ByteSource> Directory<'a, S> {
     }
     pub fn key_catalog(&self) -> KeyCatalog {
         self.catalog.clone()
+    }
+
+    /// Inspect a finalized RNTuple key from this file and directory.
+    pub fn open_rntuple(&self, key: &KeyDescriptor<'_>) -> Result<crate::RNTuple<'a, S>, Error> {
+        crate::rntuple::open(self.file, self.offset, key)
     }
 
     /// Open only a supported directory key from this owner and this directory.

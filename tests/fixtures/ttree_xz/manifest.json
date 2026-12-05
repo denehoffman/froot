@@ -11,10 +11,12 @@
     "libc v0.2.191 [default,std]",
     "libc v0.2.191 [default,std]",
     "shlex v2.0.1 [default,std]",
-    "pkg-config v0.3.34 []"
+    "pkg-config v0.3.34 []",
+    "xxhash-rust v0.8.19 [xxh3]"
   ],
   "raw_dependency_features": [
-    "froot v0.1.0 []"
+    "froot v0.1.0 []",
+    "xxhash-rust v0.8.19 [xxh3]"
   ],
   "fixture": {
     "size_bytes": 8178,

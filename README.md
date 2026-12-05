@@ -57,6 +57,27 @@ assert_eq!(nested.key_latest(b"same")?.unwrap().title(), b"nested value");
 # }
 ```
 
+Use `open_rntuple` on the directory that owns a finalized `ROOT::RNTuple` key.
+Discovery exposes the anchor version, field hierarchy, physical column encodings,
+and cluster group entry ranges. `capabilities()` reports discovery, value reads,
+and writes independently. The current epoch-1 slice provides discovery for the
+zero-feature baseline. See the [discovery fixture](tests/fixtures/rntuple_discovery/README.md).
+
+```rust
+use froot::{ReadOptions, RootFile, io::MemorySource};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rntuple_discovery/mixed-raw.root"));
+let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(32_768)?)?;
+let keys = file.key_catalog();
+let ntuple = file.open_rntuple(&keys.key_latest(b"events")?.unwrap())?;
+assert_eq!(ntuple.entries(), 2);
+assert_eq!(ntuple.fields().next().unwrap().name, "event");
+assert_eq!(ntuple.physical_columns()[0].bits_on_storage, 32);
+# Ok(())
+# }
+```
+
 For a local file, use `RootFile::open(path, options)`. External implementations
 use the public `ByteSource` trait without mandatory `Send`/`Sync` bounds;
 `FileSource`, `MemorySource`, and `CursorSource` supply standard adapters.
@@ -975,6 +996,7 @@ Pinned producer/readback checks run separately:
 
 ```sh
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
+direnv exec . python3 tests/fixtures/rntuple_discovery/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_lz4/verify.py --verify

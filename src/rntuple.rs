@@ -1,0 +1,227 @@
+//! Metadata discovery for RNTuples embedded as keys in a ROOT file.
+
+mod layout;
+mod wire;
+
+use crate::resources::BudgetArray;
+use crate::{BudgetBuffer, Error, KeyDescriptor, RootFile, io::ByteSource};
+use layout::{Anchor, Header, cluster_groups, validate_page_list};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RNTupleCapabilities {
+    pub discover: bool,
+    pub read: bool,
+    pub write: bool,
+}
+
+/// RNTuple binary format version. The ROOT key's anchor class is versioned separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RNTupleVersion {
+    pub epoch: u16,
+    pub major: u16,
+    pub minor: u16,
+    pub patch: u16,
+}
+
+/// A physical envelope location in the owning file and its decoded byte length.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RNTupleEnvelopeExtent {
+    pub offset: u64,
+    pub stored_bytes: u64,
+    pub decoded_bytes: u64,
+}
+
+/// Ordinal in this RNTuple's on-disk field list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct RNTupleFieldId(u32);
+
+impl RNTupleFieldId {
+    pub fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// Ordinal in this RNTuple's on-disk physical column list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct RNTupleColumnId(u32);
+
+impl RNTupleColumnId {
+    pub fn index(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RNTupleFieldRole {
+    #[default]
+    Plain,
+    Collection,
+    Record,
+    Variant,
+    Streamer,
+    Unknown(u16),
+}
+
+/// An on-disk field record. Top-level fields have no parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RNTupleField<'a> {
+    pub id: RNTupleFieldId,
+    pub parent: Option<RNTupleFieldId>,
+    pub role: RNTupleFieldRole,
+    pub name: &'a str,
+    pub type_name: &'a str,
+    pub type_alias: &'a str,
+    pub description: &'a str,
+    pub field_version: u32,
+    pub type_version: u32,
+    pub repetitions: Option<u64>,
+    pub type_checksum: Option<u32>,
+}
+
+/// The on-disk encoding of a physical column and its field association.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RNTuplePhysicalColumn {
+    pub id: RNTupleColumnId,
+    pub field: RNTupleFieldId,
+    /// The binary format's encoding number, including unfamiliar type codes.
+    pub type_code: u16,
+    pub bits_on_storage: u16,
+    pub representation_index: u16,
+}
+
+/// A cluster group's global entry range and its physical page-list extent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RNTupleClusterGroup {
+    pub first_entry: u64,
+    pub entry_span: u64,
+    pub clusters: u32,
+    pub page_list: RNTupleEnvelopeExtent,
+}
+
+/// Finalized RNTuple metadata tied to the file that supplied the anchor key.
+/// Metadata buffers are retained under the file owner's memory budget.
+pub struct RNTuple<'a, S> {
+    file: &'a RootFile<S>,
+    directory_offset: u64,
+    key_offset: u64,
+    key_cycle: i16,
+    key_name: BudgetBuffer,
+    anchor: Anchor,
+    header: Header,
+    groups: BudgetArray<RNTupleClusterGroup>,
+    entries: u64,
+}
+
+impl<S: ByteSource> RNTuple<'_, S> {
+    pub fn source(&self) -> &S {
+        self.file.source()
+    }
+
+    pub fn key_offset(&self) -> u64 {
+        self.key_offset
+    }
+
+    pub fn key_cycle(&self) -> i16 {
+        self.key_cycle
+    }
+
+    pub fn directory_offset(&self) -> u64 {
+        self.directory_offset
+    }
+
+    /// The literal name in the ROOT key directory.
+    pub fn key_name(&self) -> &[u8] {
+        self.key_name.as_slice()
+    }
+
+    /// The name stored in the RNTuple header.
+    pub fn name(&self) -> &str {
+        self.header.name.get(self.header.bytes.as_slice())
+    }
+
+    pub fn description(&self) -> &str {
+        self.header.description.get(self.header.bytes.as_slice())
+    }
+
+    pub fn writer_identifier(&self) -> &str {
+        self.header.writer.get(self.header.bytes.as_slice())
+    }
+
+    pub fn version(&self) -> RNTupleVersion {
+        self.anchor.version
+    }
+
+    pub fn anchor_class_version(&self) -> u16 {
+        self.anchor.class_version
+    }
+
+    pub fn header(&self) -> RNTupleEnvelopeExtent {
+        self.anchor.header
+    }
+
+    pub fn footer(&self) -> RNTupleEnvelopeExtent {
+        self.anchor.footer
+    }
+
+    pub fn capabilities(&self) -> RNTupleCapabilities {
+        RNTupleCapabilities {
+            discover: true,
+            read: false,
+            write: false,
+        }
+    }
+
+    pub fn entries(&self) -> u64 {
+        self.entries
+    }
+
+    pub fn fields(&self) -> impl ExactSizeIterator<Item = RNTupleField<'_>> {
+        let bytes = self.header.bytes.as_slice();
+        self.header
+            .fields
+            .as_slice()
+            .iter()
+            .map(move |field| field.view(bytes))
+    }
+
+    pub fn physical_columns(&self) -> &[RNTuplePhysicalColumn] {
+        self.header.columns.as_slice()
+    }
+
+    pub fn cluster_groups(&self) -> &[RNTupleClusterGroup] {
+        self.groups.as_slice()
+    }
+}
+
+pub(crate) fn open<'a, S: ByteSource>(
+    file: &'a RootFile<S>,
+    directory_offset: u64,
+    key: &KeyDescriptor<'_>,
+) -> Result<RNTuple<'a, S>, Error> {
+    let payload = file.payload_in(key, b"ROOT::RNTuple", directory_offset)?;
+    let anchor = Anchor::parse(file, *key, payload.as_slice())
+        .map_err(|error| key.attribute_payload_error(error))?;
+    drop(payload);
+
+    let header = Header::parse(file, anchor.header)?;
+    let (groups, entries) = cluster_groups(file, &anchor, header.checksum)?;
+    for group in groups.as_slice() {
+        validate_page_list(file, group, &header)?;
+    }
+    file.check_cancelled("completing RNTuple discovery", key.offset())?;
+    let mut key_name =
+        file.memory_budget()
+            .allocate_at(key.name().len(), "RNTuple key name", key.offset())?;
+    key_name.as_mut_slice().copy_from_slice(key.name());
+    Ok(RNTuple {
+        file,
+        directory_offset,
+        key_offset: key.offset(),
+        key_cycle: key.cycle(),
+        key_name,
+        anchor,
+        header,
+        groups,
+        entries,
+    })
+}
