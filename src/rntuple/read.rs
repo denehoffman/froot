@@ -27,6 +27,9 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
         }
         let logical = self.read_schema.fields.as_slice()[field.index];
         let selection = logical.selection.ok_or_else(|| {
+            if let Some(error) = self.read_schema.collection_probe_error(logical.source) {
+                return error;
+            }
             let stored = self.header.fields.as_slice()[logical.source];
             let reason = if stored.role == super::RNTupleFieldRole::Streamer {
                 "RNTuple streamed field has no exact qualified decoder"
@@ -231,8 +234,9 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                 entries,
                 self.byte_target,
                 columns,
-                self.ntuple.read_schema.decoders.as_slice()[index]
-                    .as_ref()
+                self.ntuple
+                    .read_schema
+                    .decoder(index)
                     .expect("bound streamer"),
                 self.previous_pages,
             )
@@ -344,7 +348,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             let expected = fixed.element_range(cluster.entries.clone());
             let cluster_pages = cluster
                 .pages(
-                    self.ntuple,
+                    &self.ntuple.page_source(),
                     fixed.column,
                     expected.end - expected.start,
                     Some(expected.start),

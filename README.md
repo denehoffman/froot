@@ -90,6 +90,10 @@ Use `open_rntuple_with_registry()` to bind an external streamed decoder.
 The RNTuple uses its embedded StreamerInfo and the field's declared class
 version to prepare an exact registration. See the
 [custom streamer fixture](tests/fixtures/rntuple_custom_streamers/README.md).
+Objectwise `TClonesArray` version 4 fields bind their contained class from the
+first serialized value. The shared sequence preserves the slot count and
+validity, including trailing holes. See the
+[objectwise clones fixture](tests/fixtures/rntuple_clones/README.md).
 For strings, `column.as_bytes()` preserves every byte. Call `utf8(row)` for
 checked text conversion. See the [native field](tests/fixtures/rntuple_native/README.md),
 [split scalar](tests/fixtures/rntuple_split/README.md), [string](tests/fixtures/rntuple_strings/README.md),
@@ -138,7 +142,9 @@ admits these top-level targets alongside native scalars, fixed arrays, and
 strings. Use `RNTupleWriteField::CustomStreamed` with an exact `EncodeTarget`
 and `RNTupleWriter::new_fields_with_registry()` for externally registered
 encoders. The encoder registry supplies output class declarations independently
-of the decoder registry.
+of the decoder registry. For objectwise `TClonesArray` targets, call
+`EncoderRegistry::register_clones()` with the contained class and the slot and
+name bounds before opening the writer.
 Optional input offsets advance by one for each present row. Variant inputs carry
 `RNTupleVariantTag::Valueless` or an alternative and its index within the append's
 compact child input.

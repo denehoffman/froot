@@ -1,12 +1,20 @@
 use super::*;
 
+pub(crate) const NAME: &[u8] = b"TClonesArray";
+pub(crate) const VERSION: u16 = 4;
+pub(crate) const CHECKSUM: u32 = 0xb6c0ca63;
+
+pub(crate) fn admits(class: crate::MetadataClass<'_>) -> bool {
+    class.name == NAME && class.version == VERSION && class.checksum == Some(CHECKSUM)
+}
+
 pub(crate) struct Selector {
     name: BudgetBuffer,
     version: u16,
     transport: DecodeTransport,
 }
 pub(crate) struct ElementSource {
-    pub(super) source: SourceClass,
+    pub(crate) source: SourceClass,
     pub(super) transport: DecodeTransport,
 }
 impl Selector {
@@ -55,11 +63,11 @@ pub(crate) fn selector(
     wire: &Wire<'_>,
     budget: &MemoryBudget,
 ) -> Result<Option<Selector>, Error> {
-    if class != b"TClonesArray" {
+    if class != NAME {
         return Ok(None);
     }
     let mut wire = wire.clone();
-    let mut body = wire.frame(4)?;
+    let mut body = wire.frame(VERSION)?;
     let transport = transport(&mut body)?;
     body.string()?;
     let bytes = body.string()?;
@@ -97,7 +105,7 @@ impl ElementPlan {
 }
 impl DecoderFactory for Clones {
     fn prepare(&self, request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Error> {
-        if request.source().checksum() != Some(0xb6c0ca63) {
+        if request.source().checksum() != Some(CHECKSUM) {
             return Err(request.error(
                 ErrorKind::Unsupported,
                 "unqualified TClonesArray declaration",

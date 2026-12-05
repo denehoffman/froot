@@ -1,5 +1,5 @@
 use super::{
-    RNTuple, RNTupleClusterGroup, RNTupleColumnId, RNTuplePhysicalColumn,
+    PageSource, RNTupleClusterGroup, RNTupleColumnId, RNTuplePhysicalColumn,
     layout::Header,
     native::packed_bytes,
     wire::{self, Wire},
@@ -118,10 +118,10 @@ impl Cluster<'_> {
 
     fn active_column<S: ByteSource>(
         &self,
-        ntuple: &RNTuple<'_, S>,
+        source: &PageSource<'_, S>,
         column: RNTuplePhysicalColumn,
     ) -> Result<RNTuplePhysicalColumn, Error> {
-        let header = &ntuple.header;
+        let header = source.header;
         let Some(routes) = &header.routes else {
             return Ok(column);
         };
@@ -139,7 +139,7 @@ impl Cluster<'_> {
         let mut frames = self.columns.clone();
         let mut next = 0;
         for (ordinal, representation) in set.representations().enumerate() {
-            ntuple
+            source
                 .file
                 .check_cancelled("selecting RNTuple column representation", frames.offset())?;
             // Pre-extension clusters omit new physical columns altogether.
@@ -200,14 +200,14 @@ impl Cluster<'_> {
 
     pub(super) fn pages<S: ByteSource>(
         &self,
-        ntuple: &RNTuple<'_, S>,
+        source: &PageSource<'_, S>,
         column: RNTuplePhysicalColumn,
         expected_count: u64,
         expected_start: Option<u64>,
     ) -> Result<ColumnPages, Error> {
-        let column = self.active_column(ntuple, column)?;
+        let column = self.active_column(source, column)?;
         let id = column.id.index() as usize;
-        let first = ntuple.header.footer_first(id).unwrap_or(0);
+        let first = source.header.footer_first(id).unwrap_or(0);
         let mut prefix = 0;
         if first > 0 {
             let start = expected_start.ok_or_else(|| {
@@ -228,7 +228,7 @@ impl Cluster<'_> {
                 .checked_add(expected_count)
                 .ok_or_else(|| self.columns.bad("RNTuple column element range overflow"))?;
             let mut pages = BudgetArray::filled(
-                &ntuple.file.memory_budget(),
+                &source.file.memory_budget(),
                 usize::from(prefix != 0),
                 Page::default(),
                 self.columns.offset(),
@@ -247,7 +247,7 @@ impl Cluster<'_> {
             return Err(wire.bad("RNTuple page count exceeds its cluster column elements"));
         }
         let mut pages = BudgetArray::filled(
-            &ntuple.file.memory_budget(),
+            &source.file.memory_budget(),
             count + usize::from(prefix != 0),
             Page::default(),
             wire.offset(),
@@ -255,10 +255,10 @@ impl Cluster<'_> {
         let (zero_page, stored_pages) = pages.as_mut_slice().split_at_mut(usize::from(prefix != 0));
         let mut length = 0;
         for page in &mut *stored_pages {
-            ntuple
+            source
                 .file
                 .check_cancelled("parsing RNTuple page locations", wire.offset())?;
-            *page = Page::parse(&mut wire, ntuple, column, length, real_count)?;
+            *page = Page::parse(&mut wire, source, column, length, real_count)?;
             length = page.end;
         }
         let offset = wire.u64()? as i64;
@@ -425,7 +425,7 @@ impl Page {
 
     fn parse<S: ByteSource>(
         wire: &mut Wire<'_>,
-        ntuple: &RNTuple<'_, S>,
+        source: &PageSource<'_, S>,
         column: RNTuplePhysicalColumn,
         first: u64,
         cluster_end: u64,
@@ -452,22 +452,22 @@ impl Page {
             stored,
             checksummed: elements < 0,
         };
-        let file = ntuple.file;
+        let file = source.file;
         if u64::from(stored.get()) > packed_bytes(column.bits_on_storage, count)
             || offset < file.source_begin()
             || location.sealed_bytes() > file.source_end().saturating_sub(offset)
         {
             return Err(wire.bad("invalid RNTuple sealed page extent"));
         }
-        if ntuple.anchor.max_key_size() != 0
-            && location.sealed_bytes() > ntuple.anchor.max_key_size()
+        if source.anchor.max_key_size() != 0
+            && location.sealed_bytes() > source.anchor.max_key_size()
         {
             return Err(wire.unsupported("RNTuple sealed page spans multiple blobs"));
         }
         let span = offset..location.byte_end();
-        let page_lists = ntuple.page_lists.as_slice();
+        let page_lists = source.page_lists;
         let next = page_lists.partition_point(|extent| extent.end() <= span.start);
-        if ntuple.anchor.overlaps_metadata(&span)
+        if source.anchor.overlaps_metadata(&span)
             || page_lists
                 .get(next)
                 .is_some_and(|extent| extent.overlaps_range(&span))

@@ -1,4 +1,4 @@
-use std::{fmt, io};
+use std::{fmt, io, sync::Arc};
 
 /// Known dataset/field/entry coordinates and the owner's observed accounting
 /// at a failed read attempt. Unknown coordinates remain absent.
@@ -38,9 +38,9 @@ pub struct Error {
     details: Option<Box<ErrorDetails>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct ErrorDetails {
-    cause: Option<io::Error>,
+    cause: Option<Arc<io::Error>>,
     object: Option<crate::ObjectContext>,
     encode: Option<crate::EncodeErrorContext>,
     element_index: Option<usize>,
@@ -83,7 +83,7 @@ impl Error {
             requested_bytes,
             read_context: None,
             details: Some(Box::new(ErrorDetails {
-                cause: Some(cause),
+                cause: Some(Arc::new(cause)),
                 object: None,
                 encode: None,
                 element_index: None,
@@ -126,11 +126,30 @@ impl Error {
         self.details.get_or_insert_with(Default::default).object = Some(context);
     }
     pub(crate) fn io_cause(&self) -> Option<&io::Error> {
-        self.details.as_ref().and_then(|d| d.cause.as_ref())
+        self.details.as_ref().and_then(|d| d.cause.as_deref())
     }
     pub(crate) fn set_cause(&mut self, cause: io::Error) {
-        self.details.get_or_insert_with(Default::default).cause = Some(cause);
+        self.details.get_or_insert_with(Default::default).cause = Some(Arc::new(cause));
     }
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            kind: self.kind,
+            context: self.context,
+            offset: self.offset,
+            requested_bytes: self.requested_bytes,
+            read_context: self.read_context.clone(),
+            details: self.details.clone(),
+        }
+    }
+
+    pub(crate) fn diagnostic_bytes(&self) -> u64 {
+        self.details.as_ref().map_or(0, |details| {
+            size_of::<ErrorDetails>() as u64
+                + u64::from(details.cause.is_some())
+                    * (size_of::<io::Error>() + 2 * size_of::<usize>()) as u64
+        })
+    }
+
     /// A custom codec or mapping error; the framework adds available operation
     /// context during preparation and decoding.
     pub fn codec(kind: ErrorKind, context: &'static str) -> Self {

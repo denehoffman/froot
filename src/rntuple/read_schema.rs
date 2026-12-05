@@ -1,15 +1,15 @@
 use super::{
-    BYTE_COLUMN, CHAR_COLUMN, MAX_VARIANT_CASES, RNTupleFieldRole, RNTuplePhysicalColumn,
-    RNTupleStreamedClass, SWITCH_COLUMN,
+    BYTE_COLUMN, CHAR_COLUMN, MAX_VARIANT_CASES, PageSource, RNTupleFieldRole,
+    RNTuplePhysicalColumn, RNTupleStreamedClass, SWITCH_COLUMN,
     columns::cardinality,
     index::IndexEncoding,
     layout::{Field, Header, StreamerInfo},
     native::Native,
-    variant_child_name,
+    strings, variant_child_name,
 };
 use crate::{
-    DecoderRegistry, Error, ErrorKind, MemoryBudget, PreparedDecoder, PrimitiveType, RootFile,
-    Schema, Shape, io::ByteSource, resources::BudgetArray,
+    DecoderRegistry, Error, ErrorKind, PreparedDecoder, PrimitiveType, ReadContext, Reservation,
+    Schema, Shape, decoder::clones, io::ByteSource, resources::BudgetArray,
 };
 use std::ops::Range;
 
@@ -29,6 +29,16 @@ impl Mapping {
         } else {
             self.multiple |= self.second.replace(column).is_some();
         }
+    }
+
+    fn streamed_columns(self) -> Option<ByteColumns> {
+        let index = self.column?;
+        let bytes = self.second?;
+        (self.child.is_none()
+            && !self.multiple
+            && IndexEncoding::from_code(index.type_code).is_some()
+            && bytes.type_code == BYTE_COLUMN)
+            .then_some(ByteColumns { index, bytes })
     }
 }
 
@@ -131,25 +141,49 @@ pub(super) struct LogicalField {
     child: Option<usize>,
 }
 
+struct CollectionProbeFailure {
+    error: Error,
+    _charge: Reservation,
+}
+
+type StreamedBindings = BudgetArray<Option<Result<PreparedDecoder, Box<CollectionProbeFailure>>>>;
+
+fn decoder(bindings: &StreamedBindings, index: usize) -> Option<&PreparedDecoder> {
+    bindings.as_slice().get(index)?.as_ref()?.as_ref().ok()
+}
+
 pub(super) struct ReadSchema {
     pub(super) schema: Schema,
     pub(super) fields: BudgetArray<LogicalField>,
-    pub(super) decoders: BudgetArray<Option<PreparedDecoder>>,
+    decoders: StreamedBindings,
 }
 
 impl ReadSchema {
+    pub(super) fn decoder(&self, index: usize) -> Option<&PreparedDecoder> {
+        decoder(&self.decoders, index)
+    }
+
+    pub(super) fn collection_probe_error(&self, source: usize) -> Option<Error> {
+        let failure = self
+            .decoders
+            .as_slice()
+            .get(source)?
+            .as_ref()?
+            .as_ref()
+            .err()?;
+        Some(failure.error.duplicate())
+    }
+
     pub(super) fn build<S: ByteSource>(
-        file: &RootFile<S>,
-        header: &mut Header,
-        offset: u64,
+        pages: &PageSource<'_, S>,
+        info: Option<StreamerInfo>,
         entries: u64,
         registry: Option<&DecoderRegistry>,
     ) -> Result<Self, Error> {
-        let info = header.streamer_info.take();
+        let (file, header, offset) = (pages.file, pages.header, pages.key_offset);
         let stored = header.fields.as_slice();
         let bytes = header.bytes.as_slice();
         let budget = file.memory_budget();
-        let decoders = prepare_decoders(info, stored, bytes, &budget, registry)?;
         let count = stored.len();
         let mut mapping = BudgetArray::filled(&budget, count, Mapping::default(), offset)?;
         let physical = header.columns.as_slice();
@@ -187,6 +221,7 @@ impl ReadSchema {
             };
         }
         let mapping = mapping.as_slice();
+        let decoders = prepare_decoders(pages, info, mapping, registry)?;
         let siblings = |first| std::iter::successors(first, |&at: &usize| mapping[at].sibling);
         let mut bound = BudgetArray::filled(&budget, count, BoundField::default(), offset)?;
         let mut axes = BudgetArray::filled(&budget, count, 0usize, offset)?;
@@ -212,19 +247,10 @@ impl ReadSchema {
             let mut depth = 0;
             let mut span = (used, used);
             let selection = if field.role == RNTupleFieldRole::Streamer {
-                match (relation.column, relation.second) {
-                    (Some(index), Some(data))
-                        if field.parent.is_none()
-                            && decoders.as_slice().get(i).is_some_and(Option::is_some)
-                            && relation.child.is_none()
-                            && !relation.multiple
-                            && IndexEncoding::from_code(index.type_code).is_some()
-                            && data.type_code == BYTE_COLUMN =>
-                    {
-                        Some(Selection::Streamed(ByteColumns { index, bytes: data }, i))
-                    }
-                    _ => None,
-                }
+                relation
+                    .streamed_columns()
+                    .filter(|_| decoder(&decoders, i).is_some())
+                    .map(|columns| Selection::Streamed(columns, i))
             } else if let Some(kind) = cardinality(field.type_name.bytes(bytes))
                 && field.projection.is_some()
                 && field.is_plain_v0()
@@ -427,9 +453,9 @@ impl ReadSchema {
             fields.as_slice()[..schema.len()]
                 .iter()
                 .map(|field| match field.selection {
-                    Some(Selection::Streamed(_, index)) => decoders.as_slice()[index]
-                        .as_ref()
-                        .map(PreparedDecoder::schema),
+                    Some(Selection::Streamed(_, index)) => {
+                        decoder(&decoders, index).map(PreparedDecoder::schema)
+                    }
                     _ => None,
                 }),
         )?;
@@ -448,39 +474,44 @@ impl ReadSchema {
     }
 }
 
-fn prepare_decoders(
+fn prepare_decoders<S: ByteSource>(
+    pages: &PageSource<'_, S>,
     info: Option<StreamerInfo>,
-    fields: &[Field],
-    bytes: &[u8],
-    budget: &MemoryBudget,
+    mapping: &[Mapping],
     supplied: Option<&DecoderRegistry>,
-) -> Result<BudgetArray<Option<PreparedDecoder>>, Error> {
+) -> Result<StreamedBindings, Error> {
+    let budget = pages.file.memory_budget();
+    let fields = pages.header.fields.as_slice();
+    let bytes = pages.header.bytes.as_slice();
     let candidates = || {
         fields
             .iter()
-            .copied()
+            .zip(mapping)
             .enumerate()
-            .filter_map(|(index, field)| {
+            .filter_map(|(index, (field, columns))| {
                 let evidence = field.streamed_metadata(bytes)?;
-                let builtin = RNTupleStreamedClass::from_descriptor(
-                    evidence.name,
-                    u32::from(evidence.version),
-                    evidence.checksum,
-                )
-                .is_some();
+                let columns = columns.streamed_columns()?;
+                let clones = clones::admits(evidence);
+                let builtin = clones
+                    || RNTupleStreamedClass::from_descriptor(
+                        evidence.name,
+                        u32::from(evidence.version),
+                        evidence.checksum,
+                    )
+                    .is_some();
                 let registered = supplied.map_or(builtin, |registry| {
                     registry.has_registration(evidence.name, evidence.version, !builtin)
                 });
-                (field.parent.is_none() && registered).then_some((index, evidence))
+                (field.parent.is_none() && registered).then_some((index, columns, evidence, clones))
             })
     };
     let Some(info) = info.filter(|_| candidates().next().is_some()) else {
-        return BudgetArray::empty_slots(budget, 0);
+        return BudgetArray::empty_slots(&budget, 0);
     };
     let catalog = match info.parse() {
         Ok(catalog) => catalog,
         Err(error) if error.kind == ErrorKind::Unsupported => {
-            return BudgetArray::empty_slots(budget, 0);
+            return BudgetArray::empty_slots(&budget, 0);
         }
         Err(error) => return Err(error),
     };
@@ -491,26 +522,97 @@ fn prepare_decoders(
         standard = DecoderRegistry::standard();
         &standard
     };
-    let mut decoders = BudgetArray::empty_slots(budget, fields.len())?;
-    for (index, evidence) in candidates() {
-        let plan = catalog
-            .resolve(evidence.name, Some(evidence.version))
-            .and_then(|source| {
-                if evidence.checksum.is_some() && evidence.checksum != source.checksum() {
-                    return Err(Error::codec(
-                        ErrorKind::Unsupported,
-                        "RNTuple streamed field checksum differs from its catalog",
-                    ));
+    let mut decoders = BudgetArray::empty_slots(&budget, fields.len())?;
+    for (index, columns, evidence, is_clones) in candidates() {
+        let source = if is_clones {
+            catalog.streamed_clones(evidence)
+        } else {
+            catalog.resolve(evidence.name, Some(evidence.version))
+        };
+        let source = match source {
+            Ok(source) if evidence.checksum.is_none() || evidence.checksum == source.checksum() => {
+                source
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind == ErrorKind::Unsupported => continue,
+            Err(error) => return Err(error),
+        };
+        let element = if is_clones
+            && registry.needs_collection_header(evidence.name, evidence.version)
+        {
+            match clones_element(pages, columns, &catalog) {
+                Ok(element) => Some(element),
+                Err(mut error) => {
+                    let field_index = fields[..index]
+                        .iter()
+                        .filter(|field| field.parent.is_none())
+                        .count();
+                    let context = ReadContext {
+                        dataset_key_offset: pages.key_offset,
+                        field_index: Some(field_index),
+                        entries: (!pages.groups.is_empty()).then_some(0..1),
+                        accounting: budget.snapshot(),
+                    };
+                    if matches!(error.kind, ErrorKind::Cancelled | ErrorKind::Allocation) {
+                        error.read_context = Some(context);
+                        return Err(error);
+                    }
+                    error.read_context = Some(context.clone());
+                    let charge = budget
+                        .reserve(
+                            size_of::<CollectionProbeFailure>() as u64 + error.diagnostic_bytes(),
+                        )
+                        .map_err(|mut error| {
+                            error.read_context = Some(context);
+                            error
+                        })?;
+                    decoders.as_mut_slice()[index] = Some(Err(Box::new(CollectionProbeFailure {
+                        error,
+                        _charge: charge,
+                    })));
+                    continue;
                 }
-                registry.prepare(source, budget, 0)
-            });
-        match plan {
-            Ok(plan) => decoders.as_mut_slice()[index] = Some(plan),
+            }
+        } else {
+            None
+        };
+        match registry.prepare_with_element(source, &budget, 0, element) {
+            Ok(plan) => decoders.as_mut_slice()[index] = Some(Ok(plan)),
             Err(error) if error.kind == ErrorKind::Unsupported => (),
             Err(error) => return Err(error),
         }
     }
     Ok(decoders)
+}
+
+fn clones_element<S: ByteSource>(
+    pages: &PageSource<'_, S>,
+    columns: ByteColumns,
+    catalog: &crate::SourceCatalog,
+) -> Result<clones::ElementSource, Error> {
+    let selector = strings::objectwise_clones_selector(pages, columns)?.ok_or_else(|| {
+        Error::new(
+            ErrorKind::Unsupported,
+            "RNTuple TClonesArray has no serialized slot evidence",
+            pages.key_offset,
+            0,
+        )
+    })?;
+    let element = selector.resolve(catalog)?;
+    let item = &element.source;
+    if RNTupleStreamedClass::from_descriptor(
+        item.name(),
+        u32::from(item.version()),
+        item.checksum(),
+    )
+    .is_none()
+    {
+        return Err(Error::codec(
+            ErrorKind::Unsupported,
+            "unqualified RNTuple TClonesArray element class",
+        ));
+    }
+    Ok(element)
 }
 
 fn resolve(

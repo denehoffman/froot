@@ -210,6 +210,27 @@ pub struct RNTuple<'a, S> {
     entries: u64,
 }
 
+/// Inputs needed to validate and fetch pages before or after schema binding.
+struct PageSource<'a, S> {
+    file: &'a RootFile<S>,
+    anchor: &'a Anchor,
+    header: &'a Header,
+    groups: &'a [RNTupleClusterGroup],
+    page_lists: &'a [RNTupleEnvelopeExtent],
+    key_offset: u64,
+}
+
+fn groups_for(
+    groups: &[RNTupleClusterGroup],
+    entries: std::ops::Range<u64>,
+) -> impl Iterator<Item = &RNTupleClusterGroup> {
+    let first =
+        groups.partition_point(|group| group.first_entry + group.entry_span <= entries.start);
+    groups[first..]
+        .iter()
+        .take_while(move |group| group.first_entry < entries.end)
+}
+
 impl<S: ByteSource> RNTuple<'_, S> {
     pub fn source(&self) -> &S {
         self.file.source()
@@ -312,12 +333,18 @@ impl<S: ByteSource> RNTuple<'_, S> {
         &self,
         entries: std::ops::Range<u64>,
     ) -> impl Iterator<Item = &RNTupleClusterGroup> {
-        let groups = self.cluster_groups();
-        let first =
-            groups.partition_point(|group| group.first_entry + group.entry_span <= entries.start);
-        groups[first..]
-            .iter()
-            .take_while(move |group| group.first_entry < entries.end)
+        groups_for(self.groups.as_slice(), entries)
+    }
+
+    fn page_source(&self) -> PageSource<'_, S> {
+        PageSource {
+            file: self.file,
+            anchor: &self.anchor,
+            header: &self.header,
+            groups: self.groups.as_slice(),
+            page_lists: self.page_lists.as_slice(),
+            key_offset: self.key_offset,
+        }
     }
 }
 
@@ -337,7 +364,16 @@ pub(crate) fn open<'a, S: ByteSource>(
     for group in groups.groups.as_slice() {
         validate_page_list(file, group, &header)?;
     }
-    let read_schema = ReadSchema::build(file, &mut header, key.offset(), entries, registry)?;
+    let streamer_info = header.streamer_info.take();
+    let pages = PageSource {
+        file,
+        anchor: &anchor,
+        header: &header,
+        groups: groups.groups.as_slice(),
+        page_lists: groups.page_lists.as_slice(),
+        key_offset: key.offset(),
+    };
+    let read_schema = ReadSchema::build(&pages, streamer_info, entries, registry)?;
     file.check_cancelled("completing RNTuple discovery", key.offset())?;
     let mut key_name =
         file.memory_budget()

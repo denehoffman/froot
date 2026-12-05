@@ -2,7 +2,7 @@ use super::super::{encode::Counter, metadata};
 use super::{Encoder, RNTupleStreamedClass, RNTupleWriteField, wire};
 use crate::{
     BudgetBuffer, ClassDeclaration, EncodeTarget, EncoderRegistry, Error, ErrorKind, MemoryBudget,
-    PreparedEncoder, Schema, TargetClass, resources::BudgetArray,
+    MetadataClass, PreparedEncoder, Schema, TargetClass, decoder::clones, resources::BudgetArray,
 };
 use std::io::{self, Cursor, Seek, Write};
 
@@ -52,14 +52,12 @@ impl StreamedOutput {
             }
             let plan = registry.prepare(target, budget)?;
             let class = plan.target();
-            if !class.is_external()
-                && RNTupleStreamedClass::from_descriptor(
-                    class.name(),
-                    u32::from(class.version()),
-                    Some(class.checksum()),
-                )
-                .is_none()
-            {
+            let builtin_clones = clones::admits(MetadataClass {
+                name: class.name(),
+                version: class.version(),
+                checksum: Some(class.checksum()),
+            }) && plan.element_target().is_some_and(qualified_physics);
+            if !(class.is_external() || qualified_physics(class) || builtin_clones) {
                 return Err(Error::codec(
                     ErrorKind::Unsupported,
                     "RNTuple target has no admitted streamed class declaration",
@@ -108,6 +106,15 @@ impl StreamedOutput {
         let used = encoder.run(row, self.scratch.as_mut_slice())?;
         Ok(&self.scratch.as_slice()[..used])
     }
+}
+
+fn qualified_physics(class: TargetClass) -> bool {
+    RNTupleStreamedClass::from_descriptor(
+        class.name(),
+        u32::from(class.version()),
+        Some(class.checksum()),
+    )
+    .is_some()
 }
 
 fn encode_dictionary(

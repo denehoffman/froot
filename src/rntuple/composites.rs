@@ -385,7 +385,7 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             return self
                 .cluster
                 .pages(
-                    self.ntuple,
+                    &self.ntuple.page_source(),
                     selection.primary(),
                     count,
                     self.scaled_start(domain, scale)?,
@@ -462,7 +462,7 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         let column = self
             .cluster
             .pages(
-                self.ntuple,
+                &self.ntuple.page_source(),
                 physical,
                 count,
                 self.scaled_start(domain, scale)?,

@@ -1,3 +1,4 @@
+use super::clones;
 use crate::resources::BudgetArray;
 use crate::vector::{CLASS_VERSION, VectorProfile};
 use crate::wire::{ObjectMap, Pointer, Wire};
@@ -63,9 +64,31 @@ pub struct SourceClass {
     catalog: SourceCatalog,
     index: Option<usize>,
     base_checksum: Option<u32>,
-    collection: Option<VectorProfile>,
+    collection: Option<CollectionClass>,
     string: Option<crate::StringEncoding>,
 }
+#[derive(Clone, Copy)]
+enum CollectionClass {
+    Primitive(VectorProfile),
+    Clones,
+}
+
+impl CollectionClass {
+    fn name(self) -> &'static [u8] {
+        match self {
+            Self::Primitive(profile) => profile.name,
+            Self::Clones => clones::NAME,
+        }
+    }
+
+    fn version(self) -> u16 {
+        match self {
+            Self::Primitive(_) => CLASS_VERSION,
+            Self::Clones => clones::VERSION,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceBasis {
     StreamerInfo,
@@ -149,7 +172,34 @@ impl SourceCatalog {
             catalog: self.clone(),
             index: None,
             base_checksum: checksum,
-            collection: Some(profile),
+            collection: Some(CollectionClass::Primitive(profile)),
+            string: None,
+        })
+    }
+
+    /// ROOT can omit the outer custom StreamerInfo from the RNTuple catalog.
+    /// In that case the qualified field declaration supplies its own identity.
+    pub(crate) fn streamed_clones(
+        &self,
+        field: crate::MetadataClass<'_>,
+    ) -> Result<SourceClass, Error> {
+        if !clones::admits(field) {
+            return Err(Error::codec(
+                ErrorKind::Unsupported,
+                "unqualified RNTuple TClonesArray declaration",
+            ));
+        }
+        if self
+            .classes()
+            .any(|class| class.name() == field.name && class.version() == field.version)
+        {
+            return self.resolve(field.name, Some(field.version));
+        }
+        Ok(SourceClass {
+            catalog: self.clone(),
+            index: None,
+            base_checksum: field.checksum,
+            collection: Some(CollectionClass::Clones),
             string: None,
         })
     }
@@ -371,7 +421,7 @@ impl SourceClass {
             })
             .unwrap_or_else(|| {
                 self.collection
-                    .map(|profile| profile.name)
+                    .map(CollectionClass::name)
                     .or_else(|| self.string.map(|kind| kind.evidence().name))
                     .unwrap_or(b"TObject")
             })
@@ -379,10 +429,9 @@ impl SourceClass {
     pub fn version(&self) -> u16 {
         self.index
             .map(|i| self.catalog.data.classes.as_slice()[i].version)
+            .or_else(|| self.collection.map(CollectionClass::version))
             .unwrap_or(if self.string.is_some() {
                 crate::strings::VERSION
-            } else if self.collection.is_some() {
-                CLASS_VERSION
             } else {
                 1
             })

@@ -1,11 +1,11 @@
 use super::{
-    BYTE_COLUMN, CHAR_COLUMN, RNTuple, RNTupleEnvelopeExtent,
+    BYTE_COLUMN, CHAR_COLUMN, PageSource, RNTuple, RNTupleEnvelopeExtent, groups_for,
     index::IndexEncoding,
     pages::{Cluster, Page, PageList},
     read_schema::ByteColumns,
 };
 use crate::{
-    BudgetBuffer, Error, ErrorKind, EventBatch, FieldHandle, PreparedDecoder,
+    BudgetBuffer, DecodeTransport, Error, ErrorKind, EventBatch, FieldHandle, PreparedDecoder,
     io::ByteSource,
     resources::BudgetArray,
     value::{RecordBuilder, RecordStorage},
@@ -45,7 +45,7 @@ pub(super) fn decode<S: ByteSource>(
 ) -> Result<(EventBatch, PageTails), Error> {
     let charge = EventBatch::reserve_control(&ntuple.file.memory_budget())?;
     let (batch, tails) = read_batch(
-        ntuple,
+        &ntuple.page_source(),
         entries,
         byte_target,
         columns,
@@ -82,7 +82,7 @@ pub(super) fn decode_streamed<S: ByteSource>(
     let rows = (entries.end - entries.start) as usize;
     let mut storage = RecordStorage::new_field(&budget, field.schema(), field.index, rows)?;
     let (_, tails) = read_batch(
-        ntuple,
+        &ntuple.page_source(),
         entries.clone(),
         byte_target,
         columns,
@@ -133,8 +133,50 @@ pub(super) fn decode_streamed<S: ByteSource>(
     ))
 }
 
+/// Inspect the first class body to bind the collection's stored slot class.
+pub(super) fn objectwise_clones_selector<S: ByteSource>(
+    source: &PageSource<'_, S>,
+    columns: ByteColumns,
+) -> Result<Option<crate::decoder::clones::Selector>, Error> {
+    if source.groups.is_empty() {
+        return Ok(None);
+    }
+    let mut selector = None;
+    read_batch(
+        source,
+        0..1,
+        usize::MAX,
+        columns,
+        BYTE_COLUMN,
+        PageTails::default(),
+        |chunk| {
+            let bounds = chunk.offsets[0]..chunk.offsets[1];
+            let wire = crate::wire::Wire::new(&chunk.data[bounds.clone()], 0);
+            selector = crate::decoder::clones::selector(
+                crate::decoder::clones::NAME,
+                &wire,
+                &source.file.memory_budget(),
+            )
+            .and_then(|selector| {
+                if selector
+                    .as_ref()
+                    .is_some_and(|selector| selector.transport() != DecodeTransport::Objectwise)
+                {
+                    return Err(
+                        wire.unsupported("RNTuple TClonesArray requires objectwise slot evidence")
+                    );
+                }
+                Ok(selector)
+            })
+            .map_err(|error| chunk.attribute(bounds, error))?;
+            Ok(())
+        },
+    )?;
+    Ok(selector)
+}
+
 fn read_batch<S: ByteSource>(
-    ntuple: &RNTuple<'_, S>,
+    source: &PageSource<'_, S>,
     entries: Range<u64>,
     byte_target: usize,
     columns: ByteColumns,
@@ -142,7 +184,7 @@ fn read_batch<S: ByteSource>(
     mut tails: PageTails,
     mut consume: impl FnMut(ByteChunk<'_>) -> Result<(), Error>,
 ) -> Result<(ByteBatch, PageTails), Error> {
-    let file = ntuple.file;
+    let file = source.file;
     let budget = file.memory_budget();
     let count = (entries.end - entries.start) as usize;
     let mut batch = ByteBatch {
@@ -150,20 +192,20 @@ fn read_batch<S: ByteSource>(
         byte_target,
         byte_code,
         columns,
-        offsets: BudgetArray::filled(&budget, count + 1, 0usize, ntuple.key_offset)?,
+        offsets: BudgetArray::filled(&budget, count + 1, 0usize, source.key_offset)?,
         data: budget.allocate_buffer(0)?,
     };
-    for group in ntuple.groups_for(entries.clone()) {
+    for group in groups_for(source.groups, entries.clone()) {
         let extent = group.page_list;
         let wire = extent.read(file)?;
-        let mut list = PageList::open(wire.as_slice(), group, &ntuple.header)
+        let mut list = PageList::open(wire.as_slice(), group, source.header)
             .map_err(|e| extent.attribute(e))?;
         while let Some(cluster) = list.next_cluster().map_err(|e| extent.attribute(e))? {
             let first = cluster.entries.start.max(entries.start);
             let end = cluster.entries.end.min(entries.end);
             if first < end {
                 batch.append_cluster(
-                    ntuple,
+                    source,
                     cluster,
                     first..end,
                     extent,
@@ -217,7 +259,7 @@ struct ByteBatch {
 impl ByteBatch {
     fn append_cluster<S: ByteSource>(
         &mut self,
-        ntuple: &RNTuple<'_, S>,
+        source: &PageSource<'_, S>,
         cluster: Cluster<'_>,
         entries: Range<u64>,
         extent: RNTupleEnvelopeExtent,
@@ -231,10 +273,10 @@ impl ByteBatch {
                 "RNTuple string batch extent exceeds its target",
             )
         };
-        let file = ntuple.file;
+        let file = source.file;
         let mut index = cluster
             .pages(
-                ntuple,
+                source,
                 self.columns.index,
                 cluster.entries.end - cluster.entries.start,
                 Some(cluster.entries.start),
@@ -326,7 +368,7 @@ impl ByteBatch {
             return Err(resource());
         }
         let mut data = cluster
-            .pages(ntuple, self.columns.bytes, total, None)
+            .pages(source, self.columns.bytes, total, None)
             .map_err(|e| extent.attribute(e))?;
         if data.column.type_code != self.byte_code {
             return Err(extent.error(
