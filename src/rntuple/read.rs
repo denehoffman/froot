@@ -1,7 +1,8 @@
 use super::{
     RNTuple, RNTupleClusterGroup, RNTuplePhysicalColumn,
     pages::{Page, PageList},
-    read_schema::Selection,
+    read_schema::{FixedSelection, Selection},
+    strings::{self, PageTails},
 };
 use crate::{
     Error, ErrorKind, EventBatch, FieldHandle, MemoryBudget, ReadContext, Reservation,
@@ -51,7 +52,16 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
     }
 
     pub fn physical_column(&self) -> RNTuplePhysicalColumn {
-        self.selection.column
+        self.selection.primary()
+    }
+
+    /// Physical columns used by the logical field, in storage order.
+    pub fn physical_columns(&self) -> impl Iterator<Item = RNTuplePhysicalColumn> {
+        let secondary = match self.selection {
+            Selection::Fixed(_) => None,
+            Selection::Bytes(columns) => Some(columns.bytes),
+        };
+        std::iter::once(self.physical_column()).chain(secondary)
     }
 
     /// Resolve an application mapping against this field's shared schema.
@@ -81,7 +91,10 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
         ntuple
             .file
             .check_cancelled("creating RNTuple batch reader", ntuple.key_offset)?;
-        let row_bytes = self.selection.native.primitive.width() * self.selection.elements;
+        let row_bytes = match self.selection {
+            Selection::Fixed(fixed) => fixed.native.primitive.width() * fixed.elements,
+            Selection::Bytes(_) => size_of::<usize>(),
+        };
         if range.start > range.end
             || range.end > ntuple.entries()
             || event_cap == 0
@@ -106,7 +119,8 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             next: range.start,
             end: range.end,
             cap: event_cap.min(byte_target / row_bytes),
-            previous_page: None,
+            previous_pages: PageTails::default(),
+            byte_target,
             failed: false,
             _charge: charge,
         })
@@ -121,7 +135,8 @@ pub struct RNTupleBatchReader<'r, 'a, S> {
     next: u64,
     end: u64,
     cap: usize,
-    previous_page: Option<Page>,
+    previous_pages: PageTails,
+    byte_target: usize,
     failed: bool,
     _charge: Reservation,
 }
@@ -153,9 +168,9 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         let (count, result) = fit_batch(self.next..self.end, self.cap, |count| self.decode(count));
         let range = self.next..self.next + count as u64;
         match result {
-            Ok((batch, last_page)) => {
+            Ok((batch, previous_pages)) => {
                 self.next = range.end;
-                self.previous_page = Some(last_page);
+                self.previous_pages = previous_pages;
                 Ok(Some(batch))
             }
             Err(mut error) => {
@@ -171,28 +186,41 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         }
     }
 
-    fn decode(&self, count: usize) -> Result<(EventBatch, Page), Error> {
+    fn decode(&self, count: usize) -> Result<(EventBatch, PageTails), Error> {
+        let entries = self.next..self.next + count as u64;
+        match self.selection {
+            Selection::Fixed(fixed) => self.decode_fixed(count, entries, fixed),
+            Selection::Bytes(columns) => strings::decode(
+                self.ntuple,
+                &self.field,
+                entries,
+                self.byte_target,
+                columns,
+                self.previous_pages,
+            ),
+        }
+    }
+
+    fn decode_fixed(
+        &self,
+        count: usize,
+        entries: Range<u64>,
+        fixed: FixedSelection,
+    ) -> Result<(EventBatch, PageTails), Error> {
         let file = self.ntuple.file;
         file.check_cancelled("reading RNTuple batch", self.ntuple.key_offset)?;
         let budget = file.memory_budget();
-        let end = self.next + count as u64;
-        let elements = self.selection.element_range(self.next..end);
-        let element_count = count * self.selection.elements;
+        let elements = fixed.element_range(entries.clone());
+        let element_count = count * fixed.elements;
         let mut plan = PagePlan {
             storage: None,
             len: 0,
             max_pages: element_count,
         };
-        let groups = self.ntuple.cluster_groups();
-        let first =
-            groups.partition_point(|group| group.first_entry + group.entry_span <= self.next);
-        for group in &groups[first..] {
-            if group.first_entry >= end {
-                break;
-            }
-            self.plan_group(group, self.next..end, &mut plan, &budget)?;
+        for group in self.ntuple.groups_for(entries.clone()) {
+            self.plan_group(group, entries.clone(), fixed, &mut plan, &budget)?;
         }
-        let pages = plan.validated(self.previous_page)?;
+        let pages = plan.validated(self.previous_pages.bytes)?;
         let missing = || {
             Error::new(
                 ErrorKind::Malformed,
@@ -209,12 +237,12 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             return Err(missing());
         }
         let charge = EventBatch::reserve_control(&budget)?;
-        let native = self.selection.native;
+        let native = fixed.native;
         let mut values = PrimitiveColumn::new(&budget, native.primitive, element_count)?;
         for &page in pages {
             let first = elements.start.max(page.first);
             let last = elements.end.min(page.end);
-            let decoded = page.read(file, native)?;
+            let decoded = page.read(file, native.bits)?;
             let from = (first - page.first) as usize;
             let to = (last - page.first) as usize;
             native.unpack(
@@ -227,7 +255,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         file.check_cancelled("publishing RNTuple batch", self.ntuple.key_offset)?;
         Ok((
             EventBatch::new(self.field.clone(), self.next, values, charge),
-            last,
+            PageTails::fixed(last),
         ))
     }
 
@@ -235,13 +263,14 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         &self,
         group: &RNTupleClusterGroup,
         entries: Range<u64>,
+        fixed: FixedSelection,
         plan: &mut PagePlan,
         budget: &MemoryBudget,
     ) -> Result<(), Error> {
         let extent = group.page_list;
         let file = self.ntuple.file;
         let bytes = extent.read(file)?;
-        let elements = self.selection.element_range(entries.clone());
+        let elements = fixed.element_range(entries.clone());
         let mut list = PageList::open(bytes.as_slice(), group, &self.ntuple.header)
             .map_err(|error| extent.attribute(error))?;
         while let Some(cluster) = list
@@ -255,10 +284,17 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             if cluster.entries.start >= entries.end {
                 break;
             }
+            let expected = fixed.element_range(cluster.entries.clone());
             let cluster_pages = cluster
-                .pages(self.ntuple, self.selection)
+                .pages(self.ntuple, fixed.column, expected.end - expected.start)
                 .map_err(|error| extent.attribute(error))?;
-            let pages = cluster_pages.as_slice();
+            if cluster_pages.elements != expected {
+                return Err(extent.error(
+                    ErrorKind::Malformed,
+                    "RNTuple page range differs from its cluster element range",
+                ));
+            }
+            let pages = cluster_pages.pages.as_slice();
             let start = pages.partition_point(|page| page.end <= elements.start);
             let end = pages.partition_point(|page| page.first < elements.end);
             plan.extend(&pages[start..end], budget, extent.offset)?;

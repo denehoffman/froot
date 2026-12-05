@@ -20,7 +20,9 @@ pub use path::{
 };
 mod physics_metadata;
 mod rntuple;
-pub use rntuple::{RNTupleFieldTarget, RNTupleWriteOptions, RNTupleWriter};
+pub use rntuple::{
+    RNTupleFieldTarget, RNTupleInput, RNTupleWriteField, RNTupleWriteOptions, RNTupleWriter,
+};
 mod strings;
 mod vector_metadata;
 mod vectors;

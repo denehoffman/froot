@@ -1,8 +1,8 @@
 use super::{
     super::encode::{self, Encoder},
-    RNTupleFieldTarget, physical_columns,
+    RNTupleWriteField, column_count, physical_columns,
 };
-use crate::rntuple::{FOOTER, HEADER, PAGE_LIST, native::Native};
+use crate::rntuple::{FOOTER, HEADER, PAGE_LIST, native::packed_bytes};
 use std::io::{self, Seek, Write};
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
@@ -78,35 +78,36 @@ pub(super) struct HeaderLayout {
     pub(super) bytes: usize,
     field_list: usize,
     fields: usize,
+    columns: usize,
 }
 
 fn layer_bytes(n: usize) -> usize {
     ARRAY_PREFIX.len() + 2 + n.ilog10() as usize + 1
 }
 
-fn type_size(native: Native, axes: &[usize]) -> Option<usize> {
-    axes.iter().try_fold(native.name.len(), |size, &axis| {
+fn type_size(name: &[u8], axes: &[usize]) -> Option<usize> {
+    axes.iter().try_fold(name.len(), |size, &axis| {
         size.checked_add(layer_bytes(axis))
     })
 }
 
-pub(super) fn header_layout(
+pub(super) fn header_layout<'t>(
     name: &[u8],
-    target: &[RNTupleFieldTarget<'_>],
+    target: impl ExactSizeIterator<Item = RNTupleWriteField<'t>> + Clone,
 ) -> Option<HeaderLayout> {
     let mut fields = 0usize;
     let mut field_list = LIST;
-    for field in target {
-        let mut type_bytes = type_size(Native::of(field.primitive), field.dimensions)?;
+    for field in target.clone() {
+        let mut type_bytes = type_size(field.type_name(), field.dimensions())?;
         for (depth, repetition) in field
-            .dimensions
+            .dimensions()
             .iter()
             .copied()
             .map(Some)
             .chain(std::iter::once(None))
             .enumerate()
         {
-            let name = if depth == 0 { field.name } else { b"_0" };
+            let name = if depth == 0 { field.name() } else { b"_0" };
             // Once an intermediate list exceeds a single blob there is no viable header.
             if type_bytes > MAX_BLOB || name.len() > MAX_BLOB || field_list > MAX_BLOB {
                 return None;
@@ -119,22 +120,26 @@ pub(super) fn header_layout(
             }
         }
     }
-    let columns = target.len().checked_mul(COLUMN_RECORD)?;
+    let columns = target
+        .map(|field| column_count(field.shape()))
+        .sum::<usize>();
+    let column_bytes = columns.checked_mul(COLUMN_RECORD)?;
     let bytes =
         (ENVELOPE + 8 + string_size(name) + string_size(b"") + string_size(WRITER) + 3 * LIST)
             .checked_add(field_list)?
-            .checked_add(columns)?;
+            .checked_add(column_bytes)?;
     (bytes <= MAX_BLOB).then_some(HeaderLayout {
         bytes,
         field_list,
         fields,
+        columns,
     })
 }
 
-pub(super) fn header<W: Write + Seek>(
+pub(super) fn header<'t, W: Write + Seek>(
     output: &mut Encoder<'_, W>,
     name: &[u8],
-    target: &[RNTupleFieldTarget<'_>],
+    target: impl ExactSizeIterator<Item = RNTupleWriteField<'t>> + Clone,
     layout: HeaderLayout,
 ) -> io::Result<(Blob, u64)> {
     let (mut w, location) = Envelope::new(output, HEADER, layout.bytes)?;
@@ -145,13 +150,13 @@ pub(super) fn header<W: Write + Seek>(
 
     w.list(layout.field_list, layout.fields)?;
     let mut id = 0u32;
-    for field in target {
-        let native = Native::of(field.primitive);
+    for field in target.clone() {
+        let type_name = field.type_name();
         let mut type_bytes =
-            type_size(native, field.dimensions).expect("validated header type length");
-        for depth in 0..=field.dimensions.len() {
-            let axes = &field.dimensions[depth..];
-            let name = if depth == 0 { field.name } else { b"_0" };
+            type_size(type_name, field.dimensions()).expect("validated header type length");
+        for depth in 0..=field.dimensions().len() {
+            let axes = &field.dimensions()[depth..];
+            let name = if depth == 0 { field.name() } else { b"_0" };
             w.record(field_size(name, type_bytes, !axes.is_empty()))?;
             w.u32(0)?; // Field version
             w.u32(0)?; // Type version
@@ -159,7 +164,7 @@ pub(super) fn header<W: Write + Seek>(
             w.u16(0)?; // Plain role
             w.u16(u16::from(!axes.is_empty()))?;
             w.string(name)?;
-            w.type_name(native, axes, type_bytes)?;
+            w.type_name(type_name, axes, type_bytes)?;
             w.string(b"")?; // Type alias
             w.string(b"")?; // Description
             if let Some(&axis) = axes.first() {
@@ -170,11 +175,10 @@ pub(super) fn header<W: Write + Seek>(
         }
     }
 
-    w.list(LIST + target.len() * COLUMN_RECORD, target.len())?;
+    w.list(LIST + layout.columns * COLUMN_RECORD, layout.columns)?;
     for column in physical_columns(
-        target
-            .iter()
-            .map(|field| (Native::of(field.primitive), field.dimensions.len())),
+        target.map(|field| (field.shape(), field.dimensions().len())),
+        layout.columns,
     ) {
         w.record(COLUMN_RECORD)?;
         w.u16(column.type_code)?;
@@ -191,13 +195,14 @@ pub(super) fn header<W: Write + Seek>(
 const CLUSTER_SUMMARY: usize = RECORD + 16;
 pub(super) const COLUMN_RANGE: usize = LIST + 12;
 
-pub(super) const fn page_list_size(columns: usize, pages_per_column: usize) -> usize {
+pub(super) const fn page_list_size(columns: usize, total_pages: usize) -> usize {
     ENVELOPE
         + 8
         + LIST
         + CLUSTER_SUMMARY
         + 2 * LIST
-        + columns * (COLUMN_RANGE + pages_per_column * PAGE_LOCATION_SIZE)
+        + columns * COLUMN_RANGE
+        + total_pages * PAGE_LOCATION_SIZE
 }
 
 pub(super) fn page_list<'a, W: Write + Seek>(
@@ -205,14 +210,16 @@ pub(super) fn page_list<'a, W: Write + Seek>(
     header_checksum: u64,
     first: u64,
     entries: u64,
-    pages_per_column: usize,
-    columns: impl ExactSizeIterator<Item = (u64, Native, &'a [PageLocation])>,
+    columns: impl ExactSizeIterator<Item = (u64, u16, &'a [PageLocation])> + Clone,
 ) -> io::Result<Blob> {
     let column_count = columns.len();
     let (mut w, location) = Envelope::new(
         output,
         PAGE_LIST,
-        page_list_size(column_count, pages_per_column),
+        page_list_size(
+            column_count,
+            columns.clone().map(|(_, _, pages)| pages.len()).sum(),
+        ),
     )?;
     w.u64(header_checksum)?;
     w.list(LIST + CLUSTER_SUMMARY, 1)?;
@@ -220,14 +227,19 @@ pub(super) fn page_list<'a, W: Write + Seek>(
     w.u64(first)?;
     w.u64(entries)?; // Cluster flags occupy the upper eight bits
 
-    let page_range = COLUMN_RANGE + pages_per_column * PAGE_LOCATION_SIZE;
-    w.list(2 * LIST + column_count * page_range, 1)?;
-    w.list(LIST + column_count * page_range, column_count)?;
-    for (first_element, native, pages) in columns {
+    let column_list = LIST
+        + columns
+            .clone()
+            .map(|(_, _, pages)| COLUMN_RANGE + pages.len() * PAGE_LOCATION_SIZE)
+            .sum::<usize>();
+    w.list(LIST + column_list, 1)?;
+    w.list(column_list, column_count)?;
+    for (first_element, bits, pages) in columns {
+        let page_range = COLUMN_RANGE + pages.len() * PAGE_LOCATION_SIZE;
         w.list(page_range, pages.len())?;
         for page in pages {
             w.u32((-(page.elements as i32)) as u32)?; // The sign bit announces the checksum
-            w.u32(native.packed_bytes(u64::from(page.elements)) as u32)?;
+            w.u32(packed_bytes(bits, u64::from(page.elements)) as u32)?;
             w.u64(page.offset)?;
         }
         w.u64(first_element)?;
@@ -341,12 +353,12 @@ impl<'a, 'w, W: Write + Seek> Envelope<'a, 'w, W> {
         self.bytes(bytes)
     }
 
-    fn type_name(&mut self, native: Native, axes: &[usize], bytes: usize) -> io::Result<()> {
+    fn type_name(&mut self, name: &[u8], axes: &[usize], bytes: usize) -> io::Result<()> {
         self.u32(bytes as u32)?;
         for _ in axes {
             self.bytes(ARRAY_PREFIX)?;
         }
-        self.bytes(native.name)?;
+        self.bytes(name)?;
         for &axis in axes.iter().rev() {
             let mut digits = [0; 20];
             let mut first = digits.len();

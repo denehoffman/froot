@@ -69,6 +69,7 @@ impl RNTupleEnvelopeExtent {
 
 /// A bounded little-endian view of an envelope or a frame within it. Positions
 /// are relative to the full decoded envelope, including its preamble.
+#[derive(Clone)]
 pub(super) struct Wire<'a> {
     bytes: &'a [u8],
     pos: usize,

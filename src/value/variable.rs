@@ -417,6 +417,9 @@ pub struct BytesColumns<'a> {
     bytes: &'a [u8],
 }
 impl<'a> BytesColumns<'a> {
+    pub(crate) fn from_parts(offsets: &'a [usize], bytes: &'a [u8]) -> Self {
+        Self { offsets, bytes }
+    }
     pub fn offsets(&self) -> &'a [usize] {
         self.offsets
     }

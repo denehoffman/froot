@@ -1,0 +1,56 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "producer": {
+    "size_bytes": 4304,
+    "sha256": "7fbf4a6796f98657877c3119d0263d48fcb1ab0611e6248b71a771aceefbdcc3",
+    "encoding": "encoding 64 Char 8",
+    "columns": [
+      "column 0 0 0 5 3",
+      "column 0 1 0 113 8",
+      "column 0 2 0 5 2",
+      "column 1 0 5 5 3",
+      "column 1 1 113 0 0",
+      "column 1 2 5 5 2",
+      "column 2 0 10 5 3",
+      "column 2 1 113 113 8",
+      "column 2 2 10 5 2"
+    ],
+    "page_inventory_sha256": "cf012cd883b150336087e608fbeaefdcb49629f609c4f6d232dd216a9705fed8"
+  },
+  "index32": {
+    "size_bytes": 4244,
+    "sha256": "dad7b412bfed692bf29042378e5233727528d74cbba499ef677c457d25923691",
+    "encoding": "encoding 32 Char 8",
+    "columns": [
+      "column 0 0 0 5 3",
+      "column 0 1 0 113 8",
+      "column 0 2 0 5 2",
+      "column 1 0 5 5 3",
+      "column 1 1 113 0 0",
+      "column 1 2 5 5 2",
+      "column 2 0 10 5 3",
+      "column 2 1 113 113 8",
+      "column 2 2 10 5 2"
+    ],
+    "page_inventory_sha256": "82ae5bf0633041dfc96d66863f45ead90faf9c67d4e2c58818789428b26c18ea"
+  },
+  "written": {
+    "size_bytes": 4117,
+    "sha256": "374cdba46659c93ddbf761fbbb0f0bd5ab87f67fa86dfb9579c50d417407a5fc",
+    "encoding": "encoding 64 Char 8",
+    "columns": [
+      "column 0 0 0 5 3",
+      "column 0 1 0 113 8",
+      "column 0 2 0 5 3",
+      "column 1 0 5 5 3",
+      "column 1 1 113 0 0",
+      "column 1 2 5 5 3",
+      "column 2 0 10 5 3",
+      "column 2 1 113 113 8",
+      "column 2 2 10 5 3"
+    ],
+    "page_inventory_sha256": "0e4389811445c2fb95cd04855a5c73ff98c434c6c0691080235f7fdd59122122"
+  }
+}

@@ -1,6 +1,11 @@
 use crate::{PrimitiveSlice, PrimitiveType, ScalarValue, primitive::PrimitiveColumn};
 use std::ops::Range;
 
+/// Physical page element counts are bounded to signed 32-bit integers.
+pub(crate) fn packed_bytes(bits: u16, elements: u64) -> u64 {
+    (elements * u64::from(bits)).div_ceil(8)
+}
+
 /// The canonical unsplit representation of an exact native scalar.
 #[derive(Clone, Copy)]
 pub(crate) struct Native {
@@ -44,11 +49,6 @@ impl Native {
             .into_iter()
             .map(Self::of)
             .find(|native| native.code == code && native.name == name)
-    }
-
-    /// Callers bound physical page element counts to signed 32-bit integers.
-    pub(crate) fn packed_bytes(self, elements: u64) -> u64 {
-        (elements * u64::from(self.bits)).div_ceil(8)
     }
 
     pub(crate) fn unpack(

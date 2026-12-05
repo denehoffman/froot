@@ -1,25 +1,50 @@
-use super::{RNTuplePhysicalColumn, layout::Header, native::Native};
+use super::{
+    CHAR_COLUMN, INDEX32_COLUMN, INDEX64_COLUMN, RNTuplePhysicalColumn, layout::Header,
+    native::Native,
+};
 use crate::{Error, ErrorKind, RootFile, Schema, Shape, io::ByteSource, resources::BudgetArray};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Default)]
 struct Mapping {
     column: Option<RNTuplePhysicalColumn>,
+    second: Option<RNTuplePhysicalColumn>,
     child: Option<usize>,
     multiple: bool,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Selection {
+pub(super) struct FixedSelection {
     pub(super) column: RNTuplePhysicalColumn,
     pub(super) native: Native,
     pub(super) elements: usize,
 }
 
-impl Selection {
+impl FixedSelection {
     pub(super) fn element_range(self, entries: Range<u64>) -> Range<u64> {
         // Schema binding checked the product for the complete entry range.
         entries.start * self.elements as u64..entries.end * self.elements as u64
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct StringColumns {
+    pub(super) index: RNTuplePhysicalColumn,
+    pub(super) bytes: RNTuplePhysicalColumn,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Selection {
+    Fixed(FixedSelection),
+    Bytes(StringColumns),
+}
+
+impl Selection {
+    pub(super) fn primary(self) -> RNTuplePhysicalColumn {
+        match self {
+            Self::Fixed(fixed) => fixed.column,
+            Self::Bytes(string) => string.index,
+        }
     }
 }
 
@@ -43,7 +68,11 @@ impl ReadSchema {
         for &column in header.columns.as_slice() {
             file.check_cancelled("binding RNTuple schema columns", key_offset)?;
             let relation = &mut mapping.as_mut_slice()[column.field.index() as usize];
-            relation.multiple |= relation.column.replace(column).is_some();
+            if relation.column.is_none() {
+                relation.column = Some(column);
+            } else {
+                relation.multiple |= relation.second.replace(column).is_some();
+            }
         }
         for field in fields {
             if let Some(parent) = field.parent {
@@ -79,7 +108,9 @@ impl ReadSchema {
             else {
                 continue;
             };
-            if entries.checked_mul(native.elements as u64).is_none() {
+            if let Selection::Fixed(fixed) = native
+                && entries.checked_mul(fixed.elements as u64).is_none()
+            {
                 return Err(invalid());
             }
             *selection = Some(native);
@@ -92,12 +123,12 @@ impl ReadSchema {
             &[],
             top().zip(columns.as_slice()).zip(ranges.as_slice()).map(
                 |((field, selection), &(start, end))| {
-                    let shape = selection.map(|selection| {
-                        if start == end {
-                            Shape::Primitive(selection.native.primitive)
-                        } else {
-                            Shape::FixedArray(selection.native.primitive)
+                    let shape = selection.map(|selection| match selection {
+                        Selection::Fixed(fixed) if start == end => {
+                            Shape::Primitive(fixed.native.primitive)
                         }
+                        Selection::Fixed(fixed) => Shape::FixedArray(fixed.native.primitive),
+                        Selection::Bytes(_) => Shape::Bytes,
                     });
                     (
                         field.name.bytes(bytes),
@@ -143,6 +174,20 @@ fn resolve(
             {
                 return Ok(None);
             }
+            if let Some(second) = physical.second {
+                return Ok((depth == 0
+                    && name == b"std::string"
+                    && matches!(column.type_code, INDEX32_COLUMN | INDEX64_COLUMN)
+                    && second.type_code == CHAR_COLUMN
+                    && second.representation_index == 0)
+                    .then_some((
+                        Selection::Bytes(StringColumns {
+                            index: column,
+                            bytes: second,
+                        }),
+                        0,
+                    )));
+            }
             let Some(native) = Native::from_column(column.type_code, name) else {
                 return Ok(None);
             };
@@ -154,11 +199,11 @@ fn resolve(
                 .checked_mul(native.primitive.width())
                 .ok_or_else(&invalid)?;
             return Ok(Some((
-                Selection {
+                Selection::Fixed(FixedSelection {
                     column,
                     native,
                     elements,
-                },
+                }),
                 depth,
             )));
         }

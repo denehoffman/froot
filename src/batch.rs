@@ -24,6 +24,10 @@ pub use primitive_sequence::{PrimitiveSequenceColumns, PrimitiveSequenceView};
 enum BatchValues {
     Projection(crate::resources::BudgetArray<Option<EventBatch>>),
     Primitive(BatchScalar),
+    Bytes {
+        offsets: crate::resources::BudgetArray<usize>,
+        bytes: crate::BudgetBuffer,
+    },
     PrimitiveSequence {
         values: PrimitiveSequenceStorage,
         discovery: FieldHandle,
@@ -92,6 +96,25 @@ impl EventBatch {
         }
     }
 
+    pub(crate) fn bytes(
+        field: FieldHandle,
+        start: u64,
+        offsets: crate::resources::BudgetArray<usize>,
+        bytes: crate::BudgetBuffer,
+        charge: Reservation,
+    ) -> Self {
+        let rows = offsets.as_slice().len() - 1;
+        Self {
+            data: Rc::new(BatchData {
+                field,
+                start,
+                values: BatchValues::Bytes { offsets, bytes },
+                rows,
+                _charge: charge,
+            }),
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.data.rows
     }
@@ -140,6 +163,12 @@ impl EventBatch {
         match &selected.data.values {
             BatchValues::Primitive(values) => Ok(Column {
                 values: ColumnValues::from_primitive(selected.schema(), field, values.view()),
+            }),
+            BatchValues::Bytes { offsets, bytes } => Ok(Column {
+                values: ColumnValues::Bytes(crate::BytesColumns::from_parts(
+                    offsets.as_slice(),
+                    bytes.as_slice(),
+                )),
             }),
             BatchValues::PrimitiveSequence { values, .. } => Ok(Column {
                 values: ColumnValues::PrimitiveSequence(

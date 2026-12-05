@@ -1,8 +1,7 @@
 use super::{
-    RNTuple, RNTupleClusterGroup,
+    RNTuple, RNTupleClusterGroup, RNTuplePhysicalColumn,
     layout::Header,
-    native::Native,
-    read_schema::Selection,
+    native::packed_bytes,
     wire::{self, Wire},
 };
 use crate::{BudgetBuffer, Error, ErrorKind, RootFile, io::ByteSource, resources::BudgetArray};
@@ -108,16 +107,17 @@ pub(super) fn validate_page_list<S: ByteSource>(
 
 impl Cluster<'_> {
     pub(super) fn pages<S: ByteSource>(
-        mut self,
+        &self,
         ntuple: &RNTuple<'_, S>,
-        selection: Selection,
-    ) -> Result<BudgetArray<Page>, Error> {
-        for _ in 0..selection.column.id.index() {
-            self.columns.list(4)?;
+        column: RNTuplePhysicalColumn,
+        expected_count: u64,
+    ) -> Result<ColumnPages, Error> {
+        let mut columns = self.columns.clone();
+        for _ in 0..column.id.index() {
+            columns.list(4)?;
         }
-        let (mut wire, count) = self.columns.list(8)?;
-        let elements = selection.element_range(self.entries);
-        if count as u64 > elements.end - elements.start {
+        let (mut wire, count) = columns.list(8)?;
+        if count as u64 > expected_count {
             return Err(wire.bad("RNTuple page count exceeds its cluster column elements"));
         }
         let mut pages = BudgetArray::filled(
@@ -126,12 +126,18 @@ impl Cluster<'_> {
             Page::default(),
             wire.offset(),
         )?;
-        let mut first = elements.start;
+        let mut first = 0;
         for page in pages.as_mut_slice() {
             ntuple
                 .file
                 .check_cancelled("parsing RNTuple page locations", wire.offset())?;
-            *page = Page::parse(&mut wire, ntuple, selection.native, first, elements.end)?;
+            *page = Page::parse(
+                &mut wire,
+                ntuple,
+                column.bits_on_storage,
+                first,
+                expected_count,
+            )?;
             first = page.end;
         }
         let first_element = wire.u64()? as i64;
@@ -139,11 +145,60 @@ impl Cluster<'_> {
             return Err(wire.unsupported("RNTuple selected column is suppressed"));
         }
         wire.u32()?; // Compression settings. ROOT block headers identify actual codecs.
-        if first != elements.end || first_element as u64 != elements.start {
+        if first != expected_count {
             return Err(wire.bad("RNTuple page range differs from its cluster element range"));
         }
+        let offset = first_element as u64;
+        let end = offset
+            .checked_add(first)
+            .ok_or_else(|| wire.bad("RNTuple column element range overflow"))?;
+        for page in pages.as_mut_slice() {
+            page.first += offset;
+            page.end += offset;
+        }
         Page::validate_extents(pages.as_mut_slice())?;
-        Ok(pages)
+        Ok(ColumnPages {
+            elements: offset..end,
+            pages,
+        })
+    }
+}
+
+pub(super) struct ColumnPages {
+    pub(super) elements: Range<u64>,
+    pub(super) pages: BudgetArray<Page>,
+}
+
+impl ColumnPages {
+    pub(super) fn validate_with(&mut self, other: &mut Self) -> Result<(), Error> {
+        let left = self.pages.as_mut_slice();
+        let right = other.pages.as_mut_slice();
+        left.sort_unstable_by_key(|page| page.offset);
+        right.sort_unstable_by_key(|page| page.offset);
+        let mut left_iter = left.iter().copied().peekable();
+        let mut previous: Option<Page> = None;
+        for page in right.iter().copied() {
+            while left_iter
+                .peek()
+                .is_some_and(|next| next.offset <= page.offset)
+            {
+                let next = left_iter.next().unwrap();
+                if let Some(previous) = previous {
+                    previous.check_overlap(next)?;
+                }
+                previous = Some(next);
+            }
+            if let Some(previous) = previous {
+                previous.check_overlap(page)?;
+            }
+            previous = Some(page);
+        }
+        if let (Some(previous), Some(next)) = (previous, left_iter.next()) {
+            previous.check_overlap(next)?;
+        }
+        left.sort_unstable_by_key(|page| page.first);
+        right.sort_unstable_by_key(|page| page.first);
+        Ok(())
     }
 }
 
@@ -192,7 +247,7 @@ impl Page {
     fn parse<S: ByteSource>(
         wire: &mut Wire<'_>,
         ntuple: &RNTuple<'_, S>,
-        native: Native,
+        bits: u16,
         first: u64,
         cluster_end: u64,
     ) -> Result<Self, Error> {
@@ -220,7 +275,7 @@ impl Page {
         };
         let file = ntuple.file;
         if stored == 0
-            || u64::from(stored) > native.packed_bytes(count)
+            || u64::from(stored) > packed_bytes(bits, count)
             || offset < file.source_begin()
             || page.sealed_bytes() > file.source_end().saturating_sub(offset)
         {
@@ -245,18 +300,17 @@ impl Page {
     pub(super) fn read<S: ByteSource>(
         self,
         file: &RootFile<S>,
-        native: Native,
+        bits: u16,
     ) -> Result<BudgetBuffer, Error> {
         let budget = file.memory_budget();
-        let decoded =
-            usize::try_from(native.packed_bytes(self.end - self.first)).map_err(|_| {
-                Error::new(
-                    ErrorKind::ResourceLimit,
-                    "decoded RNTuple page size",
-                    self.offset,
-                    self.sealed_bytes(),
-                )
-            })?;
+        let decoded = usize::try_from(packed_bytes(bits, self.end - self.first)).map_err(|_| {
+            Error::new(
+                ErrorKind::ResourceLimit,
+                "decoded RNTuple page size",
+                self.offset,
+                self.sealed_bytes(),
+            )
+        })?;
         let mut stored = budget.allocate_at(self.stored as usize, "RNTuple page", self.offset)?;
         file.read_at(self.offset, stored.as_mut_slice(), "RNTuple page")?;
         if self.checksummed {

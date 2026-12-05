@@ -5,6 +5,7 @@ pub(crate) mod native;
 mod pages;
 mod read;
 mod read_schema;
+mod strings;
 mod wire;
 
 use crate::resources::BudgetArray;
@@ -17,6 +18,9 @@ use read_schema::ReadSchema;
 pub(crate) const HEADER: u16 = 1;
 pub(crate) const FOOTER: u16 = 2;
 pub(crate) const PAGE_LIST: u16 = 3;
+pub(crate) const CHAR_COLUMN: u16 = 2;
+pub(crate) const INDEX32_COLUMN: u16 = 0x0e;
+pub(crate) const INDEX64_COLUMN: u16 = 0x0f;
 
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -216,6 +220,18 @@ impl<S: ByteSource> RNTuple<'_, S> {
 
     pub fn cluster_groups(&self) -> &[RNTupleClusterGroup] {
         self.groups.as_slice()
+    }
+
+    fn groups_for(
+        &self,
+        entries: std::ops::Range<u64>,
+    ) -> impl Iterator<Item = &RNTupleClusterGroup> {
+        let groups = self.cluster_groups();
+        let first =
+            groups.partition_point(|group| group.first_entry + group.entry_span <= entries.start);
+        groups[first..]
+            .iter()
+            .take_while(move |group| group.first_entry < entries.end)
     }
 }
 

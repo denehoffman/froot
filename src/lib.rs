@@ -46,9 +46,9 @@ pub use writer::{
     Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
     Durability, FileWriter, Finished, FixedLeaf, KeyCycle, LeafValues, MultiFileWriter,
     MultiFinished, ObjectHandle, PathAborted, PathFinished, PathWriteError, PathWriteOptions,
-    PathWriteProgress, PathWriter, RNTupleFieldTarget, RNTupleWriteOptions, RNTupleWriter,
-    ReplacePolicy, TreeWriteTarget, WriteCompression, WriteError, WriteFailure, WriteOptions,
-    WriteProgress, WriteStage, WriterState,
+    PathWriteProgress, PathWriter, RNTupleFieldTarget, RNTupleInput, RNTupleWriteField,
+    RNTupleWriteOptions, RNTupleWriter, ReplacePolicy, TreeWriteTarget, WriteCompression,
+    WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterState,
 };
 
 mod decoder;
