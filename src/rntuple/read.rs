@@ -278,6 +278,9 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         let charge = EventBatch::reserve_control(&budget)?;
         let mut values = PrimitiveColumn::new(&budget, fixed.native.primitive, element_count)?;
         for &page in pages {
+            if page.is_zero() {
+                continue;
+            }
             let native = fixed
                 .encoding(page.type_code)
                 .expect("bound active scalar encoding");
@@ -327,7 +330,12 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             }
             let expected = fixed.element_range(cluster.entries.clone());
             let cluster_pages = cluster
-                .pages(self.ntuple, fixed.column, expected.end - expected.start)
+                .pages(
+                    self.ntuple,
+                    fixed.column,
+                    expected.end - expected.start,
+                    Some(expected.start),
+                )
                 .map_err(|error| extent.attribute(error))?;
             if fixed.encoding(cluster_pages.column.type_code).is_none() {
                 return Err(extent.error(

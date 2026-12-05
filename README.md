@@ -77,6 +77,10 @@ retained `EventBatch` used for TTree. Use `prepare_mapping()` for a typed view.
 Stored projections retain their own field handles. `projection_source()` and
 `alias_columns()` expose the references that share the underlying physical
 storage. The reader selects the active representation independently in each cluster.
+Footer schema additions appear in the same schema. Before a field's first
+stored element, reads yield zero scalars and fixed-array elements, empty strings
+and collections, absent optionals, or valueless variants. See the
+[deferred field fixture](tests/fixtures/rntuple_deferred/README.md).
 For strings, `column.as_bytes()` preserves every byte. Call `utf8(row)` for
 checked text conversion. See the [native field](tests/fixtures/rntuple_native/README.md),
 [split scalar](tests/fixtures/rntuple_split/README.md), [string](tests/fixtures/rntuple_strings/README.md),

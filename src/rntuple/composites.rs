@@ -314,6 +314,9 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         // Each case has its own cluster-local coordinates. Establish the full
         // child counts and the selected intervals from the same switch scan.
         self.visit(&switches, switches.elements.clone(), |page, bytes, span| {
+            if page.is_zero() {
+                return Ok(());
+            }
             for element in span {
                 let offset = (element - page.first) as usize * 12;
                 let index = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
@@ -375,7 +378,12 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
                 .ok_or_else(|| self.bad("RNTuple child array extent overflow"))?;
             return self
                 .cluster
-                .pages(self.ntuple, selection.primary(), count)
+                .pages(
+                    self.ntuple,
+                    selection.primary(),
+                    count,
+                    self.scaled_start(domain, scale)?,
+                )
                 .map(|_| ())
                 .map_err(|e| self.extent.attribute(e));
         }
@@ -414,6 +422,9 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             )
         })?;
         self.visit(column, selected.clone(), |page, bytes, span| {
+            if page.is_zero() {
+                return Ok(());
+            }
             native.unpack(
                 bytes,
                 (span.start - page.first) as usize..(span.end - page.first) as usize,
@@ -422,6 +433,17 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             );
             Ok(())
         })
+    }
+
+    fn scaled_start(&self, domain: &Domain, scale: u64) -> Result<Option<u64>, Error> {
+        domain
+            .base
+            .get()
+            .map(|base| {
+                base.checked_mul(scale)
+                    .ok_or_else(|| self.bad("RNTuple composite column coordinate overflow"))
+            })
+            .transpose()
     }
 
     fn column(
@@ -433,7 +455,12 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
     ) -> Result<ColumnPages, Error> {
         let column = self
             .cluster
-            .pages(self.ntuple, physical, count)
+            .pages(
+                self.ntuple,
+                physical,
+                count,
+                self.scaled_start(domain, scale)?,
+            )
             .map_err(|e| self.extent.attribute(e))?;
         let base = column.elements.start;
         let cluster = self.cluster.entries.start;

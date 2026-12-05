@@ -20,11 +20,15 @@ impl IndexEncoding {
         Some(Self { width, split })
     }
 
-    /// `bytes` is the exact decoded storage of this physical page.
+    /// `bytes` is the decoded storage, or empty for a synthetic zero page.
     pub(super) fn page(self, page: Page, bytes: &[u8]) -> IndexPage<'_> {
         debug_assert_eq!(
             bytes.len() as u64,
-            (page.end - page.first) * self.width as u64
+            if page.is_zero() {
+                0
+            } else {
+                (page.end - page.first) * self.width as u64
+            }
         );
         IndexPage {
             encoding: self,
@@ -56,6 +60,12 @@ impl IndexPage<'_> {
         elements: Range<u64>,
         mut accept: impl FnMut(u64) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        if self.page.is_zero() {
+            for _ in elements {
+                accept(0)?;
+            }
+            return Ok(());
+        }
         let start = (elements.start - self.page.first) as usize;
         let end = (elements.end - self.page.first) as usize;
         let width = self.encoding.width;

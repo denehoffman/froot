@@ -5,7 +5,8 @@ use super::{
     wire::{self, Text, Wire},
 };
 use crate::{
-    BudgetBuffer, Error, ErrorKind, KeyDescriptor, RootFile, io::ByteSource, resources::BudgetArray,
+    BudgetBuffer, Error, ErrorKind, KeyDescriptor, MemoryBudget, RootFile, io::ByteSource,
+    resources::BudgetArray,
 };
 use std::ops::Range;
 use xxhash_rust::xxh3::xxh3_64;
@@ -115,6 +116,8 @@ pub(super) struct Header {
     pub(super) columns: BudgetArray<RNTuplePhysicalColumn>,
     pub(super) aliases: BudgetArray<RNTupleAliasColumn>,
     pub(super) routes: Option<ColumnRoutes>,
+    pub(super) header_columns: usize,
+    pub(super) footer_columns: BudgetArray<i64>,
 }
 
 impl Header {
@@ -129,8 +132,12 @@ impl Header {
             let name = wire.name()?;
             let description = wire.text()?;
             let writer = wire.text()?;
-            let fields = parse_fields(file, &mut wire, bytes.as_slice())?;
-            let columns = parse_columns(file, &mut wire, fields.as_slice().len())?;
+            let (fields, count) = wire.list(40)?;
+            let fields = parse_fields(file, fields, count, &[], 0)?;
+            validate_field_names(file, &wire, bytes.as_slice(), fields.as_slice())?;
+            let (columns, count) = wire.list(20)?;
+            let (columns, footer_columns) =
+                parse_columns(file, columns, count, fields.as_slice(), None)?;
             let budget = file.memory_budget();
             let aliases = parse_aliases(&mut wire, &budget)?;
             let routes = ColumnRoutes::build(
@@ -141,16 +148,7 @@ impl Header {
                 columns.as_slice(),
                 aliases.as_slice(),
             )?;
-            let (mut extra_types, count) = wire.list(20)?;
-            for _ in 0..count {
-                let mut record = extra_types.record()?;
-                let content_id = record.u32()?;
-                record.u32()?; // Type version
-                record.text()?; // Type name
-                if content_id == 0 {
-                    record.length_prefixed()?; // Opaque ROOT StreamerInfo bytes
-                }
-            }
+            parse_extra_types(&mut wire)?;
             Ok((
                 checksum,
                 name,
@@ -158,12 +156,14 @@ impl Header {
                 writer,
                 fields,
                 columns,
+                footer_columns,
                 aliases,
                 routes,
             ))
         };
-        let (checksum, name, description, writer, fields, columns, aliases, routes) =
+        let (checksum, name, description, writer, fields, columns, footer_columns, aliases, routes) =
             parse().map_err(|error| extent.attribute(error))?;
+        let header_columns = columns.as_slice().len();
         Ok(Self {
             bytes,
             checksum,
@@ -174,7 +174,79 @@ impl Header {
             columns,
             aliases,
             routes,
+            header_columns,
+            footer_columns,
         })
+    }
+
+    fn extend<S: ByteSource>(
+        &mut self,
+        file: &RootFile<S>,
+        extension: &mut Wire<'_>,
+    ) -> Result<(), Error> {
+        let budget = file.memory_budget();
+        let (fields, field_count) = extension.list(40)?;
+        if field_count != 0 {
+            // Only field text needs backing storage after footer discovery.
+            let (fields, contents) = fields.localize();
+            let base = self.bytes.len();
+            let len = base
+                .checked_add(contents.len())
+                .ok_or_else(|| extension.bad("RNTuple schema text extent overflow"))?;
+            self.fields = parse_fields(file, fields, field_count, self.fields.as_slice(), base)?;
+            self.bytes.resize(len)?;
+            self.bytes.as_mut_slice()[base..].copy_from_slice(contents);
+            validate_field_names(
+                file,
+                extension,
+                self.bytes.as_slice(),
+                self.fields.as_slice(),
+            )?;
+        }
+        let (columns, column_count) = extension.list(20)?;
+        if column_count != 0 {
+            (self.columns, self.footer_columns) = parse_columns(
+                file,
+                columns,
+                column_count,
+                self.fields.as_slice(),
+                Some(self.columns.as_slice()),
+            )?;
+        }
+        let aliases = parse_aliases(extension, &budget)?;
+        let aliases_added = !aliases.as_slice().is_empty();
+        if aliases_added {
+            let original = self.aliases.as_slice();
+            let mut merged = extended_array(
+                &budget,
+                extension,
+                original,
+                aliases.as_slice().len(),
+                RNTupleAliasColumn::default(),
+            )?;
+            merged.as_mut_slice()[original.len()..].copy_from_slice(aliases.as_slice());
+            self.aliases = merged;
+        }
+        parse_extra_types(extension)?;
+        if field_count != 0 || column_count != 0 || aliases_added {
+            self.routes = None;
+            self.routes = ColumnRoutes::build(
+                &budget,
+                extension,
+                self.bytes.as_slice(),
+                self.fields.as_slice(),
+                self.columns.as_slice(),
+                self.aliases.as_slice(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn footer_first(&self, column: usize) -> Option<i64> {
+        self.footer_columns
+            .as_slice()
+            .get(column.checked_sub(self.header_columns)?)
+            .copied()
     }
 }
 
@@ -222,7 +294,7 @@ impl Field {
         }
     }
 
-    fn parse(wire: &mut Wire<'_>, id: u32) -> Result<Self, Error> {
+    fn parse(wire: &mut Wire<'_>, id: u32, text_base: usize) -> Result<Self, Error> {
         let field_version = wire.u32()?;
         let type_version = wire.u32()?;
         let parent = wire.u32()?;
@@ -242,10 +314,10 @@ impl Field {
         if flags & 0x08 != 0 {
             return Err(wire.unsupported("RNTuple SoA fields are unsupported"));
         }
-        let name = wire.name()?;
-        let type_name = wire.text()?;
-        let type_alias = wire.text()?;
-        let description = wire.text()?;
+        let name = wire.name()?.rebase(text_base);
+        let type_name = wire.text()?.rebase(text_base);
+        let type_alias = wire.text()?.rebase(text_base);
+        let description = wire.text()?.rebase(text_base);
         let repetitions = (flags & 0x01 != 0).then(|| wire.u64()).transpose()?;
         let projection = (flags & 0x02 != 0).then(|| wire.u32()).transpose()?;
         if projection.is_some_and(|source| source >= id) {
@@ -271,27 +343,41 @@ impl Field {
 
 fn parse_fields<S: ByteSource>(
     file: &RootFile<S>,
-    wire: &mut Wire<'_>,
-    bytes: &[u8],
+    mut list: Wire<'_>,
+    count: usize,
+    original: &[Field],
+    text_base: usize,
 ) -> Result<BudgetArray<Field>, Error> {
-    let (mut list, count) = wire.list(40)?;
     let budget = file.memory_budget();
-    let mut fields = BudgetArray::filled(&budget, count, Field::default(), list.offset())?;
-    for (index, field) in fields.as_mut_slice().iter_mut().enumerate() {
+    let mut fields = extended_array(&budget, &list, original, count, Field::default())?;
+    for (index, field) in fields
+        .as_mut_slice()
+        .iter_mut()
+        .enumerate()
+        .skip(original.len())
+    {
         file.check_cancelled("parsing RNTuple fields", list.offset())?;
-        *field = Field::parse(&mut list.record()?, index as u32)?;
+        *field = Field::parse(&mut list.record()?, index as u32, text_base)?;
     }
+    Ok(fields)
+}
 
+fn validate_field_names<S: ByteSource>(
+    file: &RootFile<S>,
+    wire: &Wire<'_>,
+    bytes: &[u8],
+    fields: &[Field],
+) -> Result<(), Error> {
+    let budget = file.memory_budget();
     // Order a charged scratch array by sibling name without changing field IDs.
-    let fields_by_id = fields.as_slice();
     let name_key = |index: usize| {
-        let field = fields_by_id[index];
+        let field = fields[index];
         (
             field.parent.map(RNTupleFieldId::index),
             field.name.bytes(bytes),
         )
     };
-    let mut order = BudgetArray::filled(&budget, count, 0usize, list.offset())?;
+    let mut order = BudgetArray::filled(&budget, fields.len(), 0usize, wire.offset())?;
     for (index, slot) in order.as_mut_slice().iter_mut().enumerate() {
         *slot = index;
     }
@@ -303,24 +389,39 @@ fn parse_fields<S: ByteSource>(
         .windows(2)
         .any(|pair| name_key(pair[0]) == name_key(pair[1]))
     {
-        return Err(list.bad("duplicate RNTuple sibling field name"));
+        return Err(wire.bad("duplicate RNTuple sibling field name"));
     }
-    Ok(fields)
+    Ok(())
 }
 
 fn parse_columns<S: ByteSource>(
     file: &RootFile<S>,
-    wire: &mut Wire<'_>,
-    fields: usize,
-) -> Result<BudgetArray<RNTuplePhysicalColumn>, Error> {
-    let (mut list, count) = wire.list(20)?;
-    let mut columns = BudgetArray::filled(
-        &file.memory_budget(),
+    mut list: Wire<'_>,
+    count: usize,
+    fields: &[Field],
+    original: Option<&[RNTuplePhysicalColumn]>,
+) -> Result<(BudgetArray<RNTuplePhysicalColumn>, BudgetArray<i64>), Error> {
+    let budget = file.memory_budget();
+    let existing = original.unwrap_or_default();
+    let mut columns = extended_array(
+        &budget,
+        &list,
+        existing,
         count,
         RNTuplePhysicalColumn::default(),
+    )?;
+    let mut first_elements = BudgetArray::filled(
+        &budget,
+        if original.is_some() { count } else { 0 },
+        0,
         list.offset(),
     )?;
-    for (index, column) in columns.as_mut_slice().iter_mut().enumerate() {
+    for (index, column) in columns
+        .as_mut_slice()
+        .iter_mut()
+        .enumerate()
+        .skip(existing.len())
+    {
         file.check_cancelled("parsing RNTuple columns", list.offset())?;
         let mut record = list.record()?;
         let type_code = record.u16()?;
@@ -328,13 +429,36 @@ fn parse_columns<S: ByteSource>(
         let field = record.u32()?;
         let flags = record.u16()?;
         let representation_index = record.u16()?;
-        if field as usize >= fields {
+        if field as usize >= fields.len() {
             return Err(record.bad("RNTuple column has an invalid field ID"));
         }
-        if flags & 0x03 != 0 {
-            return Err(
-                record.unsupported("RNTuple deferred or range-qualified columns are unsupported")
-            );
+        if flags & 0x02 != 0 {
+            return Err(record.unsupported("RNTuple range-qualified columns are unsupported"));
+        }
+        if flags & 0x01 != 0 {
+            if original.is_none() {
+                return Err(record.unsupported("RNTuple deferred columns require a footer schema"));
+            }
+            let first = record.u64()? as i64;
+            if first == 0 || first == i64::MIN {
+                return Err(record.bad("invalid RNTuple deferred first element"));
+            }
+            if first > 0 {
+                let mut parent = fields[field as usize].parent;
+                while let Some(id) = parent {
+                    let ancestor = fields[id.index() as usize];
+                    if matches!(
+                        ancestor.role,
+                        RNTupleFieldRole::Collection | RNTupleFieldRole::Variant
+                    ) {
+                        return Err(
+                            record.unsupported("RNTuple nested deferred columns are unsupported")
+                        );
+                    }
+                    parent = ancestor.parent;
+                }
+            }
+            first_elements.as_mut_slice()[index - existing.len()] = first;
         }
         if !valid_column_width(type_code, bits_on_storage) {
             return Err(record.bad("RNTuple column width does not match its encoding"));
@@ -347,7 +471,38 @@ fn parse_columns<S: ByteSource>(
             representation_index,
         };
     }
-    Ok(columns)
+    Ok((columns, first_elements))
+}
+
+fn extended_array<T: Copy>(
+    budget: &MemoryBudget,
+    wire: &Wire<'_>,
+    original: &[T],
+    extra: usize,
+    default: T,
+) -> Result<BudgetArray<T>, Error> {
+    let count = original
+        .len()
+        .checked_add(extra)
+        .filter(|&count| u32::try_from(count).is_ok())
+        .ok_or_else(|| wire.bad("RNTuple schema ordinal overflow"))?;
+    let mut result = BudgetArray::filled(budget, count, default, wire.offset())?;
+    result.as_mut_slice()[..original.len()].copy_from_slice(original);
+    Ok(result)
+}
+
+fn parse_extra_types(wire: &mut Wire<'_>) -> Result<(), Error> {
+    let (mut types, count) = wire.list(20)?;
+    for _ in 0..count {
+        let mut record = types.record()?;
+        let content_id = record.u32()?;
+        record.u32()?; // Type version
+        record.text()?; // Type name
+        if content_id == 0 {
+            record.length_prefixed()?; // Opaque ROOT StreamerInfo bytes
+        }
+    }
+    Ok(())
 }
 
 fn valid_column_width(kind: u16, bits: u16) -> bool {
@@ -372,10 +527,10 @@ pub(super) struct Groups {
 pub(super) fn cluster_groups<S: ByteSource>(
     file: &RootFile<S>,
     anchor: &Anchor,
-    header_checksum: u64,
+    header: &mut Header,
 ) -> Result<(Groups, u64), Error> {
     let footer = anchor.footer.read(file)?;
-    parse_footer(file, anchor, footer.as_slice(), header_checksum)
+    parse_footer(file, anchor, footer.as_slice(), header)
         .map_err(|error| anchor.footer.attribute(error))
 }
 
@@ -383,21 +538,14 @@ fn parse_footer<S: ByteSource>(
     file: &RootFile<S>,
     anchor: &Anchor,
     footer: &[u8],
-    header_checksum: u64,
+    header: &mut Header,
 ) -> Result<(Groups, u64), Error> {
     let (mut wire, _) = Wire::envelope(footer, anchor.footer, wire::FOOTER)?;
     wire.zero_features()?;
-    wire.associate(header_checksum)?;
+    wire.associate(header.checksum)?;
     let mut extension = wire.record()?;
     if extension.remaining() != 0 {
-        // Producers write either an empty record or four schema lists.
-        for _ in 0..4 {
-            if extension.list(8)?.1 != 0 {
-                return Err(
-                    extension.unsupported("RNTuple footer schema additions are unsupported")
-                );
-            }
-        }
+        header.extend(file, &mut extension)?;
     }
     let (mut list, count) = wire.list(48)?;
     let budget = file.memory_budget();

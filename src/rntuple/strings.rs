@@ -109,6 +109,7 @@ impl ByteBatch {
                 ntuple,
                 columns.index,
                 cluster.entries.end - cluster.entries.start,
+                Some(cluster.entries.start),
             )
             .map_err(|e| extent.attribute(e))?;
         if index.elements != cluster.entries {
@@ -197,7 +198,7 @@ impl ByteBatch {
             return Err(resource());
         }
         let mut data = cluster
-            .pages(ntuple, columns.bytes, total)
+            .pages(ntuple, columns.bytes, total, None)
             .map_err(|e| extent.attribute(e))?;
         if data.column.type_code != CHAR_COLUMN {
             return Err(extent.error(

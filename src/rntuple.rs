@@ -284,8 +284,8 @@ pub(crate) fn open<'a, S: ByteSource>(
         .map_err(|error| key.attribute_payload_error(error))?;
     drop(payload);
 
-    let header = Header::parse(file, anchor.header)?;
-    let (groups, entries) = cluster_groups(file, &anchor, header.checksum)?;
+    let mut header = Header::parse(file, anchor.header)?;
+    let (groups, entries) = cluster_groups(file, &anchor, &mut header)?;
     for group in groups.groups.as_slice() {
         validate_page_list(file, group, &header)?;
     }

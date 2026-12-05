@@ -112,6 +112,20 @@ impl<'a> Wire<'a> {
         self.end - self.pos
     }
 
+    /// Make the unread portion its own text backing while preserving file offsets.
+    pub(super) fn localize(self) -> (Self, &'a [u8]) {
+        let bytes = &self.bytes[self.pos..self.end];
+        (
+            Self {
+                bytes,
+                pos: 0,
+                end: bytes.len(),
+                offset: self.offset(),
+            },
+            bytes,
+        )
+    }
+
     pub(super) fn offset(&self) -> u64 {
         self.offset.saturating_add(self.pos as u64)
     }
@@ -223,10 +237,13 @@ impl<'a> Wire<'a> {
     }
 
     pub(super) fn zero_features(&mut self) -> Result<(), Error> {
-        if self.u64()? != 0 {
-            return Err(self.unsupported("RNTuple envelope uses unsupported feature flags"));
+        match self.u64()? {
+            0 => Ok(()),
+            flags if flags & 1 != 0 => {
+                Err(self.unsupported("RNTuple nested deferred columns are unsupported"))
+            }
+            _ => Err(self.unsupported("RNTuple envelope uses unsupported feature flags")),
         }
-        Ok(())
     }
 
     pub(super) fn associate(&mut self, header_checksum: u64) -> Result<(), Error> {
@@ -244,6 +261,13 @@ pub(super) struct Text {
 }
 
 impl Text {
+    pub(super) fn rebase(self, base: usize) -> Self {
+        Self {
+            start: self.start + base,
+            ..self
+        }
+    }
+
     pub(super) fn bytes(self, bytes: &[u8]) -> &[u8] {
         &bytes[self.start..self.start + self.len]
     }
