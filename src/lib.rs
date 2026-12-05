@@ -33,7 +33,7 @@ pub use resources::{
 pub use rntuple::{
     RNTuple, RNTupleAliasColumn, RNTupleBatchReader, RNTupleCapabilities, RNTupleClusterGroup,
     RNTupleColumnId, RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId, RNTupleFieldRole,
-    RNTuplePhysicalColumn, RNTuplePreparedRead, RNTupleVersion,
+    RNTuplePhysicalColumn, RNTuplePreparedRead, RNTupleStreamedClass, RNTupleVersion,
 };
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
 pub use strings::StringEncoding;

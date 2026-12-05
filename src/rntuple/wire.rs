@@ -261,6 +261,10 @@ pub(super) struct Text {
 }
 
 impl Text {
+    pub(super) fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
     pub(super) fn rebase(self, base: usize) -> Self {
         Self {
             start: self.start + base,

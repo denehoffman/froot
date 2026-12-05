@@ -186,6 +186,19 @@ impl SourceCatalog {
     }
 
     pub(crate) fn parse(bytes: BudgetBuffer, key_bytes: usize, origin: u64) -> Result<Self, Error> {
+        Self::parse_list(bytes, key_bytes, origin, false)
+    }
+
+    pub(crate) fn parse_streamed_list(bytes: BudgetBuffer, origin: u64) -> Result<Self, Error> {
+        Self::parse_list(bytes, 0, origin, true)
+    }
+
+    fn parse_list(
+        bytes: BudgetBuffer,
+        key_bytes: usize,
+        origin: u64,
+        wrapped: bool,
+    ) -> Result<Self, Error> {
         let budget = bytes.budget().clone();
         let charge = budget.reserve(
             (std::mem::size_of::<CatalogData>() + 2 * std::mem::size_of::<usize>()) as u64,
@@ -202,6 +215,7 @@ impl SourceCatalog {
         let (nc, nm, nr) = scan(
             payload,
             origin + key_bytes as u64,
+            wrapped,
             &mut map,
             |_, _| {},
             |_, _| {},
@@ -214,6 +228,7 @@ impl SourceCatalog {
         scan(
             payload,
             origin + key_bytes as u64,
+            wrapped,
             &mut map,
             |i, c| classes.as_mut_slice()[i] = c,
             |i, m| members.as_mut_slice()[i] = m,
@@ -441,13 +456,30 @@ fn span(text: &[u8], bytes: &[u8]) -> Span {
 fn scan(
     bytes: &[u8],
     origin: u64,
+    wrapped: bool,
     map: &mut ObjectMap,
     mut class_out: impl FnMut(usize, Class),
     mut member_out: impl FnMut(usize, Member),
     mut rule_out: impl FnMut(usize, Span),
 ) -> Result<(usize, usize, usize), Error> {
     let mut outer = Wire::new(bytes, origin);
-    let mut list = outer.frame(5)?;
+    let mut object;
+    let container = if wrapped {
+        let Pointer::Object {
+            class: b"TList",
+            body,
+        } = outer.pointer(map)?
+        else {
+            return Err(outer.bad("invalid RNTuple StreamerInfo list object"));
+        };
+        outer.finish()?;
+        object = body;
+        &mut object
+    } else {
+        &mut outer
+    };
+    let mut list = container.frame(5)?;
+    container.clone().finish()?;
     list.tobject()?;
     list.string()?;
     let count = list.count()?;
@@ -624,6 +656,5 @@ fn scan(
         class_at += 1;
     }
     list.finish()?;
-    outer.finish()?;
     Ok((class_at, member_at, rule_at))
 }

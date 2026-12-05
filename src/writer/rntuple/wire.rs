@@ -64,7 +64,7 @@ fn string_size(value: &[u8]) -> usize {
     4 + value.len()
 }
 
-fn field_size(name: &[u8], type_bytes: usize, repetitive: bool) -> usize {
+fn field_size(name: &[u8], type_bytes: usize, repetitive: bool, checksum: bool) -> usize {
     RECORD
         + 16
         + string_size(name)
@@ -72,6 +72,7 @@ fn field_size(name: &[u8], type_bytes: usize, repetitive: bool) -> usize {
         + type_bytes
         + 2 * string_size(b"")
         + if repetitive { 8 } else { 0 }
+        + if checksum { 4 } else { 0 }
 }
 
 const COLUMN_RECORD: usize = RECORD + 12;
@@ -124,7 +125,12 @@ pub(super) fn header_layout<'t>(
         }
         fields += 1;
         field_list = field_list
-            .checked_add(field_size(field.name, type_bytes, !field.axes.is_empty()))
+            .checked_add(field_size(
+                field.name,
+                type_bytes,
+                !field.axes.is_empty(),
+                field.field.streamed_class().is_some(),
+            ))
             .ok_or(())?;
         columns += field.encodings().into_iter().flatten().count();
         Ok(())
@@ -158,12 +164,18 @@ pub(super) fn header<'t, W: Write + Seek>(
     w.list(layout.field_list, layout.fields)?;
     visit_targets(target.clone(), |field| {
         let type_bytes = type_size(field).expect("validated header type length");
-        w.record(field_size(field.name, type_bytes, !field.axes.is_empty()))?;
+        w.record(field_size(
+            field.name,
+            type_bytes,
+            !field.axes.is_empty(),
+            field.field.streamed_class().is_some(),
+        ))?;
+        let streamed = field.field.streamed_class();
         w.u32(0)?;
-        w.u32(0)?;
+        w.u32(streamed.map_or(0, |class| u32::from(class.version())))?;
         w.u32(field.parent)?;
         w.u16(field.role())?;
-        w.u16(u16::from(!field.axes.is_empty()))?;
+        w.u16(u16::from(!field.axes.is_empty()) | (u16::from(streamed.is_some()) << 2))?;
         w.string(field.name)?;
         w.u32(type_bytes as u32)?;
         write_type(&mut w, field)?;
@@ -171,6 +183,9 @@ pub(super) fn header<'t, W: Write + Seek>(
         w.string(b"")?;
         if let Some(&axis) = field.axes.first() {
             w.u64(axis as u64)?;
+        }
+        if let Some(class) = streamed {
+            w.u32(class.checksum())?;
         }
         Ok::<_, io::Error>(())
     })?;
@@ -295,21 +310,46 @@ pub(super) fn page_list<'a, W: Write + Seek>(
 }
 
 const SCHEMA_EXTENSION: usize = RECORD + 4 * LIST;
-pub(super) const fn footer_size(groups: usize) -> usize {
-    ENVELOPE + 16 + SCHEMA_EXTENSION + 2 * LIST + groups * GROUP_SIZE
+const EXTRA_TYPE_INFO: usize = RECORD + 16;
+const fn dictionary_size(bytes: usize) -> usize {
+    if bytes == 0 {
+        0
+    } else {
+        EXTRA_TYPE_INFO + bytes
+    }
+}
+
+pub(super) const fn footer_size(groups: usize, dictionary_bytes: usize) -> usize {
+    ENVELOPE
+        + 16
+        + SCHEMA_EXTENSION
+        + dictionary_size(dictionary_bytes)
+        + 2 * LIST
+        + groups * GROUP_SIZE
 }
 
 pub(super) fn footer<W: Write + Seek>(
     output: &mut Encoder<'_, W>,
     header_checksum: u64,
     groups: &[Group],
+    dictionary: &[u8],
 ) -> io::Result<Blob> {
-    let (mut w, location) = Envelope::new(output, FOOTER, footer_size(groups.len()))?;
+    let (mut w, location) =
+        Envelope::new(output, FOOTER, footer_size(groups.len(), dictionary.len()))?;
     w.u64(0)?;
     w.u64(header_checksum)?;
-    w.record(SCHEMA_EXTENSION)?;
-    for _ in 0..4 {
+    let extra = dictionary_size(dictionary.len());
+    w.record(SCHEMA_EXTENSION + extra)?;
+    for _ in 0..3 {
         w.list(LIST, 0)?;
+    }
+    w.list(LIST + extra, usize::from(extra != 0))?;
+    if extra != 0 {
+        w.record(extra)?;
+        w.u32(0)?; // StreamerInfo content ID
+        w.u32(0)?; // Dataset-wide dictionary, no single class version
+        w.string(b"")?;
+        w.string(dictionary)?;
     }
     w.list(LIST + groups.len() * GROUP_SIZE, groups.len())?;
     for group in groups {

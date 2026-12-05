@@ -220,6 +220,12 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
                 self.unpack(child, &column, selected, &mut values, 0)?;
                 storage.replace_primitive_sequence(field, index.offsets, values, child.elements);
             }
+            Selection::Streamed(..) => {
+                return Err(self.extent.error(
+                    ErrorKind::Unsupported,
+                    "nested ROOT-streamed RNTuple fields are unsupported",
+                ));
+            }
             Selection::Bytes(columns) => {
                 let index = self.offsets(columns.index, domain)?;
                 let data = self.column(columns.bytes, index.child.count, &index.child, 1)?;

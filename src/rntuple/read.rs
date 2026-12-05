@@ -30,7 +30,7 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
             .ok_or_else(|| {
                 Error::new(
                     ErrorKind::Unsupported,
-                    "field has no admitted native RNTuple representation",
+                    "field has no admitted RNTuple representation",
                     self.key_offset,
                     0,
                 )
@@ -106,6 +106,7 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
         let row_bytes = match self.selection {
             Selection::Fixed(fixed) => fixed.native.primitive.width() * fixed.elements,
             Selection::Bytes(_)
+            | Selection::Streamed(..)
             | Selection::Record(_)
             | Selection::Sequence(_)
             | Selection::Optional(_)
@@ -221,6 +222,18 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                 entries,
                 self.byte_target,
                 columns,
+                self.previous_pages,
+            )
+            .map(|(batch, tails)| (batch, Progress::Leaf(tails))),
+            Selection::Streamed(columns, class) => strings::decode_streamed(
+                self.ntuple,
+                &self.field,
+                entries,
+                self.byte_target,
+                columns,
+                self.ntuple.read_schema.decoders[class.index()]
+                    .as_ref()
+                    .expect("bound streamer"),
                 self.previous_pages,
             )
             .map(|(batch, tails)| (batch, Progress::Leaf(tails))),

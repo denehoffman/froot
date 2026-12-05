@@ -1,4 +1,4 @@
-//! Metadata discovery and native reads for RNTuples embedded in ROOT files.
+//! Metadata discovery and reads for RNTuples embedded in ROOT files.
 
 mod columns;
 mod composites;
@@ -21,6 +21,7 @@ use read_schema::ReadSchema;
 pub(crate) const HEADER: u16 = 1;
 pub(crate) const FOOTER: u16 = 2;
 pub(crate) const PAGE_LIST: u16 = 3;
+pub(crate) const BYTE_COLUMN: u16 = 0x01;
 pub(crate) const CHAR_COLUMN: u16 = 2;
 pub(crate) const INDEX32_COLUMN: u16 = 0x0e;
 pub(crate) const INDEX64_COLUMN: u16 = 0x0f;
@@ -71,6 +72,56 @@ pub struct RNTupleEnvelopeExtent {
     pub offset: u64,
     pub stored_bytes: u64,
     pub decoded_bytes: u64,
+}
+
+/// ROOT class and version supported by the RNTuple streamed-field transport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RNTupleStreamedClass {
+    /// TLorentzVector class version 4.
+    TLorentzVector,
+    /// TVector3 class version 3.
+    TVector3,
+}
+
+impl RNTupleStreamedClass {
+    pub(crate) const ALL: [Self; 2] = [Self::TLorentzVector, Self::TVector3];
+
+    pub(crate) fn from_descriptor(
+        name: &[u8],
+        version: u32,
+        checksum: Option<u32>,
+    ) -> Option<Self> {
+        Self::ALL.into_iter().find(|class| {
+            name == class.name()
+                && version == u32::from(class.version())
+                && checksum == Some(class.checksum())
+        })
+    }
+
+    pub(crate) const fn name(self) -> &'static [u8] {
+        match self {
+            Self::TLorentzVector => b"TLorentzVector",
+            Self::TVector3 => b"TVector3",
+        }
+    }
+
+    pub(crate) const fn version(self) -> u16 {
+        match self {
+            Self::TLorentzVector => 4,
+            Self::TVector3 => 3,
+        }
+    }
+
+    pub(crate) const fn checksum(self) -> u32 {
+        match self {
+            Self::TLorentzVector => 0xe3dec1a1,
+            Self::TVector3 => 0xabb6be1e,
+        }
+    }
+
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
 }
 
 /// Ordinal in this RNTuple's on-disk field list.
@@ -289,7 +340,7 @@ pub(crate) fn open<'a, S: ByteSource>(
     for group in groups.groups.as_slice() {
         validate_page_list(file, group, &header)?;
     }
-    let read_schema = ReadSchema::build(file, &header, key.offset(), entries)?;
+    let read_schema = ReadSchema::build(file, &mut header, key.offset(), entries)?;
     file.check_cancelled("completing RNTuple discovery", key.offset())?;
     let mut key_name =
         file.memory_budget()

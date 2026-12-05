@@ -81,6 +81,11 @@ Footer schema additions appear in the same schema. Before a field's first
 stored element, reads yield zero scalars and fixed-array elements, empty strings
 and collections, absent optionals, or valueless variants. See the
 [deferred field fixture](tests/fixtures/rntuple_deferred/README.md).
+ROOT-streamed `TLorentzVector` version 4 and `TVector3` version 3 fields use the
+shared record columns and expose their source classes through `source_class()`
+on the batch. The reader assembles complete class-body intervals from the
+index and Byte columns before decoding. See the
+[streamed physics fixture](tests/fixtures/rntuple_streamed/README.md).
 For strings, `column.as_bytes()` preserves every byte. Call `utf8(row)` for
 checked text conversion. See the [native field](tests/fixtures/rntuple_native/README.md),
 [split scalar](tests/fixtures/rntuple_split/README.md), [string](tests/fixtures/rntuple_strings/README.md),
@@ -109,7 +114,7 @@ assert_eq!(batch.column(&field)?.as_i32()?, &[42, 99]);
 # }
 ```
 
-`RNTupleWriter` creates an ordinary ROOT file with a fixed native schema.
+`RNTupleWriter` creates an ordinary ROOT file with a fixed schema.
 `new_native()` declares scalar and fixed array fields, and `append_fields()`
 borrows matching columns in declaration order. Provide fixed array dimensions
 outermost first and values in row order. The writer exposes its chosen encodings
@@ -122,6 +127,11 @@ Declare native records, pairs, or vectors with `RNTupleWriteField`, and supply
 member columns or sequence offsets and their child input with `RNTupleInput`.
 Sequence offsets start at zero for each append and count child elements, including
 when each element is a fixed array.
+Use `RNTupleWriteField::Streamed` with `RNTupleStreamedClass::TLorentzVector` or
+`RNTupleStreamedClass::TVector3` to select the class-body transport explicitly.
+Supply the class's record columns through `RNTupleInput::Streamed`. The writer
+admits these top-level targets alongside native scalars, fixed arrays, and
+strings.
 Optional input offsets advance by one for each present row. Variant inputs carry
 `RNTupleVariantTag::Valueless` or an alternative and its index within the append's
 compact child input.

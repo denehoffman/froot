@@ -388,6 +388,19 @@ impl Page {
         )
     }
 
+    pub(super) fn attribute_byte(self, element: u64, mut error: Error) -> Error {
+        let Some(location) = self.location else {
+            return error;
+        };
+        if u64::from(location.stored.get()) == self.end - self.first {
+            error.offset = location.offset + (element - self.first);
+        } else {
+            error.offset = location.offset;
+            error.requested_bytes = location.sealed_bytes();
+        }
+        error
+    }
+
     pub(super) fn validate_extents(pages: &mut [Self]) -> Result<(), Error> {
         pages.sort_unstable_by_key(|page| page.location.map(|location| location.offset));
         for pair in pages.windows(2) {

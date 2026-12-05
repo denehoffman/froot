@@ -472,10 +472,11 @@ impl PreparedDecoder {
     ) -> Result<(), Error> {
         let result = (|| match self.data.framing {
             DecoderFraming::Counted => {
-                let (version, body) = input.frame_any()?;
+                let (version, mut body) = input.frame_any()?;
                 if version != self.source_class().version() {
+                    body.at -= size_of::<u16>();
                     let mut error = self.annotate(
-                        input.unsupported("nested source version differs from prepared decoder"),
+                        body.unsupported("nested source version differs from prepared decoder"),
                         key_offset,
                         "decode",
                     );

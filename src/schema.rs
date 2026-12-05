@@ -619,6 +619,132 @@ impl Schema {
             }),
         })
     }
+    /// Fill record scopes for fields whose codec supplies a separate member graph.
+    pub(crate) fn attach_record_fields<'a>(
+        &self,
+        budget: &MemoryBudget,
+        additions: impl ExactSizeIterator<Item = Option<&'a Schema>> + Clone,
+    ) -> Result<Self, Error> {
+        debug_assert_eq!(additions.len(), self.len());
+        if additions.clone().all(|child| child.is_none()) {
+            return Ok(self.clone());
+        }
+        let mut field_count = self.field_count();
+        let mut node_count = self.data.records.as_slice().len();
+        let capacity = || Error::codec(ErrorKind::ResourceLimit, "attached record schema capacity");
+        let mut offsets = BudgetArray::filled(budget, additions.len(), None, 0)?;
+        for (slot, child) in offsets.as_mut_slice().iter_mut().zip(additions.clone()) {
+            if let Some(child) = child {
+                *slot = Some((field_count, node_count));
+                field_count = field_count
+                    .checked_add(child.field_count())
+                    .ok_or_else(capacity)?;
+                node_count = node_count
+                    .checked_add(child.data.records.as_slice().len())
+                    .ok_or_else(capacity)?;
+            }
+        }
+        let attachments = || {
+            additions
+                .clone()
+                .zip(offsets.as_slice().iter().copied())
+                .filter_map(|(child, at)| child.zip(at))
+        };
+        let original = self
+            .data
+            .fields
+            .as_slice()
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, field)| {
+                let child = offsets
+                    .as_slice()
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .map(|(_, node)| node)
+                    .or(field.child);
+                (self.data.as_ref(), field, child)
+            });
+        let nested = attachments().flat_map(|(child, (_, node_at))| {
+            child
+                .data
+                .fields
+                .as_slice()
+                .iter()
+                .copied()
+                .map(move |field| {
+                    (
+                        child.data.as_ref(),
+                        field,
+                        field.child.map(|node| node_at + node),
+                    )
+                })
+        });
+        let fields = original.chain(nested);
+        let nodes = self
+            .data
+            .records
+            .as_slice()
+            .iter()
+            .copied()
+            .chain(attachments().flat_map(|(child, (field_at, _))| {
+                child
+                    .data
+                    .records
+                    .as_slice()
+                    .iter()
+                    .copied()
+                    .map(move |mut node| {
+                        node.fields.start += field_at;
+                        node
+                    })
+            }));
+        let mut ranges = BudgetArray::filled(budget, node_count, (0, 0), 0)?;
+        for (slot, node) in ranges.as_mut_slice().iter_mut().zip(nodes.clone()) {
+            *slot = (node.fields.start, node.fields.len);
+        }
+        let classes = self.metadata_classes();
+        let mut dataset_classes = BudgetArray::filled(
+            budget,
+            classes.len(),
+            MetadataClass {
+                name: b"",
+                version: 0,
+                checksum: None,
+            },
+            0,
+        )?;
+        for (slot, class) in dataset_classes.as_mut_slice().iter_mut().zip(classes) {
+            *slot = class;
+        }
+        let mut merged = Self::build_graph(
+            budget,
+            self.dataset_name(),
+            dataset_classes.as_slice(),
+            fields.clone().map(|(data, field, child)| {
+                (
+                    &data.names.as_slice()[field.start..field.start + field.len],
+                    field.shape,
+                    data.class_evidence(field.classes),
+                    child,
+                    data.dimensions(field.dimensions).iter().copied(),
+                    field.primitive_element,
+                )
+            }),
+            ranges.as_slice().iter().copied(),
+        )?;
+        let data = Rc::get_mut(&mut merged.data).expect("new graph");
+        for (output, (_, source, _)) in data.fields.as_mut_slice().iter_mut().zip(fields) {
+            output.direct_element = source.direct_element;
+        }
+        for (output, source) in data.records.as_mut_slice().iter_mut().zip(nodes) {
+            output.optional = source.optional;
+        }
+        Ok(merged)
+    }
+
     pub fn fields(&self) -> Fields {
         self.fields_for(0)
     }

@@ -1,6 +1,6 @@
 use super::{
     RNTupleAliasColumn, RNTupleClusterGroup, RNTupleColumnId, RNTupleEnvelopeExtent, RNTupleField,
-    RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn, RNTupleVersion,
+    RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn, RNTupleStreamedClass, RNTupleVersion,
     columns::{ColumnRoutes, parse_aliases},
     wire::{self, Text, Wire},
 };
@@ -106,6 +106,19 @@ impl Anchor {
     }
 }
 
+pub(super) struct StreamerInfo {
+    bytes: BudgetBuffer,
+    offset: u64,
+    extent: RNTupleEnvelopeExtent,
+}
+
+impl StreamerInfo {
+    pub(super) fn parse(self) -> Result<crate::SourceCatalog, Error> {
+        crate::SourceCatalog::parse_streamed_list(self.bytes, self.offset)
+            .map_err(|error| self.extent.attribute(error))
+    }
+}
+
 pub(super) struct Header {
     pub(super) bytes: BudgetBuffer,
     pub(super) checksum: u64,
@@ -118,6 +131,7 @@ pub(super) struct Header {
     pub(super) routes: Option<ColumnRoutes>,
     pub(super) header_columns: usize,
     pub(super) footer_columns: BudgetArray<i64>,
+    pub(super) streamer_info: Option<StreamerInfo>,
 }
 
 impl Header {
@@ -148,7 +162,7 @@ impl Header {
                 columns.as_slice(),
                 aliases.as_slice(),
             )?;
-            parse_extra_types(&mut wire)?;
+            let streamer_info = parse_extra_types(&mut wire, &budget, extent)?;
             Ok((
                 checksum,
                 name,
@@ -159,10 +173,21 @@ impl Header {
                 footer_columns,
                 aliases,
                 routes,
+                streamer_info,
             ))
         };
-        let (checksum, name, description, writer, fields, columns, footer_columns, aliases, routes) =
-            parse().map_err(|error| extent.attribute(error))?;
+        let (
+            checksum,
+            name,
+            description,
+            writer,
+            fields,
+            columns,
+            footer_columns,
+            aliases,
+            routes,
+            streamer_info,
+        ) = parse().map_err(|error| extent.attribute(error))?;
         let header_columns = columns.as_slice().len();
         Ok(Self {
             bytes,
@@ -176,6 +201,7 @@ impl Header {
             routes,
             header_columns,
             footer_columns,
+            streamer_info,
         })
     }
 
@@ -183,6 +209,7 @@ impl Header {
         &mut self,
         file: &RootFile<S>,
         extension: &mut Wire<'_>,
+        extent: RNTupleEnvelopeExtent,
     ) -> Result<(), Error> {
         let budget = file.memory_budget();
         let (fields, field_count) = extension.list(40)?;
@@ -227,7 +254,9 @@ impl Header {
             merged.as_mut_slice()[original.len()..].copy_from_slice(aliases.as_slice());
             self.aliases = merged;
         }
-        parse_extra_types(extension)?;
+        if let Some(info) = parse_extra_types(extension, &budget, extent)? {
+            self.streamer_info = Some(info);
+        }
         if field_count != 0 || column_count != 0 || aliases_added {
             self.routes = None;
             self.routes = ColumnRoutes::build(
@@ -267,6 +296,20 @@ pub(super) struct Field {
 }
 
 impl Field {
+    pub(super) fn streamed_class(self, bytes: &[u8]) -> Option<RNTupleStreamedClass> {
+        if self.role != RNTupleFieldRole::Streamer
+            || self.field_version != 0
+            || self.repetitions.is_some()
+        {
+            return None;
+        }
+        RNTupleStreamedClass::from_descriptor(
+            self.type_name.bytes(bytes),
+            self.type_version,
+            self.type_checksum,
+        )
+    }
+
     pub(super) fn is_plain_v0(self) -> bool {
         self.role == RNTupleFieldRole::Plain && self.field_version == 0 && self.type_version == 0
     }
@@ -491,18 +534,36 @@ fn extended_array<T: Copy>(
     Ok(result)
 }
 
-fn parse_extra_types(wire: &mut Wire<'_>) -> Result<(), Error> {
+fn parse_extra_types(
+    wire: &mut Wire<'_>,
+    budget: &MemoryBudget,
+    extent: RNTupleEnvelopeExtent,
+) -> Result<Option<StreamerInfo>, Error> {
     let (mut types, count) = wire.list(20)?;
+    let mut streamer_info = None;
     for _ in 0..count {
         let mut record = types.record()?;
         let content_id = record.u32()?;
-        record.u32()?; // Type version
-        record.text()?; // Type name
+        let version = record.u32()?;
+        let name = record.text()?;
         if content_id == 0 {
-            record.length_prefixed()?; // Opaque ROOT StreamerInfo bytes
+            let offset = record.offset() + 4;
+            let bytes = record.length_prefixed()?;
+            if version == 0 && name.is_empty() {
+                if streamer_info.is_some() {
+                    return Err(record.bad("duplicate RNTuple StreamerInfo metadata"));
+                }
+                let mut info = budget.allocate_at(bytes.len(), "RNTuple StreamerInfo", offset)?;
+                info.as_mut_slice().copy_from_slice(bytes);
+                streamer_info = Some(StreamerInfo {
+                    bytes: info,
+                    offset,
+                    extent,
+                });
+            }
         }
     }
-    Ok(())
+    Ok(streamer_info)
 }
 
 fn valid_column_width(kind: u16, bits: u16) -> bool {
@@ -545,7 +606,7 @@ fn parse_footer<S: ByteSource>(
     wire.associate(header.checksum)?;
     let mut extension = wire.record()?;
     if extension.remaining() != 0 {
-        header.extend(file, &mut extension)?;
+        header.extend(file, &mut extension, anchor.footer)?;
     }
     let (mut list, count) = wire.list(48)?;
     let budget = file.memory_budget();

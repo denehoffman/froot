@@ -1,14 +1,15 @@
 use super::{
-    CHAR_COLUMN, MAX_VARIANT_CASES, RNTupleFieldRole, RNTuplePhysicalColumn, SWITCH_COLUMN,
+    BYTE_COLUMN, CHAR_COLUMN, MAX_VARIANT_CASES, RNTupleFieldRole, RNTuplePhysicalColumn,
+    RNTupleStreamedClass, SWITCH_COLUMN,
     columns::cardinality,
     index::IndexEncoding,
-    layout::{Field, Header},
+    layout::{Field, Header, StreamerInfo},
     native::Native,
     variant_child_name,
 };
 use crate::{
-    Error, ErrorKind, PrimitiveType, RootFile, Schema, Shape, io::ByteSource,
-    resources::BudgetArray,
+    DecoderRegistry, Error, ErrorKind, MemoryBudget, MetadataClass, PreparedDecoder, PrimitiveType,
+    RootFile, Schema, Shape, io::ByteSource, resources::BudgetArray,
 };
 use std::ops::Range;
 
@@ -49,6 +50,11 @@ fn admits_representation(
                 && IndexEncoding::from_code(code(index)).is_some()
                 && code(data) == CHAR_COLUMN
         }
+        (RNTupleFieldRole::Streamer, &[index, data]) => {
+            field.streamed_class(bytes).is_some()
+                && IndexEncoding::from_code(code(index)).is_some()
+                && code(data) == BYTE_COLUMN
+        }
         _ => false,
     }
 }
@@ -76,7 +82,7 @@ impl FixedSelection {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct StringColumns {
+pub(super) struct ByteColumns {
     pub(super) index: RNTuplePhysicalColumn,
     pub(super) bytes: RNTuplePhysicalColumn,
 }
@@ -84,7 +90,8 @@ pub(super) struct StringColumns {
 #[derive(Clone, Copy)]
 pub(super) enum Selection {
     Fixed(FixedSelection),
-    Bytes(StringColumns),
+    Bytes(ByteColumns),
+    Streamed(ByteColumns, RNTupleStreamedClass),
     Record(RNTuplePhysicalColumn),
     Sequence(RNTuplePhysicalColumn),
     Optional(RNTuplePhysicalColumn),
@@ -100,7 +107,7 @@ impl Selection {
     pub(super) fn primary(self) -> RNTuplePhysicalColumn {
         match self {
             Self::Fixed(fixed) => fixed.column,
-            Self::Bytes(string) => string.index,
+            Self::Bytes(string) | Self::Streamed(string, _) => string.index,
             Self::Record(first)
             | Self::Sequence(first)
             | Self::Optional(first)
@@ -127,18 +134,21 @@ pub(super) struct LogicalField {
 pub(super) struct ReadSchema {
     pub(super) schema: Schema,
     pub(super) fields: BudgetArray<LogicalField>,
+    pub(super) decoders: [Option<PreparedDecoder>; 2],
 }
 
 impl ReadSchema {
     pub(super) fn build<S: ByteSource>(
         file: &RootFile<S>,
-        header: &Header,
+        header: &mut Header,
         offset: u64,
         entries: u64,
     ) -> Result<Self, Error> {
+        let info = header.streamer_info.take();
         let stored = header.fields.as_slice();
         let bytes = header.bytes.as_slice();
         let budget = file.memory_budget();
+        let decoders = prepare_decoders(info, stored, bytes, &budget)?;
         let count = stored.len();
         let mut mapping = BudgetArray::filled(&budget, count, Mapping::default(), offset)?;
         let physical = header.columns.as_slice();
@@ -189,7 +199,7 @@ impl ReadSchema {
             )
         };
         for (i, field) in stored.iter().enumerate().rev() {
-            file.check_cancelled("binding native RNTuple fields", offset)?;
+            file.check_cancelled("binding RNTuple fields", offset)?;
             if field
                 .parent
                 .is_some_and(|parent| stored[parent.index() as usize].repetitions.is_some())
@@ -200,7 +210,24 @@ impl ReadSchema {
             let relation = mapping[i];
             let mut depth = 0;
             let mut span = (used, used);
-            let selection = if let Some(kind) = cardinality(field.type_name.bytes(bytes))
+            let selection = if let Some(class) = field.streamed_class(bytes) {
+                match (relation.column, relation.second) {
+                    (Some(index), Some(data))
+                        if field.parent.is_none()
+                            && decoders[class.index()].is_some()
+                            && relation.child.is_none()
+                            && !relation.multiple
+                            && IndexEncoding::from_code(index.type_code).is_some()
+                            && data.type_code == BYTE_COLUMN =>
+                    {
+                        Some(Selection::Streamed(
+                            ByteColumns { index, bytes: data },
+                            class,
+                        ))
+                    }
+                    _ => None,
+                }
+            } else if let Some(kind) = cardinality(field.type_name.bytes(bytes))
                 && field.projection.is_some()
                 && field.is_plain_v0()
             {
@@ -364,16 +391,24 @@ impl ReadSchema {
                     }
                     Selection::Fixed(fixed) => Shape::FixedArray(fixed.native.primitive),
                     Selection::Bytes(_) => Shape::Bytes,
-                    Selection::Record(_) => Shape::Record,
+                    Selection::Record(_) | Selection::Streamed(..) => Shape::Record,
                     Selection::Optional(_) => Shape::Optional,
                     Selection::Variant(_) => Shape::Variant,
                     Selection::Cardinality(_, kind) => Shape::Primitive(kind),
                     Selection::Sequence(_) | Selection::PrimitiveSequence { .. } => Shape::Sequence,
                 });
+                let evidence =
+                    stored[field.source]
+                        .streamed_class(bytes)
+                        .map(|class| MetadataClass {
+                            name: class.name(),
+                            version: class.version(),
+                            checksum: Some(class.checksum()),
+                        });
                 (
                     stored[field.source].name.bytes(bytes),
                     shape,
-                    std::iter::empty(),
+                    evidence.into_iter(),
                     field.child,
                     axes.as_slice()[start..end].iter().copied(),
                     match field.selection {
@@ -396,7 +431,22 @@ impl ReadSchema {
                 }
             }
         }
-        Ok(Self { schema, fields })
+        let schema = schema.attach_record_fields(
+            &budget,
+            fields.as_slice()[..schema.len()]
+                .iter()
+                .map(|field| match field.selection {
+                    Some(Selection::Streamed(_, class)) => decoders[class.index()]
+                        .as_ref()
+                        .map(PreparedDecoder::schema),
+                    _ => None,
+                }),
+        )?;
+        Ok(Self {
+            schema,
+            fields,
+            decoders,
+        })
     }
 
     pub(super) fn has_readable_fields(&self) -> bool {
@@ -405,6 +455,43 @@ impl ReadSchema {
             .iter()
             .any(|field| field.selection.is_some())
     }
+}
+
+fn prepare_decoders(
+    info: Option<StreamerInfo>,
+    fields: &[Field],
+    bytes: &[u8],
+    budget: &MemoryBudget,
+) -> Result<[Option<PreparedDecoder>; 2], Error> {
+    let mut decoders = [None, None];
+    let requested = RNTupleStreamedClass::ALL.map(|class| {
+        fields
+            .iter()
+            .any(|field| field.parent.is_none() && field.streamed_class(bytes) == Some(class))
+    });
+    let Some(info) = info.filter(|_| requested.contains(&true)) else {
+        return Ok(decoders);
+    };
+    let catalog = match info.parse() {
+        Ok(catalog) => catalog,
+        Err(error) if error.kind == ErrorKind::Unsupported => return Ok(decoders),
+        Err(error) => return Err(error),
+    };
+    let registry = DecoderRegistry::standard();
+    for class in RNTupleStreamedClass::ALL
+        .into_iter()
+        .filter(|class| requested[class.index()])
+    {
+        let plan = catalog
+            .resolve(class.name(), Some(class.version()))
+            .and_then(|source| registry.prepare(source, budget, 0));
+        match plan {
+            Ok(plan) => decoders[class.index()] = Some(plan),
+            Err(error) if error.kind == ErrorKind::Unsupported => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(decoders)
 }
 
 fn resolve(
@@ -439,7 +526,7 @@ fn resolve(
                     && IndexEncoding::from_code(column.type_code).is_some()
                     && second.type_code == CHAR_COLUMN)
                     .then_some((
-                        Selection::Bytes(StringColumns {
+                        Selection::Bytes(ByteColumns {
                             index: column,
                             bytes: second,
                         }),

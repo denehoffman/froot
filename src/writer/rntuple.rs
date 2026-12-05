@@ -1,5 +1,6 @@
-//! Fixed-schema native RNTuple output in an ordinary ROOT file.
+//! Fixed-schema RNTuple output in an ordinary ROOT file.
 mod composites;
+mod streamed;
 mod wire;
 
 use super::{
@@ -12,8 +13,9 @@ use super::{
 };
 use crate::{
     Accounting, BudgetBuffer, CancellationToken, Error, ErrorKind, FieldValues, MemoryBudget,
-    PrimitiveSlice, PrimitiveType, RNTupleColumnId, RNTupleFieldId, RNTuplePhysicalColumn,
-    ReadOptions, Reservation, Schema, Shape,
+    MetadataClass, PrimitiveSlice, PrimitiveType, RNTupleColumnId, RNTupleFieldId,
+    RNTuplePhysicalColumn, RNTupleStreamedClass, ReadOptions, RecordColumns, Reservation, Schema,
+    Shape,
     resources::BudgetArray,
     rntuple::{CHAR_COLUMN, INDEX64_COLUMN, SWITCH_COLUMN, native::Native},
 };
@@ -21,6 +23,7 @@ use std::{
     io::{self, Seek, Write},
     rc::Rc,
 };
+use streamed::StreamedOutput;
 use wire::{Blob, Group, PageLocation};
 
 const PAGE_CHECKSUM: usize = size_of::<u64>();
@@ -30,7 +33,7 @@ const INFO_NAME: &[u8] = b"StreamerInfo";
 const INFO_TITLE: &[u8] = b"Doubly linked list";
 type FileSync<W> = fn(&mut W) -> io::Result<()>;
 
-/// Explicit owner budget and entry targets for native pages and clusters.
+/// Explicit owner budget and entry targets for RNTuple pages and clusters.
 pub struct RNTupleWriteOptions {
     memory: ReadOptions,
     page_entries: usize,
@@ -96,6 +99,11 @@ impl RNTupleFieldTarget<'_> {
 pub enum RNTupleWriteField<'a> {
     Native(RNTupleFieldTarget<'a>),
     Bytes(&'a [u8]),
+    /// An explicit top-level ROOT-streamed field, written through a qualified Rust encoder.
+    Streamed {
+        name: &'a [u8],
+        class: RNTupleStreamedClass,
+    },
     /// A native record with individually named fields and no C++ type identity.
     Record {
         name: &'a [u8],
@@ -129,7 +137,8 @@ impl<'a> RNTupleWriteField<'a> {
         match self {
             Self::Native(native) => native.name,
             Self::Bytes(name) => name,
-            Self::Record { name, .. }
+            Self::Streamed { name, .. }
+            | Self::Record { name, .. }
             | Self::Pair { name, .. }
             | Self::Sequence { name, .. }
             | Self::Optional { name, .. }
@@ -141,10 +150,17 @@ impl<'a> RNTupleWriteField<'a> {
         match self {
             Self::Native(native) => native.shape(),
             Self::Bytes(_) => Shape::Bytes,
-            Self::Record { .. } | Self::Pair { .. } => Shape::Record,
+            Self::Record { .. } | Self::Pair { .. } | Self::Streamed { .. } => Shape::Record,
             Self::Sequence { .. } => Shape::Sequence,
             Self::Optional { .. } => Shape::Optional,
             Self::Variant { .. } => Shape::Variant,
+        }
+    }
+
+    fn streamed_class(self) -> Option<RNTupleStreamedClass> {
+        match self {
+            Self::Streamed { class, .. } => Some(class),
+            _ => None,
         }
     }
 
@@ -159,6 +175,7 @@ impl<'a> RNTupleWriteField<'a> {
         match self {
             Self::Native(native) => Native::of(native.primitive).name,
             Self::Bytes(_) => b"std::string",
+            Self::Streamed { class, .. } => class.name(),
             _ => b"",
         }
     }
@@ -169,6 +186,8 @@ impl<'a> RNTupleWriteField<'a> {
 pub enum RNTupleInput<'a> {
     Native(FieldValues<'a>),
     Bytes(&'a [&'a [u8]]),
+    /// Rows with the members and bases of the declared streamed class.
+    Streamed(RecordColumns<'a>),
     /// All member columns, in declaration order, with equal row counts.
     Record(&'a [Self]),
     /// One cumulative offset per row boundary, starting at zero.
@@ -199,7 +218,7 @@ pub enum RNTupleVariantTag {
 enum Encoding {
     Native(Native),
     Index,
-    Bytes,
+    Bytes(u16),
     Switch,
 }
 
@@ -208,7 +227,7 @@ impl Encoding {
         match self {
             Self::Native(native) => native.code,
             Self::Index => INDEX64_COLUMN,
-            Self::Bytes => CHAR_COLUMN,
+            Self::Bytes(code) => code,
             Self::Switch => SWITCH_COLUMN,
         }
     }
@@ -217,7 +236,7 @@ impl Encoding {
         match self {
             Self::Native(native) => native.bits,
             Self::Index => 64,
-            Self::Bytes => 8,
+            Self::Bytes(_) => 8,
             Self::Switch => 96,
         }
     }
@@ -240,7 +259,7 @@ struct ColumnOutput {
     switch_indexes: Option<BudgetArray<u64>>,
 }
 
-/// A supplied destination with a fixed native RNTuple schema.
+/// A supplied destination with a fixed RNTuple schema.
 /// Finished output contains checksummed pages. Drop performs no output I/O.
 pub struct RNTupleWriter<W> {
     destination: Output<W>,
@@ -255,6 +274,7 @@ pub struct RNTupleWriter<W> {
     cluster_entries: usize,
     pending_rows: usize,
     composite: bool,
+    streamed: Option<StreamedOutput>,
     group_count: usize,
     cluster_start: u64,
     entries: u64,
@@ -393,14 +413,16 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             }
             let budget = crate::capacity::resolve(options.memory)?;
             let composite = fields.clone().any(|field| {
-                matches!(
-                    field.shape(),
-                    Shape::Record | Shape::Sequence | Shape::Optional | Shape::Variant
-                )
+                field.streamed_class().is_none()
+                    && matches!(
+                        field.shape(),
+                        Shape::Record | Shape::Sequence | Shape::Optional | Shape::Variant
+                    )
             });
             if composite {
                 composites::validate_targets(fields.clone())?;
             }
+            let streamed = StreamedOutput::prepare(&budget, fields.clone())?;
             let columns = prepare_columns(
                 fields.clone(),
                 &budget,
@@ -421,7 +443,14 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                         (
                             field.name(),
                             Some(field.shape()),
-                            std::iter::empty(),
+                            field
+                                .streamed_class()
+                                .map(|class| MetadataClass {
+                                    name: class.name(),
+                                    version: class.version(),
+                                    checksum: Some(class.checksum()),
+                                })
+                                .into_iter(),
                             None,
                             field.dimensions().iter().copied(),
                             None,
@@ -429,6 +458,11 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     }),
                     std::iter::once((0, fields.len())),
                 )?
+            };
+            let schema = if let Some(streamed) = &streamed {
+                schema.attach_record_fields(&budget, streamed.schemas())?
+            } else {
+                schema
             };
             let groups = BudgetArray::filled(&budget, 0, Group::default(), 0)?;
             let charge = budget.reserve(
@@ -446,13 +480,14 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 )?;
             }
             Ok((
-                budget, schema, columns, groups, charge, info_size, layout, composite,
+                budget, schema, columns, groups, charge, info_size, layout, composite, streamed,
             ))
         })();
-        let (budget, schema, columns, groups, charge, info_size, layout, composite) = match open {
-            Ok(ready) => ready,
-            Err(error) => return Err(open_failure(destination, error, WriteStage::Untouched)),
-        };
+        let (budget, schema, columns, groups, charge, info_size, layout, composite, streamed) =
+            match open {
+                Ok(ready) => ready,
+                Err(error) => return Err(open_failure(destination, error, WriteStage::Untouched)),
+            };
         let mut output = Encoder {
             sink: &mut destination,
             pos: 0,
@@ -483,6 +518,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             cluster_entries: options.cluster_entries,
             pending_rows: 0,
             composite,
+            streamed,
             group_count: 0,
             cluster_start: 0,
             entries: 0,
@@ -563,6 +599,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 column.switch_indexes = None;
             }
             self.groups.release();
+            self.streamed = None;
         }
         let error = self.wrap(error, true);
         self.failure = Some(error.clone());
@@ -604,7 +641,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         let list_base = wire::page_list_size(columns.len(), 0);
         let page_limit = ((wire::MAX_BLOB - list_base) / wire::PAGE_LOCATION_SIZE) as u128;
         let page_key = (wire::BLOB_KEY + PAGE_CHECKSUM) as u128;
-        for values in input {
+        for (field, values) in input.enumerate() {
             let (_, fixed) = columns_iter.next().unwrap();
             let packed = |rows: u128| {
                 (rows * fixed.elements_per_entry as u128 * u128::from(fixed.encoding.bits()))
@@ -620,9 +657,35 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             page_bytes += (planned_row_pages - fixed.page_count as u128) * page_key + remaining;
             total_pages += planned_row_pages;
             max_pages_in_cluster += cluster_target.div_ceil(page_target);
-            if let RNTupleInput::Bytes(values) = values {
-                let (index, column) = columns_iter.next().unwrap();
-                let plan = plan_string_bytes(column, values, open_rows, self.cluster_entries);
+            let plan = match values {
+                RNTupleInput::Bytes(values) => {
+                    let (index, column) = columns_iter.next().unwrap();
+                    let lengths = values.iter().map(|value| value.len());
+                    Some((
+                        index,
+                        column,
+                        plan_byte_values(column, lengths, open_rows, self.cluster_entries),
+                    ))
+                }
+                RNTupleInput::Streamed(records) => {
+                    let (index, column) = columns_iter.next().unwrap();
+                    let capacity = self
+                        .streamed
+                        .as_ref()
+                        .expect("bound streamed fields")
+                        .encoder(field)
+                        .expect("admitted streamed field")
+                        .encoded_capacity();
+                    let lengths = std::iter::repeat_n(capacity, records.len());
+                    Some((
+                        index,
+                        column,
+                        plan_byte_values(column, lengths, open_rows, self.cluster_entries),
+                    ))
+                }
+                _ => None,
+            };
+            if let Some((index, column, plan)) = plan {
                 page_bytes +=
                     plan.remaining_bytes + (plan.pages - column.page_count as u128) * page_key;
                 total_pages += plan.pages;
@@ -679,7 +742,12 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     ) -> Result<(), Error> {
         let file_limit = |context| Error::new(ErrorKind::Unsupported, context, self.extent, 0);
         let total_groups = self.group_count as u128 + clusters;
-        let footer_bytes = wire::footer_size(0) as u128 + total_groups * wire::GROUP_SIZE as u128;
+        let dictionary = self
+            .streamed
+            .as_ref()
+            .map_or(0, |state| state.dictionary.len());
+        let footer_bytes =
+            wire::footer_size(0, dictionary) as u128 + total_groups * wire::GROUP_SIZE as u128;
         let anchor_key = encode::key_bytes(CLASS, self.schema.dataset_name(), b"", false);
         let container_key = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false);
         let finish = 2 * anchor_key
@@ -743,9 +811,13 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         if self.composite {
             return self.append_composite(input);
         }
-        let rows = self
-            .input_rows(input.clone())
-            .map_err(|error| self.wrap(error, false))?;
+        let rows = self.input_rows(input.clone()).map_err(|error| {
+            if error.kind == ErrorKind::Cancelled {
+                self.fail(error)
+            } else {
+                self.wrap(error, false)
+            }
+        })?;
         if rows == 0 {
             return Ok(());
         }
@@ -766,8 +838,24 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         let bad =
             || invalid("RNTuple input shape, primitive or row count differs from its declaration");
         let mut rows = None;
-        for (field, values) in self.schema.fields().zip(input) {
+        for (index, (field, values)) in self.schema.fields().zip(input).enumerate() {
             let current = match (field.shape().unwrap(), values) {
+                (Shape::Record, RNTupleInput::Streamed(records)) => {
+                    let encoder = self
+                        .streamed
+                        .as_ref()
+                        .and_then(|streamed| streamed.encoder(index))
+                        .ok_or_else(bad)?;
+                    if !records.compatible(encoder.schema()) {
+                        return Err(bad());
+                    }
+                    for row in 0..records.len() {
+                        self.destination
+                            .check("validating ROOT-streamed RNTuple input", self.extent)?;
+                        encoder.preflight(records.row(row)?)?;
+                    }
+                    records.len()
+                }
                 (Shape::Bytes, RNTupleInput::Bytes(values)) => values.len(),
                 (Shape::Primitive(kind), RNTupleInput::Native(FieldValues::Scalar(values)))
                     if values.kind() == kind =>
@@ -813,7 +901,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 pos: self.extent,
                 base: self.extent,
             };
-            for values in input.clone() {
+            for (field, values) in input.clone().enumerate() {
                 let primary = columns.next().unwrap();
                 match values {
                     RNTupleInput::Native(values) => {
@@ -836,12 +924,15 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     RNTupleInput::Bytes(values) => {
                         let data = columns.next().unwrap();
                         for value in &values[consumed..consumed + take] {
-                            data.append_bytes(&mut output, value)?;
-                            let from = primary.pending_elements * 8;
-                            primary.pending.as_mut_slice()[from..from + 8]
-                                .copy_from_slice(&data.cluster_elements.to_le_bytes());
-                            primary.pending_elements += 1;
-                            primary.cluster_elements += 1;
+                            primary.append_flat_bytes(&mut output, data, value)?;
+                        }
+                    }
+                    RNTupleInput::Streamed(records) => {
+                        let data = columns.next().unwrap();
+                        let streamed = self.streamed.as_mut().expect("bound streamed fields");
+                        for row in consumed..consumed + take {
+                            let body = streamed.encode(field, records.row(row)?)?;
+                            primary.append_flat_bytes(&mut output, data, body)?;
                         }
                     }
                     _ => unreachable!("bound flat RNTuple input"),
@@ -867,7 +958,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             base: self.extent,
         };
         for column in self.columns.as_mut_slice().iter_mut().flatten() {
-            if include_bytes || !matches!(column.encoding, Encoding::Bytes) {
+            if include_bytes || !matches!(column.encoding, Encoding::Bytes(_)) {
                 column.seal(&mut output)?;
             }
         }
@@ -955,6 +1046,9 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             &mut output,
             self.header_checksum,
             &self.groups.as_slice()[..self.group_count],
+            self.streamed
+                .as_ref()
+                .map_or(&[], |state| state.dictionary.as_slice()),
         )
         .map_err(|cause| Error::io("writing RNTuple footer", start, 0, cause))?;
         let anchor = wire::anchor(self.header, footer);
@@ -1035,6 +1129,21 @@ impl<W: Write + Seek> RNTupleWriter<W> {
 }
 
 impl ColumnOutput {
+    fn append_flat_bytes<W: Write + Seek>(
+        &mut self,
+        output: &mut Encoder<'_, W>,
+        data: &mut Self,
+        body: &[u8],
+    ) -> Result<(), Error> {
+        data.append_bytes(output, body)?;
+        let from = self.pending_elements * 8;
+        self.pending.as_mut_slice()[from..from + 8]
+            .copy_from_slice(&data.cluster_elements.to_le_bytes());
+        self.pending_elements += 1;
+        self.cluster_elements += 1;
+        Ok(())
+    }
+
     fn append_bytes<W: Write + Seek>(
         &mut self,
         output: &mut Encoder<'_, W>,
@@ -1085,9 +1194,9 @@ struct StringPlan {
     maximum: u128,
 }
 
-fn plan_string_bytes(
+fn plan_byte_values(
     column: &ColumnOutput,
-    mut values: &[&[u8]],
+    mut lengths: impl ExactSizeIterator<Item = usize>,
     open_rows: usize,
     cluster_entries: usize,
 ) -> StringPlan {
@@ -1098,14 +1207,17 @@ fn plan_string_bytes(
     };
     let mut existing = u128::from(column.cluster_elements);
     let mut available = cluster_entries - open_rows;
-    while !values.is_empty() {
-        let take = values.len().min(available);
-        let added: u128 = values[..take].iter().map(|value| value.len() as u128).sum();
+    while lengths.len() != 0 {
+        let take = lengths.len().min(available);
+        let added: u128 = lengths
+            .by_ref()
+            .take(take)
+            .map(|length| length as u128)
+            .sum();
         let pages = (existing + added).div_ceil(column.limit as u128);
         plan.pages += pages;
         plan.maximum = plan.maximum.max(pages);
         plan.remaining_bytes += added;
-        values = &values[take..];
         existing = 0;
         available = cluster_entries;
     }
@@ -1121,7 +1233,7 @@ fn encodings(shape: Shape) -> [Option<Encoding>; 2] {
         Shape::Primitive(primitive) | Shape::FixedArray(primitive) => {
             [Some(Encoding::Native(Native::of(primitive))), None]
         }
-        Shape::Bytes => [Some(Encoding::Index), Some(Encoding::Bytes)],
+        Shape::Bytes => [Some(Encoding::Index), Some(Encoding::Bytes(CHAR_COLUMN))],
         Shape::Record => [None, None],
         Shape::Sequence | Shape::Optional => [Some(Encoding::Index), None],
         Shape::Variant => [Some(Encoding::Switch), None],
@@ -1185,7 +1297,7 @@ fn prepare_columns<'t>(
             .ok_or_else(bad)?;
         for encoding in target.encodings().into_iter().flatten() {
             let (limit, pages) = match encoding {
-                Encoding::Bytes => (page_entries.checked_mul(8), 0),
+                Encoding::Bytes(_) => (page_entries.checked_mul(8), 0),
                 _ => (
                     page_entries.checked_mul(elements_per_entry),
                     pages_per_cluster,

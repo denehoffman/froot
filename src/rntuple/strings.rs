@@ -1,11 +1,14 @@
 use super::{
-    CHAR_COLUMN, RNTuple, RNTupleEnvelopeExtent,
+    BYTE_COLUMN, CHAR_COLUMN, RNTuple, RNTupleEnvelopeExtent,
     index::IndexEncoding,
     pages::{Cluster, Page, PageList},
-    read_schema::StringColumns,
+    read_schema::ByteColumns,
 };
 use crate::{
-    BudgetBuffer, Error, ErrorKind, EventBatch, FieldHandle, io::ByteSource, resources::BudgetArray,
+    BudgetBuffer, Error, ErrorKind, EventBatch, FieldHandle, PreparedDecoder,
+    io::ByteSource,
+    resources::BudgetArray,
+    value::{RecordBuilder, RecordStorage},
 };
 use std::ops::Range;
 
@@ -37,16 +40,116 @@ pub(super) fn decode<S: ByteSource>(
     field: &FieldHandle,
     entries: Range<u64>,
     byte_target: usize,
-    columns: StringColumns,
-    mut tails: PageTails,
+    columns: ByteColumns,
+    tails: PageTails,
 ) -> Result<(EventBatch, PageTails), Error> {
+    let charge = EventBatch::reserve_control(&ntuple.file.memory_budget())?;
+    let (batch, tails) = read_batch(
+        ntuple,
+        entries,
+        byte_target,
+        columns,
+        CHAR_COLUMN,
+        tails,
+        |_| Ok(()),
+    )?;
+    ntuple
+        .file
+        .check_cancelled("publishing RNTuple byte strings", ntuple.key_offset)?;
+    Ok((
+        EventBatch::bytes(
+            field.clone(),
+            batch.entries.start,
+            batch.offsets,
+            batch.data,
+            charge,
+        ),
+        tails,
+    ))
+}
+
+pub(super) fn decode_streamed<S: ByteSource>(
+    ntuple: &RNTuple<'_, S>,
+    field: &FieldHandle,
+    entries: Range<u64>,
+    byte_target: usize,
+    columns: ByteColumns,
+    decoder: &PreparedDecoder,
+    tails: PageTails,
+) -> Result<(EventBatch, PageTails), Error> {
+    let budget = ntuple.file.memory_budget();
+    let charge = EventBatch::reserve_control(&budget)?;
+    let rows = (entries.end - entries.start) as usize;
+    let mut storage = RecordStorage::new_field(&budget, field.schema(), field.index, rows)?;
+    let (_, tails) = read_batch(
+        ntuple,
+        entries.clone(),
+        byte_target,
+        columns,
+        BYTE_COLUMN,
+        tails,
+        |chunk| {
+            for (local, bounds) in chunk.offsets.windows(2).enumerate() {
+                ntuple
+                    .file
+                    .check_cancelled("decoding RNTuple streamed field", chunk.extent.offset)?;
+                let row = chunk.first_row + local;
+                let bytes = &chunk.data[bounds[0]..bounds[1]];
+                let mut wire = crate::wire::Wire::new(bytes, 0);
+                let mut output = RecordBuilder::for_row(field.schema(), &mut storage, row);
+                decoder
+                    .run(
+                        &mut wire,
+                        &mut output.record(field.name())?,
+                        Some(ntuple.key_offset),
+                    )
+                    .and_then(|()| wire.finish())
+                    .map_err(|error| {
+                        decoder.annotate(
+                            chunk.attribute(bounds[0]..bounds[1], error),
+                            Some(ntuple.key_offset),
+                            "RNTuple streamed field",
+                        )
+                    })?;
+            }
+            Ok(())
+        },
+    )?;
+    crate::value::validate(&mut storage)?;
+    ntuple
+        .file
+        .check_cancelled("publishing RNTuple streamed field", ntuple.key_offset)?;
+    Ok((
+        EventBatch::records(
+            field.clone(),
+            field.clone(),
+            decoder.source_class().clone(),
+            entries.start,
+            rows,
+            storage,
+            charge,
+        ),
+        tails,
+    ))
+}
+
+fn read_batch<S: ByteSource>(
+    ntuple: &RNTuple<'_, S>,
+    entries: Range<u64>,
+    byte_target: usize,
+    columns: ByteColumns,
+    byte_code: u16,
+    mut tails: PageTails,
+    mut consume: impl FnMut(ByteChunk<'_>) -> Result<(), Error>,
+) -> Result<(ByteBatch, PageTails), Error> {
     let file = ntuple.file;
     let budget = file.memory_budget();
-    let charge = EventBatch::reserve_control(&budget)?;
     let count = (entries.end - entries.start) as usize;
     let mut batch = ByteBatch {
         entries: entries.clone(),
         byte_target,
+        byte_code,
+        columns,
         offsets: BudgetArray::filled(&budget, count + 1, 0usize, ntuple.key_offset)?,
         data: budget.allocate_buffer(0)?,
     };
@@ -59,29 +162,54 @@ pub(super) fn decode<S: ByteSource>(
             let first = cluster.entries.start.max(entries.start);
             let end = cluster.entries.end.min(entries.end);
             if first < end {
-                batch.append_cluster(ntuple, cluster, first..end, columns, extent, &mut tails)?;
+                batch.append_cluster(
+                    ntuple,
+                    cluster,
+                    first..end,
+                    extent,
+                    &mut tails,
+                    &mut consume,
+                )?;
             }
             if end == entries.end {
                 break;
             }
         }
     }
-    file.check_cancelled("publishing RNTuple byte strings", ntuple.key_offset)?;
-    Ok((
-        EventBatch::bytes(
-            field.clone(),
-            entries.start,
-            batch.offsets,
-            batch.data,
-            charge,
-        ),
-        tails,
-    ))
+    Ok((batch, tails))
+}
+
+struct ByteChunk<'a> {
+    first_row: usize,
+    offsets: &'a [usize],
+    data: &'a [u8],
+    first_element: u64,
+    pages: &'a [Page],
+    extent: RNTupleEnvelopeExtent,
+}
+
+impl ByteChunk<'_> {
+    fn attribute(&self, bytes: Range<usize>, mut error: Error) -> Error {
+        if !bytes.is_empty() {
+            let relative = error.offset.min((bytes.len() - 1) as u64);
+            let element = self.first_element + (bytes.start - self.offsets[0]) as u64 + relative;
+            let index = self.pages.partition_point(|page| page.end <= element);
+            if let Some(&page) = self.pages.get(index) {
+                return page.attribute_byte(element, error);
+            }
+        }
+        // An empty interval has no payload locator.
+        error.offset = self.extent.offset;
+        error.requested_bytes = self.extent.stored_bytes;
+        error
+    }
 }
 
 struct ByteBatch {
     entries: Range<u64>,
     byte_target: usize,
+    byte_code: u16,
+    columns: ByteColumns,
     offsets: BudgetArray<usize>,
     data: BudgetBuffer,
 }
@@ -92,9 +220,9 @@ impl ByteBatch {
         ntuple: &RNTuple<'_, S>,
         cluster: Cluster<'_>,
         entries: Range<u64>,
-        columns: StringColumns,
         extent: RNTupleEnvelopeExtent,
         tails: &mut PageTails,
+        consume: impl FnOnce(ByteChunk<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let bad = |reason| extent.error(ErrorKind::Malformed, reason);
         let resource = || {
@@ -107,7 +235,7 @@ impl ByteBatch {
         let mut index = cluster
             .pages(
                 ntuple,
-                columns.index,
+                self.columns.index,
                 cluster.entries.end - cluster.entries.start,
                 Some(cluster.entries.start),
             )
@@ -144,6 +272,7 @@ impl ByteBatch {
         } else {
             entries.start - 1
         };
+        let offsets_bytes = std::mem::size_of_val(self.offsets.as_slice());
         let slots = &mut self.offsets.as_mut_slice()[start_row..=end_row];
         debug_assert_eq!(slots[0], batch_start);
         let starts_cluster = start_index == entries.start;
@@ -192,18 +321,17 @@ impl ByteBatch {
         }
         let used = slots[seen];
         if self.entries.end - self.entries.start > 1
-            && used.saturating_add(std::mem::size_of_val(self.offsets.as_slice()))
-                > self.byte_target
+            && used.saturating_add(offsets_bytes) > self.byte_target
         {
             return Err(resource());
         }
         let mut data = cluster
-            .pages(ntuple, columns.bytes, total, None)
+            .pages(ntuple, self.columns.bytes, total, None)
             .map_err(|e| extent.attribute(e))?;
-        if data.column.type_code != CHAR_COLUMN {
+        if data.column.type_code != self.byte_code {
             return Err(extent.error(
                 ErrorKind::Unsupported,
-                "RNTuple active string byte representation is unsupported",
+                "RNTuple active byte column representation is unsupported",
             ));
         }
         index.validate_with(&mut data)?;
@@ -240,6 +368,13 @@ impl ByteBatch {
         }
         tails.index = Some(last_index);
         tails.cluster = Some((cluster.entries.start, data.elements.end));
-        Ok(())
+        consume(ByteChunk {
+            first_row: start_row,
+            offsets: slots,
+            data: self.data.as_slice(),
+            first_element: selected.start,
+            pages,
+            extent,
+        })
     }
 }

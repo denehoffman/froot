@@ -6,7 +6,7 @@ use crate::{
     Error, ErrorKind, FieldHandle, FieldType, MemoryBudget, PrimitiveSlice, RecordField, Schema,
     Shape,
     resources::BudgetArray,
-    rntuple::{MAX_VARIANT_CASES, variant_child_name},
+    rntuple::{BYTE_COLUMN, MAX_VARIANT_CASES, variant_child_name},
 };
 use std::{
     io::{Seek, Write},
@@ -34,7 +34,9 @@ impl<'a> Target<'a> {
     }
 
     pub(super) fn encodings(self) -> [Option<Encoding>; 2] {
-        if self.axes.is_empty() {
+        if self.field.streamed_class().is_some() {
+            [Some(Encoding::Index), Some(Encoding::Bytes(BYTE_COLUMN))]
+        } else if self.axes.is_empty() {
             encodings(self.field.shape())
         } else {
             [None, None]
@@ -42,6 +44,9 @@ impl<'a> Target<'a> {
     }
 
     pub(super) fn role(self) -> u16 {
+        if self.field.streamed_class().is_some() {
+            return 4;
+        }
         match self.field.shape() {
             Shape::Sequence | Shape::Optional => 1,
             Shape::Variant => 3,
@@ -127,6 +132,11 @@ pub(super) fn validate_targets<'a>(
             return Err(invalid("invalid RNTuple composite name or nesting depth"));
         }
         match field {
+            RNTupleWriteField::Streamed { .. } => {
+                return Err(invalid(
+                    "ROOT-streamed fields cannot be combined with native composites",
+                ));
+            }
             RNTupleWriteField::Record { fields, .. } => {
                 if fields.is_empty() || named_type {
                     return Err(invalid(
@@ -408,6 +418,9 @@ fn visit_input<'a, E>(
 ) -> Result<(), E> {
     for value in input {
         match value {
+            RNTupleInput::Streamed(_) => {
+                unreachable!("streamed input was rejected for composite output")
+            }
             RNTupleInput::Native(values) => {
                 let (axes, data) = values.parts();
                 let per_row: usize = axes.iter().product();
