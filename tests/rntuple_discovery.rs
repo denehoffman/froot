@@ -136,7 +136,7 @@ fn compressed_metadata_uses_the_existing_codec_features() {
     #[cfg(feature = "zlib")]
     {
         let ntuple = result.unwrap();
-        assert!(!ntuple.capabilities().read);
+        assert!(ntuple.capabilities().read);
         assert_eq!(ntuple.entries(), 2);
         assert_eq!(ntuple.description(), "z".repeat(2048));
         assert_eq!(
@@ -149,6 +149,16 @@ fn compressed_metadata_uses_the_existing_codec_features() {
         );
         assert!(ntuple.header().stored_bytes < ntuple.header().decoded_bytes);
         assert!(ntuple.footer().stored_bytes < ntuple.footer().decoded_bytes);
+        let event = ntuple.schema().field_named(b"event").unwrap().unwrap();
+        let plan = ntuple.prepare(&event).unwrap();
+        let mut reader = plan.reader(0..2, 2, 16).unwrap();
+        let batch = reader.try_next_batch().unwrap().unwrap();
+        assert_eq!(batch.column(&event).unwrap().as_i32().unwrap(), [42, 99]);
+        let hits = ntuple.schema().field_named(b"hits").unwrap().unwrap();
+        assert_eq!(
+            ntuple.prepare(&hits).err().unwrap().kind,
+            ErrorKind::Unsupported
+        );
     }
     #[cfg(not(feature = "zlib"))]
     assert_eq!(result.err().unwrap().kind, ErrorKind::Unsupported);

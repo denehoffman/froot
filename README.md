@@ -60,10 +60,11 @@ assert_eq!(nested.key_latest(b"same")?.unwrap().title(), b"nested value");
 Use `open_rntuple` on the directory that owns a finalized `ROOT::RNTuple` key.
 Discovery exposes the anchor version, field hierarchy, physical column encodings,
 and cluster group entry ranges. `capabilities()` reports discovery, value reads,
-and writes independently. The epoch-1, zero-feature baseline reads native
-packed Boolean and unsplit integer and floating-point columns, including fixed
-and nested fixed arrays. Native records and `std::vector` fields use the shared
-record and sequence columns, including nested collections and fixed-array elements.
+and writes independently. The epoch-1, zero-feature baseline reads packed
+Boolean and full-width integer and floating-point columns, including split
+encodings and fixed arrays with one or more dimensions. Native records and
+`std::vector` fields use the shared record and sequence columns, including nested
+collections and fixed-array elements.
 Native `std::optional` and `std::variant` fields expose their states through
 `as_optional()` and `as_variant()`. For each row, `ChoiceValue` exposes an absent
 optional, a valueless variant, or a present value with its case and row within
@@ -73,8 +74,8 @@ Strings pair the index with a Char column. Variants use the 96-bit Switch
 column. Select a field from `schema()` and read into the same
 retained `EventBatch` used for TTree. Use `prepare_mapping()` for a typed view.
 For strings, `column.as_bytes()` preserves every byte. Call `utf8(row)` for
-checked text conversion. See the [native field fixtures](tests/fixtures/rntuple_native/README.md)
-and the [string](tests/fixtures/rntuple_strings/README.md),
+checked text conversion. See the [native field](tests/fixtures/rntuple_native/README.md),
+[split scalar](tests/fixtures/rntuple_split/README.md), [string](tests/fixtures/rntuple_strings/README.md),
 [composite](tests/fixtures/rntuple_composites/README.md), and
 [optional and variant](tests/fixtures/rntuple_choices/README.md) fixtures.
 
@@ -1036,6 +1037,7 @@ python3 tests/fixtures/rntuple_native/verify.py --check
 python3 tests/fixtures/rntuple_strings/verify.py --check
 python3 tests/fixtures/rntuple_composites/verify.py --check
 python3 tests/fixtures/rntuple_choices/verify.py --check
+python3 tests/fixtures/rntuple_split/verify.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/ttree_user_info/verify.py --check
 python3 tests/fixtures/ttree_lz4/verify.py --check
@@ -1063,6 +1065,7 @@ direnv exec . python3 tests/fixtures/rntuple_native/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_strings/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_composites/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_choices/verify.py --verify
+direnv exec . python3 tests/fixtures/rntuple_split/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_write/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify

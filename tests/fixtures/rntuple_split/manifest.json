@@ -1,0 +1,53 @@
+{
+  "root_version": "6.40.04",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "environment": "repository flake.lock",
+  "raw": {
+    "size_bytes": 15409,
+    "sha256": "93105703ed82900ced8046ffb457b0a41f0aaefbc0faa2f00156dfb615d34575",
+    "encodings": [
+      "column flag 0 0 1",
+      "column i8 1 3 8",
+      "column u8 2 4 8",
+      "column i16 3 17 16",
+      "column u16 4 18 16",
+      "column i32 5 19 32",
+      "column u32 6 20 32",
+      "column i64 7 21 64",
+      "column u64 8 22 64",
+      "column f32 9 24 32",
+      "column f64 10 25 64",
+      "column matrix 13 17 16",
+      "column flags 15 0 1",
+      "column pair._0 17 19 32",
+      "column pair._1 18 24 32"
+    ],
+    "page_count": 283,
+    "page_inventory_sha256": "0153f11b171665abdd9b88bbb769d3091b7df224e8ffd23c075385bbf1f3a4cc",
+    "compressed_scalar_pages": 0
+  },
+  "zlib": {
+    "size_bytes": 4806,
+    "sha256": "0e9d372024547595cb4121228f7b472e3fb86e8f20b492a6a91090e1fefb52fd",
+    "encodings": [
+      "column flag 0 0 1",
+      "column i8 1 3 8",
+      "column u8 2 4 8",
+      "column i16 3 17 16",
+      "column u16 4 18 16",
+      "column i32 5 19 32",
+      "column u32 6 20 32",
+      "column i64 7 21 64",
+      "column u64 8 22 64",
+      "column f32 9 24 32",
+      "column f64 10 25 64",
+      "column matrix 13 17 16",
+      "column flags 15 0 1",
+      "column pair._0 17 19 32",
+      "column pair._1 18 24 32"
+    ],
+    "page_count": 35,
+    "page_inventory_sha256": "9696e9ae50d37c15334d84826f77c7669940a363209369e5ad8ee317bff3e5f8",
+    "compressed_scalar_pages": 24
+  }
+}

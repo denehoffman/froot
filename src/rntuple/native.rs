@@ -6,13 +6,22 @@ pub(crate) fn packed_bytes(bits: u16, elements: u64) -> u64 {
     (elements * u64::from(bits)).div_ceil(8)
 }
 
-/// The canonical unsplit representation of an exact native scalar.
+#[derive(Clone, Copy)]
+enum Packing {
+    Direct,
+    Bit,
+    Split,
+    Zigzag,
+}
+
+/// An exact native scalar bound to a physical representation.
 #[derive(Clone, Copy)]
 pub(crate) struct Native {
     pub(crate) primitive: PrimitiveType,
     pub(crate) code: u16,
     pub(crate) bits: u16,
     pub(crate) name: &'static [u8],
+    packing: Packing,
 }
 
 impl Native {
@@ -41,14 +50,38 @@ impl Native {
             code,
             bits,
             name,
+            packing: if code == 0 {
+                Packing::Bit
+            } else {
+                Packing::Direct
+            },
         }
     }
 
     pub(crate) fn from_column(code: u16, name: &[u8]) -> Option<Self> {
-        PrimitiveType::ALL
-            .into_iter()
-            .map(Self::of)
-            .find(|native| native.code == code && native.name == name)
+        use PrimitiveType::*;
+        let (primitive, packing) = match code {
+            0x11 => (I16, Packing::Zigzag),
+            0x12 => (U16, Packing::Split),
+            0x13 => (I32, Packing::Zigzag),
+            0x14 => (U32, Packing::Split),
+            0x15 => (I64, Packing::Zigzag),
+            0x16 => (U64, Packing::Split),
+            0x18 => (F32, Packing::Split),
+            0x19 => (F64, Packing::Split),
+            _ => {
+                return PrimitiveType::ALL
+                    .into_iter()
+                    .map(Self::of)
+                    .find(|native| native.code == code && native.name == name);
+            }
+        };
+        let native = Self::of(primitive);
+        (native.name == name).then_some(Self {
+            code,
+            packing,
+            ..native
+        })
     }
 
     pub(crate) fn unpack(
@@ -58,7 +91,7 @@ impl Native {
         output: &mut PrimitiveColumn,
         start: usize,
     ) {
-        if self.primitive == PrimitiveType::Bool {
+        if matches!(self.packing, Packing::Bit) {
             for (at, bit) in elements.enumerate() {
                 output.set(
                     start + at,
@@ -68,6 +101,26 @@ impl Native {
             return;
         }
         let width = self.primitive.width();
+        if matches!(self.packing, Packing::Split | Packing::Zigzag) {
+            // Lanes span the entire decoded page even when this batch uses only a slice.
+            let stride = bytes.len() / width;
+            for (at, element) in elements.enumerate() {
+                let mut word = 0u64;
+                for (lane, plane) in bytes.chunks_exact(stride).enumerate() {
+                    word |= u64::from(plane[element]) << (lane * 8);
+                }
+                if matches!(self.packing, Packing::Zigzag) {
+                    word = (word >> 1) ^ 0u64.wrapping_sub(word & 1);
+                }
+                let be = word.to_be_bytes();
+                output.set(
+                    start + at,
+                    ScalarValue::from_wire(self.primitive, &be[8 - width..])
+                        .expect("native full-width scalar"),
+                );
+            }
+            return;
+        }
         let mut be = [0; 8];
         for (at, chunk) in bytes[elements.start * width..elements.end * width]
             .chunks_exact(width)
