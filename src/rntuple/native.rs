@@ -6,6 +6,15 @@ pub(crate) fn packed_bytes(bits: u16, elements: u64) -> u64 {
     (elements * u64::from(bits)).div_ceil(8)
 }
 
+/// Assemble one word from the byte lanes of a complete decoded page.
+pub(super) fn split_word(bytes: &[u8], stride: usize, element: usize) -> u64 {
+    let mut word = 0u64;
+    for (lane, plane) in bytes.chunks_exact(stride).enumerate() {
+        word |= u64::from(plane[element]) << (lane * 8);
+    }
+    word
+}
+
 #[derive(Clone, Copy)]
 enum Packing {
     Direct,
@@ -105,10 +114,7 @@ impl Native {
             // Lanes span the entire decoded page even when this batch uses only a slice.
             let stride = bytes.len() / width;
             for (at, element) in elements.enumerate() {
-                let mut word = 0u64;
-                for (lane, plane) in bytes.chunks_exact(stride).enumerate() {
-                    word |= u64::from(plane[element]) << (lane * 8);
-                }
+                let mut word = split_word(bytes, stride, element);
                 if matches!(self.packing, Packing::Zigzag) {
                     word = (word >> 1) ^ 0u64.wrapping_sub(word & 1);
                 }

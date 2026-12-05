@@ -69,14 +69,16 @@ Native `std::optional` and `std::variant` fields expose their states through
 `as_optional()` and `as_variant()`. For each row, `ChoiceValue` exposes an absent
 optional, a valueless variant, or a present value with its case and row within
 the compact child column.
-Native strings, vectors, and optionals support unsplit Index32 and Index64.
+Native strings, vectors, and optionals support Index32, Index64, SplitIndex32,
+and SplitIndex64. Split indexes reconstruct their offsets within each page.
 Strings pair the index with a Char column. Variants use the 96-bit Switch
 column. Select a field from `schema()` and read into the same
 retained `EventBatch` used for TTree. Use `prepare_mapping()` for a typed view.
 For strings, `column.as_bytes()` preserves every byte. Call `utf8(row)` for
 checked text conversion. See the [native field](tests/fixtures/rntuple_native/README.md),
 [split scalar](tests/fixtures/rntuple_split/README.md), [string](tests/fixtures/rntuple_strings/README.md),
-[composite](tests/fixtures/rntuple_composites/README.md), and
+[composite](tests/fixtures/rntuple_composites/README.md),
+[collection index](tests/fixtures/rntuple_indexes/README.md), and
 [optional and variant](tests/fixtures/rntuple_choices/README.md) fixtures.
 
 ```rust
@@ -1038,6 +1040,7 @@ python3 tests/fixtures/rntuple_strings/verify.py --check
 python3 tests/fixtures/rntuple_composites/verify.py --check
 python3 tests/fixtures/rntuple_choices/verify.py --check
 python3 tests/fixtures/rntuple_split/verify.py --check
+python3 tests/fixtures/rntuple_indexes/verify.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/ttree_user_info/verify.py --check
 python3 tests/fixtures/ttree_lz4/verify.py --check
@@ -1066,6 +1069,7 @@ direnv exec . python3 tests/fixtures/rntuple_strings/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_composites/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_choices/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_split/verify.py --verify
+direnv exec . python3 tests/fixtures/rntuple_indexes/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_write/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify

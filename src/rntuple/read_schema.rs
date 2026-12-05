@@ -1,6 +1,6 @@
 use super::{
-    CHAR_COLUMN, INDEX32_COLUMN, INDEX64_COLUMN, MAX_VARIANT_CASES, RNTupleFieldRole,
-    RNTuplePhysicalColumn, SWITCH_COLUMN, layout::Header, native::Native, variant_child_name,
+    CHAR_COLUMN, MAX_VARIANT_CASES, RNTupleFieldRole, RNTuplePhysicalColumn, SWITCH_COLUMN,
+    index::IndexEncoding, layout::Header, native::Native, variant_child_name,
 };
 use crate::{Error, ErrorKind, RootFile, Schema, Shape, io::ByteSource, resources::BudgetArray};
 use std::ops::Range;
@@ -208,7 +208,7 @@ impl ReadSchema {
                         || stored[child].name.bytes(bytes) != b"_0"
                         || binding[child].selection.is_none()
                         || column.representation_index != 0
-                        || !matches!(column.type_code, INDEX32_COLUMN | INDEX64_COLUMN)
+                        || IndexEncoding::from_code(column.type_code).is_none()
                     {
                         return None;
                     }
@@ -369,7 +369,7 @@ fn resolve(
             if let Some(second) = physical.second {
                 return Ok((depth == 0
                     && name == b"std::string"
-                    && matches!(column.type_code, INDEX32_COLUMN | INDEX64_COLUMN)
+                    && IndexEncoding::from_code(column.type_code).is_some()
                     && second.type_code == CHAR_COLUMN
                     && second.representation_index == 0)
                     .then_some((

@@ -212,6 +212,14 @@ pub(super) struct Page {
 }
 
 impl Page {
+    pub(super) fn malformed(self, context: &'static str) -> Error {
+        Error::new(
+            ErrorKind::Malformed,
+            context,
+            self.offset,
+            self.sealed_bytes(),
+        )
+    }
     pub(super) fn validate_extents(pages: &mut [Self]) -> Result<(), Error> {
         pages.sort_unstable_by_key(|page| page.offset);
         for pair in pages.windows(2) {
@@ -321,12 +329,7 @@ impl Page {
                 "RNTuple page checksum",
             )?;
             if xxh3_64(stored.as_slice()) != u64::from_le_bytes(checksum) {
-                return Err(Error::new(
-                    ErrorKind::Malformed,
-                    "RNTuple sealed page checksum mismatch",
-                    self.offset,
-                    self.sealed_bytes(),
-                ));
+                return Err(self.malformed("RNTuple sealed page checksum mismatch"));
             }
         }
         crate::compression::expand(

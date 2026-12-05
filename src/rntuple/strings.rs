@@ -1,5 +1,6 @@
 use super::{
     RNTuple, RNTupleEnvelopeExtent,
+    index::IndexEncoding,
     pages::{Cluster, Page, PageList},
     read_schema::StringColumns,
 };
@@ -104,6 +105,8 @@ impl ByteBatch {
         };
         let file = ntuple.file;
         let bits = columns.index.bits_on_storage;
+        let encoding =
+            IndexEncoding::from_code(columns.index.type_code).expect("bound RNTuple string index");
         let mut index = cluster
             .pages(
                 ntuple,
@@ -122,11 +125,9 @@ impl ByteBatch {
             .ok_or_else(|| bad("missing RNTuple string offsets"))?;
         tails.check(terminal_page)?;
         let terminal = terminal_page.read(file, bits)?;
-        let total = index_value(
-            terminal.as_slice(),
-            bits,
-            (terminal_page.end - terminal_page.first - 1) as usize,
-        );
+        let total = encoding
+            .page(terminal_page, terminal.as_slice())
+            .terminal()?;
         // Earlier rows need the terminal offset, but can release its page before reading theirs.
         let terminal = (terminal_page.first < entries.end).then_some(terminal);
 
@@ -159,8 +160,8 @@ impl ByteBatch {
                 loaded = page.read(file, bits)?;
                 loaded.as_slice()
             };
-            for row in start_index.max(page.first)..entries.end.min(page.end) {
-                let end = index_value(wire, bits, (row - page.first) as usize);
+            let span = start_index.max(page.first)..entries.end.min(page.end);
+            encoding.page(page, wire).visit(span, |end| {
                 if end < previous || end > total {
                     return Err(bad(
                         "RNTuple string offsets are decreasing or outside the byte column",
@@ -176,7 +177,8 @@ impl ByteBatch {
                 } else {
                     lower = Some(end);
                 }
-            }
+                Ok(())
+            })?;
             last_index = page;
         }
         drop(terminal);
@@ -228,16 +230,5 @@ impl ByteBatch {
         tails.index = Some(last_index);
         tails.cluster = Some((cluster.entries.start, data.elements.end));
         Ok(())
-    }
-}
-
-pub(super) fn index_value(bytes: &[u8], bits: u16, index: usize) -> u64 {
-    let width = usize::from(bits / 8);
-    let start = index * width;
-    let word = &bytes[start..start + width];
-    match bits {
-        32 => u64::from(u32::from_le_bytes(word.try_into().unwrap())),
-        64 => u64::from_le_bytes(word.try_into().unwrap()),
-        _ => unreachable!("bound native string index width"),
     }
 }

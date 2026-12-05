@@ -155,10 +155,25 @@ fn compressed_metadata_uses_the_existing_codec_features() {
         let batch = reader.try_next_batch().unwrap().unwrap();
         assert_eq!(batch.column(&event).unwrap().as_i32().unwrap(), [42, 99]);
         let hits = ntuple.schema().field_named(b"hits").unwrap().unwrap();
-        assert_eq!(
-            ntuple.prepare(&hits).err().unwrap().kind,
-            ErrorKind::Unsupported
-        );
+        let plan = ntuple.prepare(&hits).unwrap();
+        let mut reader = plan.reader(0..2, 2, 8192).unwrap();
+        let expected: [&[i32]; 2] = [&[1, 2, 3], &[]];
+        for batch in reader.batches() {
+            let batch = batch.unwrap();
+            let hits_columns = batch
+                .column(&hits)
+                .unwrap()
+                .as_primitive_sequence()
+                .unwrap();
+            for (row, entry) in batch.entry_range().enumerate() {
+                let froot::PrimitiveSlice::I32(values) = hits_columns.row(row).unwrap().values()
+                else {
+                    panic!("expected i32 vector elements");
+                };
+                assert_eq!(values, expected[entry as usize]);
+            }
+        }
+        assert_eq!(reader.next_entry(), 2);
     }
     #[cfg(not(feature = "zlib"))]
     assert_eq!(result.err().unwrap().kind, ErrorKind::Unsupported);

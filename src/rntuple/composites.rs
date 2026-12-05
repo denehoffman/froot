@@ -1,8 +1,8 @@
 use super::{
     RNTuple, RNTupleEnvelopeExtent, RNTuplePhysicalColumn,
+    index::IndexEncoding,
     pages::{Cluster, ColumnPages, Page, PageList},
     read_schema::{FixedSelection, Selection},
-    strings::index_value,
 };
 use crate::{
     Error, ErrorKind, EventBatch, FieldHandle,
@@ -468,10 +468,11 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
     ) -> Result<Indexes, Error> {
         let column = self.column(physical, domain.count, domain, 1)?;
         let file = self.ntuple.file;
-        let bits = physical.bits_on_storage;
-        let total = if let Some(page) = column.pages.as_slice().last() {
-            let bytes = page.read(file, bits)?;
-            index_value(bytes.as_slice(), bits, (page.end - page.first - 1) as usize)
+        let encoding =
+            IndexEncoding::from_code(physical.type_code).expect("bound RNTuple collection index");
+        let total = if let Some(&page) = column.pages.as_slice().last() {
+            let bytes = page.read(file, physical.bits_on_storage)?;
+            encoding.page(page, bytes.as_slice()).terminal()?
         } else {
             0
         };
@@ -486,8 +487,7 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             let selected =
                 base + domain.selected.start.saturating_sub(1)..base + domain.selected.end;
             self.visit(physical, &column, selected, |page, bytes, span| {
-                for element in span {
-                    let value = index_value(bytes, bits, (element - page.first) as usize);
+                encoding.page(page, bytes).visit(span, |value| {
                     if value < last || value > total {
                         return Err(self.bad(
                             "RNTuple collection offsets are decreasing or exceed child count",
@@ -506,8 +506,8 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
                         lower = Some(value);
                     }
                     last = value;
-                }
-                Ok(())
+                    Ok(())
+                })
             })?;
         }
         if at != rows {
