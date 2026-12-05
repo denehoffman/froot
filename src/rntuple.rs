@@ -1,21 +1,22 @@
 //! Metadata discovery and native reads for RNTuples embedded in ROOT files.
 
 mod layout;
+pub(crate) mod native;
 mod pages;
 mod read;
+mod read_schema;
 mod wire;
 
 use crate::resources::BudgetArray;
 use crate::{BudgetBuffer, Error, KeyDescriptor, RootFile, Schema, io::ByteSource};
 use layout::{Anchor, Header, cluster_groups};
 use pages::validate_page_list;
-use read::ReadSchema;
 pub use read::{RNTupleBatchReader, RNTuplePreparedRead};
+use read_schema::ReadSchema;
 
 pub(crate) const HEADER: u16 = 1;
 pub(crate) const FOOTER: u16 = 2;
 pub(crate) const PAGE_LIST: u16 = 3;
-pub(crate) const INT32_COLUMN: u16 = 7;
 
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -51,7 +52,7 @@ pub struct RNTupleEnvelopeExtent {
 
 /// Ordinal in this RNTuple's on-disk field list.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct RNTupleFieldId(u32);
+pub struct RNTupleFieldId(pub(crate) u32);
 
 impl RNTupleFieldId {
     pub fn index(self) -> u32 {
@@ -61,7 +62,7 @@ impl RNTupleFieldId {
 
 /// Ordinal in this RNTuple's on-disk physical column list.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct RNTupleColumnId(u32);
+pub struct RNTupleColumnId(pub(crate) u32);
 
 impl RNTupleColumnId {
     pub fn index(self) -> u32 {
@@ -233,7 +234,7 @@ pub(crate) fn open<'a, S: ByteSource>(
     for group in groups.groups.as_slice() {
         validate_page_list(file, group, &header)?;
     }
-    let read_schema = ReadSchema::build(file, &header, key.offset())?;
+    let read_schema = ReadSchema::build(file, &header, key.offset(), entries)?;
     file.check_cancelled("completing RNTuple discovery", key.offset())?;
     let mut key_name =
         file.memory_budget()

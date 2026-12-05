@@ -1,0 +1,77 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "producer": {
+    "size_bytes": 15909,
+    "sha256": "6c166a598b1de3b74f11f95f9b405346abbd2fd7dd02c3027af250c836c31ed5",
+    "columns": [
+      "column flag 0 bool 0 1",
+      "column i8 1 std::int8_t 3 8",
+      "column u8 2 std::uint8_t 4 8",
+      "column i16 3 std::int16_t 5 16",
+      "column u16 4 std::uint16_t 6 16",
+      "column i32 5 std::int32_t 7 32",
+      "column u32 6 std::uint32_t 8 32",
+      "column i64 7 std::int64_t 9 64",
+      "column u64 8 std::uint64_t 10 64",
+      "column f32 9 float 12 32",
+      "column f64 10 double 13 64",
+      "column matrix 14 float 12 32",
+      "column flags 16 bool 0 1",
+      "column c_matrix 19 std::int16_t 5 16"
+    ],
+    "pages_per_column": [
+      5,
+      5,
+      5,
+      8,
+      8,
+      14,
+      14,
+      27,
+      27,
+      14,
+      27,
+      80,
+      18,
+      40
+    ],
+    "page_inventory_sha256": "5bd16066d97a6f14cd982fe01c2f3f4910b455d6ada640947eb0afd1e0c1b823"
+  },
+  "writer": {
+    "size_bytes": 21906,
+    "sha256": "8f040904b1f3b43ad49d80f2499d5d6add8f10bcb7670936ad6da8c7e9067c66",
+    "columns": [
+      "column flag 0 bool 0 1",
+      "column i8 1 std::int8_t 3 8",
+      "column u8 2 std::uint8_t 4 8",
+      "column i16 3 std::int16_t 5 16",
+      "column u16 4 std::uint16_t 6 16",
+      "column i32 5 std::int32_t 7 32",
+      "column u32 6 std::uint32_t 8 32",
+      "column i64 7 std::int64_t 9 64",
+      "column u64 8 std::uint64_t 10 64",
+      "column f32 9 float 12 32",
+      "column f64 10 double 13 64",
+      "column matrix 14 float 12 32",
+      "column flags 16 bool 0 1"
+    ],
+    "pages_per_column": [
+      19,
+      19,
+      19,
+      19,
+      19,
+      19,
+      19,
+      19,
+      19,
+      19,
+      19,
+      19,
+      19
+    ],
+    "page_inventory_sha256": "3d2a1784634a6e987554883a830e32172f7d2b0f170d2c2429f369dd2238d43a"
+  }
+}

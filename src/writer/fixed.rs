@@ -1,8 +1,7 @@
 use super::{FileWriter, WriteError, encode::LeafSpec};
 use crate::resources::BudgetArray;
 use crate::{
-    BudgetBuffer, Error, ErrorKind, FieldType, MemoryBudget, PrimitiveSlice, PrimitiveType,
-    RecordField, Schema,
+    BudgetBuffer, Error, ErrorKind, FieldType, MemoryBudget, PrimitiveType, RecordField, Schema,
 };
 use std::io::{Seek, Write};
 
@@ -15,33 +14,7 @@ pub struct FixedLeaf<'a> {
     pub dimensions: &'a [usize],
 }
 
-/// Borrowed input in the corresponding leaf's exact native type.
-#[derive(Clone, Copy)]
-pub enum LeafValues<'a> {
-    Scalar(PrimitiveSlice<'a>),
-    FixedArray {
-        dimensions: &'a [usize],
-        values: PrimitiveSlice<'a>,
-    },
-}
-
-impl<'a> From<crate::FixedArrayColumns<'a>> for LeafValues<'a> {
-    fn from(value: crate::FixedArrayColumns<'a>) -> Self {
-        Self::FixedArray {
-            dimensions: value.dimensions(),
-            values: value.values(),
-        }
-    }
-}
-
-impl<'a> LeafValues<'a> {
-    fn parts(self) -> (&'a [usize], PrimitiveSlice<'a>) {
-        match self {
-            Self::Scalar(values) => (&[], values),
-            Self::FixedArray { dimensions, values } => (dimensions, values),
-        }
-    }
-}
+pub use crate::primitive::FieldValues as LeafValues;
 
 #[derive(Clone, Copy)]
 struct Leaf {

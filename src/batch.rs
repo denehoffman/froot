@@ -23,7 +23,7 @@ pub use primitive_sequence::{PrimitiveSequenceColumns, PrimitiveSequenceView};
 
 enum BatchValues {
     Projection(crate::resources::BudgetArray<Option<EventBatch>>),
-    Scalar(BatchScalar),
+    Primitive(BatchScalar),
     PrimitiveSequence {
         values: PrimitiveSequenceStorage,
         discovery: FieldHandle,
@@ -57,12 +57,13 @@ impl EventBatch {
         values: BatchScalar,
         charge: Reservation,
     ) -> Self {
+        let elements = field.dimensions().map_or(1, |axes| axes.iter().product());
         Self {
             data: Rc::new(BatchData {
                 field,
                 start,
-                rows: values.view().len(),
-                values: BatchValues::Scalar(values),
+                rows: values.view().len() / elements,
+                values: BatchValues::Primitive(values),
                 _charge: charge,
             }),
         }
@@ -137,8 +138,8 @@ impl EventBatch {
     pub fn column(&self, field: &FieldHandle) -> Result<Column<'_>, Error> {
         let selected = self.selected(field)?;
         match &selected.data.values {
-            BatchValues::Scalar(values) => Ok(Column {
-                values: ColumnValues::Primitive(values.view()),
+            BatchValues::Primitive(values) => Ok(Column {
+                values: ColumnValues::from_primitive(selected.schema(), field, values.view()),
             }),
             BatchValues::PrimitiveSequence { values, .. } => Ok(Column {
                 values: ColumnValues::PrimitiveSequence(
@@ -266,6 +267,24 @@ enum ColumnValues<'a> {
     Bytes(crate::BytesColumns<'a>),
     Sequence(crate::SequenceColumns<'a>),
 }
+impl<'a> ColumnValues<'a> {
+    fn from_primitive(
+        schema: &'a crate::Schema,
+        field: &FieldHandle,
+        values: PrimitiveSlice<'a>,
+    ) -> Self {
+        if matches!(field.shape(), Some(crate::Shape::FixedArray(_))) {
+            let dimensions = schema.dimensions_at(field.index);
+            Self::FixedArray(FixedArrayColumns {
+                dimensions,
+                values,
+                per_row: dimensions.iter().product(),
+            })
+        } else {
+            Self::Primitive(values)
+        }
+    }
+}
 pub struct Column<'a> {
     values: ColumnValues<'a>,
 }
@@ -293,16 +312,8 @@ impl<'a> Column<'a> {
     ) -> Result<Self, Error> {
         use crate::Shape;
         let values = match field.shape() {
-            Some(Shape::Primitive(_)) => {
-                ColumnValues::Primitive(storage.primitive_column(backing_field))
-            }
-            Some(Shape::FixedArray(_)) => {
-                let dimensions = schema.dimensions_at(field.index);
-                ColumnValues::FixedArray(FixedArrayColumns {
-                    dimensions,
-                    values: storage.primitive_column(backing_field),
-                    per_row: dimensions.iter().product(),
-                })
+            Some(Shape::Primitive(_) | Shape::FixedArray(_)) => {
+                ColumnValues::from_primitive(schema, field, storage.primitive_column(backing_field))
             }
             Some(Shape::Record) => ColumnValues::Record(crate::RecordColumns::new_at(
                 schema,

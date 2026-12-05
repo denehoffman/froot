@@ -164,22 +164,18 @@ pub(super) struct Field {
     pub(super) parent: Option<RNTupleFieldId>,
     role: RNTupleFieldRole,
     pub(super) name: Text,
-    type_name: Text,
+    pub(super) type_name: Text,
     type_alias: Text,
     description: Text,
     field_version: u32,
     type_version: u32,
-    repetitions: Option<u64>,
+    pub(super) repetitions: Option<u64>,
     type_checksum: Option<u32>,
 }
 
 impl Field {
-    pub(super) fn is_native_i32(self, bytes: &[u8]) -> bool {
-        self.role == RNTupleFieldRole::Plain
-            && self.type_name.bytes(bytes) == b"std::int32_t"
-            && self.repetitions.is_none()
-            && self.field_version == 0
-            && self.type_version == 0
+    pub(super) fn is_plain_v0(self) -> bool {
+        self.role == RNTupleFieldRole::Plain && self.field_version == 0 && self.type_version == 0
     }
 
     pub(super) fn view(self, bytes: &[u8]) -> RNTupleField<'_> {

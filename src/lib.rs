@@ -46,9 +46,9 @@ pub use writer::{
     Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
     Durability, FileWriter, Finished, FixedLeaf, KeyCycle, LeafValues, MultiFileWriter,
     MultiFinished, ObjectHandle, PathAborted, PathFinished, PathWriteError, PathWriteOptions,
-    PathWriteProgress, PathWriter, RNTupleWriteOptions, RNTupleWriter, ReplacePolicy,
-    TreeWriteTarget, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
-    WriteStage, WriterState,
+    PathWriteProgress, PathWriter, RNTupleFieldTarget, RNTupleWriteOptions, RNTupleWriter,
+    ReplacePolicy, TreeWriteTarget, WriteCompression, WriteError, WriteFailure, WriteOptions,
+    WriteProgress, WriteStage, WriterState,
 };
 
 mod decoder;
@@ -59,7 +59,7 @@ mod value;
 mod wire;
 pub use decoder::*;
 pub use encoder::*;
-pub use primitive::{PrimitiveSlice, ScalarValue};
+pub use primitive::{FieldValues, PrimitiveSlice, ScalarValue};
 pub use schema::{FieldType, Fields, RecordField};
 pub use value::{
     BytesColumns, LoadedObject, OptionalColumns, RecordBuilder, RecordColumns, RecordView,

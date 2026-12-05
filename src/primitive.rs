@@ -175,6 +175,34 @@ impl<'a> PrimitiveSlice<'a> {
     }
 }
 
+/// Borrowed input in the field's exact native type.
+#[derive(Clone, Copy)]
+pub enum FieldValues<'a> {
+    Scalar(PrimitiveSlice<'a>),
+    FixedArray {
+        dimensions: &'a [usize],
+        values: PrimitiveSlice<'a>,
+    },
+}
+
+impl<'a> From<crate::FixedArrayColumns<'a>> for FieldValues<'a> {
+    fn from(value: crate::FixedArrayColumns<'a>) -> Self {
+        Self::FixedArray {
+            dimensions: value.dimensions(),
+            values: value.values(),
+        }
+    }
+}
+
+impl<'a> FieldValues<'a> {
+    pub(crate) fn parts(self) -> (&'a [usize], PrimitiveSlice<'a>) {
+        match self {
+            Self::Scalar(values) => (&[], values),
+            Self::FixedArray { dimensions, values } => (dimensions, values),
+        }
+    }
+}
+
 pub(crate) enum PrimitiveColumn {
     Bool(BudgetArray<bool>),
     I8(BudgetArray<i8>),

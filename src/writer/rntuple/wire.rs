@@ -1,11 +1,14 @@
-use super::super::encode::{self, Encoder};
-use crate::rntuple::{FOOTER, HEADER, INT32_COLUMN, PAGE_LIST};
+use super::{
+    super::encode::{self, Encoder},
+    RNTupleFieldTarget, physical_columns,
+};
+use crate::rntuple::{FOOTER, HEADER, PAGE_LIST, native::Native};
 use std::io::{self, Seek, Write};
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 const BLOB_CLASS: &[u8] = b"RBlob";
 const WRITER: &[u8] = b"froot";
-const I32_NAME: &[u8] = b"std::int32_t";
+const ARRAY_PREFIX: &[u8] = b"std::array<";
 const LIST: usize = 12;
 const RECORD: usize = 8;
 const ENVELOPE: usize = 16;
@@ -59,90 +62,177 @@ fn string_size(value: &[u8]) -> usize {
     4 + value.len()
 }
 
-fn field_size(field: &[u8]) -> usize {
-    RECORD + 16 + string_size(field) + string_size(I32_NAME) + 2 * string_size(b"")
-}
-
-pub(super) fn header_size(name: &[u8], field: &[u8]) -> usize {
-    ENVELOPE
-        + 8
+fn field_size(name: &[u8], type_bytes: usize, repetitive: bool) -> usize {
+    RECORD
+        + 16
         + string_size(name)
-        + string_size(b"")
-        + string_size(WRITER)
-        + 4 * LIST
-        + field_size(field)
-        + COLUMN_RECORD
+        + 4
+        + type_bytes
+        + 2 * string_size(b"")
+        + if repetitive { 8 } else { 0 }
 }
 
 const COLUMN_RECORD: usize = RECORD + 12;
 
+pub(super) struct HeaderLayout {
+    pub(super) bytes: usize,
+    field_list: usize,
+    fields: usize,
+}
+
+fn layer_bytes(n: usize) -> usize {
+    ARRAY_PREFIX.len() + 2 + n.ilog10() as usize + 1
+}
+
+fn type_size(native: Native, axes: &[usize]) -> Option<usize> {
+    axes.iter().try_fold(native.name.len(), |size, &axis| {
+        size.checked_add(layer_bytes(axis))
+    })
+}
+
+pub(super) fn header_layout(
+    name: &[u8],
+    target: &[RNTupleFieldTarget<'_>],
+) -> Option<HeaderLayout> {
+    let mut fields = 0usize;
+    let mut field_list = LIST;
+    for field in target {
+        let mut type_bytes = type_size(Native::of(field.primitive), field.dimensions)?;
+        for (depth, repetition) in field
+            .dimensions
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(std::iter::once(None))
+            .enumerate()
+        {
+            let name = if depth == 0 { field.name } else { b"_0" };
+            // Once an intermediate list exceeds a single blob there is no viable header.
+            if type_bytes > MAX_BLOB || name.len() > MAX_BLOB || field_list > MAX_BLOB {
+                return None;
+            }
+            fields += 1;
+            field_list =
+                field_list.checked_add(field_size(name, type_bytes, repetition.is_some()))?;
+            if let Some(repetition) = repetition {
+                type_bytes -= layer_bytes(repetition);
+            }
+        }
+    }
+    let columns = target.len().checked_mul(COLUMN_RECORD)?;
+    let bytes =
+        (ENVELOPE + 8 + string_size(name) + string_size(b"") + string_size(WRITER) + 3 * LIST)
+            .checked_add(field_list)?
+            .checked_add(columns)?;
+    (bytes <= MAX_BLOB).then_some(HeaderLayout {
+        bytes,
+        field_list,
+        fields,
+    })
+}
+
 pub(super) fn header<W: Write + Seek>(
     output: &mut Encoder<'_, W>,
     name: &[u8],
-    field: &[u8],
+    target: &[RNTupleFieldTarget<'_>],
+    layout: HeaderLayout,
 ) -> io::Result<(Blob, u64)> {
-    let (mut w, location) = Envelope::new(output, HEADER, header_size(name, field))?;
+    let (mut w, location) = Envelope::new(output, HEADER, layout.bytes)?;
     w.u64(0)?; // Feature flags
     w.string(name)?;
     w.string(b"")?;
     w.string(WRITER)?;
 
-    let size = field_size(field);
-    w.list(LIST + size, 1)?;
-    w.record(size)?;
-    w.u32(0)?; // Field version
-    w.u32(0)?; // Type version
-    w.u32(0)?; // Self ID denotes a top-level field
-    w.u16(0)?; // Plain role
-    w.u16(0)?; // Field flags
-    w.string(field)?;
-    w.string(I32_NAME)?;
-    w.string(b"")?; // Type alias
-    w.string(b"")?; // Description
+    w.list(layout.field_list, layout.fields)?;
+    let mut id = 0u32;
+    for field in target {
+        let native = Native::of(field.primitive);
+        let mut type_bytes =
+            type_size(native, field.dimensions).expect("validated header type length");
+        for depth in 0..=field.dimensions.len() {
+            let axes = &field.dimensions[depth..];
+            let name = if depth == 0 { field.name } else { b"_0" };
+            w.record(field_size(name, type_bytes, !axes.is_empty()))?;
+            w.u32(0)?; // Field version
+            w.u32(0)?; // Type version
+            w.u32(if depth == 0 { id } else { id - 1 })?;
+            w.u16(0)?; // Plain role
+            w.u16(u16::from(!axes.is_empty()))?;
+            w.string(name)?;
+            w.type_name(native, axes, type_bytes)?;
+            w.string(b"")?; // Type alias
+            w.string(b"")?; // Description
+            if let Some(&axis) = axes.first() {
+                w.u64(axis as u64)?;
+                type_bytes -= layer_bytes(axis);
+            }
+            id += 1;
+        }
+    }
 
-    w.list(LIST + COLUMN_RECORD, 1)?;
-    w.record(COLUMN_RECORD)?;
-    w.u16(INT32_COLUMN)?;
-    w.u16(32)?;
-    w.u32(0)?; // Field ID
-    w.u16(0)?; // Column flags
-    w.u16(0)?; // Representation index
+    w.list(LIST + target.len() * COLUMN_RECORD, target.len())?;
+    for column in physical_columns(
+        target
+            .iter()
+            .map(|field| (Native::of(field.primitive), field.dimensions.len())),
+    ) {
+        w.record(COLUMN_RECORD)?;
+        w.u16(column.type_code)?;
+        w.u16(column.bits_on_storage)?;
+        w.u32(column.field.index())?;
+        w.u16(0)?; // Column flags
+        w.u16(column.representation_index)?;
+    }
     w.list(LIST, 0)?; // Aliases
     w.list(LIST, 0)?; // Extra type information
     Ok((location, w.finish()?))
 }
 
 const CLUSTER_SUMMARY: usize = RECORD + 16;
+pub(super) const COLUMN_RANGE: usize = LIST + 12;
 
-pub(super) const fn page_list_size(count: usize) -> usize {
-    ENVELOPE + 8 + LIST + CLUSTER_SUMMARY + 3 * LIST + count * PAGE_LOCATION_SIZE + 12
+pub(super) const fn page_list_size(columns: usize, pages_per_column: usize) -> usize {
+    ENVELOPE
+        + 8
+        + LIST
+        + CLUSTER_SUMMARY
+        + 2 * LIST
+        + columns * (COLUMN_RANGE + pages_per_column * PAGE_LOCATION_SIZE)
 }
 
-pub(super) fn page_list<W: Write + Seek>(
+pub(super) fn page_list<'a, W: Write + Seek>(
     output: &mut Encoder<'_, W>,
     header_checksum: u64,
     first: u64,
     entries: u64,
-    pages: &[PageLocation],
+    pages_per_column: usize,
+    columns: impl ExactSizeIterator<Item = (u64, Native, &'a [PageLocation])>,
 ) -> io::Result<Blob> {
-    let (mut w, location) = Envelope::new(output, PAGE_LIST, page_list_size(pages.len()))?;
+    let column_count = columns.len();
+    let (mut w, location) = Envelope::new(
+        output,
+        PAGE_LIST,
+        page_list_size(column_count, pages_per_column),
+    )?;
     w.u64(header_checksum)?;
     w.list(LIST + CLUSTER_SUMMARY, 1)?;
     w.record(CLUSTER_SUMMARY)?;
     w.u64(first)?;
     w.u64(entries)?; // Cluster flags occupy the upper eight bits
 
-    let page_range = LIST + pages.len() * PAGE_LOCATION_SIZE + 12;
-    w.list(2 * LIST + page_range, 1)?; // One cluster in the group
-    w.list(LIST + page_range, 1)?; // One physical column in the cluster
-    w.list(page_range, pages.len())?;
-    for page in pages {
-        w.u32((-(page.elements as i32)) as u32)?; // The sign bit announces the checksum
-        w.u32(page.elements * 4)?; // The stored length excludes the checksum
-        w.u64(page.offset)?;
+    let page_range = COLUMN_RANGE + pages_per_column * PAGE_LOCATION_SIZE;
+    w.list(2 * LIST + column_count * page_range, 1)?;
+    w.list(LIST + column_count * page_range, column_count)?;
+    for (first_element, native, pages) in columns {
+        w.list(page_range, pages.len())?;
+        for page in pages {
+            w.u32((-(page.elements as i32)) as u32)?; // The sign bit announces the checksum
+            w.u32(native.packed_bytes(u64::from(page.elements)) as u32)?;
+            w.u64(page.offset)?;
+        }
+        w.u64(first_element)?;
+        w.u32(0)?; // Raw column compression settings
     }
-    w.u64(first)?; // Global scalar element index at the start of the cluster
-    w.u32(0)?; // Raw column compression settings
     w.finish()?;
     Ok(location)
 }
@@ -249,6 +339,28 @@ impl<'a, 'w, W: Write + Seek> Envelope<'a, 'w, W> {
     fn string(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.u32(bytes.len() as u32)?;
         self.bytes(bytes)
+    }
+
+    fn type_name(&mut self, native: Native, axes: &[usize], bytes: usize) -> io::Result<()> {
+        self.u32(bytes as u32)?;
+        for _ in axes {
+            self.bytes(ARRAY_PREFIX)?;
+        }
+        self.bytes(native.name)?;
+        for &axis in axes.iter().rev() {
+            let mut digits = [0; 20];
+            let mut first = digits.len();
+            let mut remaining = axis;
+            while remaining > 0 {
+                first -= 1;
+                digits[first] = b'0' + (remaining % 10) as u8;
+                remaining /= 10;
+            }
+            self.bytes(b",")?;
+            self.bytes(&digits[first..])?;
+            self.bytes(b">")?;
+        }
+        Ok(())
     }
 
     fn list(&mut self, size: usize, count: usize) -> io::Result<()> {

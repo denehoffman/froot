@@ -60,11 +60,11 @@ assert_eq!(nested.key_latest(b"same")?.unwrap().title(), b"nested value");
 Use `open_rntuple` on the directory that owns a finalized `ROOT::RNTuple` key.
 Discovery exposes the anchor version, field hierarchy, physical column encodings,
 and cluster group entry ranges. `capabilities()` reports discovery, value reads,
-and writes independently. The epoch-1, zero-feature baseline supports reading
-top-level native `i32` fields stored as a single unsplit column. Select the
-field from `schema()` and read it into the same retained `EventBatch` used for
-TTree. See the [discovery fixture](tests/fixtures/rntuple_discovery/README.md)
-and the [native i32 page fixtures](tests/fixtures/rntuple_i32/README.md).
+and writes independently. The epoch-1, zero-feature baseline reads native
+packed Boolean and unsplit integer and floating-point columns, including fixed
+and nested fixed arrays. Select a field from `schema()` and read into the same
+retained `EventBatch` used for TTree. Use `prepare_mapping()` for a typed view.
+See the [native field fixtures](tests/fixtures/rntuple_native/README.md).
 
 ```rust
 use froot::{ReadOptions, RootFile, io::MemorySource};
@@ -85,9 +85,13 @@ assert_eq!(batch.column(&field)?.as_i32()?, &[42, 99]);
 # }
 ```
 
-`RNTupleWriter` creates an ordinary ROOT file with one fixed native `i32`
-field. The options set the owner budget, page entry target, and cluster entry
-target. `flush()` seals the pending cluster and keeps the writer open.
+`RNTupleWriter` creates an ordinary ROOT file with a fixed native schema.
+`new_native()` declares scalar and fixed array fields, and `append_fields()`
+borrows matching columns in declaration order. Provide fixed array dimensions
+outermost first and values in row order. The writer exposes its chosen encodings
+through `physical_columns()`. `new()` and `append()` provide a single-field
+`i32` convenience API. The options set the owner budget, page entry target,
+and cluster entry target. `flush()` seals the pending cluster and keeps the writer open.
 Consuming `finish()` writes the footer, anchor, and file directory, then
 returns the supplied destination with its completion receipt. Pages are raw
 and include checksums. See the [pinned ROOT readback](tests/fixtures/rntuple_write/README.md).
@@ -1007,6 +1011,7 @@ cargo check --locked
 cargo test --locked
 python3 tests/fixtures/root_keys/generate.py --check
 python3 tests/fixtures/rntuple_i32/verify.py --check
+python3 tests/fixtures/rntuple_native/verify.py --check
 python3 tests/fixtures/ttree_i32/generate.py --check
 python3 tests/fixtures/ttree_user_info/verify.py --check
 python3 tests/fixtures/ttree_lz4/verify.py --check
@@ -1030,6 +1035,7 @@ Pinned producer/readback checks run separately:
 direnv exec . python3 tests/fixtures/root_keys/generate.py --verify
 direnv exec . python3 tests/fixtures/rntuple_discovery/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_i32/verify.py --verify
+direnv exec . python3 tests/fixtures/rntuple_native/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_write/verify.py --verify
 direnv exec . python3 tests/fixtures/ttree_i32/generate.py --verify
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify

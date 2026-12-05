@@ -1,13 +1,13 @@
 use super::{
-    RNTuple, RNTupleClusterGroup, RNTupleColumnId,
+    RNTuple, RNTupleClusterGroup,
     layout::Header,
+    native::Native,
+    read_schema::Selection,
     wire::{self, Wire},
 };
 use crate::{BudgetBuffer, Error, ErrorKind, RootFile, io::ByteSource, resources::BudgetArray};
 use std::ops::Range;
 use xxhash_rust::xxh3::xxh3_64;
-
-pub(super) const I32_WIDTH: usize = size_of::<i32>();
 
 pub(super) struct PageList<'a> {
     summaries: Wire<'a>,
@@ -107,17 +107,18 @@ pub(super) fn validate_page_list<S: ByteSource>(
 }
 
 impl Cluster<'_> {
-    pub(super) fn i32_pages<S: ByteSource>(
+    pub(super) fn pages<S: ByteSource>(
         mut self,
         ntuple: &RNTuple<'_, S>,
-        column: RNTupleColumnId,
+        selection: Selection,
     ) -> Result<BudgetArray<Page>, Error> {
-        for _ in 0..column.index() {
+        for _ in 0..selection.column.id.index() {
             self.columns.list(4)?;
         }
         let (mut wire, count) = self.columns.list(8)?;
-        if count as u64 > self.entries.end - self.entries.start {
-            return Err(wire.bad("RNTuple page count exceeds its scalar cluster entries"));
+        let elements = selection.element_range(self.entries);
+        if count as u64 > elements.end - elements.start {
+            return Err(wire.bad("RNTuple page count exceeds its cluster column elements"));
         }
         let mut pages = BudgetArray::filled(
             &ntuple.file.memory_budget(),
@@ -125,12 +126,12 @@ impl Cluster<'_> {
             Page::default(),
             wire.offset(),
         )?;
-        let mut first = self.entries.start;
+        let mut first = elements.start;
         for page in pages.as_mut_slice() {
             ntuple
                 .file
                 .check_cancelled("parsing RNTuple page locations", wire.offset())?;
-            *page = Page::parse(&mut wire, ntuple, first, self.entries.end)?;
+            *page = Page::parse(&mut wire, ntuple, selection.native, first, elements.end)?;
             first = page.end;
         }
         let first_element = wire.u64()? as i64;
@@ -138,8 +139,8 @@ impl Cluster<'_> {
             return Err(wire.unsupported("RNTuple selected column is suppressed"));
         }
         wire.u32()?; // Compression settings. ROOT block headers identify actual codecs.
-        if first != self.entries.end || first_element as u64 != self.entries.start {
-            return Err(wire.bad("RNTuple scalar page range differs from its cluster entry range"));
+        if first != elements.end || first_element as u64 != elements.start {
+            return Err(wire.bad("RNTuple page range differs from its cluster element range"));
         }
         Page::validate_extents(pages.as_mut_slice())?;
         Ok(pages)
@@ -191,6 +192,7 @@ impl Page {
     fn parse<S: ByteSource>(
         wire: &mut Wire<'_>,
         ntuple: &RNTuple<'_, S>,
+        native: Native,
         first: u64,
         cluster_end: u64,
     ) -> Result<Self, Error> {
@@ -218,7 +220,7 @@ impl Page {
         };
         let file = ntuple.file;
         if stored == 0
-            || u64::from(stored) > count * I32_WIDTH as u64
+            || u64::from(stored) > native.packed_bytes(count)
             || offset < file.source_begin()
             || page.sealed_bytes() > file.source_end().saturating_sub(offset)
         {
@@ -240,10 +242,14 @@ impl Page {
         Ok(page)
     }
 
-    pub(super) fn read<S: ByteSource>(self, file: &RootFile<S>) -> Result<BudgetBuffer, Error> {
+    pub(super) fn read<S: ByteSource>(
+        self,
+        file: &RootFile<S>,
+        native: Native,
+    ) -> Result<BudgetBuffer, Error> {
         let budget = file.memory_budget();
         let decoded =
-            usize::try_from((self.end - self.first) * I32_WIDTH as u64).map_err(|_| {
+            usize::try_from(native.packed_bytes(self.end - self.first)).map_err(|_| {
                 Error::new(
                     ErrorKind::ResourceLimit,
                     "decoded RNTuple page size",
