@@ -3,6 +3,7 @@ use super::{
     RNTupleWriteField,
     composites::{Target, visit_targets},
     physical_column,
+    streamed::StreamedOutput,
 };
 use crate::rntuple::{FOOTER, HEADER, PAGE_LIST, native::packed_bytes};
 use std::io::{self, Seek, Write};
@@ -129,7 +130,7 @@ pub(super) fn header_layout<'t>(
                 field.name,
                 type_bytes,
                 !field.axes.is_empty(),
-                field.field.streamed_class().is_some(),
+                field.field.streamed_target().is_some(),
             ))
             .ok_or(())?;
         columns += field.encodings().into_iter().flatten().count();
@@ -154,6 +155,7 @@ pub(super) fn header<'t, W: Write + Seek>(
     name: &[u8],
     target: impl ExactSizeIterator<Item = RNTupleWriteField<'t>> + Clone,
     layout: HeaderLayout,
+    streamed: Option<&StreamedOutput>,
 ) -> io::Result<(Blob, u64)> {
     let (mut w, location) = Envelope::new(output, HEADER, layout.bytes)?;
     w.u64(0)?; // Feature flags
@@ -168,9 +170,13 @@ pub(super) fn header<'t, W: Write + Seek>(
             field.name,
             type_bytes,
             !field.axes.is_empty(),
-            field.field.streamed_class().is_some(),
+            field.field.streamed_target().is_some(),
         ))?;
-        let streamed = field.field.streamed_class();
+        let streamed = field.field.streamed_target().map(|target| {
+            streamed
+                .expect("prepared streamed fields")
+                .target_for(target)
+        });
         w.u32(0)?;
         w.u32(streamed.map_or(0, |class| u32::from(class.version())))?;
         w.u32(field.parent)?;

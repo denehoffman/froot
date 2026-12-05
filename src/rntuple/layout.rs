@@ -1,6 +1,6 @@
 use super::{
     RNTupleAliasColumn, RNTupleClusterGroup, RNTupleColumnId, RNTupleEnvelopeExtent, RNTupleField,
-    RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn, RNTupleStreamedClass, RNTupleVersion,
+    RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn, RNTupleVersion,
     columns::{ColumnRoutes, parse_aliases},
     wire::{self, Text, Wire},
 };
@@ -296,18 +296,21 @@ pub(super) struct Field {
 }
 
 impl Field {
-    pub(super) fn streamed_class(self, bytes: &[u8]) -> Option<RNTupleStreamedClass> {
+    pub(super) fn streamed_metadata(self, bytes: &[u8]) -> Option<crate::MetadataClass<'_>> {
         if self.role != RNTupleFieldRole::Streamer
             || self.field_version != 0
             || self.repetitions.is_some()
         {
             return None;
         }
-        RNTupleStreamedClass::from_descriptor(
-            self.type_name.bytes(bytes),
-            self.type_version,
-            self.type_checksum,
-        )
+        let version = u16::try_from(self.type_version).ok()?;
+        (1..0x4000)
+            .contains(&version)
+            .then_some(crate::MetadataClass {
+                name: self.type_name.bytes(bytes),
+                version,
+                checksum: self.type_checksum,
+            })
     }
 
     pub(super) fn is_plain_v0(self) -> bool {

@@ -86,6 +86,10 @@ shared record columns and expose their source classes through `source_class()`
 on the batch. The reader assembles complete class-body intervals from the
 index and Byte columns before decoding. See the
 [streamed physics fixture](tests/fixtures/rntuple_streamed/README.md).
+Use `open_rntuple_with_registry()` to bind an external streamed decoder.
+The RNTuple uses its embedded StreamerInfo and the field's declared class
+version to prepare an exact registration. See the
+[custom streamer fixture](tests/fixtures/rntuple_custom_streamers/README.md).
 For strings, `column.as_bytes()` preserves every byte. Call `utf8(row)` for
 checked text conversion. See the [native field](tests/fixtures/rntuple_native/README.md),
 [split scalar](tests/fixtures/rntuple_split/README.md), [string](tests/fixtures/rntuple_strings/README.md),
@@ -131,7 +135,10 @@ Use `RNTupleWriteField::Streamed` with `RNTupleStreamedClass::TLorentzVector` or
 `RNTupleStreamedClass::TVector3` to select the class-body transport explicitly.
 Supply the class's record columns through `RNTupleInput::Streamed`. The writer
 admits these top-level targets alongside native scalars, fixed arrays, and
-strings.
+strings. Use `RNTupleWriteField::CustomStreamed` with an exact `EncodeTarget`
+and `RNTupleWriter::new_fields_with_registry()` for externally registered
+encoders. The encoder registry supplies output class declarations independently
+of the decoder registry.
 Optional input offsets advance by one for each present row. Variant inputs carry
 `RNTupleVariantTag::Valueless` or an alternative and its index within the append's
 compact child input.

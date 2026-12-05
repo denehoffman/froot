@@ -26,6 +26,14 @@ const CHILDREN: &[ObjectMemberVersion] = &[ObjectMemberVersion {
 pub struct Codec {
     // Sequential codec plans may share local state without requiring Send.
     pub calls: Rc<Cell<u32>>,
+    decode_workspace: usize,
+}
+
+impl Codec {
+    pub fn with_decode_workspace(mut self, bytes: usize) -> Self {
+        self.decode_workspace = bytes;
+        self
+    }
 }
 
 pub fn register_decoder(
@@ -152,6 +160,9 @@ impl DecoderPlan for Reader {
         output: &mut RecordBuilder<'_>,
     ) -> Result<(), Error> {
         self.codec.calls.set(self.codec.calls.get() + 1);
+        let _workspace = (self.codec.decode_workspace != 0)
+            .then(|| input.workspace(self.codec.decode_workspace))
+            .transpose()?;
         input.decode_child(&self.base, b"TObject", output)?;
         if self.version == 1 {
             read_id(input, output)?;

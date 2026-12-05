@@ -1,5 +1,8 @@
 #include "ExternalRecord.h"
 #include <TBuffer.h>
+#ifdef FROOT_RNTUPLE_STREAMER_INFO
+#include <TVirtualStreamerInfo.h>
+#endif
 #include <stdexcept>
 
 ClassImp(ExternalRecord)
@@ -23,6 +26,9 @@ void ExternalRecord::Streamer(TBuffer &buffer) {
             throw std::runtime_error("ExternalRecord byte count differs");
         }
     } else {
+#ifdef FROOT_RNTUPLE_STREAMER_INFO
+        buffer.TagStreamerInfo(ExternalRecord::IsA()->GetStreamerInfo());
+#endif
         const auto count = buffer.WriteVersion(ExternalRecord::IsA(), true);
         TObject::Streamer(buffer);
 #if FROOT_RECORD_VERSION == 1

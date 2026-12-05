@@ -130,6 +130,10 @@ impl TargetClass {
     pub fn checksum(&self) -> u32 {
         self.declaration.checksum
     }
+    pub(crate) fn is_external(self) -> bool {
+        self.external_objects.is_some()
+    }
+
     pub fn members(&self) -> impl ExactSizeIterator<Item = TargetMember> {
         self.declaration
             .elements
@@ -725,6 +729,20 @@ impl PreparedEncoder {
         }
         Ok(())
     }
+    pub(crate) fn visit_streamer_declarations(
+        &self,
+        visit: &mut impl FnMut(&'static ClassDeclaration) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        visit(self.target().declaration)?;
+        for child in self.data.children.iter().flatten() {
+            // Ordinary TObject bases are described by their parent's base element.
+            if child.encoder.target().name() != b"TObject" {
+                child.encoder.visit_streamer_declarations(visit)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn target(&self) -> TargetClass {
         self.data.target
     }

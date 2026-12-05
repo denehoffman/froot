@@ -352,7 +352,16 @@ impl<S: ByteSource> RootFile<S> {
 
     /// Inspect a finalized RNTuple key from the root directory of this file.
     pub fn open_rntuple(&self, key: &KeyDescriptor<'_>) -> Result<crate::RNTuple<'_, S>, Error> {
-        crate::rntuple::open(self, self.root_offset, key)
+        crate::rntuple::open(self, self.root_offset, key, None)
+    }
+
+    /// Open a finalized RNTuple and bind its streamed fields to exact registered decoders.
+    pub fn open_rntuple_with_registry(
+        &self,
+        key: &KeyDescriptor<'_>,
+        registry: &crate::DecoderRegistry,
+    ) -> Result<crate::RNTuple<'_, S>, Error> {
+        crate::rntuple::open(self, self.root_offset, key, Some(registry))
     }
 
     pub fn keys(&self) -> Keys<'_> {
@@ -405,7 +414,16 @@ impl<'a, S: ByteSource> Directory<'a, S> {
 
     /// Inspect a finalized RNTuple key from this file and directory.
     pub fn open_rntuple(&self, key: &KeyDescriptor<'_>) -> Result<crate::RNTuple<'a, S>, Error> {
-        crate::rntuple::open(self.file, self.offset, key)
+        crate::rntuple::open(self.file, self.offset, key, None)
+    }
+
+    /// Open a finalized RNTuple in this directory with exact registered decoders.
+    pub fn open_rntuple_with_registry(
+        &self,
+        key: &KeyDescriptor<'_>,
+        registry: &crate::DecoderRegistry,
+    ) -> Result<crate::RNTuple<'a, S>, Error> {
+        crate::rntuple::open(self.file, self.offset, key, Some(registry))
     }
 
     /// Open only a supported directory key from this owner and this directory.

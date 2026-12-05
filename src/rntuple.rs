@@ -118,10 +118,6 @@ impl RNTupleStreamedClass {
             Self::TVector3 => 0xabb6be1e,
         }
     }
-
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
 }
 
 /// Ordinal in this RNTuple's on-disk field list.
@@ -329,6 +325,7 @@ pub(crate) fn open<'a, S: ByteSource>(
     file: &'a RootFile<S>,
     directory_offset: u64,
     key: &KeyDescriptor<'_>,
+    registry: Option<&crate::DecoderRegistry>,
 ) -> Result<RNTuple<'a, S>, Error> {
     let payload = file.payload_in(key, b"ROOT::RNTuple", directory_offset)?;
     let anchor = Anchor::parse(file, *key, payload.as_slice())
@@ -340,7 +337,7 @@ pub(crate) fn open<'a, S: ByteSource>(
     for group in groups.groups.as_slice() {
         validate_page_list(file, group, &header)?;
     }
-    let read_schema = ReadSchema::build(file, &mut header, key.offset(), entries)?;
+    let read_schema = ReadSchema::build(file, &mut header, key.offset(), entries, registry)?;
     file.check_cancelled("completing RNTuple discovery", key.offset())?;
     let mut key_name =
         file.memory_budget()

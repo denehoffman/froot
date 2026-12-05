@@ -8,8 +8,8 @@ use super::{
     variant_child_name,
 };
 use crate::{
-    DecoderRegistry, Error, ErrorKind, MemoryBudget, MetadataClass, PreparedDecoder, PrimitiveType,
-    RootFile, Schema, Shape, io::ByteSource, resources::BudgetArray,
+    DecoderRegistry, Error, ErrorKind, MemoryBudget, PreparedDecoder, PrimitiveType, RootFile,
+    Schema, Shape, io::ByteSource, resources::BudgetArray,
 };
 use std::ops::Range;
 
@@ -51,7 +51,7 @@ fn admits_representation(
                 && code(data) == CHAR_COLUMN
         }
         (RNTupleFieldRole::Streamer, &[index, data]) => {
-            field.streamed_class(bytes).is_some()
+            field.streamed_metadata(bytes).is_some()
                 && IndexEncoding::from_code(code(index)).is_some()
                 && code(data) == BYTE_COLUMN
         }
@@ -91,7 +91,7 @@ pub(super) struct ByteColumns {
 pub(super) enum Selection {
     Fixed(FixedSelection),
     Bytes(ByteColumns),
-    Streamed(ByteColumns, RNTupleStreamedClass),
+    Streamed(ByteColumns, usize),
     Record(RNTuplePhysicalColumn),
     Sequence(RNTuplePhysicalColumn),
     Optional(RNTuplePhysicalColumn),
@@ -134,7 +134,7 @@ pub(super) struct LogicalField {
 pub(super) struct ReadSchema {
     pub(super) schema: Schema,
     pub(super) fields: BudgetArray<LogicalField>,
-    pub(super) decoders: [Option<PreparedDecoder>; 2],
+    pub(super) decoders: BudgetArray<Option<PreparedDecoder>>,
 }
 
 impl ReadSchema {
@@ -143,12 +143,13 @@ impl ReadSchema {
         header: &mut Header,
         offset: u64,
         entries: u64,
+        registry: Option<&DecoderRegistry>,
     ) -> Result<Self, Error> {
         let info = header.streamer_info.take();
         let stored = header.fields.as_slice();
         let bytes = header.bytes.as_slice();
         let budget = file.memory_budget();
-        let decoders = prepare_decoders(info, stored, bytes, &budget)?;
+        let decoders = prepare_decoders(info, stored, bytes, &budget, registry)?;
         let count = stored.len();
         let mut mapping = BudgetArray::filled(&budget, count, Mapping::default(), offset)?;
         let physical = header.columns.as_slice();
@@ -210,20 +211,17 @@ impl ReadSchema {
             let relation = mapping[i];
             let mut depth = 0;
             let mut span = (used, used);
-            let selection = if let Some(class) = field.streamed_class(bytes) {
+            let selection = if field.role == RNTupleFieldRole::Streamer {
                 match (relation.column, relation.second) {
                     (Some(index), Some(data))
                         if field.parent.is_none()
-                            && decoders[class.index()].is_some()
+                            && decoders.as_slice().get(i).is_some_and(Option::is_some)
                             && relation.child.is_none()
                             && !relation.multiple
                             && IndexEncoding::from_code(index.type_code).is_some()
                             && data.type_code == BYTE_COLUMN =>
                     {
-                        Some(Selection::Streamed(
-                            ByteColumns { index, bytes: data },
-                            class,
-                        ))
+                        Some(Selection::Streamed(ByteColumns { index, bytes: data }, i))
                     }
                     _ => None,
                 }
@@ -397,14 +395,7 @@ impl ReadSchema {
                     Selection::Cardinality(_, kind) => Shape::Primitive(kind),
                     Selection::Sequence(_) | Selection::PrimitiveSequence { .. } => Shape::Sequence,
                 });
-                let evidence =
-                    stored[field.source]
-                        .streamed_class(bytes)
-                        .map(|class| MetadataClass {
-                            name: class.name(),
-                            version: class.version(),
-                            checksum: Some(class.checksum()),
-                        });
+                let evidence = stored[field.source].streamed_metadata(bytes);
                 (
                     stored[field.source].name.bytes(bytes),
                     shape,
@@ -436,7 +427,7 @@ impl ReadSchema {
             fields.as_slice()[..schema.len()]
                 .iter()
                 .map(|field| match field.selection {
-                    Some(Selection::Streamed(_, class)) => decoders[class.index()]
+                    Some(Selection::Streamed(_, index)) => decoders.as_slice()[index]
                         .as_ref()
                         .map(PreparedDecoder::schema),
                     _ => None,
@@ -462,31 +453,59 @@ fn prepare_decoders(
     fields: &[Field],
     bytes: &[u8],
     budget: &MemoryBudget,
-) -> Result<[Option<PreparedDecoder>; 2], Error> {
-    let mut decoders = [None, None];
-    let requested = RNTupleStreamedClass::ALL.map(|class| {
+    supplied: Option<&DecoderRegistry>,
+) -> Result<BudgetArray<Option<PreparedDecoder>>, Error> {
+    let candidates = || {
         fields
             .iter()
-            .any(|field| field.parent.is_none() && field.streamed_class(bytes) == Some(class))
-    });
-    let Some(info) = info.filter(|_| requested.contains(&true)) else {
-        return Ok(decoders);
+            .copied()
+            .enumerate()
+            .filter_map(|(index, field)| {
+                let evidence = field.streamed_metadata(bytes)?;
+                let builtin = RNTupleStreamedClass::from_descriptor(
+                    evidence.name,
+                    u32::from(evidence.version),
+                    evidence.checksum,
+                )
+                .is_some();
+                let registered = supplied.map_or(builtin, |registry| {
+                    registry.has_registration(evidence.name, evidence.version, !builtin)
+                });
+                (field.parent.is_none() && registered).then_some((index, evidence))
+            })
+    };
+    let Some(info) = info.filter(|_| candidates().next().is_some()) else {
+        return BudgetArray::empty_slots(budget, 0);
     };
     let catalog = match info.parse() {
         Ok(catalog) => catalog,
-        Err(error) if error.kind == ErrorKind::Unsupported => return Ok(decoders),
+        Err(error) if error.kind == ErrorKind::Unsupported => {
+            return BudgetArray::empty_slots(budget, 0);
+        }
         Err(error) => return Err(error),
     };
-    let registry = DecoderRegistry::standard();
-    for class in RNTupleStreamedClass::ALL
-        .into_iter()
-        .filter(|class| requested[class.index()])
-    {
+    let standard;
+    let registry = if let Some(registry) = supplied {
+        registry
+    } else {
+        standard = DecoderRegistry::standard();
+        &standard
+    };
+    let mut decoders = BudgetArray::empty_slots(budget, fields.len())?;
+    for (index, evidence) in candidates() {
         let plan = catalog
-            .resolve(class.name(), Some(class.version()))
-            .and_then(|source| registry.prepare(source, budget, 0));
+            .resolve(evidence.name, Some(evidence.version))
+            .and_then(|source| {
+                if evidence.checksum.is_some() && evidence.checksum != source.checksum() {
+                    return Err(Error::codec(
+                        ErrorKind::Unsupported,
+                        "RNTuple streamed field checksum differs from its catalog",
+                    ));
+                }
+                registry.prepare(source, budget, 0)
+            });
         match plan {
-            Ok(plan) => decoders[class.index()] = Some(plan),
+            Ok(plan) => decoders.as_mut_slice()[index] = Some(plan),
             Err(error) if error.kind == ErrorKind::Unsupported => (),
             Err(error) => return Err(error),
         }

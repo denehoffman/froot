@@ -1,0 +1,45 @@
+{
+  "root_version": "6.40.04",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "environment": "repository flake.lock",
+  "producer_files": {
+    "1": {
+      "file": "version-1.root",
+      "size_bytes": 6344,
+      "sha256": "1ec708bbedb494c8d2cd25777d1af09d058577f9a10aaca1b1ae0ab17c1495bb",
+      "layout": [
+        "field ExternalRecord 1 564890707",
+        "cross-page 7"
+      ]
+    },
+    "2": {
+      "file": "version-2.root",
+      "size_bytes": 6344,
+      "sha256": "7f4cd5c79c04696f99051d346110c2f776b1bdfedbd9180764096a53417a33ea",
+      "layout": [
+        "field ExternalRecord 2 564890707",
+        "cross-page 7"
+      ]
+    }
+  },
+  "written_files": {
+    "2_to_1": {
+      "file": "written-1.root",
+      "size_bytes": 5466,
+      "sha256": "c4334ede655e61401f28d52ff5e24d2a99362bf52663ed7e588248a32b9b420b",
+      "layout": [
+        "field ExternalRecord 1 564890707",
+        "cross-page 7"
+      ]
+    },
+    "1_to_2": {
+      "file": "written-2.root",
+      "size_bytes": 5466,
+      "sha256": "37387e230da53ff19fc136f5c9071ad31b2f384ac8f7751a65b040f9e31974be",
+      "layout": [
+        "field ExternalRecord 2 564890707",
+        "cross-page 7"
+      ]
+    }
+  }
+}

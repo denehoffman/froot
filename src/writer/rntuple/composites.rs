@@ -34,7 +34,7 @@ impl<'a> Target<'a> {
     }
 
     pub(super) fn encodings(self) -> [Option<Encoding>; 2] {
-        if self.field.streamed_class().is_some() {
+        if self.field.streamed_target().is_some() {
             [Some(Encoding::Index), Some(Encoding::Bytes(BYTE_COLUMN))]
         } else if self.axes.is_empty() {
             encodings(self.field.shape())
@@ -44,7 +44,7 @@ impl<'a> Target<'a> {
     }
 
     pub(super) fn role(self) -> u16 {
-        if self.field.streamed_class().is_some() {
+        if self.field.streamed_target().is_some() {
             return 4;
         }
         match self.field.shape() {
@@ -132,7 +132,7 @@ pub(super) fn validate_targets<'a>(
             return Err(invalid("invalid RNTuple composite name or nesting depth"));
         }
         match field {
-            RNTupleWriteField::Streamed { .. } => {
+            RNTupleWriteField::Streamed { .. } | RNTupleWriteField::CustomStreamed { .. } => {
                 return Err(invalid(
                     "ROOT-streamed fields cannot be combined with native composites",
                 ));

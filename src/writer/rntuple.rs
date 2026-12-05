@@ -12,10 +12,10 @@ use super::{
     output::Output,
 };
 use crate::{
-    Accounting, BudgetBuffer, CancellationToken, Error, ErrorKind, FieldValues, MemoryBudget,
-    MetadataClass, PrimitiveSlice, PrimitiveType, RNTupleColumnId, RNTupleFieldId,
-    RNTuplePhysicalColumn, RNTupleStreamedClass, ReadOptions, RecordColumns, Reservation, Schema,
-    Shape,
+    Accounting, BudgetBuffer, CancellationToken, EncodeTarget, EncoderRegistry, Error, ErrorKind,
+    FieldValues, MemoryBudget, MetadataClass, PrimitiveSlice, PrimitiveType, RNTupleColumnId,
+    RNTupleFieldId, RNTuplePhysicalColumn, RNTupleStreamedClass, ReadOptions, RecordColumns,
+    Reservation, Schema, Shape,
     resources::BudgetArray,
     rntuple::{CHAR_COLUMN, INDEX64_COLUMN, SWITCH_COLUMN, native::Native},
 };
@@ -104,6 +104,11 @@ pub enum RNTupleWriteField<'a> {
         name: &'a [u8],
         class: RNTupleStreamedClass,
     },
+    /// A top-level streamed field with an exact, explicitly registered class target.
+    CustomStreamed {
+        name: &'a [u8],
+        target: EncodeTarget<'a>,
+    },
     /// A native record with individually named fields and no C++ type identity.
     Record {
         name: &'a [u8],
@@ -138,6 +143,7 @@ impl<'a> RNTupleWriteField<'a> {
             Self::Native(native) => native.name,
             Self::Bytes(name) => name,
             Self::Streamed { name, .. }
+            | Self::CustomStreamed { name, .. }
             | Self::Record { name, .. }
             | Self::Pair { name, .. }
             | Self::Sequence { name, .. }
@@ -150,16 +156,22 @@ impl<'a> RNTupleWriteField<'a> {
         match self {
             Self::Native(native) => native.shape(),
             Self::Bytes(_) => Shape::Bytes,
-            Self::Record { .. } | Self::Pair { .. } | Self::Streamed { .. } => Shape::Record,
+            Self::Record { .. }
+            | Self::Pair { .. }
+            | Self::Streamed { .. }
+            | Self::CustomStreamed { .. } => Shape::Record,
             Self::Sequence { .. } => Shape::Sequence,
             Self::Optional { .. } => Shape::Optional,
             Self::Variant { .. } => Shape::Variant,
         }
     }
 
-    fn streamed_class(self) -> Option<RNTupleStreamedClass> {
+    fn streamed_target(self) -> Option<EncodeTarget<'a>> {
         match self {
-            Self::Streamed { class, .. } => Some(class),
+            Self::Streamed { class, .. } => {
+                Some(EncodeTarget::objectwise(class.name(), class.version()))
+            }
+            Self::CustomStreamed { target, .. } => Some(target),
             _ => None,
         }
     }
@@ -171,11 +183,12 @@ impl<'a> RNTupleWriteField<'a> {
         }
     }
 
-    fn type_name(self) -> &'static [u8] {
+    fn type_name(self) -> &'a [u8] {
         match self {
             Self::Native(native) => Native::of(native.primitive).name,
             Self::Bytes(_) => b"std::string",
             Self::Streamed { class, .. } => class.name(),
+            Self::CustomStreamed { target, .. } => target.name,
             _ => b"",
         }
     }
@@ -317,6 +330,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             fields.iter().copied().map(RNTupleWriteField::Native),
             options,
             None,
+            None,
         )
     }
 
@@ -357,17 +371,43 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             fields.iter().copied().map(RNTupleWriteField::Native),
             options,
             Some(sync),
+            None,
         )
     }
 
-    /// Declare native fields in append order.
+    /// Declare fields in append order, using the standard streamed encoder registry.
     pub fn new_fields(
         destination: W,
         name: &[u8],
         fields: &[RNTupleWriteField<'_>],
         options: RNTupleWriteOptions,
     ) -> Result<Self, WriteFailure<W>> {
-        Self::open(destination, name, fields.iter().copied(), options, None)
+        Self::open(
+            destination,
+            name,
+            fields.iter().copied(),
+            options,
+            None,
+            None,
+        )
+    }
+
+    /// Declare fields and prepare each streamed target using the supplied registry.
+    pub fn new_fields_with_registry(
+        destination: W,
+        name: &[u8],
+        fields: &[RNTupleWriteField<'_>],
+        registry: &EncoderRegistry,
+        options: RNTupleWriteOptions,
+    ) -> Result<Self, WriteFailure<W>> {
+        Self::open(
+            destination,
+            name,
+            fields.iter().copied(),
+            options,
+            None,
+            Some(registry),
+        )
     }
 
     /// Declare fields with an explicit synchronization operation for file sync.
@@ -384,6 +424,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             fields.iter().copied(),
             options,
             Some(sync),
+            None,
         )
     }
 
@@ -393,6 +434,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         fields: impl ExactSizeIterator<Item = RNTupleWriteField<'t>> + Clone,
         mut options: RNTupleWriteOptions,
         sync: Option<FileSync<W>>,
+        registry: Option<&EncoderRegistry>,
     ) -> Result<Self, WriteFailure<W>> {
         let mut destination = Output::new(destination, options.cancellation.take());
         let sync = sync.filter(|_| options.durability == Durability::FileSync);
@@ -413,7 +455,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             }
             let budget = crate::capacity::resolve(options.memory)?;
             let composite = fields.clone().any(|field| {
-                field.streamed_class().is_none()
+                field.streamed_target().is_none()
                     && matches!(
                         field.shape(),
                         Shape::Record | Shape::Sequence | Shape::Optional | Shape::Variant
@@ -422,7 +464,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             if composite {
                 composites::validate_targets(fields.clone())?;
             }
-            let streamed = StreamedOutput::prepare(&budget, fields.clone())?;
+            let streamed = StreamedOutput::prepare(&budget, fields.clone(), registry)?;
             let columns = prepare_columns(
                 fields.clone(),
                 &budget,
@@ -439,16 +481,20 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     &budget,
                     name,
                     &[],
-                    fields.clone().map(|field| {
+                    fields.clone().enumerate().map(|(index, field)| {
                         (
                             field.name(),
                             Some(field.shape()),
-                            field
-                                .streamed_class()
-                                .map(|class| MetadataClass {
-                                    name: class.name(),
-                                    version: class.version(),
-                                    checksum: Some(class.checksum()),
+                            streamed
+                                .as_ref()
+                                .and_then(|streamed| streamed.encoder(index))
+                                .map(|encoder| {
+                                    let class = encoder.target();
+                                    MetadataClass {
+                                        name: class.name(),
+                                        version: class.version(),
+                                        checksum: Some(class.checksum()),
+                                    }
                                 })
                                 .into_iter(),
                             None,
@@ -495,7 +541,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         };
         let opened = output
             .prefix(0)
-            .and_then(|()| wire::header(&mut output, name, fields, layout));
+            .and_then(|()| wire::header(&mut output, name, fields, layout, streamed.as_ref()));
         let (header, header_checksum) = match opened {
             Ok(header) => header,
             Err(cause) => {
@@ -852,7 +898,10 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     for row in 0..records.len() {
                         self.destination
                             .check("validating ROOT-streamed RNTuple input", self.extent)?;
-                        encoder.preflight(records.row(row)?)?;
+                        let entry = self.entries.saturating_add(row as u64);
+                        encoder
+                            .preflight(records.row(row)?)
+                            .map_err(|error| with_encode_entry(error, entry))?;
                     }
                     records.len()
                 }
@@ -931,7 +980,10 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                         let data = columns.next().unwrap();
                         let streamed = self.streamed.as_mut().expect("bound streamed fields");
                         for row in consumed..consumed + take {
-                            let body = streamed.encode(field, records.row(row)?)?;
+                            let entry = self.entries + (row - consumed) as u64;
+                            let body = streamed
+                                .encode(field, records.row(row)?)
+                                .map_err(|error| with_encode_entry(error, entry))?;
                             primary.append_flat_bytes(&mut output, data, body)?;
                         }
                     }
@@ -1222,6 +1274,13 @@ fn plan_byte_values(
         available = cluster_entries;
     }
     plan
+}
+
+fn with_encode_entry(mut error: Error, entry: u64) -> Error {
+    if let Some(context) = error.encode_context_mut() {
+        context.entries = Some(entry..entry.saturating_add(1));
+    }
+    error
 }
 
 fn invalid(context: &'static str) -> Error {

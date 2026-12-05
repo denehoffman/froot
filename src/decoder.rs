@@ -67,6 +67,7 @@ struct Registration {
     version: u16,
     factory: Rc<dyn DecoderFactory>,
     collection_header: bool,
+    explicit: bool,
 }
 impl DecoderRegistry {
     pub fn empty() -> Self {
@@ -91,6 +92,7 @@ impl DecoderRegistry {
                 version,
                 factory: Rc::new(Standard),
                 collection_header: false,
+                explicit: false,
             });
         }
         registry.entries.push(Registration {
@@ -98,6 +100,7 @@ impl DecoderRegistry {
             version: 4,
             factory: Rc::new(clones::Clones),
             collection_header: true,
+            explicit: false,
         });
         for profile in crate::vector::VectorProfile::ALL {
             registry.entries.push(Registration {
@@ -105,6 +108,7 @@ impl DecoderRegistry {
                 version: crate::vector::CLASS_VERSION,
                 factory: Rc::new(vector::VectorDecoder(profile)),
                 collection_header: false,
+                explicit: false,
             });
         }
         for kind in crate::StringEncoding::ALL {
@@ -114,6 +118,7 @@ impl DecoderRegistry {
                 version: evidence.version,
                 factory: Rc::new(strings::StringDecoder(kind)),
                 collection_header: false,
+                explicit: false,
             });
         }
         for metadata in metadata_objects::MetadataObject::ALL {
@@ -122,6 +127,7 @@ impl DecoderRegistry {
                 version: 1,
                 factory: Rc::new(metadata),
                 collection_header: false,
+                explicit: false,
             });
         }
         registry.install_standard_memberwise();
@@ -157,12 +163,14 @@ impl DecoderRegistry {
             }
             entry.factory = factory;
             entry.collection_header = false;
+            entry.explicit = true;
         } else {
             self.entries.push(Registration {
                 name: name.to_vec(),
                 version,
                 factory,
                 collection_header: false,
+                explicit: true,
             });
         }
         Ok(())
@@ -223,6 +231,17 @@ impl DecoderRegistry {
             .iter()
             .any(|entry| entry.name == name && entry.version == version && entry.collection_header)
     }
+    pub(crate) fn has_registration(
+        &self,
+        name: &[u8],
+        version: u16,
+        require_explicit: bool,
+    ) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.name == name && entry.version == version && (!require_explicit || entry.explicit)
+        })
+    }
+
     pub(crate) fn prepare(
         &self,
         source: SourceClass,

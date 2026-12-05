@@ -25,16 +25,16 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
                 0,
             ));
         }
-        let selection = self.read_schema.fields.as_slice()[field.index]
-            .selection
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::Unsupported,
-                    "field has no admitted RNTuple representation",
-                    self.key_offset,
-                    0,
-                )
-            })?;
+        let logical = self.read_schema.fields.as_slice()[field.index];
+        let selection = logical.selection.ok_or_else(|| {
+            let stored = self.header.fields.as_slice()[logical.source];
+            let reason = if stored.role == super::RNTupleFieldRole::Streamer {
+                "RNTuple streamed field has no exact qualified decoder"
+            } else {
+                "field has no admitted RNTuple representation"
+            };
+            Error::new(ErrorKind::Unsupported, reason, self.key_offset, 0)
+        })?;
         Ok(RNTuplePreparedRead {
             ntuple: self,
             field: field.clone(),
@@ -225,13 +225,13 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                 self.previous_pages,
             )
             .map(|(batch, tails)| (batch, Progress::Leaf(tails))),
-            Selection::Streamed(columns, class) => strings::decode_streamed(
+            Selection::Streamed(columns, index) => strings::decode_streamed(
                 self.ntuple,
                 &self.field,
                 entries,
                 self.byte_target,
                 columns,
-                self.ntuple.read_schema.decoders[class.index()]
+                self.ntuple.read_schema.decoders.as_slice()[index]
                     .as_ref()
                     .expect("bound streamer"),
                 self.previous_pages,
