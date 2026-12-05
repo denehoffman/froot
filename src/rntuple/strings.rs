@@ -1,5 +1,5 @@
 use super::{
-    RNTuple, RNTupleEnvelopeExtent,
+    CHAR_COLUMN, RNTuple, RNTupleEnvelopeExtent,
     index::IndexEncoding,
     pages::{Cluster, Page, PageList},
     read_schema::StringColumns,
@@ -104,9 +104,6 @@ impl ByteBatch {
             )
         };
         let file = ntuple.file;
-        let bits = columns.index.bits_on_storage;
-        let encoding =
-            IndexEncoding::from_code(columns.index.type_code).expect("bound RNTuple string index");
         let mut index = cluster
             .pages(
                 ntuple,
@@ -119,6 +116,13 @@ impl ByteBatch {
                 "RNTuple string index range differs from cluster entries",
             ));
         }
+        let bits = index.column.bits_on_storage;
+        let encoding = IndexEncoding::from_code(index.column.type_code).ok_or_else(|| {
+            extent.error(
+                ErrorKind::Unsupported,
+                "RNTuple active string index representation is unsupported",
+            )
+        })?;
         let index_pages = index.pages.as_slice();
         let &terminal_page = index_pages
             .last()
@@ -195,6 +199,12 @@ impl ByteBatch {
         let mut data = cluster
             .pages(ntuple, columns.bytes, total)
             .map_err(|e| extent.attribute(e))?;
+        if data.column.type_code != CHAR_COLUMN {
+            return Err(extent.error(
+                ErrorKind::Unsupported,
+                "RNTuple active string byte representation is unsupported",
+            ));
+        }
         index.validate_with(&mut data)?;
         let base = data.elements.start;
         if (cluster.entries.start == 0 && base != 0)
@@ -218,7 +228,7 @@ impl ByteBatch {
                     break;
                 }
                 tails.check(page)?;
-                let wire = page.read(file, columns.bytes.bits_on_storage)?;
+                let wire = page.read(file, data.column.bits_on_storage)?;
                 let output = batch_start + (start - selected.start) as usize
                     ..batch_start + (end - selected.start) as usize;
                 self.data.as_mut_slice()[output].copy_from_slice(

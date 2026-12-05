@@ -1,8 +1,15 @@
 use super::{
     CHAR_COLUMN, MAX_VARIANT_CASES, RNTupleFieldRole, RNTuplePhysicalColumn, SWITCH_COLUMN,
-    index::IndexEncoding, layout::Header, native::Native, variant_child_name,
+    columns::cardinality,
+    index::IndexEncoding,
+    layout::{Field, Header},
+    native::Native,
+    variant_child_name,
 };
-use crate::{Error, ErrorKind, RootFile, Schema, Shape, io::ByteSource, resources::BudgetArray};
+use crate::{
+    Error, ErrorKind, PrimitiveType, RootFile, Schema, Shape, io::ByteSource,
+    resources::BudgetArray,
+};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Default)]
@@ -14,6 +21,38 @@ struct Mapping {
     multiple: bool,
 }
 
+impl Mapping {
+    fn add(&mut self, column: RNTuplePhysicalColumn) {
+        if self.column.is_none() {
+            self.column = Some(column);
+        } else {
+            self.multiple |= self.second.replace(column).is_some();
+        }
+    }
+}
+
+fn admits_representation(
+    field: Field,
+    bytes: &[u8],
+    ids: &[usize],
+    columns: &[RNTuplePhysicalColumn],
+) -> bool {
+    let name = field.type_name.bytes(bytes);
+    let code = |id: usize| columns[id].type_code;
+    match (field.role, ids) {
+        (_, &[id]) if cardinality(name).is_some() => IndexEncoding::from_code(code(id)).is_some(),
+        (RNTupleFieldRole::Collection, &[id]) => IndexEncoding::from_code(code(id)).is_some(),
+        (RNTupleFieldRole::Variant, &[id]) => code(id) == SWITCH_COLUMN,
+        (RNTupleFieldRole::Plain, &[id]) => Native::from_column(code(id), name).is_some(),
+        (RNTupleFieldRole::Plain, &[index, data]) => {
+            name == b"std::string"
+                && IndexEncoding::from_code(code(index)).is_some()
+                && code(data) == CHAR_COLUMN
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct FixedSelection {
     pub(super) column: RNTuplePhysicalColumn,
@@ -22,6 +61,14 @@ pub(super) struct FixedSelection {
 }
 
 impl FixedSelection {
+    pub(super) fn encoding(self, code: u16) -> Option<Native> {
+        if code == self.native.code {
+            Some(self.native)
+        } else {
+            Native::from_column(code, self.native.name)
+        }
+    }
+
     pub(super) fn element_range(self, entries: Range<u64>) -> Range<u64> {
         // Schema binding checked the product for the complete entry range.
         entries.start * self.elements as u64..entries.end * self.elements as u64
@@ -42,6 +89,7 @@ pub(super) enum Selection {
     Sequence(RNTuplePhysicalColumn),
     Optional(RNTuplePhysicalColumn),
     Variant(RNTuplePhysicalColumn),
+    Cardinality(RNTuplePhysicalColumn, PrimitiveType),
     PrimitiveSequence {
         index: RNTuplePhysicalColumn,
         child: FixedSelection,
@@ -57,7 +105,7 @@ impl Selection {
             | Self::Sequence(first)
             | Self::Optional(first)
             | Self::Variant(first) => first,
-            Self::PrimitiveSequence { index, .. } => index,
+            Self::PrimitiveSequence { index, .. } | Self::Cardinality(index, _) => index,
         }
     }
 }
@@ -93,13 +141,29 @@ impl ReadSchema {
         let budget = file.memory_budget();
         let count = stored.len();
         let mut mapping = BudgetArray::filled(&budget, count, Mapping::default(), offset)?;
-        for &column in header.columns.as_slice() {
-            file.check_cancelled("binding RNTuple schema columns", offset)?;
-            let relation = &mut mapping.as_mut_slice()[column.field.index() as usize];
-            if relation.column.is_none() {
-                relation.column = Some(column);
-            } else {
-                relation.multiple |= relation.second.replace(column).is_some();
+        let physical = header.columns.as_slice();
+        if let Some(routes) = &header.routes {
+            for (&field, relation) in stored.iter().zip(mapping.as_mut_slice()) {
+                file.check_cancelled("binding RNTuple schema columns", offset)?;
+                let set = routes.field(field.projection.unwrap_or(field.id));
+                let chosen = set
+                    .representations()
+                    .find(|ids| admits_representation(field, bytes, ids, physical))
+                    .or_else(|| set.representations().next());
+                if let Some(ids) = chosen {
+                    if cardinality(field.type_name.bytes(bytes)).is_some() {
+                        relation.add(physical[ids[0]]);
+                    } else {
+                        for &id in ids {
+                            relation.add(physical[id]);
+                        }
+                    }
+                }
+            }
+        } else {
+            for &column in physical {
+                file.check_cancelled("binding RNTuple schema columns", offset)?;
+                mapping.as_mut_slice()[column.field.index() as usize].add(column);
             }
         }
         let mut root = None;
@@ -136,7 +200,16 @@ impl ReadSchema {
             let relation = mapping[i];
             let mut depth = 0;
             let mut span = (used, used);
-            let selection = if field.is_plain_v0() {
+            let selection = if let Some(kind) = cardinality(field.type_name.bytes(bytes))
+                && field.projection.is_some()
+                && field.is_plain_v0()
+            {
+                relation
+                    .column
+                    .filter(|column| IndexEncoding::from_code(column.type_code).is_some())
+                    .filter(|_| relation.child.is_none() && field.repetitions.is_none())
+                    .map(|column| Selection::Cardinality(column, kind))
+            } else if field.is_plain_v0() {
                 let fixed = resolve(
                     header,
                     mapping,
@@ -177,10 +250,7 @@ impl ReadSchema {
                 relation
                     .column
                     .filter(|column| {
-                        if column.type_code != SWITCH_COLUMN
-                            || column.representation_index != 0
-                            || relation.child.is_none()
-                        {
+                        if column.type_code != SWITCH_COLUMN || relation.child.is_none() {
                             return false;
                         }
                         for (index, child) in siblings(relation.child).enumerate() {
@@ -207,7 +277,6 @@ impl ReadSchema {
                     if mapping[child].sibling.is_some()
                         || stored[child].name.bytes(bytes) != b"_0"
                         || binding[child].selection.is_none()
-                        || column.representation_index != 0
                         || IndexEncoding::from_code(column.type_code).is_none()
                     {
                         return None;
@@ -298,6 +367,7 @@ impl ReadSchema {
                     Selection::Record(_) => Shape::Record,
                     Selection::Optional(_) => Shape::Optional,
                     Selection::Variant(_) => Shape::Variant,
+                    Selection::Cardinality(_, kind) => Shape::Primitive(kind),
                     Selection::Sequence(_) | Selection::PrimitiveSequence { .. } => Shape::Sequence,
                 });
                 (
@@ -360,18 +430,14 @@ fn resolve(
         }
         let name = field.type_name.bytes(bytes);
         if let Some(column) = physical.column {
-            if physical.child.is_some()
-                || field.repetitions.is_some()
-                || column.representation_index != 0
-            {
+            if physical.child.is_some() || field.repetitions.is_some() {
                 return Ok(None);
             }
             if let Some(second) = physical.second {
                 return Ok((depth == 0
                     && name == b"std::string"
                     && IndexEncoding::from_code(column.type_code).is_some()
-                    && second.type_code == CHAR_COLUMN
-                    && second.representation_index == 0)
+                    && second.type_code == CHAR_COLUMN)
                     .then_some((
                         Selection::Bytes(StringColumns {
                             index: column,

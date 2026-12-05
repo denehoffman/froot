@@ -1,6 +1,7 @@
 use super::{
-    RNTupleClusterGroup, RNTupleColumnId, RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId,
-    RNTupleFieldRole, RNTuplePhysicalColumn, RNTupleVersion,
+    RNTupleAliasColumn, RNTupleClusterGroup, RNTupleColumnId, RNTupleEnvelopeExtent, RNTupleField,
+    RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn, RNTupleVersion,
+    columns::{ColumnRoutes, parse_aliases},
     wire::{self, Text, Wire},
 };
 use crate::{
@@ -112,6 +113,8 @@ pub(super) struct Header {
     pub(super) writer: Text,
     pub(super) fields: BudgetArray<Field>,
     pub(super) columns: BudgetArray<RNTuplePhysicalColumn>,
+    pub(super) aliases: BudgetArray<RNTupleAliasColumn>,
+    pub(super) routes: Option<ColumnRoutes>,
 }
 
 impl Header {
@@ -128,10 +131,16 @@ impl Header {
             let writer = wire.text()?;
             let fields = parse_fields(file, &mut wire, bytes.as_slice())?;
             let columns = parse_columns(file, &mut wire, fields.as_slice().len())?;
-            let (aliases, count) = wire.list(8)?;
-            if count != 0 {
-                return Err(aliases.unsupported("RNTuple alias columns are unsupported"));
-            }
+            let budget = file.memory_budget();
+            let aliases = parse_aliases(&mut wire, &budget)?;
+            let routes = ColumnRoutes::build(
+                &budget,
+                &wire,
+                bytes.as_slice(),
+                fields.as_slice(),
+                columns.as_slice(),
+                aliases.as_slice(),
+            )?;
             let (mut extra_types, count) = wire.list(20)?;
             for _ in 0..count {
                 let mut record = extra_types.record()?;
@@ -142,9 +151,18 @@ impl Header {
                     record.length_prefixed()?; // Opaque ROOT StreamerInfo bytes
                 }
             }
-            Ok((checksum, name, description, writer, fields, columns))
+            Ok((
+                checksum,
+                name,
+                description,
+                writer,
+                fields,
+                columns,
+                aliases,
+                routes,
+            ))
         };
-        let (checksum, name, description, writer, fields, columns) =
+        let (checksum, name, description, writer, fields, columns, aliases, routes) =
             parse().map_err(|error| extent.attribute(error))?;
         Ok(Self {
             bytes,
@@ -154,6 +172,8 @@ impl Header {
             writer,
             fields,
             columns,
+            aliases,
+            routes,
         })
     }
 }
@@ -162,7 +182,8 @@ impl Header {
 pub(super) struct Field {
     pub(super) id: RNTupleFieldId,
     pub(super) parent: Option<RNTupleFieldId>,
-    role: RNTupleFieldRole,
+    pub(super) role: RNTupleFieldRole,
+    pub(super) projection: Option<RNTupleFieldId>,
     pub(super) name: Text,
     pub(super) type_name: Text,
     type_alias: Text,
@@ -218,19 +239,24 @@ impl Field {
             value => RNTupleFieldRole::Unknown(value),
         };
         let flags = wire.u16()?;
-        if flags & 0x0a != 0 {
-            return Err(wire.unsupported("RNTuple projected and SoA fields are unsupported"));
+        if flags & 0x08 != 0 {
+            return Err(wire.unsupported("RNTuple SoA fields are unsupported"));
         }
         let name = wire.name()?;
         let type_name = wire.text()?;
         let type_alias = wire.text()?;
         let description = wire.text()?;
         let repetitions = (flags & 0x01 != 0).then(|| wire.u64()).transpose()?;
+        let projection = (flags & 0x02 != 0).then(|| wire.u32()).transpose()?;
+        if projection.is_some_and(|source| source >= id) {
+            return Err(wire.bad("RNTuple projection source must precede the projected field"));
+        }
         let type_checksum = (flags & 0x04 != 0).then(|| wire.u32()).transpose()?;
         Ok(Self {
             id: RNTupleFieldId(id),
             parent: (parent != id).then_some(RNTupleFieldId(parent)),
             role,
+            projection: projection.map(RNTupleFieldId),
             name,
             type_name,
             type_alias,

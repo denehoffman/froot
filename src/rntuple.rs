@@ -1,5 +1,6 @@
 //! Metadata discovery and native reads for RNTuples embedded in ROOT files.
 
+mod columns;
 mod composites;
 mod index;
 mod layout;
@@ -130,6 +131,13 @@ pub struct RNTuplePhysicalColumn {
     pub representation_index: u16,
 }
 
+/// A projected field's reference to an existing physical column.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RNTupleAliasColumn {
+    pub field: RNTupleFieldId,
+    pub physical: RNTupleColumnId,
+}
+
 /// A cluster group's global entry range and its physical page-list extent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RNTupleClusterGroup {
@@ -234,6 +242,19 @@ impl<S: ByteSource> RNTuple<'_, S> {
 
     pub fn physical_columns(&self) -> &[RNTuplePhysicalColumn] {
         self.header.columns.as_slice()
+    }
+
+    pub fn alias_columns(&self) -> &[RNTupleAliasColumn] {
+        self.header.aliases.as_slice()
+    }
+
+    /// Source field ID of a stored projection in this RNTuple.
+    pub fn projection_source(&self, field: RNTupleFieldId) -> Option<RNTupleFieldId> {
+        self.header
+            .fields
+            .as_slice()
+            .get(field.index() as usize)?
+            .projection
     }
 
     pub fn cluster_groups(&self) -> &[RNTupleClusterGroup] {

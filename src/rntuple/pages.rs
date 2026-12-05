@@ -1,5 +1,5 @@
 use super::{
-    RNTuple, RNTupleClusterGroup, RNTuplePhysicalColumn,
+    RNTuple, RNTupleClusterGroup, RNTupleColumnId, RNTuplePhysicalColumn,
     layout::Header,
     native::packed_bytes,
     wire::{self, Wire},
@@ -106,17 +106,88 @@ pub(super) fn validate_page_list<S: ByteSource>(
 }
 
 impl Cluster<'_> {
+    fn column_frame(&self, id: RNTupleColumnId) -> Result<(Wire<'_>, usize), Error> {
+        let mut columns = self.columns.clone();
+        for _ in 0..id.index() {
+            columns.list(4)?;
+        }
+        columns.list(8)
+    }
+
+    fn active_column<S: ByteSource>(
+        &self,
+        ntuple: &RNTuple<'_, S>,
+        column: RNTuplePhysicalColumn,
+    ) -> Result<RNTuplePhysicalColumn, Error> {
+        let header = &ntuple.header;
+        let Some(routes) = &header.routes else {
+            return Ok(column);
+        };
+        let set = routes.field(column.field);
+        if set.representations().len() <= 1 {
+            return Ok(column);
+        }
+        let lane = set
+            .ids
+            .iter()
+            .position(|&id| id == column.id.index() as usize)
+            .expect("bound physical column")
+            % set.width;
+        let mut active = None;
+        let mut frames = self.columns.clone();
+        let mut next = 0;
+        for representation in set.representations() {
+            ntuple
+                .file
+                .check_cancelled("selecting RNTuple column representation", frames.offset())?;
+            let mut active_count = 0;
+            for &id in representation {
+                for _ in next..id {
+                    frames.list(4)?;
+                }
+                let (mut frame, pages) = frames.list(8)?;
+                next = id + 1;
+                if pages != 0 {
+                    // A nonempty page list participates as an active lane. The
+                    // selected frame's locator and element offset are checked below.
+                    active_count += 1;
+                } else if (frame.u64()? as i64) >= 0 {
+                    frame.u32()?;
+                    active_count += 1;
+                } else if frame.remaining() != 0 {
+                    return Err(frame.bad("RNTuple suppressed column carries unexpected data"));
+                }
+            }
+            if active_count == 0 {
+                continue;
+            }
+            if active_count != set.width {
+                return Err(self
+                    .columns
+                    .bad("RNTuple representation has partially suppressed columns"));
+            }
+            if active.replace(representation[lane]).is_some() {
+                return Err(self
+                    .columns
+                    .bad("RNTuple field has multiple active representations"));
+            }
+        }
+        active
+            .map(|id| header.columns.as_slice()[id])
+            .ok_or_else(|| {
+                self.columns
+                    .bad("RNTuple field has no active representation")
+            })
+    }
+
     pub(super) fn pages<S: ByteSource>(
         &self,
         ntuple: &RNTuple<'_, S>,
         column: RNTuplePhysicalColumn,
         expected_count: u64,
     ) -> Result<ColumnPages, Error> {
-        let mut columns = self.columns.clone();
-        for _ in 0..column.id.index() {
-            columns.list(4)?;
-        }
-        let (mut wire, count) = columns.list(8)?;
+        let column = self.active_column(ntuple, column)?;
+        let (mut wire, count) = self.column_frame(column.id)?;
         if count as u64 > expected_count {
             return Err(wire.bad("RNTuple page count exceeds its cluster column elements"));
         }
@@ -131,18 +202,12 @@ impl Cluster<'_> {
             ntuple
                 .file
                 .check_cancelled("parsing RNTuple page locations", wire.offset())?;
-            *page = Page::parse(
-                &mut wire,
-                ntuple,
-                column.bits_on_storage,
-                first,
-                expected_count,
-            )?;
+            *page = Page::parse(&mut wire, ntuple, column, first, expected_count)?;
             first = page.end;
         }
         let first_element = wire.u64()? as i64;
         if first_element < 0 {
-            return Err(wire.unsupported("RNTuple selected column is suppressed"));
+            return Err(wire.bad("RNTuple active column is suppressed"));
         }
         wire.u32()?; // Compression settings. ROOT block headers identify actual codecs.
         if first != expected_count {
@@ -158,6 +223,7 @@ impl Cluster<'_> {
         }
         Page::validate_extents(pages.as_mut_slice())?;
         Ok(ColumnPages {
+            column,
             elements: offset..end,
             pages,
         })
@@ -165,6 +231,7 @@ impl Cluster<'_> {
 }
 
 pub(super) struct ColumnPages {
+    pub(super) column: RNTuplePhysicalColumn,
     pub(super) elements: Range<u64>,
     pub(super) pages: BudgetArray<Page>,
 }
@@ -206,6 +273,7 @@ impl ColumnPages {
 pub(super) struct Page {
     pub(super) first: u64,
     pub(super) end: u64,
+    pub(super) type_code: u16,
     offset: u64,
     stored: u32,
     checksummed: bool,
@@ -255,7 +323,7 @@ impl Page {
     fn parse<S: ByteSource>(
         wire: &mut Wire<'_>,
         ntuple: &RNTuple<'_, S>,
-        bits: u16,
+        column: RNTuplePhysicalColumn,
         first: u64,
         cluster_end: u64,
     ) -> Result<Self, Error> {
@@ -277,13 +345,14 @@ impl Page {
         let page = Self {
             first,
             end,
+            type_code: column.type_code,
             offset,
             stored,
             checksummed: elements < 0,
         };
         let file = ntuple.file;
         if stored == 0
-            || u64::from(stored) > packed_bytes(bits, count)
+            || u64::from(stored) > packed_bytes(column.bits_on_storage, count)
             || offset < file.source_begin()
             || page.sealed_bytes() > file.source_end().saturating_sub(offset)
         {

@@ -1,5 +1,6 @@
 use super::{
     RNTuple, RNTupleClusterGroup, RNTuplePhysicalColumn,
+    columns::belongs_to,
     composites::{self, ColumnTail},
     pages::{Page, PageList},
     read_schema::{FixedSelection, Selection},
@@ -54,12 +55,12 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
         &self.field
     }
 
-    /// First bound column. Use `physical_columns` for all dependencies of a record or sequence.
+    /// A bound physical column. Use `physical_columns` for dependencies and alternatives.
     pub fn physical_column(&self) -> RNTuplePhysicalColumn {
         self.selection.primary()
     }
 
-    /// Physical columns used by the logical field, in storage order.
+    /// Physical dependencies and alternatives in storage order, each reported once.
     pub fn physical_columns(&self) -> impl Iterator<Item = RNTuplePhysicalColumn> {
         let root = self.ntuple.read_schema.fields.as_slice()[self.field.index].source;
         self.ntuple
@@ -68,15 +69,10 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             .copied()
             .filter(move |column| {
                 let fields = self.ntuple.header.fields.as_slice();
-                let mut id = Some(column.field);
-                while let Some(field) = id {
-                    let index = field.index() as usize;
-                    if index == root {
-                        return true;
-                    }
-                    id = fields[index].parent;
-                }
-                false
+                belongs_to(fields, column.field, root)
+                    || self.ntuple.alias_columns().iter().any(|alias| {
+                        alias.physical == column.id && belongs_to(fields, alias.field, root)
+                    })
             })
     }
 
@@ -114,6 +110,7 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             | Selection::Sequence(_)
             | Selection::Optional(_)
             | Selection::Variant(_)
+            | Selection::Cardinality(..)
             | Selection::PrimitiveSequence { .. } => size_of::<usize>(),
         };
         if range.start > range.end
@@ -231,6 +228,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             | Selection::Sequence(_)
             | Selection::Optional(_)
             | Selection::Variant(_)
+            | Selection::Cardinality(..)
             | Selection::PrimitiveSequence { .. } => composites::decode(
                 self.ntuple,
                 &self.field,
@@ -278,9 +276,11 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             return Err(missing());
         }
         let charge = EventBatch::reserve_control(&budget)?;
-        let native = fixed.native;
-        let mut values = PrimitiveColumn::new(&budget, native.primitive, element_count)?;
+        let mut values = PrimitiveColumn::new(&budget, fixed.native.primitive, element_count)?;
         for &page in pages {
+            let native = fixed
+                .encoding(page.type_code)
+                .expect("bound active scalar encoding");
             let first = elements.start.max(page.first);
             let last = elements.end.min(page.end);
             let decoded = page.read(file, native.bits)?;
@@ -329,6 +329,12 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             let cluster_pages = cluster
                 .pages(self.ntuple, fixed.column, expected.end - expected.start)
                 .map_err(|error| extent.attribute(error))?;
+            if fixed.encoding(cluster_pages.column.type_code).is_none() {
+                return Err(extent.error(
+                    ErrorKind::Unsupported,
+                    "RNTuple active scalar representation is unsupported",
+                ));
+            }
             if cluster_pages.elements != expected {
                 return Err(extent.error(
                     ErrorKind::Malformed,

@@ -1,11 +1,11 @@
 use super::{
-    RNTuple, RNTupleEnvelopeExtent, RNTuplePhysicalColumn,
+    CHAR_COLUMN, RNTuple, RNTupleEnvelopeExtent, RNTuplePhysicalColumn, SWITCH_COLUMN,
     index::IndexEncoding,
     pages::{Cluster, ColumnPages, Page, PageList},
     read_schema::{FixedSelection, Selection},
 };
 use crate::{
-    Error, ErrorKind, EventBatch, FieldHandle,
+    Error, ErrorKind, EventBatch, FieldHandle, PrimitiveType, ScalarValue,
     io::ByteSource,
     primitive::PrimitiveColumn,
     resources::BudgetArray,
@@ -149,6 +149,23 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
                 let (start, output) = storage.primitive_output(field);
                 self.unpack(fixed, &column, selected, output, start)?;
             }
+            Selection::Cardinality(physical, kind) => {
+                let index = self.offsets(physical, domain)?;
+                let (start, output) = storage.primitive_output(field);
+                for (row, offsets) in index.offsets.as_slice().windows(2).enumerate() {
+                    let len = offsets[1] - offsets[0];
+                    let value = match kind {
+                        PrimitiveType::U64 => ScalarValue::U64(len as u64),
+                        PrimitiveType::U32 => {
+                            ScalarValue::U32(u32::try_from(len).map_err(|_| {
+                                self.bad("RNTuple cardinality exceeds its declared width")
+                            })?)
+                        }
+                        _ => unreachable!("bound cardinality type"),
+                    };
+                    output.set(start + row, value);
+                }
+            }
             Selection::Optional(index) => {
                 let child = schema
                     .fields_for(schema.child(field).unwrap())
@@ -206,6 +223,12 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             Selection::Bytes(columns) => {
                 let index = self.offsets(columns.index, domain)?;
                 let data = self.column(columns.bytes, index.child.count, &index.child, 1)?;
+                if data.column.type_code != CHAR_COLUMN {
+                    return Err(self.extent.error(
+                        ErrorKind::Unsupported,
+                        "RNTuple active string byte representation is unsupported",
+                    ));
+                }
                 let base = data.elements.start;
                 let selected = base + index.child.selected.start..base + index.child.selected.end;
                 let size = *index.offsets.as_slice().last().unwrap();
@@ -214,19 +237,13 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
                     "RNTuple nested byte values",
                     self.extent.offset,
                 )?;
-                self.visit(
-                    columns.bytes,
-                    &data,
-                    selected.clone(),
-                    |page, bytes, span| {
-                        let from =
-                            (span.start - page.first) as usize..(span.end - page.first) as usize;
-                        let to = (span.start - selected.start) as usize
-                            ..(span.end - selected.start) as usize;
-                        out.as_mut_slice()[to].copy_from_slice(&bytes[from]);
-                        Ok(())
-                    },
-                )?;
+                self.visit(&data, selected.clone(), |page, bytes, span| {
+                    let from = (span.start - page.first) as usize..(span.end - page.first) as usize;
+                    let to = (span.start - selected.start) as usize
+                        ..(span.end - selected.start) as usize;
+                    out.as_mut_slice()[to].copy_from_slice(&bytes[from]);
+                    Ok(())
+                })?;
                 storage.replace_bytes(field, index.offsets, out);
             }
             Selection::Sequence(column) => {
@@ -277,6 +294,12 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         children: crate::Fields,
     ) -> Result<ChoiceStorage, Error> {
         let switches = self.column(switch, domain.count, domain, 1)?;
+        if switches.column.type_code != SWITCH_COLUMN {
+            return Err(self.extent.error(
+                ErrorKind::Unsupported,
+                "RNTuple active switch representation is unsupported",
+            ));
+        }
         let budget = self.ntuple.file.memory_budget();
         let mut ranges = BudgetArray::filled(
             &budget,
@@ -290,44 +313,34 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         let base = switches.elements.start;
         // Each case has its own cluster-local coordinates. Establish the full
         // child counts and the selected intervals from the same switch scan.
-        self.visit(
-            switch,
-            &switches,
-            switches.elements.clone(),
-            |page, bytes, span| {
-                for element in span {
-                    let offset = (element - page.first) as usize * 12;
-                    let index = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
-                    let tag =
-                        u32::from_le_bytes(bytes[offset + 8..offset + 12].try_into().unwrap());
-                    if tag == 0 {
-                        continue;
-                    }
-                    let case = ranges
-                        .as_mut_slice()
-                        .get_mut((tag - 1) as usize)
-                        .ok_or_else(|| {
-                            self.bad("RNTuple variant tag exceeds declared alternatives")
-                        })?;
-                    if index != case.count {
-                        return Err(
-                            self.bad("RNTuple variant index differs from its case coordinate")
-                        );
-                    }
-                    case.count += 1;
-                    let row = element - base;
-                    if row < domain.selected.start {
-                        case.start = case.count;
-                        case.end = case.count;
-                    } else if row < domain.selected.end {
-                        case.end = case.count;
-                        slots.as_mut_slice()[(row - domain.selected.start) as usize] =
-                            CaseSlot::present(tag as u8, (index - case.start) as usize);
-                    }
+        self.visit(&switches, switches.elements.clone(), |page, bytes, span| {
+            for element in span {
+                let offset = (element - page.first) as usize * 12;
+                let index = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+                let tag = u32::from_le_bytes(bytes[offset + 8..offset + 12].try_into().unwrap());
+                if tag == 0 {
+                    continue;
                 }
-                Ok(())
-            },
-        )?;
+                let case = ranges
+                    .as_mut_slice()
+                    .get_mut((tag - 1) as usize)
+                    .ok_or_else(|| self.bad("RNTuple variant tag exceeds declared alternatives"))?;
+                if index != case.count {
+                    return Err(self.bad("RNTuple variant index differs from its case coordinate"));
+                }
+                case.count += 1;
+                let row = element - base;
+                if row < domain.selected.start {
+                    case.start = case.count;
+                    case.end = case.count;
+                } else if row < domain.selected.end {
+                    case.end = case.count;
+                    slots.as_mut_slice()[(row - domain.selected.start) as usize] =
+                        CaseSlot::present(tag as u8, (index - case.start) as usize);
+                }
+            }
+            Ok(())
+        })?;
         let mut cases = BudgetArray::empty_slots(&budget, children.len())?;
         for ((field, range), case) in children.zip(ranges.as_slice()).zip(cases.as_mut_slice()) {
             *case = self.read_case(
@@ -394,20 +407,21 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         output: &mut PrimitiveColumn,
         start: usize,
     ) -> Result<(), Error> {
-        self.visit(
-            fixed.column,
-            column,
-            selected.clone(),
-            |page, bytes, span| {
-                fixed.native.unpack(
-                    bytes,
-                    (span.start - page.first) as usize..(span.end - page.first) as usize,
-                    output,
-                    start + (span.start - selected.start) as usize,
-                );
-                Ok(())
-            },
-        )
+        let native = fixed.encoding(column.column.type_code).ok_or_else(|| {
+            self.extent.error(
+                ErrorKind::Unsupported,
+                "RNTuple active scalar representation is unsupported",
+            )
+        })?;
+        self.visit(column, selected.clone(), |page, bytes, span| {
+            native.unpack(
+                bytes,
+                (span.start - page.first) as usize..(span.end - page.first) as usize,
+                output,
+                start + (span.start - selected.start) as usize,
+            );
+            Ok(())
+        })
     }
 
     fn column(
@@ -468,8 +482,13 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
     ) -> Result<Indexes, Error> {
         let column = self.column(physical, domain.count, domain, 1)?;
         let file = self.ntuple.file;
-        let encoding =
-            IndexEncoding::from_code(physical.type_code).expect("bound RNTuple collection index");
+        let physical = column.column;
+        let encoding = IndexEncoding::from_code(physical.type_code).ok_or_else(|| {
+            self.extent.error(
+                ErrorKind::Unsupported,
+                "RNTuple active index representation is unsupported",
+            )
+        })?;
         let total = if let Some(&page) = column.pages.as_slice().last() {
             let bytes = page.read(file, physical.bits_on_storage)?;
             encoding.page(page, bytes.as_slice()).terminal()?
@@ -486,7 +505,7 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         if rows != 0 {
             let selected =
                 base + domain.selected.start.saturating_sub(1)..base + domain.selected.end;
-            self.visit(physical, &column, selected, |page, bytes, span| {
+            self.visit(&column, selected, |page, bytes, span| {
                 encoding.page(page, bytes).visit(span, |value| {
                     if value < last || value > total {
                         return Err(self.bad(
@@ -525,7 +544,6 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
 
     fn visit(
         &self,
-        physical: RNTuplePhysicalColumn,
         column: &ColumnPages,
         selected: Range<u64>,
         mut visit: impl FnMut(Page, &[u8], Range<u64>) -> Result<(), Error>,
@@ -541,7 +559,7 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             if start >= end {
                 break;
             }
-            let bytes = page.read(self.ntuple.file, physical.bits_on_storage)?;
+            let bytes = page.read(self.ntuple.file, column.column.bits_on_storage)?;
             visit(page, bytes.as_slice(), start..end)?;
         }
         Ok(())

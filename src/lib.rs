@@ -31,9 +31,9 @@ pub use resources::{
     Reservation,
 };
 pub use rntuple::{
-    RNTuple, RNTupleBatchReader, RNTupleCapabilities, RNTupleClusterGroup, RNTupleColumnId,
-    RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn,
-    RNTuplePreparedRead, RNTupleVersion,
+    RNTuple, RNTupleAliasColumn, RNTupleBatchReader, RNTupleCapabilities, RNTupleClusterGroup,
+    RNTupleColumnId, RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId, RNTupleFieldRole,
+    RNTuplePhysicalColumn, RNTuplePreparedRead, RNTupleVersion,
 };
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
 pub use strings::StringEncoding;
