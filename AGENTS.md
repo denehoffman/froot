@@ -1,3 +1,7 @@
+## User shorthand
+
+Treat `cc` as case-insensitive. When the user says it, commit the current changes, push the branch, update the Kanban board, and continue with the next ticket. The shorthand authorizes that commit and push.
+
 ## Agent skills
 
 ### Issue tracker
