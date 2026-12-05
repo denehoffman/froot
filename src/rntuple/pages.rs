@@ -465,10 +465,10 @@ impl Page {
             return Err(wire.unsupported("RNTuple sealed page spans multiple blobs"));
         }
         let span = offset..location.byte_end();
-        let page_lists = source.page_lists;
-        let next = page_lists.partition_point(|extent| extent.end() <= span.start);
+        let metadata_extents = source.metadata_extents;
+        let next = metadata_extents.partition_point(|extent| extent.end() <= span.start);
         if source.anchor.overlaps_metadata(&span)
-            || page_lists
+            || metadata_extents
                 .get(next)
                 .is_some_and(|extent| extent.overlaps_range(&span))
         {

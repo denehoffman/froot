@@ -103,6 +103,14 @@ checked text conversion. See the [native field](tests/fixtures/rntuple_native/RE
 [alias and representation fixtures](tests/fixtures/rntuple_aliases/README.md) for
 stored projections and suppression across clusters.
 
+Use `attribute_sets()` to list an RNTuple's linked attribute sets in stored
+order, then `open_attribute_set(name)` to open a schema-1.0 set through that
+owner. The set's `fields()` describes its native user record. Read original
+attribute row IDs with `reader(0..set.entries(), event_cap, byte_target)`. Each
+batch exposes the stored half-open owner range through `range(row)` and native
+values through `records()`. See the
+[linked attribute fixture](tests/fixtures/rntuple_attributes/README.md).
+
 ```rust
 use froot::{ReadOptions, RootFile, io::MemorySource};
 

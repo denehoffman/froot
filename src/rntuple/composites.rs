@@ -1,5 +1,6 @@
 use super::{
     CHAR_COLUMN, RNTuple, RNTupleEnvelopeExtent, RNTuplePhysicalColumn, SWITCH_COLUMN,
+    attributes::AttributeRanges,
     index::IndexEncoding,
     pages::{Cluster, ColumnPages, Page, PageList},
     read_schema::{FixedSelection, Selection},
@@ -33,6 +34,7 @@ pub(super) fn decode<S: ByteSource>(
     entries: Range<u64>,
     byte_target: usize,
     previous: Option<&ColumnTails>,
+    attribute_ranges: Option<AttributeRanges>,
 ) -> Result<(EventBatch, ColumnTails), Error> {
     let group = ntuple.groups_for(entries.clone()).next().ok_or_else(|| {
         Error::new(
@@ -56,7 +58,10 @@ pub(super) fn decode<S: ByteSource>(
         let budget = file.memory_budget();
         let before = budget.snapshot().retained_bytes;
         let charge = EventBatch::reserve_control(&budget)?;
-        let mut storage = RecordStorage::new_field(&budget, ntuple.schema(), field.index, rows)?;
+        let mut storage = match attribute_ranges {
+            Some(_) => RecordStorage::new(&budget, ntuple.schema(), rows)?,
+            None => RecordStorage::new_field(&budget, ntuple.schema(), field.index, rows)?,
+        };
         let mut tails = BudgetArray::filled(
             &budget,
             ntuple.physical_columns().len(),
@@ -78,6 +83,11 @@ pub(super) fn decode<S: ByteSource>(
             extent,
             tails: &mut tails,
         };
+        if let Some(ranges) = attribute_ranges {
+            input.read_field(ranges.start, &domain, &mut storage)?;
+            input.read_field(ranges.length, &domain, &mut storage)?;
+            ranges.validate(&storage, extent)?;
+        }
         input.read_field(field.index, &domain, &mut storage)?;
         crate::value::validate(&mut storage)?;
         if rows > 1 && budget.snapshot().retained_bytes - before > byte_target as u64 {
@@ -386,7 +396,9 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
                 .cluster
                 .pages(
                     &self.ntuple.page_source(),
-                    selection.primary(),
+                    selection
+                        .primary()
+                        .expect("native choice cases have a physical dependency"),
                     count,
                     self.scaled_start(domain, scale)?,
                 )

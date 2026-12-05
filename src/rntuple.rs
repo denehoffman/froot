@@ -1,5 +1,6 @@
 //! Metadata discovery and reads for RNTuples embedded in ROOT files.
 
+mod attributes;
 mod columns;
 mod composites;
 mod index;
@@ -13,6 +14,11 @@ mod wire;
 
 use crate::resources::BudgetArray;
 use crate::{BudgetBuffer, Error, KeyDescriptor, RootFile, Schema, io::ByteSource};
+use attributes::AttributeLinks;
+pub use attributes::{
+    RNTupleAttributeBatch, RNTupleAttributeReader, RNTupleAttributeSet,
+    RNTupleAttributeSetDescriptor,
+};
 use layout::{Anchor, Header, cluster_groups};
 use pages::validate_page_list;
 pub use read::{RNTupleBatchReader, RNTuplePreparedRead};
@@ -206,7 +212,8 @@ pub struct RNTuple<'a, S> {
     header: Header,
     read_schema: ReadSchema,
     groups: BudgetArray<RNTupleClusterGroup>,
-    page_lists: BudgetArray<RNTupleEnvelopeExtent>,
+    metadata_extents: BudgetArray<RNTupleEnvelopeExtent>,
+    attributes: Option<AttributeLinks>,
     entries: u64,
 }
 
@@ -216,7 +223,7 @@ struct PageSource<'a, S> {
     anchor: &'a Anchor,
     header: &'a Header,
     groups: &'a [RNTupleClusterGroup],
-    page_lists: &'a [RNTupleEnvelopeExtent],
+    metadata_extents: &'a [RNTupleEnvelopeExtent],
     key_offset: u64,
 }
 
@@ -342,7 +349,7 @@ impl<S: ByteSource> RNTuple<'_, S> {
             anchor: &self.anchor,
             header: &self.header,
             groups: self.groups.as_slice(),
-            page_lists: self.page_lists.as_slice(),
+            metadata_extents: self.metadata_extents.as_slice(),
             key_offset: self.key_offset,
         }
     }
@@ -355,12 +362,47 @@ pub(crate) fn open<'a, S: ByteSource>(
     registry: Option<&crate::DecoderRegistry>,
 ) -> Result<RNTuple<'a, S>, Error> {
     let payload = file.payload_in(key, b"ROOT::RNTuple", directory_offset)?;
-    let anchor = Anchor::parse(file, *key, payload.as_slice())
-        .map_err(|error| key.attribute_payload_error(error))?;
+    let anchor = Anchor::parse(
+        file,
+        payload.as_slice(),
+        key.offset() + u64::from(key.key_bytes()),
+        key.offset()..key.offset() + u64::from(key.record_bytes()),
+    )
+    .map_err(|error| key.attribute_payload_error(error))?;
     drop(payload);
+    open_dataset(
+        file,
+        anchor,
+        DatasetOrigin {
+            directory_offset,
+            key_offset: key.offset(),
+            key_cycle: key.cycle(),
+            name: key.name(),
+            allow_attributes: true,
+        },
+        registry,
+    )
+}
 
+struct DatasetOrigin<'a> {
+    directory_offset: u64,
+    key_offset: u64,
+    key_cycle: i16,
+    name: &'a [u8],
+    allow_attributes: bool,
+}
+
+fn open_dataset<'a, S: ByteSource>(
+    file: &'a RootFile<S>,
+    anchor: Anchor,
+    origin: DatasetOrigin<'_>,
+    registry: Option<&crate::DecoderRegistry>,
+) -> Result<RNTuple<'a, S>, Error> {
     let mut header = Header::parse(file, anchor.header)?;
-    let (groups, entries) = cluster_groups(file, &anchor, &mut header)?;
+    let (groups, entries) = cluster_groups(file, &anchor, &mut header, origin.allow_attributes)?;
+    let attribute_user = (!origin.allow_attributes)
+        .then(|| attributes::validate_schema(&header, &anchor))
+        .transpose()?;
     for group in groups.groups.as_slice() {
         validate_page_list(file, group, &header)?;
     }
@@ -370,26 +412,27 @@ pub(crate) fn open<'a, S: ByteSource>(
         anchor: &anchor,
         header: &header,
         groups: groups.groups.as_slice(),
-        page_lists: groups.page_lists.as_slice(),
-        key_offset: key.offset(),
+        metadata_extents: groups.metadata_extents.as_slice(),
+        key_offset: origin.key_offset,
     };
-    let read_schema = ReadSchema::build(&pages, streamer_info, entries, registry)?;
-    file.check_cancelled("completing RNTuple discovery", key.offset())?;
+    let read_schema = ReadSchema::build(&pages, streamer_info, entries, registry, attribute_user)?;
+    file.check_cancelled("completing RNTuple discovery", origin.key_offset)?;
     let mut key_name =
         file.memory_budget()
-            .allocate_at(key.name().len(), "RNTuple key name", key.offset())?;
-    key_name.as_mut_slice().copy_from_slice(key.name());
+            .allocate_at(origin.name.len(), "RNTuple name", origin.key_offset)?;
+    key_name.as_mut_slice().copy_from_slice(origin.name);
     Ok(RNTuple {
         file,
-        directory_offset,
-        key_offset: key.offset(),
-        key_cycle: key.cycle(),
+        directory_offset: origin.directory_offset,
+        key_offset: origin.key_offset,
+        key_cycle: origin.key_cycle,
         key_name,
         anchor,
         header,
         read_schema,
         groups: groups.groups,
-        page_lists: groups.page_lists,
+        metadata_extents: groups.metadata_extents,
+        attributes: groups.attributes,
         entries,
     })
 }

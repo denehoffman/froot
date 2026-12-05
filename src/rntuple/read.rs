@@ -1,5 +1,6 @@
 use super::{
     RNTuple, RNTupleClusterGroup, RNTuplePhysicalColumn,
+    attributes::AttributeRanges,
     columns::belongs_to,
     composites::{self, ColumnTail},
     pages::{Page, PageList},
@@ -60,7 +61,9 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
 
     /// A bound physical column. Use `physical_columns` for dependencies and alternatives.
     pub fn physical_column(&self) -> RNTuplePhysicalColumn {
-        self.selection.primary()
+        self.selection
+            .primary()
+            .expect("ordinary RNTuple fields have a physical dependency")
     }
 
     /// Physical dependencies and alternatives in storage order, each reported once.
@@ -143,6 +146,7 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             cap: event_cap.min(byte_target / row_bytes),
             previous_pages: PageTails::default(),
             composite_tails: None,
+            attribute_ranges: None,
             byte_target,
             failed: false,
             _charge: charge,
@@ -160,6 +164,7 @@ pub struct RNTupleBatchReader<'r, 'a, S> {
     cap: usize,
     previous_pages: PageTails,
     composite_tails: Option<BudgetArray<Option<ColumnTail>>>,
+    pub(super) attribute_ranges: Option<AttributeRanges>,
     byte_target: usize,
     failed: bool,
     _charge: Reservation,
@@ -252,6 +257,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                 entries,
                 self.byte_target,
                 self.composite_tails.as_ref(),
+                self.attribute_ranges,
             )
             .map(|(batch, tails)| (batch, Progress::Composite(tails))),
         }

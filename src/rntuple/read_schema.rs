@@ -102,7 +102,7 @@ pub(super) enum Selection {
     Fixed(FixedSelection),
     Bytes(ByteColumns),
     Streamed(ByteColumns, usize),
-    Record(RNTuplePhysicalColumn),
+    Record(Option<RNTuplePhysicalColumn>),
     Sequence(RNTuplePhysicalColumn),
     Optional(RNTuplePhysicalColumn),
     Variant(RNTuplePhysicalColumn),
@@ -114,16 +114,14 @@ pub(super) enum Selection {
 }
 
 impl Selection {
-    pub(super) fn primary(self) -> RNTuplePhysicalColumn {
-        match self {
+    pub(super) fn primary(self) -> Option<RNTuplePhysicalColumn> {
+        Some(match self {
             Self::Fixed(fixed) => fixed.column,
             Self::Bytes(string) | Self::Streamed(string, _) => string.index,
-            Self::Record(first)
-            | Self::Sequence(first)
-            | Self::Optional(first)
-            | Self::Variant(first) => first,
+            Self::Record(first) => return first,
+            Self::Sequence(first) | Self::Optional(first) | Self::Variant(first) => first,
             Self::PrimitiveSequence { index, .. } | Self::Cardinality(index, _) => index,
-        }
+        })
     }
 }
 
@@ -179,6 +177,7 @@ impl ReadSchema {
         info: Option<StreamerInfo>,
         entries: u64,
         registry: Option<&DecoderRegistry>,
+        attribute_user: Option<usize>,
     ) -> Result<Self, Error> {
         let (file, header, offset) = (pages.file, pages.header, pages.key_offset);
         let stored = header.fields.as_slice();
@@ -282,17 +281,17 @@ impl ReadSchema {
             } else if field.is_composite_v0(RNTupleFieldRole::Record) && relation.column.is_none() {
                 let mut first = None::<RNTuplePhysicalColumn>;
                 for child in siblings(relation.child) {
-                    let Some(selected) = binding[child].selection else {
+                    let Some(column) = binding[child].selection.and_then(Selection::primary) else {
                         first = None;
                         break;
                     };
-                    let column = selected.primary();
                     if first.is_none_or(|old| column.id.index() < old.id.index()) {
                         first = Some(column);
                     }
                     depth = depth.max(binding[child].depth + 1);
                 }
-                first.map(Selection::Record)
+                (first.is_some() || (attribute_user == Some(i) && relation.child.is_none()))
+                    .then_some(Selection::Record(first))
             } else if field.is_composite_v0(RNTupleFieldRole::Variant)
                 && field.type_name.bytes(bytes).starts_with(b"std::variant<")
                 && !relation.multiple
@@ -399,6 +398,10 @@ impl ReadSchema {
                 }
                 fields.as_mut_slice()[at].child = Some(nodes);
                 scopes.as_mut_slice()[nodes] = (start, next - start);
+                nodes += 1;
+            } else if matches!(current.selection, Some(Selection::Record(None))) {
+                fields.as_mut_slice()[at].child = Some(nodes);
+                scopes.as_mut_slice()[nodes] = (next, 0);
                 nodes += 1;
             }
             at += 1;

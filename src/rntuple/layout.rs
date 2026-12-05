@@ -1,12 +1,12 @@
 use super::{
     RNTupleAliasColumn, RNTupleClusterGroup, RNTupleColumnId, RNTupleEnvelopeExtent, RNTupleField,
     RNTupleFieldId, RNTupleFieldRole, RNTuplePhysicalColumn, RNTupleVersion,
+    attributes::AttributeLinks,
     columns::{ColumnRoutes, parse_aliases},
     wire::{self, Text, Wire},
 };
 use crate::{
-    BudgetBuffer, Error, ErrorKind, KeyDescriptor, MemoryBudget, RootFile, io::ByteSource,
-    resources::BudgetArray,
+    BudgetBuffer, Error, ErrorKind, MemoryBudget, RootFile, io::ByteSource, resources::BudgetArray,
 };
 use std::ops::Range;
 use xxhash_rust::xxh3::xxh3_64;
@@ -34,10 +34,10 @@ impl Anchor {
 
     pub(super) fn parse<S: ByteSource>(
         file: &RootFile<S>,
-        key: KeyDescriptor<'_>,
         bytes: &[u8],
+        offset: u64,
+        occupied: Range<u64>,
     ) -> Result<Self, Error> {
-        let offset = key.offset() + u64::from(key.key_bytes());
         if bytes.len() < 78 {
             return Err(Error::new(
                 ErrorKind::Malformed,
@@ -79,8 +79,8 @@ impl Anchor {
             header: extent()?,
             footer: extent()?,
             max_key_size: members.u64()?,
-            key_start: key.offset(),
-            key_end: key.offset() + u64::from(key.record_bytes()),
+            key_start: occupied.start,
+            key_end: occupied.end,
         };
         anchor.validate_extent(file, anchor.header)?;
         anchor.validate_extent(file, anchor.footer)?;
@@ -93,7 +93,7 @@ impl Anchor {
         Ok(anchor)
     }
 
-    fn validate_extent<S: ByteSource>(
+    pub(super) fn validate_extent<S: ByteSource>(
         &self,
         file: &RootFile<S>,
         extent: RNTupleEnvelopeExtent,
@@ -585,16 +585,18 @@ fn valid_column_width(kind: u16, bits: u16) -> bool {
 
 pub(super) struct Groups {
     pub(super) groups: BudgetArray<RNTupleClusterGroup>,
-    pub(super) page_lists: BudgetArray<RNTupleEnvelopeExtent>,
+    pub(super) metadata_extents: BudgetArray<RNTupleEnvelopeExtent>,
+    pub(super) attributes: Option<AttributeLinks>,
 }
 
 pub(super) fn cluster_groups<S: ByteSource>(
     file: &RootFile<S>,
     anchor: &Anchor,
     header: &mut Header,
+    allow_attributes: bool,
 ) -> Result<(Groups, u64), Error> {
     let footer = anchor.footer.read(file)?;
-    parse_footer(file, anchor, footer.as_slice(), header)
+    parse_footer(file, anchor, footer.as_slice(), header, allow_attributes)
         .map_err(|error| anchor.footer.attribute(error))
 }
 
@@ -603,6 +605,7 @@ fn parse_footer<S: ByteSource>(
     anchor: &Anchor,
     footer: &[u8],
     header: &mut Header,
+    allow_attributes: bool,
 ) -> Result<(Groups, u64), Error> {
     let (mut wire, _) = Wire::envelope(footer, anchor.footer, wire::FOOTER)?;
     wire.zero_features()?;
@@ -640,7 +643,12 @@ fn parse_footer<S: ByteSource>(
         if page_list.overlaps(anchor.header) || page_list.overlaps(anchor.footer) {
             return Err(record.bad("RNTuple page list overlaps header or footer"));
         }
-        if first_entry != entries || clusters == 0 || entry_span < u64::from(clusters) {
+        // ROOT writes one empty group when finalizing an unused attribute set.
+        let empty_attribute_group = !allow_attributes && count == 1 && entry_span == 0;
+        if first_entry != entries
+            || (clusters == 0 && !empty_attribute_group)
+            || entry_span < u64::from(clusters)
+        {
             return Err(record.bad("inconsistent RNTuple cluster group entry range"));
         }
         entries = entries
@@ -653,18 +661,29 @@ fn parse_footer<S: ByteSource>(
             page_list,
         };
     }
-    if wire.remaining() != 0 && wire.list(8)?.1 != 0 {
-        return Err(wire.unsupported("RNTuple linked attributes are unsupported"));
-    }
-
+    let attributes = if wire.remaining() == 0 {
+        None
+    } else {
+        AttributeLinks::parse(file, anchor, &mut wire, allow_attributes)?
+    };
+    let links = attributes.iter().flat_map(AttributeLinks::anchors);
+    let extent_count = count
+        .checked_add(attributes.as_ref().map_or(0, AttributeLinks::len))
+        .ok_or_else(|| wire.bad("RNTuple metadata inventory overflow"))?;
     let mut ranges = BudgetArray::filled(
         &budget,
-        count,
+        extent_count,
         RNTupleEnvelopeExtent::default(),
         list.offset(),
     )?;
-    for (extent, group) in ranges.as_mut_slice().iter_mut().zip(groups.as_slice()) {
-        *extent = group.page_list;
+    for (extent, location) in ranges.as_mut_slice().iter_mut().zip(
+        groups
+            .as_slice()
+            .iter()
+            .map(|group| group.page_list)
+            .chain(links),
+    ) {
+        *extent = location;
     }
     ranges
         .as_mut_slice()
@@ -676,13 +695,18 @@ fn parse_footer<S: ByteSource>(
     {
         return Err(pair[1].error(
             ErrorKind::Malformed,
-            "overlapping RNTuple page-list envelopes",
+            if attributes.is_some() {
+                "overlapping RNTuple page lists or attribute anchors"
+            } else {
+                "overlapping RNTuple page-list envelopes"
+            },
         ));
     }
     Ok((
         Groups {
             groups,
-            page_lists: ranges,
+            metadata_extents: ranges,
+            attributes,
         },
         entries,
     ))
