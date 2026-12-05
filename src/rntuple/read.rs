@@ -1,5 +1,6 @@
 use super::{
     RNTuple, RNTupleClusterGroup, RNTuplePhysicalColumn,
+    composites::{self, ColumnTail},
     pages::{Page, PageList},
     read_schema::{FixedSelection, Selection},
     strings::{self, PageTails},
@@ -11,26 +12,28 @@ use crate::{
 use std::ops::Range;
 
 impl<'a, S: ByteSource> RNTuple<'a, S> {
-    /// Bind a top-level logical field to its admitted native column.
+    /// Bind a top-level logical field to its admitted native columns.
     pub fn prepare(&self, field: &FieldHandle) -> Result<RNTuplePreparedRead<'_, 'a, S>, Error> {
         self.file
             .check_cancelled("preparing RNTuple field", self.key_offset)?;
-        if !self.schema().owns(field) {
+        if !self.schema().contains(0, field) {
             return Err(Error::new(
                 ErrorKind::InvalidHandle,
-                "field belongs to another schema",
+                "field is outside this RNTuple's top-level schema",
                 self.key_offset,
                 0,
             ));
         }
-        let selection = self.read_schema.columns.as_slice()[field.index].ok_or_else(|| {
-            Error::new(
-                ErrorKind::Unsupported,
-                "field has no admitted native RNTuple representation",
-                self.key_offset,
-                0,
-            )
-        })?;
+        let selection = self.read_schema.fields.as_slice()[field.index]
+            .selection
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Unsupported,
+                    "field has no admitted native RNTuple representation",
+                    self.key_offset,
+                    0,
+                )
+            })?;
         Ok(RNTuplePreparedRead {
             ntuple: self,
             field: field.clone(),
@@ -39,7 +42,7 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
     }
 }
 
-/// One shared logical field resolved to a physical column in a finalized RNTuple.
+/// One shared logical field resolved to its physical dependencies in a finalized RNTuple.
 pub struct RNTuplePreparedRead<'r, 'a, S> {
     ntuple: &'r RNTuple<'a, S>,
     field: FieldHandle,
@@ -51,17 +54,30 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
         &self.field
     }
 
+    /// First bound column. Use `physical_columns` for all dependencies of a record or sequence.
     pub fn physical_column(&self) -> RNTuplePhysicalColumn {
         self.selection.primary()
     }
 
     /// Physical columns used by the logical field, in storage order.
     pub fn physical_columns(&self) -> impl Iterator<Item = RNTuplePhysicalColumn> {
-        let secondary = match self.selection {
-            Selection::Fixed(_) => None,
-            Selection::Bytes(columns) => Some(columns.bytes),
-        };
-        std::iter::once(self.physical_column()).chain(secondary)
+        let root = self.ntuple.read_schema.fields.as_slice()[self.field.index].source;
+        self.ntuple
+            .physical_columns()
+            .iter()
+            .copied()
+            .filter(move |column| {
+                let fields = self.ntuple.header.fields.as_slice();
+                let mut id = Some(column.field);
+                while let Some(field) = id {
+                    let index = field.index() as usize;
+                    if index == root {
+                        return true;
+                    }
+                    id = fields[index].parent;
+                }
+                false
+            })
     }
 
     /// Resolve an application mapping against this field's shared schema.
@@ -93,7 +109,10 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             .check_cancelled("creating RNTuple batch reader", ntuple.key_offset)?;
         let row_bytes = match self.selection {
             Selection::Fixed(fixed) => fixed.native.primitive.width() * fixed.elements,
-            Selection::Bytes(_) => size_of::<usize>(),
+            Selection::Bytes(_)
+            | Selection::Record(_)
+            | Selection::Sequence(_)
+            | Selection::PrimitiveSequence { .. } => size_of::<usize>(),
         };
         if range.start > range.end
             || range.end > ntuple.entries()
@@ -120,6 +139,7 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             end: range.end,
             cap: event_cap.min(byte_target / row_bytes),
             previous_pages: PageTails::default(),
+            composite_tails: None,
             byte_target,
             failed: false,
             _charge: charge,
@@ -136,6 +156,7 @@ pub struct RNTupleBatchReader<'r, 'a, S> {
     end: u64,
     cap: usize,
     previous_pages: PageTails,
+    composite_tails: Option<BudgetArray<Option<ColumnTail>>>,
     byte_target: usize,
     failed: bool,
     _charge: Reservation,
@@ -168,9 +189,12 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         let (count, result) = fit_batch(self.next..self.end, self.cap, |count| self.decode(count));
         let range = self.next..self.next + count as u64;
         match result {
-            Ok((batch, previous_pages)) => {
-                self.next = range.end;
-                self.previous_pages = previous_pages;
+            Ok((batch, progress)) => {
+                self.next = batch.entry_range().end;
+                match progress {
+                    Progress::Leaf(tails) => self.previous_pages = tails,
+                    Progress::Composite(tails) => self.composite_tails = Some(tails),
+                }
                 Ok(Some(batch))
             }
             Err(mut error) => {
@@ -186,10 +210,12 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         }
     }
 
-    fn decode(&self, count: usize) -> Result<(EventBatch, PageTails), Error> {
+    fn decode(&self, count: usize) -> Result<(EventBatch, Progress), Error> {
         let entries = self.next..self.next + count as u64;
         match self.selection {
-            Selection::Fixed(fixed) => self.decode_fixed(count, entries, fixed),
+            Selection::Fixed(fixed) => self
+                .decode_fixed(count, entries, fixed)
+                .map(|(batch, tails)| (batch, Progress::Leaf(tails))),
             Selection::Bytes(columns) => strings::decode(
                 self.ntuple,
                 &self.field,
@@ -197,7 +223,18 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                 self.byte_target,
                 columns,
                 self.previous_pages,
-            ),
+            )
+            .map(|(batch, tails)| (batch, Progress::Leaf(tails))),
+            Selection::Record(_) | Selection::Sequence(_) | Selection::PrimitiveSequence { .. } => {
+                composites::decode(
+                    self.ntuple,
+                    &self.field,
+                    entries,
+                    self.byte_target,
+                    self.composite_tails.as_ref(),
+                )
+                .map(|(batch, tails)| (batch, Progress::Composite(tails)))
+            }
         }
     }
 
@@ -301,6 +338,11 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         }
         Ok(())
     }
+}
+
+enum Progress {
+    Leaf(PageTails),
+    Composite(BudgetArray<Option<ColumnTail>>),
 }
 
 /// Retain only the necessary page locations across groups. The group envelopes

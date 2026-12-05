@@ -29,10 +29,10 @@ pub(super) fn columns(
     schema: &Schema,
     node: usize,
     rows: usize,
+    active: impl Fn(usize) -> bool,
 ) -> Result<Option<Box<VariableColumns>>, Error> {
     let variable = (0..schema.field_count()).any(|index| {
-        schema.active_in(node, index)
-            && matches!(schema.shape_at(index), Some(Shape::Bytes | Shape::Sequence))
+        active(index) && matches!(schema.shape_at(index), Some(Shape::Bytes | Shape::Sequence))
     });
     if !variable && !schema.optional_node(node) {
         return Ok(None);
@@ -44,7 +44,7 @@ pub(super) fn columns(
         .checked_add(1)
         .ok_or_else(|| invalid("variable offsets overflow"))?;
     for index in 0..result.as_slice().len() {
-        if !schema.active_in(node, index) {
+        if !active(index) {
             continue;
         }
         let value = match schema.shape_at(index) {
@@ -125,6 +125,52 @@ impl VariableColumn {
     }
 }
 impl RecordStorage {
+    pub(crate) fn replace_primitive_sequence(
+        &mut self,
+        field: usize,
+        offsets: BudgetArray<usize>,
+        output: PrimitiveColumn,
+        width: usize,
+    ) {
+        self.variables_mut()[field] = Some(VariableColumn::PrimitiveSequence(
+            PrimitiveSequenceStorage::from_parts(offsets, output, width),
+        ));
+        self.mark_column(field);
+    }
+    pub(crate) fn replace_sequence(
+        &mut self,
+        field: usize,
+        offsets: BudgetArray<usize>,
+        storage: RecordStorage,
+    ) {
+        let Some(VariableColumn::Sequence {
+            offsets: saved,
+            elements,
+            ..
+        }) = &mut self.variables_mut()[field]
+        else {
+            unreachable!("bound structural sequence");
+        };
+        *saved = offsets;
+        **elements = storage;
+        self.mark_column(field);
+    }
+
+    pub(crate) fn replace_bytes(
+        &mut self,
+        field: usize,
+        offsets: BudgetArray<usize>,
+        bytes: BudgetBuffer,
+    ) {
+        let used = bytes.len();
+        self.variables_mut()[field] = Some(VariableColumn::Bytes {
+            offsets,
+            bytes,
+            used,
+        });
+        self.mark_column(field);
+    }
+
     pub(super) fn validity(&self) -> Option<&BudgetBuffer> {
         self.variables
             .as_ref()

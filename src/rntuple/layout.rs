@@ -178,6 +178,13 @@ impl Field {
         self.role == RNTupleFieldRole::Plain && self.field_version == 0 && self.type_version == 0
     }
 
+    pub(super) fn is_composite_v0(self, role: RNTupleFieldRole) -> bool {
+        self.role == role
+            && self.field_version == 0
+            && self.type_version == 0
+            && self.repetitions.is_none()
+    }
+
     pub(super) fn view(self, bytes: &[u8]) -> RNTupleField<'_> {
         RNTupleField {
             id: self.id,

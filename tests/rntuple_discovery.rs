@@ -1,6 +1,6 @@
 use froot::{
-    Error, ErrorKind, RNTupleEnvelopeExtent, RNTupleFieldRole, ReadOptions, RootFile,
-    io::MemorySource,
+    Error, ErrorKind, PrimitiveType, RNTupleEnvelopeExtent, RNTupleFieldRole, ReadOptions,
+    RootFile, Shape, io::MemorySource,
 };
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -40,11 +40,9 @@ fn discovers_native_fields_columns_and_entries_in_an_ordinary_root_file() {
     assert!(capabilities.read);
     assert!(!capabilities.write);
     let hits = ntuple.schema().field_named(b"hits").unwrap().unwrap();
-    assert!(hits.shape().is_none());
-    assert_eq!(
-        ntuple.prepare(&hits).err().unwrap().kind,
-        ErrorKind::Unsupported
-    );
+    assert_eq!(hits.shape(), Some(Shape::Sequence));
+    assert_eq!(hits.sequence_primitive(), Some(PrimitiveType::I32));
+    assert_eq!(ntuple.prepare(&hits).unwrap().physical_columns().count(), 2);
     assert_eq!(ntuple.entries(), 2);
     let fields: Vec<_> = ntuple
         .fields()

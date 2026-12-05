@@ -1,6 +1,6 @@
 use super::{
-    CHAR_COLUMN, INDEX32_COLUMN, INDEX64_COLUMN, RNTuplePhysicalColumn, layout::Header,
-    native::Native,
+    CHAR_COLUMN, INDEX32_COLUMN, INDEX64_COLUMN, RNTupleFieldRole, RNTuplePhysicalColumn,
+    layout::Header, native::Native,
 };
 use crate::{Error, ErrorKind, RootFile, Schema, Shape, io::ByteSource, resources::BudgetArray};
 use std::ops::Range;
@@ -10,6 +10,7 @@ struct Mapping {
     column: Option<RNTuplePhysicalColumn>,
     second: Option<RNTuplePhysicalColumn>,
     child: Option<usize>,
+    sibling: Option<usize>,
     multiple: bool,
 }
 
@@ -37,6 +38,12 @@ pub(super) struct StringColumns {
 pub(super) enum Selection {
     Fixed(FixedSelection),
     Bytes(StringColumns),
+    Record(RNTuplePhysicalColumn),
+    Sequence(RNTuplePhysicalColumn),
+    PrimitiveSequence {
+        index: RNTuplePhysicalColumn,
+        child: FixedSelection,
+    },
 }
 
 impl Selection {
@@ -44,29 +51,45 @@ impl Selection {
         match self {
             Self::Fixed(fixed) => fixed.column,
             Self::Bytes(string) => string.index,
+            Self::Record(first) | Self::Sequence(first) => first,
+            Self::PrimitiveSequence { index, .. } => index,
         }
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct BoundField {
+    selection: Option<Selection>,
+    axes: (usize, usize),
+    depth: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct LogicalField {
+    pub(super) source: usize,
+    pub(super) selection: Option<Selection>,
+    child: Option<usize>,
+}
+
 pub(super) struct ReadSchema {
     pub(super) schema: Schema,
-    pub(super) columns: BudgetArray<Option<Selection>>,
+    pub(super) fields: BudgetArray<LogicalField>,
 }
 
 impl ReadSchema {
     pub(super) fn build<S: ByteSource>(
         file: &RootFile<S>,
         header: &Header,
-        key_offset: u64,
+        offset: u64,
         entries: u64,
     ) -> Result<Self, Error> {
-        let fields = header.fields.as_slice();
+        let stored = header.fields.as_slice();
         let bytes = header.bytes.as_slice();
         let budget = file.memory_budget();
-        let mut mapping =
-            BudgetArray::filled(&budget, fields.len(), Mapping::default(), key_offset)?;
+        let count = stored.len();
+        let mut mapping = BudgetArray::filled(&budget, count, Mapping::default(), offset)?;
         for &column in header.columns.as_slice() {
-            file.check_cancelled("binding RNTuple schema columns", key_offset)?;
+            file.check_cancelled("binding RNTuple schema columns", offset)?;
             let relation = &mut mapping.as_mut_slice()[column.field.index() as usize];
             if relation.column.is_none() {
                 relation.column = Some(column);
@@ -74,79 +97,206 @@ impl ReadSchema {
                 relation.multiple |= relation.second.replace(column).is_some();
             }
         }
-        for field in fields {
-            if let Some(parent) = field.parent {
-                let relation = &mut mapping.as_mut_slice()[parent.index() as usize];
-                relation.multiple |= relation.child.replace(field.id.index() as usize).is_some();
-            }
+        let mut root = None;
+        for (i, field) in stored.iter().enumerate().rev() {
+            let map = mapping.as_mut_slice();
+            map[i].sibling = if let Some(parent) = field.parent {
+                map[parent.index() as usize].child.replace(i)
+            } else {
+                root.replace(i)
+            };
         }
-        let top = || fields.iter().filter(|field| field.parent.is_none());
-        let count = top().count();
-        let mut columns = BudgetArray::filled(&budget, count, None, key_offset)?;
-        let mut ranges = BudgetArray::filled(&budget, count, (0usize, 0usize), key_offset)?;
-        let mut axes = BudgetArray::filled(&budget, fields.len(), 0usize, key_offset)?;
+        let mapping = mapping.as_slice();
+        let siblings = |first| std::iter::successors(first, |&at: &usize| mapping[at].sibling);
+        let mut bound = BudgetArray::filled(&budget, count, BoundField::default(), offset)?;
+        let mut axes = BudgetArray::filled(&budget, count, 0usize, offset)?;
         let mut used = 0;
-        for ((root, selection), span) in
-            top().zip(columns.as_mut_slice()).zip(ranges.as_mut_slice())
-        {
-            file.check_cancelled("binding native RNTuple fields", key_offset)?;
-            let invalid = || {
-                Error::new(
-                    ErrorKind::Malformed,
-                    "invalid RNTuple fixed array extent",
-                    key_offset,
-                    0,
-                )
-            };
-            let Some((native, depth)) = resolve(
-                header,
-                mapping.as_slice(),
-                root.id.index() as usize,
-                &mut axes.as_mut_slice()[used..],
-                invalid,
-            )?
-            else {
-                continue;
-            };
-            if let Selection::Fixed(fixed) = native
-                && entries.checked_mul(fixed.elements as u64).is_none()
+        let invalid = || {
+            Error::new(
+                ErrorKind::Malformed,
+                "invalid RNTuple fixed array extent",
+                offset,
+                0,
+            )
+        };
+        for (i, field) in stored.iter().enumerate().rev() {
+            file.check_cancelled("binding native RNTuple fields", offset)?;
+            if field
+                .parent
+                .is_some_and(|parent| stored[parent.index() as usize].repetitions.is_some())
             {
-                return Err(invalid());
+                continue;
             }
-            *selection = Some(native);
-            *span = (used, used + depth);
-            used += depth;
+            let binding = &bound.as_slice();
+            let relation = mapping[i];
+            let mut depth = 0;
+            let mut span = (used, used);
+            let selection = if field.is_plain_v0() {
+                let fixed = resolve(
+                    header,
+                    mapping,
+                    i,
+                    &mut axes.as_mut_slice()[used..],
+                    invalid,
+                )?;
+                if let Some((Selection::Fixed(fixed), _)) = fixed
+                    && field.parent.is_none()
+                    && entries.checked_mul(fixed.elements as u64).is_none()
+                {
+                    return Err(invalid());
+                }
+                fixed.map(|(selection, len)| {
+                    used += len;
+                    span.1 = used;
+                    selection
+                })
+            } else if field.is_composite_v0(RNTupleFieldRole::Record) && relation.column.is_none() {
+                let mut first = None::<RNTuplePhysicalColumn>;
+                for child in siblings(relation.child) {
+                    let Some(selected) = binding[child].selection else {
+                        first = None;
+                        break;
+                    };
+                    let column = selected.primary();
+                    if first.is_none_or(|old| column.id.index() < old.id.index()) {
+                        first = Some(column);
+                    }
+                    depth = depth.max(binding[child].depth + 1);
+                }
+                first.map(Selection::Record)
+            } else if field.is_composite_v0(RNTupleFieldRole::Collection)
+                && field.type_name.bytes(bytes).starts_with(b"std::vector<")
+                && !relation.multiple
+                && relation.second.is_none()
+            {
+                relation.child.and_then(|child| {
+                    let column = relation.column?;
+                    if mapping[child].sibling.is_some()
+                        || stored[child].name.bytes(bytes) != b"_0"
+                        || binding[child].selection.is_none()
+                        || column.representation_index != 0
+                        || !matches!(column.type_code, INDEX32_COLUMN | INDEX64_COLUMN)
+                    {
+                        return None;
+                    }
+                    depth = binding[child].depth + 1;
+                    if let Some(Selection::Fixed(fixed)) = binding[child].selection {
+                        span = binding[child].axes;
+                        Some(Selection::PrimitiveSequence {
+                            index: column,
+                            child: fixed,
+                        })
+                    } else {
+                        Some(Selection::Sequence(column))
+                    }
+                })
+            } else {
+                None
+            };
+            bound.as_mut_slice()[i] = BoundField {
+                selection: (depth <= 64).then_some(selection).flatten(),
+                axes: span,
+                depth,
+            };
         }
-        let schema = Schema::build_graph(
+        let bound = bound.as_slice();
+        let mut fields = BudgetArray::filled(&budget, count, LogicalField::default(), offset)?;
+        let mut scopes = BudgetArray::filled(&budget, count + 1, (0usize, 0usize), offset)?;
+        let mut next = 0;
+        for source in siblings(root) {
+            fields.as_mut_slice()[next] = LogicalField {
+                source,
+                selection: bound[source].selection,
+                child: None,
+            };
+            next += 1;
+        }
+        scopes.as_mut_slice()[0] = (0, next);
+        let mut nodes = 1;
+        let mut at = 0;
+        while at < next {
+            let current = fields.as_slice()[at];
+            let children = match current.selection {
+                Some(Selection::Record(_)) => {
+                    mapping[current.source].child.map(|first| (first, true))
+                }
+                Some(Selection::Sequence(_)) => {
+                    let child = mapping[current.source].child.unwrap();
+                    match bound[child].selection {
+                        Some(Selection::Record(_)) => Some((mapping[child].child.unwrap(), true)),
+                        _ => Some((child, false)),
+                    }
+                }
+                _ => None,
+            };
+            if let Some((first, include_siblings)) = children {
+                let start = next;
+                for source in siblings(Some(first)) {
+                    fields.as_mut_slice()[next] = LogicalField {
+                        source,
+                        selection: bound[source].selection,
+                        child: None,
+                    };
+                    next += 1;
+                    if !include_siblings {
+                        break;
+                    }
+                }
+                fields.as_mut_slice()[at].child = Some(nodes);
+                scopes.as_mut_slice()[nodes] = (start, next - start);
+                nodes += 1;
+            }
+            at += 1;
+        }
+        let mut schema = Schema::build_graph(
             &budget,
             header.name.bytes(bytes),
             &[],
-            top().zip(columns.as_slice()).zip(ranges.as_slice()).map(
-                |((field, selection), &(start, end))| {
-                    let shape = selection.map(|selection| match selection {
-                        Selection::Fixed(fixed) if start == end => {
-                            Shape::Primitive(fixed.native.primitive)
+            fields.as_slice()[..next].iter().map(|field| {
+                let (start, end) = bound[field.source].axes;
+                let shape = field.selection.map(|selection| match selection {
+                    Selection::Fixed(fixed) if start == end => {
+                        Shape::Primitive(fixed.native.primitive)
+                    }
+                    Selection::Fixed(fixed) => Shape::FixedArray(fixed.native.primitive),
+                    Selection::Bytes(_) => Shape::Bytes,
+                    Selection::Record(_) => Shape::Record,
+                    Selection::Sequence(_) | Selection::PrimitiveSequence { .. } => Shape::Sequence,
+                });
+                (
+                    stored[field.source].name.bytes(bytes),
+                    shape,
+                    std::iter::empty(),
+                    field.child,
+                    axes.as_slice()[start..end].iter().copied(),
+                    match field.selection {
+                        Some(Selection::PrimitiveSequence { child, .. }) => {
+                            Some(child.native.primitive)
                         }
-                        Selection::Fixed(fixed) => Shape::FixedArray(fixed.native.primitive),
-                        Selection::Bytes(_) => Shape::Bytes,
-                    });
-                    (
-                        field.name.bytes(bytes),
-                        shape,
-                        std::iter::empty(),
-                        None,
-                        axes.as_slice()[start..end].iter().copied(),
-                        None,
-                    )
-                },
-            ),
-            std::iter::once((0, count)),
+                        _ => None,
+                    },
+                )
+            }),
+            scopes.as_slice()[..nodes].iter().copied(),
         )?;
-        Ok(Self { schema, columns })
+        for (i, field) in fields.as_slice()[..next].iter().enumerate() {
+            if matches!(field.selection, Some(Selection::Sequence(_))) {
+                let source = mapping[field.source].child.unwrap();
+                if !matches!(bound[source].selection, Some(Selection::Record(_))) {
+                    let first = scopes.as_slice()[field.child.unwrap()].0;
+                    let shape = schema.shape_at(first).expect("admitted sequence element");
+                    schema.set_direct_element(i, shape);
+                }
+            }
+        }
+        Ok(Self { schema, fields })
     }
 
     pub(super) fn has_readable_fields(&self) -> bool {
-        self.columns.as_slice().iter().any(Option::is_some)
+        self.fields
+            .as_slice()
+            .iter()
+            .any(|field| field.selection.is_some())
     }
 }
 
@@ -163,7 +313,12 @@ fn resolve(
     loop {
         let field = fields[at];
         let physical = mapping[at];
-        if !field.is_plain_v0() || physical.multiple {
+        if !field.is_plain_v0()
+            || physical.multiple
+            || physical
+                .child
+                .is_some_and(|child| mapping[child].sibling.is_some())
+        {
             return Ok(None);
         }
         let name = field.type_name.bytes(bytes);

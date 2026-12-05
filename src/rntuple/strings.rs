@@ -231,7 +231,7 @@ impl ByteBatch {
     }
 }
 
-fn index_value(bytes: &[u8], bits: u16, index: usize) -> u64 {
+pub(super) fn index_value(bytes: &[u8], bits: u16, index: usize) -> u64 {
     let width = usize::from(bits / 8);
     let start = index * width;
     let word = &bytes[start..start + width];

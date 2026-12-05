@@ -1,6 +1,8 @@
 use super::{
     super::encode::{self, Encoder},
-    RNTupleWriteField, column_count, physical_columns,
+    RNTupleWriteField,
+    composites::{Target, visit_targets},
+    physical_column,
 };
 use crate::rntuple::{FOOTER, HEADER, PAGE_LIST, native::packed_bytes};
 use std::io::{self, Seek, Write};
@@ -85,10 +87,20 @@ fn layer_bytes(n: usize) -> usize {
     ARRAY_PREFIX.len() + 2 + n.ilog10() as usize + 1
 }
 
-fn type_size(name: &[u8], axes: &[usize]) -> Option<usize> {
-    axes.iter().try_fold(name.len(), |size, &axis| {
-        size.checked_add(layer_bytes(axis))
-    })
+fn type_size(target: Target<'_>) -> Option<usize> {
+    let base = match target.field {
+        RNTupleWriteField::Sequence { element, .. } => {
+            13usize.checked_add(type_size(Target::root(*element))?)?
+        }
+        RNTupleWriteField::Pair { first, second, .. } => 12usize
+            .checked_add(type_size(Target::root(*first))?)?
+            .checked_add(type_size(Target::root(*second))?)?,
+        _ => target.field.type_name().len(),
+    };
+    target
+        .axes
+        .iter()
+        .try_fold(base, |size, &axis| size.checked_add(layer_bytes(axis)))
 }
 
 pub(super) fn header_layout<'t>(
@@ -97,32 +109,20 @@ pub(super) fn header_layout<'t>(
 ) -> Option<HeaderLayout> {
     let mut fields = 0usize;
     let mut field_list = LIST;
-    for field in target.clone() {
-        let mut type_bytes = type_size(field.type_name(), field.dimensions())?;
-        for (depth, repetition) in field
-            .dimensions()
-            .iter()
-            .copied()
-            .map(Some)
-            .chain(std::iter::once(None))
-            .enumerate()
-        {
-            let name = if depth == 0 { field.name() } else { b"_0" };
-            // Once an intermediate list exceeds a single blob there is no viable header.
-            if type_bytes > MAX_BLOB || name.len() > MAX_BLOB || field_list > MAX_BLOB {
-                return None;
-            }
-            fields += 1;
-            field_list =
-                field_list.checked_add(field_size(name, type_bytes, repetition.is_some()))?;
-            if let Some(repetition) = repetition {
-                type_bytes -= layer_bytes(repetition);
-            }
+    let mut columns = 0usize;
+    visit_targets(target, |field| {
+        let type_bytes = type_size(field).ok_or(())?;
+        if type_bytes > MAX_BLOB || field.name.len() > MAX_BLOB || field_list > MAX_BLOB {
+            return Err(());
         }
-    }
-    let columns = target
-        .map(|field| column_count(field.shape()))
-        .sum::<usize>();
+        fields += 1;
+        field_list = field_list
+            .checked_add(field_size(field.name, type_bytes, !field.axes.is_empty()))
+            .ok_or(())?;
+        columns += field.encodings().into_iter().flatten().count();
+        Ok(())
+    })
+    .ok()?;
     let column_bytes = columns.checked_mul(COLUMN_RECORD)?;
     let bytes =
         (ENVELOPE + 8 + string_size(name) + string_size(b"") + string_size(WRITER) + 3 * LIST)
@@ -149,47 +149,70 @@ pub(super) fn header<'t, W: Write + Seek>(
     w.string(WRITER)?;
 
     w.list(layout.field_list, layout.fields)?;
-    let mut id = 0u32;
-    for field in target.clone() {
-        let type_name = field.type_name();
-        let mut type_bytes =
-            type_size(type_name, field.dimensions()).expect("validated header type length");
-        for depth in 0..=field.dimensions().len() {
-            let axes = &field.dimensions()[depth..];
-            let name = if depth == 0 { field.name() } else { b"_0" };
-            w.record(field_size(name, type_bytes, !axes.is_empty()))?;
-            w.u32(0)?; // Field version
-            w.u32(0)?; // Type version
-            w.u32(if depth == 0 { id } else { id - 1 })?;
-            w.u16(0)?; // Plain role
-            w.u16(u16::from(!axes.is_empty()))?;
-            w.string(name)?;
-            w.type_name(type_name, axes, type_bytes)?;
-            w.string(b"")?; // Type alias
-            w.string(b"")?; // Description
-            if let Some(&axis) = axes.first() {
-                w.u64(axis as u64)?;
-                type_bytes -= layer_bytes(axis);
-            }
-            id += 1;
+    visit_targets(target.clone(), |field| {
+        let type_bytes = type_size(field).expect("validated header type length");
+        w.record(field_size(field.name, type_bytes, !field.axes.is_empty()))?;
+        w.u32(0)?;
+        w.u32(0)?;
+        w.u32(field.parent)?;
+        w.u16(field.role())?;
+        w.u16(u16::from(!field.axes.is_empty()))?;
+        w.string(field.name)?;
+        w.u32(type_bytes as u32)?;
+        write_type(&mut w, field)?;
+        w.string(b"")?;
+        w.string(b"")?;
+        if let Some(&axis) = field.axes.first() {
+            w.u64(axis as u64)?;
         }
-    }
+        Ok::<_, io::Error>(())
+    })?;
 
     w.list(LIST + layout.columns * COLUMN_RECORD, layout.columns)?;
-    for column in physical_columns(
-        target.map(|field| (field.shape(), field.dimensions().len())),
-        layout.columns,
-    ) {
-        w.record(COLUMN_RECORD)?;
-        w.u16(column.type_code)?;
-        w.u16(column.bits_on_storage)?;
-        w.u32(column.field.index())?;
-        w.u16(0)?; // Column flags
-        w.u16(column.representation_index)?;
-    }
+    let mut id = 0;
+    visit_targets(target, |field| {
+        for encoding in field.encodings().into_iter().flatten() {
+            let column = physical_column(id, field.id, encoding);
+            w.record(COLUMN_RECORD)?;
+            w.u16(column.type_code)?;
+            w.u16(column.bits_on_storage)?;
+            w.u32(column.field.index())?;
+            w.u16(0)?;
+            w.u16(column.representation_index)?;
+            id += 1;
+        }
+        Ok::<_, io::Error>(())
+    })?;
     w.list(LIST, 0)?; // Aliases
     w.list(LIST, 0)?; // Extra type information
     Ok((location, w.finish()?))
+}
+
+fn write_type<W: Write + Seek>(w: &mut Envelope<'_, '_, W>, target: Target<'_>) -> io::Result<()> {
+    for _ in target.axes {
+        w.bytes(ARRAY_PREFIX)?;
+    }
+    match target.field {
+        RNTupleWriteField::Sequence { element, .. } => {
+            w.bytes(b"std::vector<")?;
+            write_type(w, Target::root(*element))?;
+            w.bytes(b">")?;
+        }
+        RNTupleWriteField::Pair { first, second, .. } => {
+            w.bytes(b"std::pair<")?;
+            write_type(w, Target::root(*first))?;
+            w.bytes(b",")?;
+            write_type(w, Target::root(*second))?;
+            w.bytes(b">")?;
+        }
+        field => w.bytes(field.type_name())?,
+    }
+    for &axis in target.axes.iter().rev() {
+        w.bytes(b",")?;
+        w.decimal(axis)?;
+        w.bytes(b">")?;
+    }
+    Ok(())
 }
 
 const CLUSTER_SUMMARY: usize = RECORD + 16;
@@ -353,26 +376,15 @@ impl<'a, 'w, W: Write + Seek> Envelope<'a, 'w, W> {
         self.bytes(bytes)
     }
 
-    fn type_name(&mut self, name: &[u8], axes: &[usize], bytes: usize) -> io::Result<()> {
-        self.u32(bytes as u32)?;
-        for _ in axes {
-            self.bytes(ARRAY_PREFIX)?;
+    fn decimal(&mut self, mut value: usize) -> io::Result<()> {
+        let mut digits = [0; 20];
+        let mut first = digits.len();
+        while value > 0 {
+            first -= 1;
+            digits[first] = b'0' + (value % 10) as u8;
+            value /= 10;
         }
-        self.bytes(name)?;
-        for &axis in axes.iter().rev() {
-            let mut digits = [0; 20];
-            let mut first = digits.len();
-            let mut remaining = axis;
-            while remaining > 0 {
-                first -= 1;
-                digits[first] = b'0' + (remaining % 10) as u8;
-                remaining /= 10;
-            }
-            self.bytes(b",")?;
-            self.bytes(&digits[first..])?;
-            self.bytes(b">")?;
-        }
-        Ok(())
+        self.bytes(&digits[first..])
     }
 
     fn list(&mut self, size: usize, count: usize) -> io::Result<()> {

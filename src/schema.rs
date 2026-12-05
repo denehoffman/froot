@@ -107,6 +107,7 @@ struct Field {
     classes: Span,
     dimensions: Span,
     primitive_element: Option<PrimitiveType>,
+    direct_element: Option<Shape>,
     child: Option<usize>,
 }
 struct SchemaData {
@@ -227,6 +228,7 @@ impl Schema {
                 classes: Span::default(),
                 dimensions: Span::default(),
                 primitive_element: None,
+                direct_element: None,
                 child: None,
             },
             0,
@@ -241,6 +243,7 @@ impl Schema {
                 classes,
                 dimensions: dimensions.append(axes),
                 primitive_element,
+                direct_element: None,
                 child,
             };
         }
@@ -336,6 +339,7 @@ impl Schema {
                 classes: Span::default(),
                 dimensions: Span::default(),
                 primitive_element: None,
+                direct_element: None,
                 child: None,
             },
             0,
@@ -360,6 +364,7 @@ impl Schema {
                 classes: Span::default(),
                 dimensions: Span::default(),
                 primitive_element: None,
+                direct_element: None,
                 child: None,
             };
             name_at += field.name.len();
@@ -396,6 +401,7 @@ impl Schema {
                             dimensions: dimensions
                                 .append(source.dimensions(old.dimensions).iter().copied()),
                             primitive_element: old.primitive_element,
+                            direct_element: old.direct_element,
                             child: old.child.map(|n| n + node_at),
                         };
                     }
@@ -539,6 +545,7 @@ impl Schema {
                 classes: Span::default(),
                 dimensions: Span::default(),
                 primitive_element: None,
+                direct_element: None,
                 child: None,
             },
             0,
@@ -561,6 +568,7 @@ impl Schema {
                     dimensions: dimensions
                         .append(source.dimensions(entry.dimensions).iter().copied()),
                     primitive_element: entry.primitive_element,
+                    direct_element: entry.direct_element,
                     child: entry.child.map(|node| node_at + node - 1),
                 }
             };
@@ -670,6 +678,13 @@ impl Schema {
     }
     pub(crate) fn child(&self, index: usize) -> Option<usize> {
         self.data.fields.as_slice()[index].child
+    }
+    pub(crate) fn set_direct_element(&mut self, index: usize, shape: Shape) {
+        Rc::get_mut(&mut self.data)
+            .expect("unpublished schema")
+            .fields
+            .as_mut_slice()[index]
+            .direct_element = Some(shape);
     }
     pub(crate) fn shape_at(&self, index: usize) -> Option<Shape> {
         self.data.fields.as_slice()[index].shape
@@ -786,6 +801,9 @@ impl FieldHandle {
         }
         if self.shape() != Some(Shape::Sequence) {
             return None;
+        }
+        if let Some(shape) = self.schema.data.fields.as_slice()[self.index].direct_element {
+            return Some(shape);
         }
         self.schema.child(self.index).map(|node| {
             if self.schema.optional_node(node) {

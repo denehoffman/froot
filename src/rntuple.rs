@@ -1,5 +1,6 @@
 //! Metadata discovery and native reads for RNTuples embedded in ROOT files.
 
+mod composites;
 mod layout;
 pub(crate) mod native;
 mod pages;

@@ -1,4 +1,5 @@
 //! Fixed-schema native RNTuple output in an ordinary ROOT file.
+mod composites;
 mod wire;
 
 use super::{
@@ -95,6 +96,22 @@ impl RNTupleFieldTarget<'_> {
 pub enum RNTupleWriteField<'a> {
     Native(RNTupleFieldTarget<'a>),
     Bytes(&'a [u8]),
+    /// A native record with individually named fields and no C++ type identity.
+    Record {
+        name: &'a [u8],
+        fields: &'a [Self],
+    },
+    /// A native C++ pair, with positional members `_0` and `_1`.
+    Pair {
+        name: &'a [u8],
+        first: &'a Self,
+        second: &'a Self,
+    },
+    /// A native C++ vector. The stored element name is `_0`.
+    Sequence {
+        name: &'a [u8],
+        element: &'a Self,
+    },
 }
 
 impl<'a> RNTupleWriteField<'a> {
@@ -102,6 +119,9 @@ impl<'a> RNTupleWriteField<'a> {
         match self {
             Self::Native(native) => native.name,
             Self::Bytes(name) => name,
+            Self::Record { name, .. } | Self::Pair { name, .. } | Self::Sequence { name, .. } => {
+                name
+            }
         }
     }
 
@@ -109,13 +129,15 @@ impl<'a> RNTupleWriteField<'a> {
         match self {
             Self::Native(native) => native.shape(),
             Self::Bytes(_) => Shape::Bytes,
+            Self::Record { .. } | Self::Pair { .. } => Shape::Record,
+            Self::Sequence { .. } => Shape::Sequence,
         }
     }
 
     fn dimensions(self) -> &'a [usize] {
         match self {
             Self::Native(native) => native.dimensions,
-            Self::Bytes(_) => &[],
+            _ => &[],
         }
     }
 
@@ -123,6 +145,7 @@ impl<'a> RNTupleWriteField<'a> {
         match self {
             Self::Native(native) => Native::of(native.primitive).name,
             Self::Bytes(_) => b"std::string",
+            _ => b"",
         }
     }
 }
@@ -132,6 +155,13 @@ impl<'a> RNTupleWriteField<'a> {
 pub enum RNTupleInput<'a> {
     Native(FieldValues<'a>),
     Bytes(&'a [&'a [u8]]),
+    /// All member columns, in declaration order, with equal row counts.
+    Record(&'a [Self]),
+    /// One cumulative offset per row boundary, starting at zero.
+    Sequence {
+        offsets: &'a [usize],
+        elements: &'a Self,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +192,7 @@ impl Encoding {
 type ColumnStorage = BudgetArray<Option<ColumnOutput>>;
 
 struct ColumnOutput {
+    field: u32,
     encoding: Encoding,
     elements_per_entry: usize,
     limit: usize,
@@ -171,6 +202,7 @@ struct ColumnOutput {
     page_count: usize,
     cluster_elements: u64,
     first_element: u64,
+    index_end: u64,
 }
 
 /// A supplied destination with a fixed schema of native scalars, arrays, and byte strings.
@@ -187,6 +219,7 @@ pub struct RNTupleWriter<W> {
     page_entries: usize,
     cluster_entries: usize,
     pending_rows: usize,
+    composite: bool,
     group_count: usize,
     cluster_start: u64,
     entries: u64,
@@ -324,30 +357,41 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 return Err(invalid("invalid RNTuple dataset or field names"));
             }
             let budget = crate::capacity::resolve(options.memory)?;
+            let composite = fields
+                .clone()
+                .any(|field| matches!(field.shape(), Shape::Record | Shape::Sequence));
+            if composite {
+                composites::validate_targets(fields.clone())?;
+            }
             let columns = prepare_columns(
                 fields.clone(),
                 &budget,
                 options.page_entries,
                 options.cluster_entries,
+                composite,
             )?;
             let layout = wire::header_layout(name, fields.clone())
                 .ok_or_else(|| invalid("RNTuple header exceeds one blob"))?;
-            let schema = Schema::build_graph(
-                &budget,
-                name,
-                &[],
-                fields.clone().map(|field| {
-                    (
-                        field.name(),
-                        Some(field.shape()),
-                        std::iter::empty(),
-                        None,
-                        field.dimensions().iter().copied(),
-                        None,
-                    )
-                }),
-                std::iter::once((0, fields.len())),
-            )?;
+            let schema = if composite {
+                composites::schema(&budget, name, fields.clone())?
+            } else {
+                Schema::build_graph(
+                    &budget,
+                    name,
+                    &[],
+                    fields.clone().map(|field| {
+                        (
+                            field.name(),
+                            Some(field.shape()),
+                            std::iter::empty(),
+                            None,
+                            field.dimensions().iter().copied(),
+                            None,
+                        )
+                    }),
+                    std::iter::once((0, fields.len())),
+                )?
+            };
             let groups = BudgetArray::filled(&budget, 0, Group::default(), 0)?;
             let charge = budget.reserve(
                 (size_of::<Self>() - size_of::<W>()) as u64
@@ -363,9 +407,11 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     0,
                 )?;
             }
-            Ok((budget, schema, columns, groups, charge, info_size, layout))
+            Ok((
+                budget, schema, columns, groups, charge, info_size, layout, composite,
+            ))
         })();
-        let (budget, schema, columns, groups, charge, info_size, layout) = match open {
+        let (budget, schema, columns, groups, charge, info_size, layout, composite) = match open {
             Ok(ready) => ready,
             Err(error) => return Err(open_failure(destination, error, WriteStage::Untouched)),
         };
@@ -398,6 +444,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             page_entries: options.page_entries,
             cluster_entries: options.cluster_entries,
             pending_rows: 0,
+            composite,
             group_count: 0,
             cluster_start: 0,
             entries: 0,
@@ -424,20 +471,14 @@ impl<W: Write + Seek> RNTupleWriter<W> {
 
     /// Inspect the encoding and leaf field ID of every physical column in storage order.
     pub fn physical_columns(&self) -> impl ExactSizeIterator<Item = RNTuplePhysicalColumn> {
-        let columns = self
-            .schema
-            .fields()
-            .map(|field| column_count(field.shape().unwrap()))
-            .sum();
-        physical_columns(
-            self.schema.fields().map(|field| {
-                (
-                    field.shape().unwrap(),
-                    field.dimensions().map_or(0, <[usize]>::len),
-                )
-            }),
-            columns,
-        )
+        self.columns
+            .as_slice()
+            .iter()
+            .enumerate()
+            .map(|(id, column)| {
+                let column = column.as_ref().expect("initialized RNTuple column");
+                physical_column(id, column.field, column.encoding)
+            })
     }
 
     pub fn state(&self) -> WriterState {
@@ -478,7 +519,10 @@ impl<W: Write + Seek> RNTupleWriter<W> {
 
     fn fail(&mut self, error: Error) -> WriteError {
         if error.kind == ErrorKind::Cancelled {
-            self.columns.release();
+            for column in self.columns.as_mut_slice().iter_mut().flatten() {
+                column.pending.release();
+                column.pages.release();
+            }
             self.groups.release();
         }
         let error = self.wrap(error, true);
@@ -572,6 +616,29 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         }
         let page_lists = clusters * (wire::BLOB_KEY + list_base) as u128
             + total_pages * wire::PAGE_LOCATION_SIZE as u128;
+        self.admit_extents(page_bytes, page_lists, clusters)?;
+        if let Some(mut growth) = growth {
+            for (column, replacement) in self
+                .columns
+                .as_mut_slice()
+                .iter_mut()
+                .zip(growth.as_mut_slice())
+            {
+                if let Some(replacement) = replacement.take() {
+                    column.as_mut().unwrap().pages = replacement;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn admit_extents(
+        &mut self,
+        page_bytes: u128,
+        page_lists: u128,
+        clusters: u128,
+    ) -> Result<(), Error> {
+        let file_limit = |context| Error::new(ErrorKind::Unsupported, context, self.extent, 0);
         let total_groups = self.group_count as u128 + clusters;
         let footer_bytes = wire::footer_size(0) as u128 + total_groups * wire::GROUP_SIZE as u128;
         let anchor_key = encode::key_bytes(CLASS, self.schema.dataset_name(), b"", false);
@@ -611,18 +678,6 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 .copy_from_slice(&self.groups.as_slice()[..self.group_count]);
             self.groups = replacement;
         }
-        if let Some(mut growth) = growth {
-            for (column, replacement) in self
-                .columns
-                .as_mut_slice()
-                .iter_mut()
-                .zip(growth.as_mut_slice())
-            {
-                if let Some(replacement) = replacement.take() {
-                    column.as_mut().unwrap().pages = replacement;
-                }
-            }
-        }
         Ok(())
     }
 
@@ -646,6 +701,9 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         input: impl ExactSizeIterator<Item = RNTupleInput<'v>> + Clone,
     ) -> Result<(), WriteError> {
         self.check_open("appending RNTuple entries")?;
+        if self.composite {
+            return self.append_composite(input);
+        }
         let rows = self
             .input_rows(input.clone())
             .map_err(|error| self.wrap(error, false))?;
@@ -747,6 +805,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                             primary.cluster_elements += 1;
                         }
                     }
+                    _ => unreachable!("bound flat RNTuple input"),
                 }
             }
             self.extent = output.pos;
@@ -817,6 +876,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             column.first_element += column.cluster_elements;
             column.cluster_elements = 0;
             column.page_count = 0;
+            column.index_end = 0;
         }
         Ok(())
     }
@@ -1020,39 +1080,20 @@ fn encodings(shape: Shape) -> [Option<Encoding>; 2] {
             [Some(Encoding::Native(Native::of(primitive))), None]
         }
         Shape::Bytes => [Some(Encoding::Index), Some(Encoding::Bytes)],
-        _ => unreachable!("validated RNTuple writer shape"),
+        Shape::Record => [None, None],
+        Shape::Sequence => [Some(Encoding::Index), None],
+        Shape::Optional => unreachable!("validated RNTuple writer shape"),
     }
 }
 
-fn column_count(shape: Shape) -> usize {
-    1 + usize::from(shape == Shape::Bytes)
-}
-
-fn physical_columns(
-    mut fields: impl Iterator<Item = (Shape, usize)>,
-    columns: usize,
-) -> impl ExactSizeIterator<Item = RNTuplePhysicalColumn> {
-    let mut field = 0u32;
-    let mut secondary = None;
-    (0..columns).map(move |id| {
-        let (leaf, encoding) = if let Some(pair) = secondary.take() {
-            pair
-        } else {
-            let (shape, depth) = fields.next().expect("validated physical column count");
-            let leaf = field + depth as u32;
-            field = leaf + 1;
-            let [primary, extra] = encodings(shape);
-            secondary = extra.map(|encoding| (leaf, encoding));
-            (leaf, primary.unwrap())
-        };
-        RNTuplePhysicalColumn {
-            id: RNTupleColumnId(id as u32),
-            field: RNTupleFieldId(leaf),
-            type_code: encoding.code(),
-            bits_on_storage: encoding.bits(),
-            representation_index: 0,
-        }
-    })
+fn physical_column(id: usize, field: u32, encoding: Encoding) -> RNTuplePhysicalColumn {
+    RNTuplePhysicalColumn {
+        id: RNTupleColumnId(id as u32),
+        field: RNTupleFieldId(field),
+        type_code: encoding.code(),
+        bits_on_storage: encoding.bits(),
+        representation_index: 0,
+    }
 }
 
 fn prepare_columns<'t>(
@@ -1060,12 +1101,14 @@ fn prepare_columns<'t>(
     budget: &MemoryBudget,
     page_entries: usize,
     cluster_entries: usize,
+    composite: bool,
 ) -> Result<ColumnStorage, Error> {
     let pages_per_cluster = cluster_entries.div_ceil(page_entries);
-    let column_count: usize = fields
-        .clone()
-        .map(|field| column_count(field.shape()))
-        .sum();
+    let mut column_count = 0usize;
+    composites::visit_targets(fields.clone(), |field| {
+        column_count += field.encodings().into_iter().flatten().count();
+        Ok::<_, Error>(())
+    })?;
     let column_list = (wire::COLUMN_RANGE as u128
         + pages_per_cluster as u128 * wire::PAGE_LOCATION_SIZE as u128)
         * column_count as u128;
@@ -1084,9 +1127,10 @@ fn prepare_columns<'t>(
 
     let mut columns = BudgetArray::empty_slots(budget, column_count)?;
     let mut slots = columns.as_mut_slice().iter_mut();
-    for field in fields {
+    composites::visit_targets(fields, |target| {
         let bad = || invalid("invalid RNTuple fixed array or page extent");
-        let elements_per_entry = field
+        let elements_per_entry = target
+            .field
             .dimensions()
             .iter()
             .try_fold(1usize, |product, &extent| {
@@ -1097,7 +1141,7 @@ fn prepare_columns<'t>(
                 }
             })
             .ok_or_else(bad)?;
-        for encoding in encodings(field.shape()).into_iter().flatten() {
+        for encoding in target.encodings().into_iter().flatten() {
             let (limit, pages) = match encoding {
                 Encoding::Bytes => (page_entries.checked_mul(8), 0),
                 _ => (
@@ -1105,6 +1149,7 @@ fn prepare_columns<'t>(
                     pages_per_cluster,
                 ),
             };
+            let pages = if composite { 0 } else { pages };
             let limit = limit
                 .filter(|&size| size <= i32::MAX as usize)
                 .ok_or_else(bad)?;
@@ -1118,6 +1163,7 @@ fn prepare_columns<'t>(
                 return Err(bad());
             }
             *slots.next().unwrap() = Some(ColumnOutput {
+                field: target.id,
                 encoding,
                 elements_per_entry,
                 limit,
@@ -1127,9 +1173,11 @@ fn prepare_columns<'t>(
                 page_count: 0,
                 cluster_elements: 0,
                 first_element: 0,
+                index_end: 0,
             });
         }
-    }
+        Ok(())
+    })?;
     Ok(columns)
 }
 

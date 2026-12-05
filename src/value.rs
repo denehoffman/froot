@@ -14,6 +14,7 @@ struct ColumnOffset {
     slot: Option<usize>,
     offset: usize,
     per_row: usize,
+    active: bool,
 }
 /// Shared native structural columns, used for standalone records and event rows.
 pub(crate) struct RecordStorage {
@@ -48,11 +49,34 @@ impl RecordStorage {
     pub(crate) fn new(budget: &MemoryBudget, schema: &Schema, rows: usize) -> Result<Self, Error> {
         Self::new_node(budget, schema, 0, rows)
     }
-    fn new_node(
+    pub(crate) fn new_node(
         budget: &MemoryBudget,
         schema: &Schema,
         node: usize,
         rows: usize,
+    ) -> Result<Self, Error> {
+        Self::new_active(budget, schema, node, rows, |index| {
+            schema.active_in(node, index)
+        })
+    }
+    pub(crate) fn new_field(
+        budget: &MemoryBudget,
+        schema: &Schema,
+        field: usize,
+        rows: usize,
+    ) -> Result<Self, Error> {
+        let record = (schema.shape_at(field) == Some(crate::Shape::Record))
+            .then(|| schema.child(field).expect("record child"));
+        Self::new_active(budget, schema, 0, rows, |index| {
+            index == field || record.is_some_and(|node| schema.active_in(node, index))
+        })
+    }
+    fn new_active(
+        budget: &MemoryBudget,
+        schema: &Schema,
+        node: usize,
+        rows: usize,
+        active: impl Fn(usize) -> bool,
     ) -> Result<Self, Error> {
         let overflow = || {
             Error::new(
@@ -66,7 +90,8 @@ impl RecordStorage {
             BudgetArray::filled(budget, schema.field_count(), ColumnOffset::default(), 0)?;
         let mut sizes = [None::<usize>; PrimitiveType::ALL.len()];
         for (index, column) in columns.as_mut_slice().iter_mut().enumerate() {
-            if schema.active_in(node, index)
+            column.active = active(index);
+            if column.active
                 && let Some((kind, per_row)) = schema.primitive_extent(index)
             {
                 let at = sizes[kind as usize].get_or_insert(0);
@@ -74,6 +99,7 @@ impl RecordStorage {
                     slot: Some(kind as usize),
                     offset: *at,
                     per_row,
+                    active: true,
                 };
                 *at = at
                     .checked_add(rows.checked_mul(per_row).ok_or_else(overflow)?)
@@ -100,11 +126,11 @@ impl RecordStorage {
                 .ok_or_else(overflow)?,
         )?;
         for index in 0..schema.field_count() {
-            if !schema.active_in(node, index) {
+            if !active(index) {
                 assigned.as_mut_slice()[index * rows..(index + 1) * rows].fill(1);
             }
         }
-        let variables = variable::columns(budget, schema, node, rows)?;
+        let variables = variable::columns(budget, schema, node, rows, active)?;
         Ok(Self {
             rows,
             columns,
@@ -174,6 +200,21 @@ impl RecordStorage {
     pub(crate) fn mark_record(&mut self, field: usize, row: usize) -> Result<(), Error> {
         self.mark(field, row)
     }
+    pub(crate) fn mark_column(&mut self, field: usize) {
+        self.assigned
+            .as_mut()
+            .expect("unpublished output")
+            .as_mut_slice()[field * self.rows..(field + 1) * self.rows]
+            .fill(1);
+    }
+    pub(crate) fn primitive_output(&mut self, field: usize) -> (usize, &mut PrimitiveColumn) {
+        self.mark_column(field);
+        let column = self.columns.as_slice()[field];
+        let values = self.values.as_mut_slice()[column.slot.expect("primitive column")]
+            .as_mut()
+            .expect("primitive storage");
+        (column.offset, values)
+    }
     fn scalar(&self, field: usize, row: usize) -> ScalarValue {
         self.primitive_column(field)
             .get(row)
@@ -185,6 +226,12 @@ impl RecordStorage {
             .as_ref()
             .expect("primitive storage")
             .range(column.offset..column.offset + self.rows * column.per_row)
+    }
+    fn has_field(&self, index: usize) -> bool {
+        self.columns
+            .as_slice()
+            .get(index)
+            .is_some_and(|field| field.active)
     }
 }
 /// Checked working storage. Partial codec output is never a loaded value.
@@ -358,7 +405,11 @@ impl<'a> RecordView<'a> {
         Ok(self.fields().find(|f| f.name() == name))
     }
     fn check(&self, field: &FieldHandle) -> Result<(), Error> {
-        if !self.schema.contains(self.node, field) {
+        if !self.schema.contains(self.node, field)
+            || !self
+                .storage
+                .has_field(backing_index(field.index, self.field_offset))
+        {
             return Err(Error::new(
                 ErrorKind::InvalidHandle,
                 "foreign field or wrong record scope",
@@ -481,7 +532,11 @@ impl<'a> RecordColumns<'a> {
         Ok(self.fields().find(|f| f.name() == name))
     }
     pub fn column(&self, field: &FieldHandle) -> Result<crate::Column<'a>, Error> {
-        if !self.schema.contains(self.node, field) {
+        if !self.schema.contains(self.node, field)
+            || !self
+                .storage
+                .has_field(backing_index(field.index, self.field_offset))
+        {
             return Err(Error::new(
                 ErrorKind::InvalidHandle,
                 "foreign field or wrong record column scope",
