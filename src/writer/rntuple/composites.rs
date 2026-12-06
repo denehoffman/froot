@@ -1,6 +1,7 @@
 use super::{
-    ColumnOutput, Encoder, Encoding, FieldValues, PAGE_CHECKSUM, PageLocation, RNTupleInput,
-    RNTupleVariantTag, RNTupleWriteField, RNTupleWriter, WriteError, encodings, invalid, wire,
+    ColumnOutput, DatasetOutput, Encoder, Encoding, ExtentBudget, FieldValues, Output,
+    PAGE_CHECKSUM, PageLocation, RNTupleInput, RNTupleVariantTag, RNTupleWriteField, encodings,
+    invalid, wire,
 };
 use crate::{
     Error, ErrorKind, FieldHandle, FieldType, MemoryBudget, PrimitiveSlice, RecordField, Schema,
@@ -118,6 +119,7 @@ pub(super) fn visit_targets<'a, E>(
 
 pub(super) fn validate_targets<'a>(
     fields: impl Iterator<Item = RNTupleWriteField<'a>>,
+    allow_empty_attribute_record: bool,
 ) -> Result<(), Error> {
     fn validate(
         field: RNTupleWriteField<'_>,
@@ -171,6 +173,17 @@ pub(super) fn validate_targets<'a>(
         Ok(())
     }
     for field in fields {
+        if allow_empty_attribute_record
+            && matches!(
+                field,
+                RNTupleWriteField::Record {
+                    name: b"_userData",
+                    fields: []
+                }
+            )
+        {
+            continue;
+        }
         validate(field, field.name(), 0, false)?;
     }
     Ok(())
@@ -268,7 +281,7 @@ fn scope<'a>(
     Ok(result)
 }
 
-fn input_rows<'a>(
+pub(super) fn input_rows<'a>(
     fields: impl ExactSizeIterator<Item = FieldHandle>,
     input: impl ExactSizeIterator<Item = RNTupleInput<'a>>,
 ) -> Result<usize, Error> {
@@ -474,63 +487,52 @@ fn visit_input<'a, E>(
     Ok(())
 }
 
-impl<W: Write + Seek> RNTupleWriter<W> {
-    pub(super) fn append_composite<'a>(
+impl DatasetOutput {
+    pub(super) fn append_composite<'a, W: Write + Seek>(
         &mut self,
-        inputs: impl ExactSizeIterator<Item = RNTupleInput<'a>> + Clone,
-    ) -> Result<(), WriteError> {
-        let count = input_rows(self.schema.fields(), inputs.clone())
-            .map_err(|error| self.wrap(error, false))?;
-        if count == 0 {
-            return Ok(());
-        }
-        self.admit_composite(inputs.clone(), count)
-            .map_err(|error| self.wrap(error, false))?;
+        output: &mut Encoder<'_, Output<W>>,
+        inputs: impl Iterator<Item = RNTupleInput<'a>> + Clone,
+        count: usize,
+    ) -> Result<(), Error> {
         let mut consumed = 0;
         while consumed < count {
-            self.check_open("encoding composite RNTuple columns")?;
+            output
+                .sink
+                .check("encoding composite RNTuple columns", output.pos)?;
             let open = (self.entries - self.cluster_start) as usize;
             let take = (count - consumed).min(self.cluster_entries - open);
-            let mut output = Encoder {
-                sink: &mut self.destination,
-                pos: self.extent,
-                base: self.extent,
-            };
             let mut columns = self.columns.as_mut_slice().iter_mut().flatten();
-            if let Err(error) =
-                visit_input(inputs.clone(), consumed..consumed + take, &mut |values| {
-                    columns
-                        .next()
-                        .expect("bound input column")
-                        .append_composite(&mut output, values)
-                })
-            {
-                return Err(self.fail(error));
-            }
-            self.extent = output.pos;
+            visit_input(inputs.clone(), consumed..consumed + take, &mut |values| {
+                columns
+                    .next()
+                    .expect("bound input column")
+                    .append_composite(output, values)
+            })?;
             consumed += take;
             self.entries += take as u64;
             if open + take == self.cluster_entries {
-                self.seal_cluster().map_err(|error| self.fail(error))?;
+                self.seal_cluster(output)?;
             }
         }
-        self.check_open("completing composite RNTuple append")
+        Ok(())
     }
 
-    fn admit_composite<'a>(
+    pub(super) fn admit_composite<'a>(
         &mut self,
         input: impl Iterator<Item = RNTupleInput<'a>> + Clone,
         rows: usize,
+        extent: ExtentBudget,
     ) -> Result<(), Error> {
         let columns = self.columns.as_slice();
-        let mut required = BudgetArray::filled(&self.budget, columns.len(), 0usize, self.extent)?;
+        let mut required =
+            BudgetArray::filled(&self.budget, columns.len(), 0usize, extent.position)?;
         let list_base = wire::page_list_size(columns.len(), 0) as u128;
         let mut page_lists = 0u128;
         let mut page_bytes = 0u128;
         let mut groups = 0;
         let mut start = 0;
         let open = (self.entries - self.cluster_start) as usize;
-        let unsupported = |context| Error::new(ErrorKind::Unsupported, context, self.extent, 0);
+        let unsupported = |context| Error::new(ErrorKind::Unsupported, context, extent.position, 0);
         while start < rows {
             let end = start
                 + (rows - start).min(self.cluster_entries - if start == 0 { open } else { 0 });
@@ -578,7 +580,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     &self.budget,
                     *capacity,
                     PageLocation::default(),
-                    self.extent,
+                    extent.position,
                 )?;
                 replacement.as_mut_slice()[..column.page_count]
                     .copy_from_slice(&column.pages.as_slice()[..column.page_count]);
@@ -586,7 +588,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             }
         }
         drop(required);
-        self.admit_extents(page_bytes, page_lists, groups)?;
+        self.admit_extents(extent, page_bytes, page_lists, groups)?;
         for (column, replacement) in self
             .columns
             .as_mut_slice()

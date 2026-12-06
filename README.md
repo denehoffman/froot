@@ -143,7 +143,7 @@ borrows matching columns in declaration order. Provide fixed array dimensions
 outermost first and values in row order. The writer exposes its chosen encodings
 through `physical_columns()`. `new()` and `append()` provide a single-field
 `i32` convenience API. The options set the owner budget, page entry target,
-and cluster entry target. `flush()` seals the pending cluster and keeps the writer open.
+and cluster entry target. `flush()` seals pending clusters and keeps the writer open.
 Use `new_fields()` with `RNTupleWriteField::Bytes` for native strings.
 `append_columns()` accepts them as `RNTupleInput::Bytes`, a slice of byte slices.
 Declare native records, pairs, or vectors with `RNTupleWriteField`, and supply
@@ -163,6 +163,14 @@ name bounds before opening the writer.
 Optional input offsets advance by one for each present row. Variant inputs carry
 `RNTupleVariantTag::Valueless` or an alternative and its index within the append's
 compact child input.
+
+Declare linked native attribute sets with `create_attribute_set(name, fields)`.
+Each `append_attribute(name, start, length, values)` supplies one row in that
+set's fixed user schema. Its half-open range must fit the owner entries already
+accepted. A zero-length range at the current EOF is valid and stays there after
+later appends. Finishing the writer completes the linked datasets before the
+owner's footer. See the [pinned ROOT attribute readback](tests/fixtures/rntuple_attribute_write/README.md).
+
 Consuming `finish()` writes the footer, anchor, and file directory, then
 returns the supplied destination with its completion receipt. Pages are raw
 and include checksums. See the [pinned ROOT readback](tests/fixtures/rntuple_write/README.md).

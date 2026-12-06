@@ -1,4 +1,5 @@
 //! Fixed-schema RNTuple output in an ordinary ROOT file.
+mod attributes;
 mod composites;
 mod streamed;
 mod wire;
@@ -276,13 +277,24 @@ struct ColumnOutput {
 /// Finished output contains checksummed pages. Drop performs no output I/O.
 pub struct RNTupleWriter<W> {
     destination: Output<W>,
+    main: DatasetOutput,
+    attributes: BudgetArray<Option<AttributeOutput>>,
+    attribute_count: usize,
+    info_size: usize,
+    extent: u64,
+    stage: WriteStage,
+    failure: Option<WriteError>,
+    sync: Option<FileSync<W>>,
+    _charge: Reservation,
+}
+
+struct DatasetOutput {
     budget: MemoryBudget,
     schema: Schema,
     columns: ColumnStorage,
     groups: BudgetArray<Group>,
     header: Blob,
     header_checksum: u64,
-    info_size: usize,
     page_entries: usize,
     cluster_entries: usize,
     pending_rows: usize,
@@ -291,11 +303,18 @@ pub struct RNTupleWriter<W> {
     group_count: usize,
     cluster_start: u64,
     entries: u64,
-    extent: u64,
-    stage: WriteStage,
-    failure: Option<WriteError>,
-    sync: Option<FileSync<W>>,
-    _charge: Reservation,
+}
+
+struct AttributeOutput {
+    data: DatasetOutput,
+    anchor: Blob,
+}
+
+#[derive(Clone, Copy)]
+struct ExtentBudget {
+    position: u64,
+    other_finish_bytes: u128,
+    link_bytes: usize,
 }
 
 impl<W: Write + Seek> RNTupleWriter<W> {
@@ -454,63 +473,16 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 return Err(invalid("invalid RNTuple dataset or field names"));
             }
             let budget = crate::capacity::resolve(options.memory)?;
-            let composite = fields.clone().any(|field| {
-                field.streamed_target().is_none()
-                    && matches!(
-                        field.shape(),
-                        Shape::Record | Shape::Sequence | Shape::Optional | Shape::Variant
-                    )
-            });
-            if composite {
-                composites::validate_targets(fields.clone())?;
-            }
-            let streamed = StreamedOutput::prepare(&budget, fields.clone(), registry)?;
-            let columns = prepare_columns(
-                fields.clone(),
+            let (main, layout) = DatasetOutput::prepare(
                 &budget,
+                name,
+                fields.clone(),
                 options.page_entries,
                 options.cluster_entries,
-                composite,
+                registry,
+                false,
             )?;
-            let layout = wire::header_layout(name, fields.clone())
-                .ok_or_else(|| invalid("RNTuple header exceeds one blob"))?;
-            let schema = if composite {
-                composites::schema(&budget, name, fields.clone())?
-            } else {
-                Schema::build_graph(
-                    &budget,
-                    name,
-                    &[],
-                    fields.clone().enumerate().map(|(index, field)| {
-                        (
-                            field.name(),
-                            Some(field.shape()),
-                            streamed
-                                .as_ref()
-                                .and_then(|streamed| streamed.encoder(index))
-                                .map(|encoder| {
-                                    let class = encoder.target();
-                                    MetadataClass {
-                                        name: class.name(),
-                                        version: class.version(),
-                                        checksum: Some(class.checksum()),
-                                    }
-                                })
-                                .into_iter(),
-                            None,
-                            field.dimensions().iter().copied(),
-                            None,
-                        )
-                    }),
-                    std::iter::once((0, fields.len())),
-                )?
-            };
-            let schema = if let Some(streamed) = &streamed {
-                schema.attach_record_fields(&budget, streamed.schemas())?
-            } else {
-                schema
-            };
-            let groups = BudgetArray::filled(&budget, 0, Group::default(), 0)?;
+            let attributes = BudgetArray::empty_slots(&budget, 0)?;
             let charge = budget.reserve(
                 (size_of::<Self>() - size_of::<W>()) as u64
                     + size_of::<xxhash_rust::xxh3::Xxh3>() as u64
@@ -525,15 +497,12 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     0,
                 )?;
             }
-            Ok((
-                budget, schema, columns, groups, charge, info_size, layout, composite, streamed,
-            ))
+            Ok((main, attributes, charge, info_size, layout))
         })();
-        let (budget, schema, columns, groups, charge, info_size, layout, composite, streamed) =
-            match open {
-                Ok(ready) => ready,
-                Err(error) => return Err(open_failure(destination, error, WriteStage::Untouched)),
-            };
+        let (mut main, attributes, charge, info_size, layout) = match open {
+            Ok(ready) => ready,
+            Err(error) => return Err(open_failure(destination, error, WriteStage::Untouched)),
+        };
         let mut output = Encoder {
             sink: &mut destination,
             pos: 0,
@@ -541,9 +510,9 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         };
         let opened = output
             .prefix(0)
-            .and_then(|()| wire::header(&mut output, name, fields, layout, streamed.as_ref()));
-        let (header, header_checksum) = match opened {
-            Ok(header) => header,
+            .and_then(|()| main.write_header(&mut output, fields, layout));
+        match opened {
+            Ok(()) => (),
             Err(cause) => {
                 let error = Error::io("writing RNTuple file header", output.pos, 0, cause);
                 let stage = destination.bootstrap_stage(&error);
@@ -553,21 +522,10 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         let extent = output.pos;
         let mut writer = Self {
             destination,
-            budget,
-            schema,
-            columns,
-            groups,
-            header,
-            header_checksum,
+            main,
+            attributes,
+            attribute_count: 0,
             info_size,
-            page_entries: options.page_entries,
-            cluster_entries: options.cluster_entries,
-            pending_rows: 0,
-            composite,
-            streamed,
-            group_count: 0,
-            cluster_start: 0,
-            entries: 0,
             extent,
             stage: WriteStage::Incomplete,
             failure: None,
@@ -586,12 +544,13 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     }
 
     pub fn schema(&self) -> &Schema {
-        &self.schema
+        &self.main.schema
     }
 
     /// Inspect the encoding and leaf field ID of every physical column in storage order.
     pub fn physical_columns(&self) -> impl ExactSizeIterator<Item = RNTuplePhysicalColumn> {
-        self.columns
+        self.main
+            .columns
             .as_slice()
             .iter()
             .enumerate()
@@ -610,63 +569,476 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     }
 
     pub fn entries(&self) -> u64 {
-        self.entries
+        self.main.entries
     }
 
     pub fn accounting(&self) -> Accounting {
-        self.budget.snapshot()
+        self.main.budget.snapshot()
     }
 
     pub fn memory_budget(&self) -> MemoryBudget {
-        self.budget.clone()
+        self.main.budget.clone()
     }
 
     fn progress(&self, failed: bool) -> WriteProgress {
         WriteProgress {
             stage: self.stage,
-            accepted_entries: self.entries,
+            accepted_entries: self.main.entries,
             extent: (!(failed && self.stage == WriteStage::Incomplete)).then_some(self.extent),
         }
     }
 
     fn wrap(&self, error: Error, failed: bool) -> WriteError {
+        self.wrap_with_schema(error, failed, self.main.schema.clone())
+    }
+
+    fn wrap_with_schema(&self, error: Error, failed: bool, schema: Schema) -> WriteError {
         WriteError {
             error: Rc::new(error),
-            schema: Some(self.schema.clone()),
+            schema: Some(schema),
             progress: Some(self.progress(failed)),
         }
     }
 
     fn fail(&mut self, error: Error) -> WriteError {
+        self.fail_with_schema(error, self.main.schema.clone())
+    }
+
+    fn fail_with_schema(&mut self, error: Error, schema: Schema) -> WriteError {
         if error.kind == ErrorKind::Cancelled {
-            for column in self.columns.as_mut_slice().iter_mut().flatten() {
-                column.pending.release();
-                column.pages.release();
-                column.switch_indexes = None;
-            }
-            self.groups.release();
-            self.streamed = None;
+            self.main.release_work();
+            self.attributes.release();
         }
-        let error = self.wrap(error, true);
+        let error = self.wrap_with_schema(error, true, schema);
         self.failure = Some(error.clone());
         error
     }
 
     fn check_open(&mut self, context: &'static str) -> Result<(), WriteError> {
+        self.check_open_for(context, None)
+    }
+
+    fn check_open_for(
+        &mut self,
+        context: &'static str,
+        attribute: Option<usize>,
+    ) -> Result<(), WriteError> {
         if let Some(error) = &self.failure {
             return Err(error.clone());
         }
         self.destination
             .check(context, self.extent)
-            .map_err(|error| self.fail(error))
+            .map_err(|error| {
+                let schema = attribute
+                    .map_or(&self.main, |index| {
+                        &self.attributes.as_slice()[index].as_ref().unwrap().data
+                    })
+                    .schema
+                    .clone();
+                self.fail_with_schema(error, schema)
+            })
+    }
+
+    fn write_dataset<T>(
+        &mut self,
+        attribute: Option<usize>,
+        write: impl FnOnce(&mut DatasetOutput, &mut Encoder<'_, Output<W>>) -> Result<T, Error>,
+    ) -> Result<T, WriteError> {
+        let data = match attribute {
+            Some(index) => &mut self.attributes.as_mut_slice()[index].as_mut().unwrap().data,
+            None => &mut self.main,
+        };
+        let result = write_at_extent(&mut self.destination, &mut self.extent, |output| {
+            write(data, output)
+        });
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                let schema = data.schema.clone();
+                Err(self.fail_with_schema(error, schema))
+            }
+        }
+    }
+
+    /// Synchronously accept values from a single declared i32 scalar field.
+    pub fn append(&mut self, values: &[i32]) -> Result<(), WriteError> {
+        self.append_fields(&[FieldValues::Scalar(PrimitiveSlice::I32(values))])
+    }
+
+    /// Append equal-length native scalar or fixed array fields in declaration order.
+    pub fn append_fields(&mut self, input: &[FieldValues<'_>]) -> Result<(), WriteError> {
+        self.append_inputs(input.iter().copied().map(RNTupleInput::Native))
+    }
+
+    /// Append every declared field in order, with lengths explicit for byte strings.
+    pub fn append_columns(&mut self, input: &[RNTupleInput<'_>]) -> Result<(), WriteError> {
+        self.append_inputs(input.iter().copied())
+    }
+
+    fn append_inputs<'v>(
+        &mut self,
+        input: impl ExactSizeIterator<Item = RNTupleInput<'v>> + Clone,
+    ) -> Result<(), WriteError> {
+        self.check_open("appending RNTuple entries")?;
+        let rows = if self.main.composite {
+            composites::input_rows(self.main.schema.fields(), input.clone())
+        } else {
+            self.main
+                .input_rows(&self.destination, self.extent, input.clone())
+        }
+        .map_err(|error| {
+            if error.kind == ErrorKind::Cancelled {
+                self.fail(error)
+            } else {
+                self.wrap(error, false)
+            }
+        })?;
+        if rows == 0 {
+            return Ok(());
+        }
+        let extent = self.extent_budget(None);
+        let planned = if self.main.composite {
+            self.main.admit_composite(input.clone(), rows, extent)
+        } else {
+            self.main.admit_append(rows, extent, input.clone())
+        };
+        planned.map_err(|error| self.wrap(error, false))?;
+        self.write_dataset(None, |main, output| {
+            if main.composite {
+                main.append_composite(output, input, rows)
+            } else {
+                main.append_admitted(output, input, rows)
+            }
+        })?;
+        self.check_open("completing RNTuple append")
+    }
+
+    fn flush_destination(&mut self) -> Result<(), WriteError> {
+        self.destination.flush().map_err(|cause| {
+            self.fail(Error::io(
+                "flushing RNTuple destination",
+                self.extent,
+                0,
+                cause,
+            ))
+        })
+    }
+
+    /// Seal pending clusters in the main dataset and its sets, then flush the sink.
+    /// Readback requires a successful `finish`.
+    pub fn flush(&mut self) -> Result<(), WriteError> {
+        self.check_open("flushing RNTuple writer")?;
+        self.write_dataset(None, DatasetOutput::seal_cluster)?;
+        for index in 0..self.attribute_count {
+            self.write_dataset(Some(index), DatasetOutput::seal_cluster)?;
+        }
+        self.flush_destination()?;
+        self.check_open("completing RNTuple flush")
+    }
+
+    fn finalize(&mut self) -> Result<(), WriteError> {
+        self.write_dataset(None, DatasetOutput::seal_cluster)?;
+        for index in 0..self.attribute_count {
+            let anchor = self.write_dataset(Some(index), |data, output| {
+                data.seal_cluster(output)?;
+                let footer = data.write_footer(output, std::iter::empty())?;
+                let start = output.pos;
+                wire::hidden_anchor(output, data.schema.dataset_name(), data.header, footer)
+                    .map_err(|cause| Error::io("writing linked RNTuple anchor", start, 0, cause))
+            })?;
+            self.attributes.as_mut_slice()[index]
+                .as_mut()
+                .unwrap()
+                .anchor = anchor;
+        }
+        let attributes = &self.attributes.as_slice()[..self.attribute_count];
+        let main = &self.main;
+        let footer = write_at_extent(&mut self.destination, &mut self.extent, |output| {
+            main.write_footer(
+                output,
+                attributes.iter().map(|set| {
+                    let set = set.as_ref().expect("admitted attribute set");
+                    (set.data.schema.dataset_name(), set.anchor)
+                }),
+            )
+        })
+        .map_err(|error| self.fail(error))?;
+        let anchor = wire::anchor(self.main.header, footer);
+        let key = KeyRecord {
+            class: CLASS,
+            name: self.main.schema.dataset_name(),
+            title: b"",
+            decoded: anchor.len(),
+            body: KeyBody::Object(&anchor),
+        };
+        let catalogue = KeyRecord {
+            class: INFO_CLASS,
+            name: INFO_NAME,
+            title: INFO_TITLE,
+            decoded: self.info_size,
+            body: KeyBody::SharedStreamerInfo(&[]),
+        };
+        self.extent = compressed::finalize(
+            &mut self.destination,
+            self.extent,
+            &key,
+            &catalogue,
+            None,
+            0,
+        )
+        .map_err(|error| self.fail(error))?;
+        self.stage = WriteStage::Finalized;
+        Ok(())
+    }
+
+    fn complete(&mut self) -> Result<(), WriteError> {
+        self.check_open("finishing RNTuple output")?;
+        self.finalize()?;
+        self.flush_destination()?;
+        self.stage = WriteStage::Flushed;
+        if let Some(sync) = self.sync {
+            self.destination
+                .sync(
+                    sync,
+                    "synchronizing finalized RNTuple destination",
+                    self.extent,
+                )
+                .map_err(|error| self.fail(error))?;
+            self.stage = WriteStage::FileSynced;
+        }
+        self.check_open("completing finalized RNTuple")
+    }
+
+    pub fn finish(mut self) -> Result<Finished<W>, WriteFailure<W>> {
+        let result = self.complete();
+        let progress = self.progress(result.is_err());
+        let destination = self.destination.into_inner();
+        match result {
+            Ok(()) => Ok(Finished {
+                destination,
+                entries: self.main.entries,
+                extent: self.extent,
+                progress,
+                schema: self.main.schema,
+                file_version: 64004,
+            }),
+            Err(error) => Err(WriteFailure {
+                destination,
+                error,
+                progress,
+            }),
+        }
+    }
+
+    pub fn abort(mut self) -> Result<Aborted<W>, WriteFailure<W>> {
+        let result = self.check_open("aborting RNTuple output");
+        let progress = self.progress(result.is_err());
+        let destination = self.destination.into_inner();
+        match result {
+            Ok(()) => Ok(Aborted {
+                destination,
+                progress,
+            }),
+            Err(error) => Err(WriteFailure {
+                destination,
+                error,
+                progress,
+            }),
+        }
+    }
+}
+
+fn write_at_extent<W, T>(
+    destination: &mut Output<W>,
+    extent: &mut u64,
+    write: impl FnOnce(&mut Encoder<'_, Output<W>>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let mut output = Encoder {
+        sink: destination,
+        pos: *extent,
+        base: *extent,
+    };
+    let result = write(&mut output);
+    *extent = output.pos;
+    result
+}
+
+impl DatasetOutput {
+    fn dictionary(&self) -> &[u8] {
+        self.streamed
+            .as_ref()
+            .map_or(&[], |state| state.dictionary.as_slice())
+    }
+
+    fn footer_bytes(&self, groups: u128) -> u128 {
+        wire::footer_size(0, self.dictionary().len()) as u128 + groups * wire::GROUP_SIZE as u128
+    }
+
+    fn pending_footer_bytes(&self) -> u128 {
+        let groups = self.group_count + usize::from(self.entries != self.cluster_start);
+        self.footer_bytes(groups as u128)
+    }
+
+    fn finish_bytes(&self) -> u128 {
+        let footer = wire::BLOB_KEY as u128 + self.pending_footer_bytes();
+        if self.entries == self.cluster_start {
+            return footer;
+        }
+        let mut bytes = 0u128;
+        let mut pages = 0u128;
+        for column in self.columns.as_slice().iter().flatten() {
+            pages += column.page_count as u128;
+            if column.pending_elements != 0 {
+                bytes += (wire::BLOB_KEY + PAGE_CHECKSUM) as u128
+                    + crate::rntuple::native::packed_bytes(
+                        column.encoding.bits(),
+                        column.pending_elements as u64,
+                    ) as u128;
+                pages += 1;
+            }
+        }
+        footer
+            + bytes
+            + (wire::BLOB_KEY + wire::page_list_size(self.columns.as_slice().len(), 0)) as u128
+            + pages * wire::PAGE_LOCATION_SIZE as u128
+    }
+
+    fn write_footer<'a, W: Write + Seek>(
+        &self,
+        output: &mut Encoder<'_, W>,
+        links: impl ExactSizeIterator<Item = (&'a [u8], Blob)> + Clone,
+    ) -> Result<Blob, Error> {
+        let start = output.pos;
+        wire::footer(
+            output,
+            self.header_checksum,
+            &self.groups.as_slice()[..self.group_count],
+            self.dictionary(),
+            links,
+        )
+        .map_err(|cause| Error::io("writing RNTuple footer", start, 0, cause))
+    }
+
+    fn release_work(&mut self) {
+        for column in self.columns.as_mut_slice().iter_mut().flatten() {
+            column.pending.release();
+            column.pages.release();
+            column.switch_indexes = None;
+        }
+        self.groups.release();
+        self.streamed = None;
+    }
+
+    fn prepare<'t>(
+        budget: &MemoryBudget,
+        name: &[u8],
+        fields: impl ExactSizeIterator<Item = RNTupleWriteField<'t>> + Clone,
+        page_entries: usize,
+        cluster_entries: usize,
+        registry: Option<&EncoderRegistry>,
+        empty_attribute_record: bool,
+    ) -> Result<(Self, wire::HeaderLayout), Error> {
+        let composite = fields.clone().any(|field| {
+            field.streamed_target().is_none()
+                && matches!(
+                    field.shape(),
+                    Shape::Record | Shape::Sequence | Shape::Optional | Shape::Variant
+                )
+        });
+        if composite {
+            composites::validate_targets(fields.clone(), empty_attribute_record)?;
+        }
+        let streamed = StreamedOutput::prepare(budget, fields.clone(), registry)?;
+        let columns = prepare_columns(
+            fields.clone(),
+            budget,
+            page_entries,
+            cluster_entries,
+            composite,
+        )?;
+        let layout = wire::header_layout(name, fields.clone())
+            .ok_or_else(|| invalid("RNTuple header exceeds one blob"))?;
+        let schema = if composite {
+            composites::schema(budget, name, fields.clone())?
+        } else {
+            Schema::build_graph(
+                budget,
+                name,
+                &[],
+                fields.clone().enumerate().map(|(index, field)| {
+                    (
+                        field.name(),
+                        Some(field.shape()),
+                        streamed
+                            .as_ref()
+                            .and_then(|streamed| streamed.encoder(index))
+                            .map(|encoder| {
+                                let class = encoder.target();
+                                MetadataClass {
+                                    name: class.name(),
+                                    version: class.version(),
+                                    checksum: Some(class.checksum()),
+                                }
+                            })
+                            .into_iter(),
+                        None,
+                        field.dimensions().iter().copied(),
+                        None,
+                    )
+                }),
+                std::iter::once((0, fields.len())),
+            )?
+        };
+        let schema = if let Some(streamed) = &streamed {
+            schema.attach_record_fields(budget, streamed.schemas())?
+        } else {
+            schema
+        };
+        let groups = BudgetArray::filled(budget, 0, Group::default(), 0)?;
+        Ok((
+            Self {
+                budget: budget.clone(),
+                schema,
+                columns,
+                groups,
+                header: Blob::default(),
+                header_checksum: 0,
+                page_entries,
+                cluster_entries,
+                pending_rows: 0,
+                composite,
+                streamed,
+                group_count: 0,
+                cluster_start: 0,
+                entries: 0,
+            },
+            layout,
+        ))
+    }
+
+    fn write_header<'t, W: Write + Seek>(
+        &mut self,
+        output: &mut Encoder<'_, W>,
+        fields: impl ExactSizeIterator<Item = RNTupleWriteField<'t>> + Clone,
+        layout: wire::HeaderLayout,
+    ) -> io::Result<()> {
+        (self.header, self.header_checksum) = wire::header(
+            output,
+            self.schema.dataset_name(),
+            fields,
+            layout,
+            self.streamed.as_ref(),
+        )?;
+        Ok(())
     }
 
     fn admit_append<'v>(
         &mut self,
         count: usize,
+        extent: ExtentBudget,
         input: impl Iterator<Item = RNTupleInput<'v>>,
     ) -> Result<(), Error> {
-        let file_limit = |context| Error::new(ErrorKind::Unsupported, context, self.extent, 0);
+        let file_limit = |context| Error::new(ErrorKind::Unsupported, context, extent.position, 0);
         let open_rows = (self.entries - self.cluster_start) as usize;
         let eventual_cluster_rows = open_rows as u128 + count as u128;
         let cluster_target = self.cluster_entries as u128;
@@ -745,7 +1117,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                         &self.budget,
                         required,
                         PageLocation::default(),
-                        self.extent,
+                        extent.position,
                     )?;
                     replacement.as_mut_slice()[..column.page_count]
                         .copy_from_slice(&column.pages.as_slice()[..column.page_count]);
@@ -764,7 +1136,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         }
         let page_lists = clusters * (wire::BLOB_KEY + list_base) as u128
             + total_pages * wire::PAGE_LOCATION_SIZE as u128;
-        self.admit_extents(page_bytes, page_lists, clusters)?;
+        self.admit_extents(extent, page_bytes, page_lists, clusters)?;
         if let Some(mut growth) = growth {
             for (column, replacement) in self
                 .columns
@@ -782,33 +1154,20 @@ impl<W: Write + Seek> RNTupleWriter<W> {
 
     fn admit_extents(
         &mut self,
+        extent: ExtentBudget,
         page_bytes: u128,
         page_lists: u128,
         clusters: u128,
     ) -> Result<(), Error> {
-        let file_limit = |context| Error::new(ErrorKind::Unsupported, context, self.extent, 0);
+        let file_limit = |context| Error::new(ErrorKind::Unsupported, context, extent.position, 0);
         let total_groups = self.group_count as u128 + clusters;
-        let dictionary = self
-            .streamed
-            .as_ref()
-            .map_or(0, |state| state.dictionary.len());
-        let footer_bytes =
-            wire::footer_size(0, dictionary) as u128 + total_groups * wire::GROUP_SIZE as u128;
-        let anchor_key = encode::key_bytes(CLASS, self.schema.dataset_name(), b"", false);
-        let container_key = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false);
-        let finish = 2 * anchor_key
-            + wire::ANCHOR_SIZE
-            + encode::key_bytes(INFO_CLASS, INFO_NAME, INFO_TITLE, false)
-            + self.info_size
-            + 2 * container_key
-            + 4
-            + 10;
-        let end = u128::from(self.extent)
+        let footer_bytes = self.footer_bytes(total_groups) + extent.link_bytes as u128;
+        let end = u128::from(extent.position)
             + page_bytes
             + page_lists
             + footer_bytes
             + wire::BLOB_KEY as u128
-            + finish as u128;
+            + extent.other_finish_bytes;
         if end >= u128::from(encode::SMALL_FILE_LIMIT) || footer_bytes > wire::MAX_BLOB as u128 {
             return Err(file_limit(
                 "RNTuple output exceeds the supported small-file or footer extent",
@@ -819,7 +1178,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         if need > capacity {
             let grow = need.max(capacity.saturating_mul(2));
             let allocate = |capacity| {
-                BudgetArray::filled(&self.budget, capacity, Group::default(), self.extent)
+                BudgetArray::filled(&self.budget, capacity, Group::default(), extent.position)
             };
             let mut replacement = match allocate(grow) {
                 Err(error) if error.kind == ErrorKind::ResourceLimit && grow > need => {
@@ -834,48 +1193,10 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         Ok(())
     }
 
-    /// Synchronously accept values from a single declared i32 scalar field.
-    pub fn append(&mut self, values: &[i32]) -> Result<(), WriteError> {
-        self.append_fields(&[FieldValues::Scalar(PrimitiveSlice::I32(values))])
-    }
-
-    /// Append equal-length native scalar or fixed array fields in declaration order.
-    pub fn append_fields(&mut self, input: &[FieldValues<'_>]) -> Result<(), WriteError> {
-        self.append_inputs(input.iter().copied().map(RNTupleInput::Native))
-    }
-
-    /// Append every declared field in order, with lengths explicit for byte strings.
-    pub fn append_columns(&mut self, input: &[RNTupleInput<'_>]) -> Result<(), WriteError> {
-        self.append_inputs(input.iter().copied())
-    }
-
-    fn append_inputs<'v>(
-        &mut self,
-        input: impl ExactSizeIterator<Item = RNTupleInput<'v>> + Clone,
-    ) -> Result<(), WriteError> {
-        self.check_open("appending RNTuple entries")?;
-        if self.composite {
-            return self.append_composite(input);
-        }
-        let rows = self.input_rows(input.clone()).map_err(|error| {
-            if error.kind == ErrorKind::Cancelled {
-                self.fail(error)
-            } else {
-                self.wrap(error, false)
-            }
-        })?;
-        if rows == 0 {
-            return Ok(());
-        }
-        self.admit_append(rows, input.clone())
-            .map_err(|error| self.wrap(error, false))?;
-        self.append_admitted(input, rows)
-            .map_err(|error| self.fail(error))?;
-        self.check_open("completing RNTuple append")
-    }
-
-    fn input_rows<'v>(
+    fn input_rows<'v, W>(
         &self,
+        destination: &Output<W>,
+        position: u64,
         input: impl ExactSizeIterator<Item = RNTupleInput<'v>>,
     ) -> Result<usize, Error> {
         if input.len() != self.schema.len() {
@@ -896,8 +1217,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                         return Err(bad());
                     }
                     for row in 0..records.len() {
-                        self.destination
-                            .check("validating ROOT-streamed RNTuple input", self.extent)?;
+                        destination.check("validating ROOT-streamed RNTuple input", position)?;
                         let entry = self.entries.saturating_add(row as u64);
                         encoder
                             .preflight(records.row(row)?)
@@ -931,25 +1251,20 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         Ok(rows.expect("nonempty fixed RNTuple schema"))
     }
 
-    fn append_admitted<'v>(
+    fn append_admitted<'v, W: Write + Seek>(
         &mut self,
+        output: &mut Encoder<'_, Output<W>>,
         input: impl Iterator<Item = RNTupleInput<'v>> + Clone,
         rows: usize,
     ) -> Result<(), Error> {
         let mut consumed = 0;
         while consumed < rows {
-            self.destination
-                .check("encoding RNTuple pages", self.extent)?;
+            output.sink.check("encoding RNTuple pages", output.pos)?;
             let cluster_rows = (self.entries - self.cluster_start) as usize;
             let take = (rows - consumed)
                 .min(self.page_entries - self.pending_rows)
                 .min(self.cluster_entries - cluster_rows);
             let mut columns = self.columns.as_mut_slice().iter_mut().flatten();
-            let mut output = Encoder {
-                sink: &mut self.destination,
-                pos: self.extent,
-                base: self.extent,
-            };
             for (field, values) in input.clone().enumerate() {
                 let primary = columns.next().unwrap();
                 match values {
@@ -973,7 +1288,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     RNTupleInput::Bytes(values) => {
                         let data = columns.next().unwrap();
                         for value in &values[consumed..consumed + take] {
-                            primary.append_flat_bytes(&mut output, data, value)?;
+                            primary.append_flat_bytes(output, data, value)?;
                         }
                     }
                     RNTupleInput::Streamed(records) => {
@@ -984,55 +1299,47 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                             let body = streamed
                                 .encode(field, records.row(row)?)
                                 .map_err(|error| with_encode_entry(error, entry))?;
-                            primary.append_flat_bytes(&mut output, data, body)?;
+                            primary.append_flat_bytes(output, data, body)?;
                         }
                     }
                     _ => unreachable!("bound flat RNTuple input"),
                 }
             }
-            self.extent = output.pos;
             self.pending_rows += take;
             self.entries += take as u64;
             consumed += take;
             if cluster_rows + take == self.cluster_entries {
-                self.seal_cluster()?;
+                self.seal_cluster(output)?;
             } else if self.pending_rows == self.page_entries {
-                self.seal_pages(false)?;
+                self.seal_pages(output, false)?;
             }
         }
         Ok(())
     }
 
-    fn seal_pages(&mut self, include_bytes: bool) -> Result<(), Error> {
-        let mut output = Encoder {
-            sink: &mut self.destination,
-            pos: self.extent,
-            base: self.extent,
-        };
+    fn seal_pages<W: Write + Seek>(
+        &mut self,
+        output: &mut Encoder<'_, W>,
+        include_bytes: bool,
+    ) -> Result<(), Error> {
         for column in self.columns.as_mut_slice().iter_mut().flatten() {
             if include_bytes || !matches!(column.encoding, Encoding::Bytes(_)) {
-                column.seal(&mut output)?;
+                column.seal(output)?;
             }
         }
         self.pending_rows = 0;
-        self.extent = output.pos;
         Ok(())
     }
 
-    fn seal_cluster(&mut self) -> Result<(), Error> {
+    fn seal_cluster<W: Write + Seek>(&mut self, output: &mut Encoder<'_, W>) -> Result<(), Error> {
         let entries = self.entries - self.cluster_start;
         if entries == 0 {
             return Ok(());
         }
-        self.seal_pages(true)?;
-        let start = self.extent;
-        let mut output = Encoder {
-            sink: &mut self.destination,
-            pos: start,
-            base: start,
-        };
+        self.seal_pages(output, true)?;
+        let start = output.pos;
         let page_list = wire::page_list(
-            &mut output,
+            output,
             self.header_checksum,
             self.cluster_start,
             entries,
@@ -1051,7 +1358,6 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             entries,
             page_list,
         };
-        self.extent = output.pos;
         self.group_count += 1;
         self.cluster_start = self.entries;
         for column in self.columns.as_mut_slice().iter_mut().flatten() {
@@ -1064,119 +1370,6 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             }
         }
         Ok(())
-    }
-
-    fn flush_destination(&mut self) -> Result<(), WriteError> {
-        self.destination.flush().map_err(|cause| {
-            self.fail(Error::io(
-                "flushing RNTuple destination",
-                self.extent,
-                0,
-                cause,
-            ))
-        })
-    }
-
-    /// Seal pending pages and their cluster group, and flush the supplied sink.
-    /// Readback requires a successful `finish`.
-    pub fn flush(&mut self) -> Result<(), WriteError> {
-        self.check_open("flushing RNTuple writer")?;
-        self.seal_cluster().map_err(|error| self.fail(error))?;
-        self.flush_destination()?;
-        self.check_open("completing RNTuple flush")
-    }
-
-    fn finalize(&mut self) -> Result<(), Error> {
-        self.seal_cluster()?;
-        let start = self.extent;
-        let mut output = Encoder {
-            sink: &mut self.destination,
-            pos: start,
-            base: start,
-        };
-        let footer = wire::footer(
-            &mut output,
-            self.header_checksum,
-            &self.groups.as_slice()[..self.group_count],
-            self.streamed
-                .as_ref()
-                .map_or(&[], |state| state.dictionary.as_slice()),
-        )
-        .map_err(|cause| Error::io("writing RNTuple footer", start, 0, cause))?;
-        let anchor = wire::anchor(self.header, footer);
-        let key = KeyRecord {
-            class: CLASS,
-            name: self.schema.dataset_name(),
-            title: b"",
-            decoded: anchor.len(),
-            body: KeyBody::Object(&anchor),
-        };
-        let catalogue = KeyRecord {
-            class: INFO_CLASS,
-            name: INFO_NAME,
-            title: INFO_TITLE,
-            decoded: self.info_size,
-            body: KeyBody::SharedStreamerInfo(&[]),
-        };
-        self.extent = compressed::finalize(output.sink, output.pos, &key, &catalogue, None, 0)?;
-        self.stage = WriteStage::Finalized;
-        Ok(())
-    }
-
-    fn complete(&mut self) -> Result<(), WriteError> {
-        self.check_open("finishing RNTuple output")?;
-        self.finalize().map_err(|error| self.fail(error))?;
-        self.flush_destination()?;
-        self.stage = WriteStage::Flushed;
-        if let Some(sync) = self.sync {
-            self.destination
-                .sync(
-                    sync,
-                    "synchronizing finalized RNTuple destination",
-                    self.extent,
-                )
-                .map_err(|error| self.fail(error))?;
-            self.stage = WriteStage::FileSynced;
-        }
-        self.check_open("completing finalized RNTuple")
-    }
-
-    pub fn finish(mut self) -> Result<Finished<W>, WriteFailure<W>> {
-        let result = self.complete();
-        let progress = self.progress(result.is_err());
-        let destination = self.destination.into_inner();
-        match result {
-            Ok(()) => Ok(Finished {
-                destination,
-                entries: self.entries,
-                extent: self.extent,
-                progress,
-                schema: self.schema,
-                file_version: 64004,
-            }),
-            Err(error) => Err(WriteFailure {
-                destination,
-                error,
-                progress,
-            }),
-        }
-    }
-
-    pub fn abort(mut self) -> Result<Aborted<W>, WriteFailure<W>> {
-        let result = self.check_open("aborting RNTuple output");
-        let progress = self.progress(result.is_err());
-        let destination = self.destination.into_inner();
-        match result {
-            Ok(()) => Ok(Aborted {
-                destination,
-                progress,
-            }),
-            Err(error) => Err(WriteFailure {
-                destination,
-                error,
-                progress,
-            }),
-        }
     }
 }
 

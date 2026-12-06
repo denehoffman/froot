@@ -334,14 +334,23 @@ pub(super) const fn footer_size(groups: usize, dictionary_bytes: usize) -> usize
         + groups * GROUP_SIZE
 }
 
-pub(super) fn footer<W: Write + Seek>(
+pub(super) fn attribute_link_size(name: &[u8]) -> usize {
+    RECORD + 20 + string_size(name)
+}
+
+pub(super) fn footer<'a, W: Write + Seek>(
     output: &mut Encoder<'_, W>,
     header_checksum: u64,
     groups: &[Group],
     dictionary: &[u8],
+    links: impl ExactSizeIterator<Item = (&'a [u8], Blob)> + Clone,
 ) -> io::Result<Blob> {
-    let (mut w, location) =
-        Envelope::new(output, FOOTER, footer_size(groups.len(), dictionary.len()))?;
+    let link_bytes = links
+        .clone()
+        .map(|(name, _)| attribute_link_size(name))
+        .sum::<usize>();
+    let size = footer_size(groups.len(), dictionary.len()) + link_bytes;
+    let (mut w, location) = Envelope::new(output, FOOTER, size)?;
     w.u64(0)?;
     w.u64(header_checksum)?;
     let extra = dictionary_size(dictionary.len());
@@ -367,9 +376,34 @@ pub(super) fn footer<W: Write + Seek>(
         w.u32(group.page_list.bytes)?;
         w.u64(group.page_list.offset)?;
     }
-    w.list(LIST, 0)?; // Attribute sets
+    w.list(LIST + link_bytes, links.len())?;
+    for (name, anchor) in links {
+        w.record(attribute_link_size(name))?;
+        w.u16(1)?;
+        w.u16(0)?;
+        w.u32(anchor.bytes)?; // Decoded anchor, including checksum.
+        w.u32(anchor.bytes)?; // Stored anchor length, uncompressed.
+        w.u64(anchor.offset)?;
+        w.string(name)?;
+    }
     w.finish()?;
     Ok(location)
+}
+
+pub(super) fn hidden_anchor<W: Write + Seek>(
+    output: &mut Encoder<'_, W>,
+    name: &[u8],
+    header: Blob,
+    footer: Blob,
+) -> io::Result<Blob> {
+    let key = output.pos;
+    output.key(super::CLASS, name, b"", key, encode::BEGIN, ANCHOR_SIZE)?;
+    let offset = output.pos;
+    output.bytes(&anchor(header, footer))?;
+    Ok(Blob {
+        offset,
+        bytes: ANCHOR_SIZE as u32,
+    })
 }
 
 pub(super) fn anchor(header: Blob, footer: Blob) -> [u8; ANCHOR_SIZE] {
