@@ -2,6 +2,56 @@ use super::*;
 use crate::vector::{CLASS_VERSION, VALUES, VectorProfile};
 
 pub(super) struct VectorDecoder(pub VectorProfile);
+pub(super) struct LorentzVectorDecoder;
+
+impl DecoderFactory for LorentzVectorDecoder {
+    fn prepare(&self, request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Error> {
+        let source = request.source();
+        if source.name() != crate::vector::LORENTZ_NAME
+            || source.version() != CLASS_VERSION
+            || source
+                .checksum()
+                .is_some_and(|checksum| checksum != crate::vector::LORENTZ_CHECKSUM)
+        {
+            return Err(request.error(
+                ErrorKind::Unsupported,
+                "unqualified Lorentz vector dictionary",
+            ));
+        }
+        let element = request.prepare_child(b"TLorentzVector", Some(4))?;
+        let schema = Schema::record(
+            &request.memory_budget(),
+            crate::vector::LORENTZ_NAME,
+            &[RecordField {
+                name: VALUES,
+                value: FieldType::Sequence(element.schema()),
+            }],
+        )?;
+        request.finish(schema, DecoderFraming::Unframed, LorentzVectorPlan(element))
+    }
+}
+
+struct LorentzVectorPlan(PreparedDecoder);
+
+impl DecoderPlan for LorentzVectorPlan {
+    fn decode(
+        &self,
+        input: &mut DecodeContext<'_>,
+        output: &mut RecordBuilder<'_>,
+    ) -> Result<(), Error> {
+        let count = input.wire.count()?;
+        // Each element requires at least a byte count and its class version.
+        if count > input.wire.remaining() / 6 {
+            return Err(input.wire.bad("vector element count exceeds entry extent"));
+        }
+        let mut sequence = output.sequence(VALUES, count)?;
+        let mut elements = input.bind_sequence(&self.0, &mut sequence)?;
+        for index in 0..count {
+            elements.decode(input, index)?;
+        }
+        Ok(())
+    }
+}
 
 impl DecoderFactory for VectorDecoder {
     fn prepare(&self, request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Error> {

@@ -515,12 +515,18 @@ impl<'a> RecordColumns<'a> {
         if self.storage.validity().is_some() || self.fields().len() != 1 {
             return false;
         }
-        let Some(expected) = schema.single_primitive_sequence() else {
-            return false;
-        };
         let field = self.fields().next().expect("one field");
-        field.sequence_primitive() == expected.sequence_primitive()
-            && field.inner_dimensions() == expected.inner_dimensions()
+        if let Some(expected) = schema.single_primitive_sequence() {
+            return field.sequence_primitive() == expected.sequence_primitive()
+                && field.inner_dimensions() == expected.inner_dimensions();
+        }
+        schema.single_record_sequence().is_some_and(|expected| {
+            field.element_shape() == Some(crate::Shape::Record)
+                && field
+                    .children()
+                    .zip(expected.children())
+                    .is_some_and(|(left, right)| compatible(left, right, 0))
+        })
     }
     pub(crate) fn new_at(
         schema: &'a Schema,

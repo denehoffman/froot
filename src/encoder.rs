@@ -233,7 +233,7 @@ impl EncoderRegistry {
                     matches!(
                         class.name,
                         b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
-                    ) || crate::vector::VectorProfile::named(class.name).is_some()
+                    ) || crate::vector::VectorClass::named(class.name).is_some()
                         || crate::StringEncoding::named(class.name).is_some()
                 })
                 .map(|declaration| TargetClass {
@@ -487,7 +487,10 @@ impl EncodeRequest<'_> {
         children: &[PreparedEncoder],
         plan: P,
     ) -> Result<PreparedEncoder, Error> {
-        if self.target.name() == b"TClonesArray" {
+        if matches!(
+            self.target.name(),
+            b"TClonesArray" | crate::vector::LORENTZ_NAME
+        ) {
             return Err(self.error(
                 ErrorKind::Unsupported,
                 "collection encoding requires a bound element target",
@@ -580,7 +583,7 @@ impl EncodeRequest<'_> {
                 "encoder input schema belongs to another owner",
             ));
         }
-        let vector = crate::vector::VectorProfile::named(self.target.name()).is_some();
+        let vector = crate::vector::VectorClass::named(self.target.name()).is_some();
         let expected = if self.target.name() == b"TObject" {
             EncoderFraming::UncountedVersion
         } else if vector || crate::StringEncoding::named(self.target.name()).is_some() {
@@ -760,12 +763,7 @@ impl PreparedEncoder {
     }
     /// Maximum bytes this encoder writes through `EncodeContext::encode_child`.
     pub fn embedded_capacity(&self) -> usize {
-        self.encoded_capacity()
-            + if self.vector_profile().is_some() {
-                6
-            } else {
-                0
-            }
+        self.encoded_capacity() + if self.is_vector() { 6 } else { 0 }
     }
     /// The exact bound contained class when this plan writes a collection.
     pub fn element_target(&self) -> Option<TargetClass> {
@@ -794,6 +792,10 @@ impl PreparedEncoder {
         crate::vector::VectorProfile::named(self.target().name())
     }
 
+    pub(crate) fn is_vector(&self) -> bool {
+        crate::vector::VectorClass::named(self.target().name()).is_some()
+    }
+
     pub(crate) fn run_vector_entry(
         &self,
         input: RecordView<'_>,
@@ -801,7 +803,7 @@ impl PreparedEncoder {
     ) -> Result<usize, Error> {
         let (header, body) = bytes.split_at_mut_checked(6).ok_or_else(|| {
             annotate(
-                Error::codec(ErrorKind::ResourceLimit, "primitive vector frame capacity"),
+                Error::codec(ErrorKind::ResourceLimit, "vector frame capacity"),
                 self.target(),
                 "encode",
                 &self.data.budget,

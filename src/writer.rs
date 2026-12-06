@@ -600,6 +600,15 @@ impl<W: Write + Seek> FileWriter<W> {
         } else if let Some(record) = &record {
             if record.standalone {
                 record.encoder.schema().clone()
+            } else if record.encoder.target().name() == crate::vector::LORENTZ_NAME
+                && record.encoder.schema().single_record_sequence().is_some()
+            {
+                record
+                    .encoder
+                    .schema()
+                    .name_codec_field(&budget, tree, &[], field)?
+                    .schema()
+                    .clone()
             } else {
                 let shape = if record.encoder.string_encoding().is_some()
                     && record.encoder.schema().single_bytes().is_some()
@@ -977,7 +986,7 @@ impl<W: Write + Seek> FileWriter<W> {
             .as_ref()
             .map_or(self.scalar.width(), |target| target.width);
         self.record.as_ref().map_or(fixed, |record| {
-            if record.encoder.vector_profile().is_some() {
+            if record.encoder.is_vector() {
                 record.encoder.embedded_capacity()
             } else if record.encoder.string_encoding().is_some() {
                 record.encoder.encoded_capacity()
@@ -1056,8 +1065,7 @@ impl<W: Write + Seek> FileWriter<W> {
         };
         if record.standalone
             || !(input.compatible(record.encoder.schema())
-                || record.encoder.vector_profile().is_some()
-                    && input.compatible_vector(record.encoder.schema())
+                || record.encoder.is_vector() && input.compatible_vector(record.encoder.schema())
                 || record.encoder.string_encoding().is_some()
                     && input.compatible_bytes(record.encoder.schema()))
         {
@@ -1086,7 +1094,7 @@ impl<W: Write + Seek> FileWriter<W> {
             self.check_cancelled("encoding record entry")?;
             self.offsets.as_mut_slice()[self.pending_rows] = self.used as u32;
             let input = input.row(row).expect("validated record row");
-            let (start, result) = if encoder.vector_profile().is_some() {
+            let (start, result) = if encoder.is_vector() {
                 (
                     self.used,
                     encoder.run_vector_entry(input, &mut self.pending.as_mut_slice()[self.used..]),

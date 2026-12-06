@@ -16,6 +16,13 @@ const fn vector_classes() -> [Class; 11] {
 // primitive vector key or branch does not persist a class StreamerInfo for it.
 static TARGETS: [Class; 11] = vector_classes();
 
+pub(super) static LORENTZ: Class = Class::new(
+    crate::vector::LORENTZ_NAME,
+    CLASS_VERSION,
+    crate::vector::LORENTZ_CHECKSUM,
+    &[],
+);
+
 pub(super) fn declaration(profile: VectorProfile) -> &'static Class {
     &TARGETS[profile.kind as usize]
 }

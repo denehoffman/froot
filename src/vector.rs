@@ -3,6 +3,51 @@ use crate::{MetadataClass, PrimitiveType};
 pub(crate) const CLASS_VERSION: u16 = 6;
 pub(crate) const STREAMER_FRAME: u16 = 10;
 pub(crate) const VALUES: &[u8] = b"values";
+pub(crate) const LORENTZ_NAME: &[u8] = b"vector<TLorentzVector>";
+pub(crate) const LORENTZ_CHECKSUM: u32 = 1_974_203_876;
+
+#[derive(Clone, Copy)]
+pub(crate) enum VectorClass {
+    Primitive(VectorProfile),
+    Lorentz,
+}
+
+impl VectorClass {
+    pub fn named(name: &[u8]) -> Option<Self> {
+        if name == LORENTZ_NAME {
+            Some(Self::Lorentz)
+        } else {
+            VectorProfile::named(name).map(Self::Primitive)
+        }
+    }
+
+    pub fn evidence(self) -> MetadataClass<'static> {
+        match self {
+            Self::Primitive(profile) => profile.evidence(),
+            Self::Lorentz => MetadataClass {
+                name: LORENTZ_NAME,
+                version: CLASS_VERSION,
+                checksum: Some(LORENTZ_CHECKSUM),
+            },
+        }
+    }
+
+    pub fn primitive(self) -> Option<PrimitiveType> {
+        match self {
+            Self::Primitive(profile) => Some(profile.kind),
+            Self::Lorentz => None,
+        }
+    }
+
+    pub fn qualified_member(self, name: &[u8], type_code: u32, stl: Option<(u32, u32)>) -> bool {
+        match self {
+            Self::Primitive(profile) => profile.qualified_member(name, type_code, stl),
+            Self::Lorentz => {
+                name == LORENTZ_NAME && matches!(type_code, 300 | 500) && stl == Some((1, 61))
+            }
+        }
+    }
+}
 
 /// Exact primitive collection dictionaries in the pinned ROOT profile.
 #[derive(Clone, Copy)]

@@ -170,6 +170,7 @@ pub(crate) enum Profile {
     Physics,
     Clones,
     BranchElement,
+    LorentzVectorBranch,
     CString,
 }
 impl Profile {
@@ -177,6 +178,7 @@ impl Profile {
         match name {
             None => Self::Scalar(LeafClass::Int),
             Some(b"TClonesArray") => Self::Clones,
+            Some(crate::vector::LORENTZ_NAME) => Self::LorentzVectorBranch,
             Some(name)
                 if crate::vector::VectorProfile::named(name).is_some()
                     || crate::StringEncoding::named(name).is_some() =>
@@ -199,7 +201,7 @@ impl Profile {
             },
             match self {
                 Self::Clones => super::clones_metadata::CLASSES,
-                Self::BranchElement => super::vector_metadata::CLASSES,
+                Self::BranchElement | Self::LorentzVectorBranch => super::vector_metadata::CLASSES,
                 _ => &[],
             },
         ]
@@ -333,7 +335,7 @@ impl Class {
     }
 }
 pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
-    crate::vector::VectorProfile::named(name).is_some()
+    crate::vector::VectorClass::named(name).is_some()
         || crate::StringEncoding::named(name).is_some()
         || name == b"TLeafC"
         || Profile::Clones
@@ -352,6 +354,9 @@ pub(crate) fn declaration(name: &[u8], version: u16) -> Option<&'static Class> {
     if let Some(profile) = crate::vector::VectorProfile::named(name) {
         return (version == crate::vector::CLASS_VERSION)
             .then(|| super::vector_metadata::declaration(profile));
+    }
+    if name == crate::vector::LORENTZ_NAME && version == crate::vector::CLASS_VERSION {
+        return Some(&super::vector_metadata::LORENTZ);
     }
     Profile::Clones
         .classes()

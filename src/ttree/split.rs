@@ -102,7 +102,7 @@ pub(super) struct Element {
     kind: i32,
     streamer_type: i32,
     qualified: Option<Qualified>,
-    pub(super) vector: Option<crate::vector::VectorProfile>,
+    pub(super) vector: Option<crate::vector::VectorClass>,
     pub(super) text: Option<crate::StringEncoding>,
 }
 impl Element {
@@ -295,15 +295,16 @@ pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) -> 
         let Some(element) = branch.element else {
             continue;
         };
-        if let Some(profile) = crate::vector::VectorProfile::named(element.class.name(bytes)) {
+        if let Some(vector) = crate::vector::VectorClass::named(element.class.name(bytes)) {
+            let evidence = vector.evidence();
             let leaf = element.leaf;
             if element.ordinary()
                 && element.offset_table
                 && element.parent.len == 0
                 && element.children.len == 0
                 && element.leaf_count == 1
-                && element.version == crate::vector::CLASS_VERSION
-                && element.checksum == profile.checksum
+                && element.version == evidence.version
+                && Some(element.checksum) == evidence.checksum
                 && element.id == -1
                 && element.kind == 0
                 && element.streamer_type == -1
@@ -317,7 +318,7 @@ pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) -> 
                 && leaf.name.name(bytes) == branch.physical_name(bytes)
             {
                 let mut branch = branch;
-                branch.element.as_mut().expect("vector branch").vector = Some(profile);
+                branch.element.as_mut().expect("vector branch").vector = Some(vector);
                 branch.readable = true;
                 inventory.set(index, branch);
             }
@@ -621,7 +622,7 @@ pub(super) fn schema(
                 branch
                     .counted
                     .map(|leaf| leaf.kind)
-                    .or_else(|| vector.map(|profile| profile.kind)),
+                    .or_else(|| vector.and_then(crate::vector::VectorClass::primitive)),
             )
         }),
         (0..branches.len() + 1).map(|node| {

@@ -41,7 +41,7 @@ pub(super) struct Names<'a> {
 impl<'a> Names<'a> {
     fn native_branch(&self) -> Option<(crate::MetadataClass<'static>, u32)> {
         let name = self.class?;
-        crate::vector::VectorProfile::named(name)
+        crate::vector::VectorClass::named(name)
             .map(|profile| (profile.evidence(), 0))
             .or_else(|| crate::StringEncoding::named(name).map(|kind| (kind.evidence(), u32::MAX)))
     }

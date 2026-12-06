@@ -947,6 +947,15 @@ Use `write_primitive_vector` on a standalone object writer.
 Conventional object targets can declare vector members with
 `MemberDeclaration::primitive_vector` and use the same child registry.
 
+TTree branches of `std::vector<TLorentzVector>` expose a sequence of version-4
+records with the original elements and their nested `TVector3` and `TObject`
+members. Use `Column::as_sequence` on a branch or the `values` sequence on a
+standalone object. For writes, register a row limit with
+`EncoderRegistry::register_lorentz_vector` and select
+`EncodeTarget::objectwise(b"vector<TLorentzVector>", 6)`. Pass shared record
+columns to `append_records` or a standalone record to `write_object`. See the
+[pinned ROOT vector fixture](tests/fixtures/ttree_lorentz_vectors/README.md).
+
 Read `std::string`, `TString`, and ordinary ROOT `/C` leaves with
 `Column::as_bytes`, `EventRow::bytes`, or the standalone record byte view.
 The `utf8` methods validate text separately. The string class encodings retain

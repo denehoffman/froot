@@ -111,6 +111,13 @@ impl DecoderRegistry {
                 explicit: false,
             });
         }
+        registry.entries.push(Registration {
+            name: crate::vector::LORENTZ_NAME.to_vec(),
+            version: crate::vector::CLASS_VERSION,
+            factory: Rc::new(vector::LorentzVectorDecoder),
+            collection_header: false,
+            explicit: false,
+        });
         for kind in crate::StringEncoding::ALL {
             let evidence = kind.evidence();
             registry.entries.push(Registration {
@@ -193,7 +200,7 @@ impl DecoderRegistry {
         matches!(
             name,
             b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
-        ) || crate::vector::VectorProfile::named(name).is_some()
+        ) || crate::vector::VectorClass::named(name).is_some()
             || crate::StringEncoding::named(name).is_some()
             || metadata_objects::MetadataObject::handles(name)
             || self.custom_only.iter().any(|class| class == name)
@@ -784,14 +791,14 @@ impl<S: ByteSource> RootFile<S> {
         let result = (|| {
             let bytes = self.payload(key, key.class_name())?;
             let origin = key.offset() + key.key_bytes() as u64;
-            let vector = crate::vector::VectorProfile::named(key.class_name());
+            let vector = crate::vector::VectorClass::named(key.class_name());
             let string = crate::StringEncoding::named(key.class_name());
             if vector.is_some() || string.is_some() {
                 drop(bytes);
                 let budget = self.memory_budget();
                 let catalog = self.collection_catalog()?;
                 let source = if let Some(profile) = vector {
-                    catalog.primitive_vector(profile, None)?
+                    catalog.vector_class(profile, None)?
                 } else {
                     catalog.string_class(string.expect("string key"), None)?
                 };

@@ -1,0 +1,45 @@
+{
+  "root_version": "6.40.04",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "environment": "repository flake.lock",
+  "producer": {
+    "file": {
+      "size_bytes": 21836,
+      "sha256": "9a6413564f24be41c0cd2fc2a383f16cf039efa2ad37ce8fcb97a2438631d4d3"
+    },
+    "layout": [
+      "branch p4_zero split-request 0 baskets 0:3 3:6 6:8",
+      "branch p4_default split-request 99 baskets 0:3 3:6 6:8",
+      "object vectors 2",
+      "class TObject 1 2417737773",
+      "class TLorentzVector 4 3823026593",
+      "class TVector3 3 2880880158"
+    ]
+  },
+  "output": {
+    "tree": {
+      "file": {
+        "size_bytes": 22035,
+        "sha256": "dbf2094cb35ba42fe4bf1b9746185ead3d93145d43881420ac3e67940c14b64a"
+      },
+      "layout": [
+        "branch p4 split-request 0 baskets 0:3 3:6 6:8",
+        "class TObject 1 2417737773",
+        "class TLorentzVector 4 3823026593",
+        "class TVector3 3 2880880158"
+      ]
+    },
+    "object": {
+      "file": {
+        "size_bytes": 20440,
+        "sha256": "2b666c9f7f9971076d5396969a722afcf19e849aafbacbb8086ac0fef53c9c68"
+      },
+      "layout": [
+        "object vectors 2",
+        "class TObject 1 2417737773",
+        "class TLorentzVector 4 3823026593",
+        "class TVector3 3 2880880158"
+      ]
+    }
+  }
+}

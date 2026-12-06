@@ -1,6 +1,6 @@
 use super::clones;
 use crate::resources::BudgetArray;
-use crate::vector::{CLASS_VERSION, VectorProfile};
+use crate::vector::{CLASS_VERSION, VectorClass, VectorProfile};
 use crate::wire::{ObjectMap, Pointer, Wire};
 use crate::{BudgetBuffer, Error, ErrorKind, Reservation};
 use std::rc::Rc;
@@ -69,21 +69,21 @@ pub struct SourceClass {
 }
 #[derive(Clone, Copy)]
 enum CollectionClass {
-    Primitive(VectorProfile),
+    Vector(VectorClass),
     Clones,
 }
 
 impl CollectionClass {
     fn name(self) -> &'static [u8] {
         match self {
-            Self::Primitive(profile) => profile.name,
+            Self::Vector(vector) => vector.evidence().name,
             Self::Clones => clones::NAME,
         }
     }
 
     fn version(self) -> u16 {
         match self {
-            Self::Primitive(_) => CLASS_VERSION,
+            Self::Vector(vector) => vector.evidence().version,
             Self::Clones => clones::VERSION,
         }
     }
@@ -136,34 +136,43 @@ impl SourceCatalog {
         profile: VectorProfile,
         checksum: Option<u32>,
     ) -> Result<SourceClass, Error> {
-        if checksum.is_some_and(|checksum| checksum != profile.checksum) {
+        self.vector_class(VectorClass::Primitive(profile), checksum)
+    }
+
+    pub(crate) fn vector_class(
+        &self,
+        vector: VectorClass,
+        checksum: Option<u32>,
+    ) -> Result<SourceClass, Error> {
+        let evidence = vector.evidence();
+        if checksum.is_some_and(|checksum| Some(checksum) != evidence.checksum) {
             return Err(Error::codec(
                 ErrorKind::Unsupported,
-                "primitive vector branch checksum",
+                "vector branch checksum",
             ));
         }
-        if self.classes().any(|class| class.name() == profile.name) {
+        if self.classes().any(|class| class.name() == evidence.name) {
             if !self
                 .classes()
-                .any(|class| class.name() == profile.name && class.version() == CLASS_VERSION)
+                .any(|class| class.name() == evidence.name && class.version() == evidence.version)
             {
                 return Err(Error::codec(
                     ErrorKind::Unsupported,
-                    "unsupported primitive vector class version",
+                    "unsupported vector class version",
                 ));
             }
-            let class = self.resolve(profile.name, Some(CLASS_VERSION))?;
-            if class.checksum() != Some(profile.checksum)
+            let class = self.resolve(evidence.name, Some(evidence.version))?;
+            if class.checksum() != evidence.checksum
                 || class.members().len() != 1
                 || !class.members().all(|member| {
                     member.name == b"This"
                         && member.streamer_kind == b"TStreamerSTL"
-                        && profile.qualified_member(member.type_name, member.type_code, member.stl)
+                        && vector.qualified_member(member.type_name, member.type_code, member.stl)
                 })
             {
                 return Err(Error::codec(
                     ErrorKind::Unsupported,
-                    "contradictory primitive vector StreamerInfo",
+                    "contradictory vector StreamerInfo",
                 ));
             }
             return Ok(class);
@@ -172,7 +181,7 @@ impl SourceCatalog {
             catalog: self.clone(),
             index: None,
             base_checksum: checksum,
-            collection: Some(CollectionClass::Primitive(profile)),
+            collection: Some(CollectionClass::Vector(vector)),
             string: None,
         })
     }

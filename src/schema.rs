@@ -500,6 +500,40 @@ impl Schema {
     where
         I: Iterator<Item = &'a FieldHandle> + Clone,
     {
+        Self::projection_with_names(
+            budget,
+            name,
+            dataset_classes,
+            selected.map(|field| (field, field.name())),
+        )
+    }
+
+    /// Bind the name of a single-field codec's output to the physical field.
+    pub(crate) fn name_codec_field(
+        &self,
+        budget: &MemoryBudget,
+        dataset: &[u8],
+        dataset_classes: &[MetadataClass<'_>],
+        name: &[u8],
+    ) -> Result<FieldHandle, Error> {
+        let field = self
+            .field_at(0)
+            .expect("qualified single-field codec schema");
+        let schema = Self::projection_with_names(
+            budget,
+            dataset,
+            dataset_classes,
+            std::iter::once((&field, name)),
+        )?;
+        Ok(schema.field_at(0).expect("one codec field"))
+    }
+
+    fn projection_with_names<'a>(
+        budget: &MemoryBudget,
+        name: &[u8],
+        dataset_classes: &[MetadataClass<'_>],
+        selected: impl Iterator<Item = (&'a FieldHandle, &'a [u8])> + Clone,
+    ) -> Result<Self, Error> {
         let overflow = || Error::codec(ErrorKind::ResourceLimit, "projection schema capacity");
         let mut names = name.len();
         let mut classes = dataset_classes.len();
@@ -510,7 +544,7 @@ impl Schema {
         let roots = selected.clone().count();
         let mut field_count = roots;
         let mut node_count = 1usize;
-        for field in selected.clone() {
+        for (field, name) in selected.clone() {
             let source = &field.schema.data;
             let old = source.fields.as_slice()[field.index];
             if old.child.is_some() {
@@ -523,12 +557,13 @@ impl Schema {
                     .checked_add(source.records.as_slice().len() - 1)
                     .ok_or_else(overflow)?;
             }
-            for part in std::iter::once(&old).chain(
+            for (part, len) in std::iter::once((&old, name.len())).chain(
                 old.child
                     .into_iter()
-                    .flat_map(|_| &source.fields.as_slice()[1..]),
+                    .flat_map(|_| &source.fields.as_slice()[1..])
+                    .map(|child| (child, child.len)),
             ) {
-                names = names.checked_add(part.len).ok_or_else(overflow)?;
+                names = names.checked_add(len).ok_or_else(overflow)?;
                 axes = axes
                     .checked_add(part.dimensions.len)
                     .ok_or_else(dimension_overflow)?;
@@ -569,12 +604,11 @@ impl Schema {
         records.as_mut_slice()[0].fields.len = roots;
         let mut field_at = roots;
         let mut node_at = 1;
-        for (output, field) in selected.enumerate() {
+        for (output, (field, name)) in selected.enumerate() {
             let source = &field.schema.data;
             let old = source.fields.as_slice()[field.index];
-            let mut copy = |entry: Field| {
-                let span =
-                    arena.name(&source.names.as_slice()[entry.start..entry.start + entry.len]);
+            let mut copy = |entry: Field, name: &[u8]| {
+                let span = arena.name(name);
                 Field {
                     start: span.start,
                     len: span.len,
@@ -587,11 +621,12 @@ impl Schema {
                     child: entry.child.map(|node| node_at + node - 1),
                 }
             };
-            fields.as_mut_slice()[output] = copy(old);
+            fields.as_mut_slice()[output] = copy(old, name);
             if old.child.is_some() {
                 let field_delta = field_at - 1;
                 for &entry in &source.fields.as_slice()[1..] {
-                    fields.as_mut_slice()[field_at] = copy(entry);
+                    let name = &source.names.as_slice()[entry.start..entry.start + entry.len];
+                    fields.as_mut_slice()[field_at] = copy(entry, name);
                     field_at += 1;
                 }
                 for &entry in &source.records.as_slice()[1..] {
@@ -805,6 +840,13 @@ impl Schema {
     pub(crate) fn single_primitive_sequence(&self) -> Option<FieldHandle> {
         let field = self.field_at(0)?;
         (self.len() == 1 && field.sequence_primitive().is_some()).then_some(field)
+    }
+    pub(crate) fn single_record_sequence(&self) -> Option<FieldHandle> {
+        let field = self.field_at(0)?;
+        (self.len() == 1
+            && field.shape() == Some(Shape::Sequence)
+            && field.element_shape() == Some(Shape::Record))
+        .then_some(field)
     }
     pub(crate) fn primitive_extent(&self, index: usize) -> Option<(PrimitiveType, usize)> {
         match self.shape_at(index)? {

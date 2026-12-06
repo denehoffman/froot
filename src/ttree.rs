@@ -752,9 +752,9 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             let catalog = preparation.catalog(self.file)?;
             split::validate_selection(&self.metadata.branches, field.index, catalog)?;
         }
-        let decoder = if let Some(profile) = vector {
+        let decoder = if let Some(vector) = vector {
             let catalog = preparation.catalog(self.file)?;
-            let source = catalog.primitive_vector(profile, Some(profile.checksum))?;
+            let source = catalog.vector_class(vector, vector.evidence().checksum)?;
             Some(registry.prepare(source, &budget, 0)?)
         } else if let Some(kind) = text {
             let catalog = preparation.catalog(self.file)?;
@@ -767,7 +767,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             let catalog = preparation.catalog(self.file)?;
             let class = &self.metadata.bytes.as_slice()
                 [branch.class_start..branch.class_start + branch.class_len];
-            if crate::vector::VectorProfile::named(class).is_some()
+            if crate::vector::VectorClass::named(class).is_some()
                 || crate::StringEncoding::named(class).is_some()
             {
                 return Err(Error::new(
@@ -800,12 +800,12 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                     self.schema()
                         .leaf_selection(&budget, field, &TREE_CLASSES)?,
                 )
-            } else if let Some(profile) = vector
+            } else if let Some(primitive) = vector.and_then(crate::vector::VectorClass::primitive)
                 && decoder
                     .schema()
                     .single_primitive_sequence()
                     .is_some_and(|field| {
-                        field.sequence_primitive() == Some(profile.kind)
+                        field.sequence_primitive() == Some(primitive)
                             && field.inner_dimensions() == Some(&[])
                     })
             {
@@ -813,6 +813,18 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                     None,
                     self.schema()
                         .leaf_selection(&budget, field, &TREE_CLASSES)?,
+                )
+            } else if matches!(vector, Some(crate::vector::VectorClass::Lorentz))
+                && decoder.schema().single_record_sequence().is_some()
+            {
+                (
+                    None,
+                    decoder.schema().name_codec_field(
+                        &budget,
+                        self.name(),
+                        &TREE_CLASSES,
+                        field.name(),
+                    )?,
                 )
             } else {
                 let schema = Schema::record(
