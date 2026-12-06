@@ -1,0 +1,69 @@
+calibration	cover	0	1	2
+calibration	cover	3	4	1	2	3
+calibration	cover	6	7	4
+calibration	cover	11	12	4
+calibration	cover	12	12
+calibration	contains	0	0
+calibration	inside	0	0
+calibration	overlap	0	0
+calibration	contains	0	12
+calibration	inside	0	12	1	2	3	4
+calibration	overlap	0	12	1	2	3	4
+calibration	contains	2	7
+calibration	inside	2	7	1	3
+calibration	overlap	2	7	1	2	3	4
+calibration	contains	3	6	1	2	3
+calibration	inside	3	6	1	3
+calibration	overlap	3	6	1	2	3
+calibration	contains	6	12	4
+calibration	inside	6	12	4
+calibration	overlap	6	12	4
+calibration	contains	12	12
+calibration	inside	12	12
+calibration	overlap	12	12
+monitor	cover	0	1	1
+monitor	cover	3	4	1
+monitor	cover	6	7	1
+monitor	cover	11	12	1
+monitor	cover	12	12
+monitor	contains	0	0
+monitor	inside	0	0
+monitor	overlap	0	0
+monitor	contains	0	12	1
+monitor	inside	0	12	1
+monitor	overlap	0	12	1
+monitor	contains	2	7	1
+monitor	inside	2	7
+monitor	overlap	2	7	1
+monitor	contains	3	6	1
+monitor	inside	3	6
+monitor	overlap	3	6	1
+monitor	contains	6	12	1
+monitor	inside	6	12
+monitor	overlap	6	12	1
+monitor	contains	12	12
+monitor	inside	12	12
+monitor	overlap	12	12
+range_only	cover	0	1	0
+range_only	cover	3	4
+range_only	cover	6	7
+range_only	cover	11	12
+range_only	cover	12	12
+range_only	contains	0	0
+range_only	inside	0	0
+range_only	overlap	0	0
+range_only	contains	0	12
+range_only	inside	0	12	0
+range_only	overlap	0	12	0
+range_only	contains	2	7
+range_only	inside	2	7
+range_only	overlap	2	7	0
+range_only	contains	3	6
+range_only	inside	3	6
+range_only	overlap	3	6
+range_only	contains	6	12
+range_only	inside	6	12
+range_only	overlap	6	12
+range_only	contains	12	12
+range_only	inside	12	12
+range_only	overlap	12	12

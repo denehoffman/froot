@@ -31,9 +31,10 @@ pub use resources::{
     Reservation,
 };
 pub use rntuple::{
-    RNTuple, RNTupleAliasColumn, RNTupleAttributeBatch, RNTupleAttributeReader,
-    RNTupleAttributeSet, RNTupleAttributeSetDescriptor, RNTupleBatchReader, RNTupleCapabilities,
-    RNTupleClusterGroup, RNTupleColumnId, RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId,
+    RNTuple, RNTupleAliasColumn, RNTupleAttributeBatch, RNTupleAttributeMatch,
+    RNTupleAttributeQuery, RNTupleAttributeReader, RNTupleAttributeRelation, RNTupleAttributeSet,
+    RNTupleAttributeSetDescriptor, RNTupleBatchReader, RNTupleCapabilities, RNTupleClusterGroup,
+    RNTupleColumnId, RNTupleEntryRange, RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId,
     RNTupleFieldRole, RNTuplePhysicalColumn, RNTuplePreparedRead, RNTupleStreamedClass,
     RNTupleVersion,
 };

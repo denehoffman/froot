@@ -1,3 +1,5 @@
+mod query;
+
 use super::{
     DatasetOrigin, RNTuple, RNTupleBatchReader, RNTupleEnvelopeExtent, RNTupleFieldRole,
     layout::{Anchor, Header},
@@ -8,6 +10,9 @@ use crate::{
     BudgetBuffer, Error, ErrorKind, EventBatch, EventMapping, FieldHandle, Fields, PreparedMapping,
     PrimitiveSlice, PrimitiveType, RecordColumns, RootFile, Shape, io::ByteSource,
     resources::BudgetArray, value::RecordStorage,
+};
+pub use query::{
+    RNTupleAttributeMatch, RNTupleAttributeQuery, RNTupleAttributeRelation, RNTupleEntryRange,
 };
 use std::ops::Range;
 
@@ -185,7 +190,7 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
             },
             None,
         )?;
-        RNTupleAttributeSet::new(data, self.entries()).map(Some)
+        RNTupleAttributeSet::new(data, self).map(Some)
     }
 }
 
@@ -254,11 +259,12 @@ pub struct RNTupleAttributeSet<'a, S> {
     user: FieldHandle,
     start: FieldHandle,
     length: FieldHandle,
+    owner_offset: u64,
     owner_entries: u64,
 }
 
 impl<'a, S: ByteSource> RNTupleAttributeSet<'a, S> {
-    fn new(data: RNTuple<'a, S>, owner_entries: u64) -> Result<Self, Error> {
+    fn new(data: RNTuple<'a, S>, owner: &RNTuple<'a, S>) -> Result<Self, Error> {
         let malformed = || invalid_wrapper(data.anchor.header);
         let mut fields = data.schema().fields();
         let start = fields.next().ok_or_else(malformed)?;
@@ -280,7 +286,8 @@ impl<'a, S: ByteSource> RNTupleAttributeSet<'a, S> {
             user,
             start,
             length,
-            owner_entries,
+            owner_offset: owner.key_offset,
+            owner_entries: owner.entries(),
         })
     }
 
@@ -312,27 +319,33 @@ impl<'a, S: ByteSource> RNTupleAttributeSet<'a, S> {
             .data
             .prepare(&self.user)?
             .reader(rows, event_cap, byte_target)?;
-        reader.attribute_ranges = Some(AttributeRanges {
-            start: self.start.index,
-            length: self.length.index,
-            owner_entries: self.owner_entries,
-        });
+        reader.attribute_read = Some(self.attribute_read(true));
         Ok(RNTupleAttributeReader {
             reader,
             start: &self.start,
             length: &self.length,
         })
     }
+
+    fn attribute_read(&self, include_values: bool) -> AttributeRead {
+        AttributeRead {
+            start: self.start.index,
+            length: self.length.index,
+            owner_entries: self.owner_entries,
+            include_values,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct AttributeRanges {
+pub(super) struct AttributeRead {
     pub(super) start: usize,
     pub(super) length: usize,
     owner_entries: u64,
+    pub(super) include_values: bool,
 }
 
-impl AttributeRanges {
+impl AttributeRead {
     pub(super) fn validate(
         self,
         storage: &RecordStorage,
@@ -418,10 +431,8 @@ impl RNTupleAttributeBatch {
     /// The original half-open range in the owner for a row within this batch.
     pub fn range(&self, row: usize) -> Result<Range<u64>, Error> {
         self.data.entry_at(row)?;
-        let root = self.data.record_columns()?;
-        let start = root.column(&self.start)?.as_u64()?[row];
-        let length = root.column(&self.length)?.as_u64()?[row];
-        Ok(start..start + length)
+        let (starts, lengths) = range_columns(&self.data, &self.start, &self.length)?;
+        Ok(starts[row]..starts[row] + lengths[row])
     }
 
     pub fn records(&self) -> RecordColumns<'_> {
@@ -435,4 +446,16 @@ impl RNTupleAttributeBatch {
     pub fn values(&self) -> &EventBatch {
         &self.data
     }
+}
+
+fn range_columns<'b>(
+    data: &'b EventBatch,
+    start: &FieldHandle,
+    length: &FieldHandle,
+) -> Result<(&'b [u64], &'b [u64]), Error> {
+    let root = data.record_columns()?;
+    Ok((
+        root.column(start)?.as_u64()?,
+        root.column(length)?.as_u64()?,
+    ))
 }

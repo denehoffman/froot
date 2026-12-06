@@ -73,6 +73,14 @@ impl RecordStorage {
             index == field || record.is_some_and(|node| schema.active_in(node, index))
         })
     }
+    pub(crate) fn new_columns(
+        budget: &MemoryBudget,
+        schema: &Schema,
+        fields: &[usize],
+        rows: usize,
+    ) -> Result<Self, Error> {
+        Self::new_active(budget, schema, 0, rows, |index| fields.contains(&index))
+    }
     fn new_active(
         budget: &MemoryBudget,
         schema: &Schema,

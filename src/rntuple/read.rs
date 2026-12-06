@@ -1,6 +1,6 @@
 use super::{
     RNTuple, RNTupleClusterGroup, RNTuplePhysicalColumn,
-    attributes::AttributeRanges,
+    attributes::AttributeRead,
     columns::belongs_to,
     composites::{self, ColumnTail},
     pages::{Page, PageList},
@@ -146,7 +146,7 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             cap: event_cap.min(byte_target / row_bytes),
             previous_pages: PageTails::default(),
             composite_tails: None,
-            attribute_ranges: None,
+            attribute_read: None,
             byte_target,
             failed: false,
             _charge: charge,
@@ -164,7 +164,7 @@ pub struct RNTupleBatchReader<'r, 'a, S> {
     cap: usize,
     previous_pages: PageTails,
     composite_tails: Option<BudgetArray<Option<ColumnTail>>>,
-    pub(super) attribute_ranges: Option<AttributeRanges>,
+    pub(super) attribute_read: Option<AttributeRead>,
     byte_target: usize,
     failed: bool,
     _charge: Reservation,
@@ -220,6 +220,9 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
 
     fn decode(&self, count: usize) -> Result<(EventBatch, Progress), Error> {
         let entries = self.next..self.next + count as u64;
+        if self.attribute_read.is_some() {
+            return self.decode_composite(entries);
+        }
         match self.selection {
             Selection::Fixed(fixed) => self
                 .decode_fixed(count, entries, fixed)
@@ -251,16 +254,20 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             | Selection::Optional(_)
             | Selection::Variant(_)
             | Selection::Cardinality(..)
-            | Selection::PrimitiveSequence { .. } => composites::decode(
-                self.ntuple,
-                &self.field,
-                entries,
-                self.byte_target,
-                self.composite_tails.as_ref(),
-                self.attribute_ranges,
-            )
-            .map(|(batch, tails)| (batch, Progress::Composite(tails))),
+            | Selection::PrimitiveSequence { .. } => self.decode_composite(entries),
         }
+    }
+
+    fn decode_composite(&self, entries: Range<u64>) -> Result<(EventBatch, Progress), Error> {
+        composites::decode(
+            self.ntuple,
+            &self.field,
+            entries,
+            self.byte_target,
+            self.composite_tails.as_ref(),
+            self.attribute_read,
+        )
+        .map(|(batch, tails)| (batch, Progress::Composite(tails)))
     }
 
     fn decode_fixed(

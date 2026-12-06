@@ -108,7 +108,14 @@ order, then `open_attribute_set(name)` to open a schema-1.0 set through that
 owner. The set's `fields()` describes its native user record. Read original
 attribute row IDs with `reader(0..set.entries(), event_cap, byte_target)`. Each
 batch exposes the stored half-open owner range through `range(row)` and native
-values through `records()`. See the
+values through `records()`.
+
+For range queries, bind owner coordinates with `ntuple.entry_range(3..6)` and
+pass the resulting range to `set.query(&range, relation, event_cap, byte_target)`.
+`RNTupleAttributeRelation` supports containment in either direction and
+intersection. Use `Contains` with a one-entry range for point coverage. Queries
+skip empty ranges and return original row IDs and full stored ranges in stored
+order. Pass those row IDs to `reader()` to load their user values. See the
 [linked attribute fixture](tests/fixtures/rntuple_attributes/README.md).
 
 ```rust

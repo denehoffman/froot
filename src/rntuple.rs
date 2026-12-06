@@ -16,8 +16,9 @@ use crate::resources::BudgetArray;
 use crate::{BudgetBuffer, Error, KeyDescriptor, RootFile, Schema, io::ByteSource};
 use attributes::AttributeLinks;
 pub use attributes::{
-    RNTupleAttributeBatch, RNTupleAttributeReader, RNTupleAttributeSet,
-    RNTupleAttributeSetDescriptor,
+    RNTupleAttributeBatch, RNTupleAttributeMatch, RNTupleAttributeQuery, RNTupleAttributeReader,
+    RNTupleAttributeRelation, RNTupleAttributeSet, RNTupleAttributeSetDescriptor,
+    RNTupleEntryRange,
 };
 use layout::{Anchor, Header, cluster_groups};
 use pages::validate_page_list;

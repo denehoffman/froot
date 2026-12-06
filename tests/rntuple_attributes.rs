@@ -1,8 +1,171 @@
 use froot::{
-    ChoiceValue, ErrorKind, PrimitiveSlice, RNTuple, ReadOptions, RootFile, Shape, io::MemorySource,
+    ChoiceValue, ErrorKind, PrimitiveSlice, RNTuple, RNTupleAttributeRelation, ReadOptions,
+    RootFile, Shape, io::MemorySource,
 };
 
 const PRODUCER: &[u8] = include_bytes!("fixtures/rntuple_attributes/producer.root");
+
+#[test]
+fn range_queries_return_original_rows_and_unclipped_ranges() {
+    use froot::RNTupleAttributeRelation::{ContainedBy, Contains, Intersects};
+
+    let file = open(PRODUCER);
+    let owner = owner(&file);
+    let set = owner.open_attribute_set("calibration").unwrap().unwrap();
+    for (entries, relation, expected) in [
+        (3..4, Contains, &[(1, 3..6), (2, 0..6), (3, 3..6)][..]),
+        (3..6, Contains, &[(1, 3..6), (2, 0..6), (3, 3..6)][..]),
+        (3..6, ContainedBy, &[(1, 3..6), (3, 3..6)][..]),
+        (
+            2..7,
+            Intersects,
+            &[(1, 3..6), (2, 0..6), (3, 3..6), (4, 6..12)][..],
+        ),
+        (6..12, Intersects, &[(4, 6..12)][..]),
+        (12..12, Contains, &[][..]),
+        (12..12, ContainedBy, &[][..]),
+        (12..12, Intersects, &[][..]),
+    ] {
+        let range = owner.entry_range(entries).unwrap();
+        let mut query = set.query(&range, relation, 2, 4096).unwrap();
+        let hits = query
+            .matches()
+            .map(|hit| {
+                let hit = hit.unwrap();
+                (hit.entry, hit.range)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(hits, expected);
+        assert!(query.try_next_match().unwrap().is_none());
+    }
+}
+
+#[test]
+fn range_queries_match_the_pinned_root_oracle() {
+    use RNTupleAttributeRelation::{ContainedBy, Contains, Intersects};
+
+    let file = open(PRODUCER);
+    let owner = owner(&file);
+    for line in include_str!("fixtures/rntuple_attributes/queries.tsv").lines() {
+        let mut fields = line.split('\t');
+        let set = owner
+            .open_attribute_set(fields.next().unwrap())
+            .unwrap()
+            .unwrap();
+        let relation = match fields.next().unwrap() {
+            "cover" | "contains" => Contains,
+            "inside" => ContainedBy,
+            "overlap" => Intersects,
+            other => panic!("unknown oracle relation {other}"),
+        };
+        let start = fields.next().unwrap().parse().unwrap();
+        let end = fields.next().unwrap().parse().unwrap();
+        let expected: Vec<u64> = fields.map(|id| id.parse().unwrap()).collect();
+        let range = owner.entry_range(start..end).unwrap();
+        let hits = set
+            .query(&range, relation, 2, 4096)
+            .unwrap()
+            .matches()
+            .map(|hit| hit.unwrap().entry)
+            .collect::<Vec<_>>();
+        assert_eq!(hits, expected, "{line}");
+    }
+}
+
+#[test]
+fn rejects_invalid_and_foreign_query_ranges() {
+    use RNTupleAttributeRelation::Intersects;
+
+    let file = open(PRODUCER);
+    let other_file = open(PRODUCER);
+    let other_owner = owner(&other_file);
+    let owner = owner(&file);
+    let set = owner.open_attribute_set("calibration").unwrap().unwrap();
+    let keys = file.key_catalog();
+    let control = file
+        .open_rntuple(&keys.key_latest(b"control").unwrap().unwrap())
+        .unwrap();
+    assert_eq!(owner.entries(), control.entries());
+    let foreign_owner = control.entry_range(0..12).unwrap();
+    let foreign_empty = other_owner.entry_range(12..12).unwrap();
+    for range in [&foreign_owner, &foreign_empty] {
+        let error = set.query(range, Intersects, 3, 4096).err().unwrap();
+        assert_eq!(error.kind, ErrorKind::InvalidHandle);
+    }
+
+    for (start, end) in [(9, 3), (0, 13), (13, 13), (0, u64::MAX)] {
+        let error = owner.entry_range(start..end).err().unwrap();
+        assert_eq!(error.kind, ErrorKind::InvalidRequest);
+    }
+
+    let reopened = file
+        .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    let range = reopened.entry_range(3..4).unwrap();
+    let hit = set
+        .query(&range, Intersects, 3, 4096)
+        .unwrap()
+        .try_next_match()
+        .unwrap()
+        .unwrap();
+    let values = set
+        .reader(hit.entry..hit.entry + 1, 1, 4096)
+        .unwrap()
+        .try_next_batch()
+        .unwrap()
+        .unwrap();
+    let records = values.records();
+    let code = records.field_named(b"code").unwrap().unwrap();
+    assert_eq!(records.column(&code).unwrap().as_i32().unwrap(), [11]);
+    assert_eq!(values.range(0).unwrap(), hit.range);
+}
+
+#[test]
+fn query_retries_memory_pressure_without_skipping_a_match() {
+    let file = open(PRODUCER);
+    let owner = owner(&file);
+    let set = owner.open_attribute_set("calibration").unwrap().unwrap();
+    let range = owner.entry_range(0..12).unwrap();
+    let mut query = set
+        .query(&range, RNTupleAttributeRelation::Intersects, 3, 4096)
+        .unwrap();
+    let budget = file.memory_budget();
+    let before = budget.snapshot();
+    budget.set_limit(before.retained_bytes).unwrap();
+    let error = query.try_next_match().err().unwrap();
+    assert_eq!(error.kind, ErrorKind::ResourceLimit);
+    assert_eq!(error.read_context.unwrap().entries, Some(0..1));
+    assert_eq!(budget.snapshot().retained_bytes, before.retained_bytes);
+    budget.set_limit(before.limit_bytes).unwrap();
+    let hits = query
+        .matches()
+        .map(|hit| hit.unwrap().entry)
+        .collect::<Vec<_>>();
+    assert_eq!(hits, [1, 2, 3, 4]);
+}
+
+#[test]
+fn cancellation_discards_matches_buffered_by_the_query() {
+    let cancel = froot::CancellationToken::new();
+    let options = ReadOptions::with_budget(196_608)
+        .unwrap()
+        .with_cancellation(cancel.clone());
+    let file = RootFile::from_source(MemorySource::new(PRODUCER), options).unwrap();
+    let owner = owner(&file);
+    let set = owner.open_attribute_set("calibration").unwrap().unwrap();
+    let range = owner.entry_range(0..12).unwrap();
+    let before = file.accounting().retained_bytes;
+    let mut query = set
+        .query(&range, RNTupleAttributeRelation::Intersects, 6, 4096)
+        .unwrap();
+    assert_eq!(query.try_next_match().unwrap().unwrap().entry, 1);
+    cancel.cancel();
+    let error = query.try_next_match().err().unwrap();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert_eq!(error.read_context.unwrap().entries, Some(2..3));
+    assert!(query.try_next_match().unwrap().is_none());
+    assert_eq!(file.accounting().retained_bytes, before);
+}
 
 fn open(bytes: &[u8]) -> RootFile<MemorySource<&[u8]>> {
     RootFile::from_source(
@@ -23,7 +186,7 @@ fn discovers_linked_sets_and_reads_original_ranges_and_native_values() {
     let file = open(PRODUCER);
     let keys = file.key_catalog();
     let key = keys.key_latest(b"events").unwrap().unwrap();
-    assert_eq!(keys.keys().count(), 1);
+    assert_eq!(keys.keys().count(), 2);
     assert!(keys.key_latest(b"calibration").unwrap().is_none());
     let owner = file.open_rntuple(&key).unwrap();
     assert_eq!(owner.entries(), 12);
@@ -281,6 +444,36 @@ fn page_list(bytes: &[u8], footer: std::ops::Range<usize>) -> std::ops::Range<us
 }
 
 #[test]
+fn query_reads_range_columns_without_reading_user_values() {
+    let footer = anchor_extent(PRODUCER, linked_anchor(1), 38);
+    let locations = &PRODUCER[page_list(PRODUCER, footer)];
+    let code = (0..2).fold(frame_end(locations, 16) + 24, |at, _| {
+        frame_end(locations, at)
+    });
+    let page = offset_at(locations, code + 20);
+    let mut bytes = PRODUCER.to_vec();
+    bytes[page] ^= 1;
+    let file = open(&bytes);
+    let owner = owner(&file);
+    let set = owner.open_attribute_set("calibration").unwrap().unwrap();
+    let range = owner.entry_range(3..4).unwrap();
+    let mut query = set
+        .query(&range, RNTupleAttributeRelation::Intersects, 3, 4096)
+        .unwrap();
+    assert_eq!(
+        query
+            .matches()
+            .map(|hit| hit.unwrap().entry)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    let mut reader = set.reader(1..2, 3, 4096).unwrap();
+    let error = reader.try_next_batch().err().unwrap();
+    assert_eq!(error.kind, ErrorKind::Malformed);
+    assert_eq!(error.context, "RNTuple sealed page checksum mismatch");
+}
+
+#[test]
 fn an_out_of_domain_range_never_publishes_a_partial_batch() {
     let footer = anchor_extent(PRODUCER, linked_anchor(1), 38);
     let locations = &PRODUCER[page_list(PRODUCER, footer)];
@@ -305,6 +498,15 @@ fn an_out_of_domain_range_never_publishes_a_partial_batch() {
         );
         assert_eq!(error.read_context.unwrap().entries, Some(0..2));
         assert_eq!(reader.next_entry(), 0);
+
+        let range = owner.entry_range(6..7).unwrap();
+        let mut query = set
+            .query(&range, RNTupleAttributeRelation::Intersects, 2, 4096)
+            .unwrap();
+        let error = query.try_next_match().err().unwrap();
+        assert_eq!(error.kind, ErrorKind::Malformed);
+        assert_eq!(error.read_context.unwrap().entries, Some(0..2));
+        assert!(query.try_next_match().unwrap().is_none());
     }
 }
 

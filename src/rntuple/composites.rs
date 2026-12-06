@@ -1,6 +1,6 @@
 use super::{
     CHAR_COLUMN, RNTuple, RNTupleEnvelopeExtent, RNTuplePhysicalColumn, SWITCH_COLUMN,
-    attributes::AttributeRanges,
+    attributes::AttributeRead,
     index::IndexEncoding,
     pages::{Cluster, ColumnPages, Page, PageList},
     read_schema::{FixedSelection, Selection},
@@ -34,7 +34,7 @@ pub(super) fn decode<S: ByteSource>(
     entries: Range<u64>,
     byte_target: usize,
     previous: Option<&ColumnTails>,
-    attribute_ranges: Option<AttributeRanges>,
+    attributes: Option<AttributeRead>,
 ) -> Result<(EventBatch, ColumnTails), Error> {
     let group = ntuple.groups_for(entries.clone()).next().ok_or_else(|| {
         Error::new(
@@ -58,7 +58,13 @@ pub(super) fn decode<S: ByteSource>(
         let budget = file.memory_budget();
         let before = budget.snapshot().retained_bytes;
         let charge = EventBatch::reserve_control(&budget)?;
-        let mut storage = match attribute_ranges {
+        let mut storage = match attributes {
+            Some(read) if !read.include_values => RecordStorage::new_columns(
+                &budget,
+                ntuple.schema(),
+                &[read.start, read.length],
+                rows,
+            )?,
             Some(_) => RecordStorage::new(&budget, ntuple.schema(), rows)?,
             None => RecordStorage::new_field(&budget, ntuple.schema(), field.index, rows)?,
         };
@@ -83,12 +89,14 @@ pub(super) fn decode<S: ByteSource>(
             extent,
             tails: &mut tails,
         };
-        if let Some(ranges) = attribute_ranges {
-            input.read_field(ranges.start, &domain, &mut storage)?;
-            input.read_field(ranges.length, &domain, &mut storage)?;
-            ranges.validate(&storage, extent)?;
+        if let Some(read) = attributes {
+            input.read_field(read.start, &domain, &mut storage)?;
+            input.read_field(read.length, &domain, &mut storage)?;
+            read.validate(&storage, extent)?;
         }
-        input.read_field(field.index, &domain, &mut storage)?;
+        if attributes.is_none_or(|read| read.include_values) {
+            input.read_field(field.index, &domain, &mut storage)?;
+        }
         crate::value::validate(&mut storage)?;
         if rows > 1 && budget.snapshot().retained_bytes - before > byte_target as u64 {
             return Err(extent.error(

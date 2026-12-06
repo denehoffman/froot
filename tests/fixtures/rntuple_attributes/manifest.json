@@ -3,8 +3,12 @@
   "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
   "environment": "repository flake.lock",
   "producer": {
-    "size_bytes": 9221,
-    "sha256": "1effbac25e09a5c0e3c672e1400e92b5e54a153e8d31cd8d237fec144b445275"
+    "size_bytes": 10279,
+    "sha256": "7a15e8ca46b68ddc7eba83b421029ea6a46c4e2de1f5703abc502f380260b04e"
+  },
+  "queries": {
+    "size_bytes": 1655,
+    "sha256": "2a815a7dd82d9fb4714cad101c2c1702d15d16b8d5181b93d919814c9ec6a7fe"
   },
   "sets_and_rows": [
     "set monitor 1.0 2",

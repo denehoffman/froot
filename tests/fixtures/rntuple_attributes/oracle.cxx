@@ -7,6 +7,7 @@
 #include <TFile.h>
 #include <TKey.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <optional>
@@ -91,16 +92,24 @@ void generate(const char *path)
    *monitorLabel = "monitor_all";
    mon->CommitRange(std::move(monitorAll));
    writer.reset();
+
+   auto controlModel = ROOT::RNTupleModel::Create();
+   auto sample = controlModel->MakeField<std::uint64_t>("event");
+   auto control = ROOT::RNTupleWriter::Append(std::move(controlModel), "control", file, options);
+   for (*sample = 0; *sample < 12; ++*sample)
+      control->Fill();
 }
 
 void verify(const char *path)
 {
    TFile file(path, "READ");
    check(!file.IsZombie() && !file.TestBit(TFile::kRecovered), "failed to reopen file");
-   check(file.GetListOfKeys()->GetSize() == 1, "hidden attribute sets appeared as ordinary keys");
-   auto *key = static_cast<TKey *>(file.GetListOfKeys()->At(0));
-   check(std::string(key->GetName()) == "events" && std::string(key->GetClassName()) == "ROOT::RNTuple",
-         "incorrect ordinary key");
+   check(file.GetListOfKeys()->GetSize() == 2, "incorrect ordinary key count");
+   for (const auto *name : {"events", "control"}) {
+      auto *key = file.GetKey(name);
+      check(key && std::string(key->GetClassName()) == "ROOT::RNTuple", "incorrect ordinary key");
+   }
+   check(ROOT::RNTupleReader::Open("control", path)->GetNEntries() == 12, "incorrect control entry count");
    auto reader = ROOT::RNTupleReader::Open("events", path);
    check(reader->GetNEntries() == 12, "incorrect owner entry count");
    auto event = reader->GetView<std::uint64_t>("event");
@@ -159,6 +168,43 @@ void verify(const char *path)
       }
    }
 }
+
+void verifyQueries(const char *path)
+{
+   auto owner = ROOT::RNTupleReader::Open("events", path);
+   for (const auto *name : {"calibration", "monitor", "range_only"}) {
+      auto set = owner->OpenAttributeSet(name);
+      auto entry = set->CreateEntry();
+      auto emit = [&](const char *relation, std::uint64_t start, std::uint64_t end, auto matches) {
+         std::vector<std::uint64_t> ids;
+         for (auto id : matches)
+            ids.push_back(id);
+         std::sort(ids.begin(), ids.end());
+         std::cout << name << '\t' << relation << '\t' << start << '\t' << end;
+         for (auto id : ids)
+            std::cout << '\t' << id;
+         std::cout << '\n';
+      };
+      for (std::uint64_t point : {0u, 3u, 6u, 11u, 12u})
+         emit("cover", point, std::min(point + 1, owner->GetNEntries()), set->GetAttributes(point));
+      for (const auto &[start, end] :
+           {std::pair<std::uint64_t, std::uint64_t>{0, 0}, {0, 12}, {2, 7}, {3, 6}, {6, 12}, {12, 12}}) {
+         emit("contains", start, end, set->GetAttributesContainingRange(start, end));
+         emit("inside", start, end, set->GetAttributesInRange(start, end));
+         // ROOT has no overlap query. Compute the intersection width from
+         // each independently read persisted range.
+         std::vector<std::uint64_t> overlaps;
+         for (std::uint64_t id = 0; id < set->GetNEntries(); ++id) {
+            const auto range = set->LoadEntry(id, *entry);
+            const auto lower = std::max(start, range.GetStart());
+            const auto upper = std::min(end, range.GetStart() + range.GetLength());
+            if (upper > lower)
+               overlaps.push_back(id);
+         }
+         emit("overlap", start, end, overlaps);
+      }
+   }
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -166,6 +212,10 @@ int main(int argc, char **argv)
    if (argc != 3)
       return 2;
    const std::string mode = argv[1];
+   if (mode == "queries") {
+      verifyQueries(argv[2]);
+      return 0;
+   }
    if (mode == "generate")
       generate(argv[2]);
    else if (mode != "verify")
