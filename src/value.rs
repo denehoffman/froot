@@ -27,6 +27,45 @@ pub(crate) struct RecordStorage {
     variables: Option<Box<VariableColumns>>,
 }
 impl RecordStorage {
+    pub(crate) fn retain_members(
+        &mut self,
+        schema: &Schema,
+        sources: &[usize],
+    ) -> Result<(), Error> {
+        debug_assert!(self.assigned.is_none());
+        let budget = self.columns.budget().clone();
+        let mut columns = BudgetArray::filled(&budget, sources.len(), ColumnOffset::default(), 0)?;
+        let mut sizes = [None::<usize>; PrimitiveType::ALL.len()];
+        for (target, &source) in columns.as_mut_slice().iter_mut().zip(sources) {
+            *target = self.columns.as_slice()[source];
+            if let Some(slot) = target.slot {
+                let size = sizes[slot].get_or_insert(0);
+                target.offset = *size;
+                *size += target.per_row * self.rows;
+            }
+        }
+        for (slot, values) in self.values.as_mut_slice().iter_mut().enumerate() {
+            let Some(size) = sizes[slot] else {
+                *values = None;
+                continue;
+            };
+            let old = values.as_ref().expect("assigned primitive slot").view();
+            if size != old.len() {
+                let mut retained = PrimitiveColumn::new(&budget, old.kind(), size)?;
+                for (target, &source) in columns.as_slice().iter().zip(sources) {
+                    if target.slot == Some(slot) {
+                        let start = self.columns.as_slice()[source].offset;
+                        let count = target.per_row * self.rows;
+                        retained.copy_at(target.offset, old.range(start..start + count));
+                    }
+                }
+                *values = Some(retained);
+            }
+        }
+        self.columns = columns;
+        self.retain_variable_members(&budget, schema, sources)
+    }
+
     pub(crate) fn validate_row(&self, row: usize) -> Result<(), Error> {
         if let Some(validity) = self.validity() {
             match validity.as_slice()[row] {

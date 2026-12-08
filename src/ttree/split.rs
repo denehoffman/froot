@@ -536,6 +536,17 @@ pub(super) fn validate_selection(
     }
 }
 
+pub(super) fn record_source(branch: Branch, catalog: &SourceCatalog) -> Option<SourceClass> {
+    branch.element?.qualified?.value_class.source(catalog)
+}
+
+pub(super) fn is_split_record(branch: Branch) -> bool {
+    branch
+        .element
+        .and_then(|element| element.qualified)
+        .is_some_and(|field| field.shape == Shape::Record && field.clones_root.is_none())
+}
+
 impl Branch {
     pub(super) fn physical_name(self, bytes: &[u8]) -> &[u8] {
         &bytes[self.name_start..self.name_start + self.name_len]

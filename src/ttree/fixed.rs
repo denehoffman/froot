@@ -1,6 +1,6 @@
 use super::{BasketCache, BasketEntries, BatchReader, Branch, indexed_u64, split::Span};
 use crate::io::ByteSource;
-use crate::{Error, ErrorKind, EventBatch, PrimitiveType, Shape, value};
+use crate::{Error, ErrorKind, EventBatch, FieldHandle, PrimitiveType, Shape, value};
 
 #[derive(Clone, Copy)]
 pub(super) struct Leaf {
@@ -149,6 +149,17 @@ pub(super) fn decode<S: ByteSource>(
     count: usize,
     cache: &mut BasketCache,
 ) -> Result<EventBatch, Error> {
+    decode_selected(reader, selection, &reader.field, None, count, cache)
+}
+
+pub(super) fn decode_selected<S: ByteSource>(
+    reader: &BatchReader<'_, S>,
+    selection: Layout,
+    field: &FieldHandle,
+    sources: Option<&[usize]>,
+    count: usize,
+    cache: &mut BasketCache,
+) -> Result<EventBatch, Error> {
     let metadata = &reader.metadata;
     let branches = metadata.branches.as_slice();
     let branch = branches[selection.source(reader.physical.index)];
@@ -158,7 +169,7 @@ pub(super) fn decode<S: ByteSource>(
     };
     let budget = reader.file.memory_budget();
     let charge = EventBatch::reserve_control(&budget)?;
-    let mut storage = value::RecordStorage::new(&budget, reader.field.schema(), count)?;
+    let mut storage = value::RecordStorage::new(&budget, field.schema(), count)?;
     let end = reader.next + count as u64;
     let layout = BasketEntries::Fixed(width);
     let mut filled = 0;
@@ -196,11 +207,13 @@ pub(super) fn decode<S: ByteSource>(
             match selection {
                 Layout::Leaf { leaf, .. } => assign(0, leaf)?,
                 Layout::Record { members, .. } => {
-                    for (index, member) in members.iter().enumerate() {
+                    for output in 1..field.schema().field_count() {
+                        let source = sources.map_or(output, |sources| sources[output]);
+                        let member = members.start + source - 1;
                         let Some(Layout::Leaf { leaf, .. }) = branches[member].fixed else {
                             unreachable!("qualified record leaf");
                         };
-                        assign(index + 1, leaf)?;
+                        assign(output, leaf)?;
                     }
                     storage.mark_record(0, row)?;
                 }
@@ -219,7 +232,7 @@ pub(super) fn decode<S: ByteSource>(
     }
     value::validate(&mut storage)?;
     Ok(EventBatch::structural(
-        reader.field.clone(),
+        field.clone(),
         reader.physical.clone(),
         None,
         reader.next,

@@ -52,6 +52,20 @@ pub struct EventBatch {
     data: Rc<BatchData>,
 }
 impl EventBatch {
+    pub(crate) fn retain_record_members(
+        mut self,
+        field: &FieldHandle,
+        sources: &[usize],
+    ) -> Result<Self, Error> {
+        let data = Rc::get_mut(&mut self.data).expect("unpublished enclosing batch");
+        let BatchValues::Record { storage, .. } = &mut data.values else {
+            unreachable!("member selection requires structural storage")
+        };
+        storage.retain_members(field.schema(), sources)?;
+        data.field = field.clone();
+        Ok(self)
+    }
+
     pub(crate) fn control_bytes() -> u64 {
         (std::mem::size_of::<BatchData>() + 2 * std::mem::size_of::<usize>()) as u64
     }

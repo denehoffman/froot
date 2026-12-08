@@ -1,6 +1,8 @@
 use crate::resources::BudgetArray;
 use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget, Reservation};
 use std::rc::Rc;
+mod selection;
+pub(crate) use selection::MemberSelection;
 
 /// Logical shapes delivered by this slice. Discovery of other representations
 /// is explicit through an unavailable shape; it never fabricates values.
@@ -942,6 +944,13 @@ pub struct FieldHandle {
     pub(crate) index: usize,
 }
 impl FieldHandle {
+    pub(crate) fn in_schema(schema: &Schema, index: usize) -> Self {
+        debug_assert!(index < schema.field_count());
+        Self {
+            schema: schema.clone(),
+            index,
+        }
+    }
     pub fn schema(&self) -> &Schema {
         &self.schema
     }

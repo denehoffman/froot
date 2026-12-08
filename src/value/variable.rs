@@ -134,6 +134,41 @@ impl VariableColumn {
     }
 }
 impl RecordStorage {
+    pub(super) fn retain_variable_members(
+        &mut self,
+        budget: &MemoryBudget,
+        schema: &Schema,
+        sources: &[usize],
+    ) -> Result<(), Error> {
+        let Some(variables) = &mut self.variables else {
+            return Ok(());
+        };
+        if variables.columns.as_slice().is_empty() {
+            return Ok(());
+        }
+        let mut selected = BudgetArray::empty_slots(budget, sources.len())?;
+        for (index, (target, &source)) in
+            selected.as_mut_slice().iter_mut().zip(sources).enumerate()
+        {
+            let mut value = variables.columns.as_mut_slice()[source].take();
+            match &mut value {
+                Some(VariableColumn::Sequence { elements, node, .. }) => {
+                    *node = schema.child(index).expect("selected sequence node");
+                    elements.retain_members(schema, sources)?;
+                }
+                Some(VariableColumn::Choice(choice)) => {
+                    for child in choice.cases.as_mut_slice().iter_mut().flatten() {
+                        child.retain_members(schema, sources)?;
+                    }
+                }
+                _ => (),
+            }
+            *target = value;
+        }
+        variables.columns = selected;
+        Ok(())
+    }
+
     pub(crate) fn replace_choice(&mut self, field: usize, choice: ChoiceStorage) {
         self.variables_mut()[field] = Some(VariableColumn::Choice(choice));
         self.mark_column(field);

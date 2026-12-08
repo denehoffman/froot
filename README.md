@@ -303,6 +303,22 @@ caller order. Use the projection's schema to find output handles and its
 source handles and class evidence are available through `source_field_for`
 and `source_class_for` on the batch.
 
+`TTree::prepare_members` selects paths relative to one top-level field. Pass
+one stored name per path segment. An embedded record and its member are two
+segments, even when the physical branch name contains dots.
+
+```rust,ignore
+let p4 = tree.schema().field_named(b"p4")?.unwrap();
+let plan = tree.prepare_members(&p4, &[&[b"fP", b"fX"], &[b"TObject", b"fUniqueID"]])?;
+```
+
+Bind dynamic handles and typed mappings against `plan.field()`. The projected
+schema preserves bases, fixed dimensions, collection offsets, and sparse slot
+validity. `plan.explain().branches()` lists the physical branches and any count
+dependencies. `plan.explain().decodes_enclosing_object` indicates when decoding
+includes the whole object. Use `tree.combine_prepared([plan, other_plan])` to
+read several prepared selections together and bind against the combined schema.
+
 The projection completes each branch in turn and keeps compact output while
 reading the next. Split collections stage only the member bytes for the
 requested entries, so their count and member baskets can be released in turn.
@@ -746,9 +762,8 @@ For the qualified split TLorentzVector 4 and TVector3 3 layouts, a tree schema
 exposes the stored top-level field name and logical child names. Navigate
 `FieldHandle::children()` through bases and embedded records, then pass a
 scalar child to `tree.prepare()`. The plan's `explain().physical_branch`
-identifies the single basket-bearing branch. Containing record nodes carry
-schema evidence. Selecting a record node for a combined read is outside this
-profile.
+identifies the single basket-bearing branch. Use `tree.prepare_members()` to
+read several members together with their containing records.
 
 Split projections retain native `f64` components and `u32` base members with
 their original event coordinates. They fetch complete baskets for the selected

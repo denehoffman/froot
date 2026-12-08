@@ -1,6 +1,7 @@
 mod cache;
 mod counted;
 mod fixed;
+mod members;
 mod objects;
 use cache::BasketCache;
 mod parallel;
@@ -857,6 +858,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             physical: field.clone(),
             decoder,
             split_clones,
+            member_projection: None,
             _charge: charge,
         })
     }
@@ -933,6 +935,7 @@ pub struct PreparedRead<'a, S> {
     physical: FieldHandle,
     decoder: Option<crate::PreparedDecoder>,
     split_clones: Option<split::clones::Plan>,
+    member_projection: Option<Rc<members::MemberProjection<'a, S>>>,
     _charge: Option<Reservation>,
 }
 /// Physical work required by this prepared field selection. Event batches
@@ -942,10 +945,13 @@ pub struct ReadExplanation<'a> {
     pub basket_count: usize,
     pub basket_index_capacity: usize,
     pub reads_complete_baskets: bool,
+    /// A member selection decodes its enclosing ROOT object before pruning.
+    pub decodes_enclosing_object: bool,
     metadata: &'a Metadata,
     primary: usize,
     counter: Option<usize>,
     split_clones: Option<&'a split::clones::Plan>,
+    split_members: Option<&'a [(usize, usize)]>,
 }
 
 /// One physical branch used to assemble a selected field.
@@ -963,7 +969,16 @@ impl<'a> ReadExplanation<'a> {
         self.counter
             .map(|index| (index, true))
             .into_iter()
-            .chain(self.split_clones.is_none().then_some((self.primary, false)))
+            .chain(
+                (self.split_clones.is_none() && self.split_members.is_none())
+                    .then_some((self.primary, false)),
+            )
+            .chain(
+                self.split_members
+                    .into_iter()
+                    .flatten()
+                    .map(|&(branch, _)| (branch, false)),
+            )
             .chain(
                 self.split_clones
                     .into_iter()
@@ -1002,10 +1017,12 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
         )
     }
     pub fn field(&self) -> &FieldHandle {
-        &self.field
+        self.member_projection
+            .as_ref()
+            .map_or(&self.field, |plan| &plan.field)
     }
     pub fn schema(&self) -> &Schema {
-        self.field.schema()
+        self.field().schema()
     }
     pub fn source_field(&self) -> &FieldHandle {
         &self.physical
@@ -1016,6 +1033,11 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
             .as_ref()
             .map(|d| d.source_class())
             .or_else(|| self.split_clones.as_ref().map(|plan| plan.source()))
+            .or_else(|| {
+                self.member_projection
+                    .as_ref()
+                    .and_then(|plan| plan.split_source())
+            })
     }
     pub fn interpretation(&self) -> Option<crate::DecoderInterpretation> {
         self.decoder
@@ -1039,19 +1061,30 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
         let source = physical.fixed.map_or(self.physical.index, |layout| {
             layout.source(self.physical.index)
         });
-        let index = self.split_clones.as_ref().map_or(source, |plan| {
-            plan.primary(self.physical.index, &self.metadata.branches)
-        });
+        let split_members = self
+            .member_projection
+            .as_ref()
+            .and_then(|plan| plan.split_fields());
+        let index = self.split_clones.as_ref().map_or_else(
+            || {
+                split_members
+                    .and_then(|fields| fields.first())
+                    .map_or(source, |&(branch, _)| branch)
+            },
+            |plan| plan.primary(self.physical.index, &self.metadata.branches),
+        );
         let branch = self.metadata.branches.as_slice()[index];
         ReadExplanation {
             physical_branch: branch.physical_name(self.metadata.bytes.as_slice()),
             basket_count: branch.baskets,
             basket_index_capacity: branch.capacity,
             reads_complete_baskets: true,
+            decodes_enclosing_object: self.member_projection.is_some() && self.decoder.is_some(),
             metadata: &self.metadata,
             primary: index,
             counter: branch.counted.and_then(|leaf| leaf.counter_index),
             split_clones: self.split_clones.as_ref(),
+            split_members,
         }
     }
     /// Entry range, event cap, and desired decoded byte target are independent
@@ -1065,7 +1098,8 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
         self.file
             .check_cancelled("creating event batch reader", self.metadata.key_offset)?;
         let branch = self.metadata.branches.as_slice()[self.physical.index];
-        let row_bytes = if self.decoder.is_some()
+        let row_bytes = if self.member_projection.is_some()
+            || self.decoder.is_some()
             || self.split_clones.is_some()
             || branch.fixed.is_some()
             || branch.counted.is_some()
@@ -1103,6 +1137,7 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
             physical: self.physical.clone(),
             decoder: self.decoder.clone(),
             split_clones: self.split_clones.clone(),
+            member_projection: self.member_projection.clone(),
             next: range.start,
             end: range.end,
             cap: event_cap.min(byte_target / row_bytes),
@@ -1119,6 +1154,7 @@ pub struct BatchReader<'a, S> {
     physical: FieldHandle,
     decoder: Option<crate::PreparedDecoder>,
     split_clones: Option<split::clones::Plan>,
+    member_projection: Option<Rc<members::MemberProjection<'a, S>>>,
     next: u64,
     end: u64,
     cap: usize,
@@ -1172,6 +1208,13 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
     fn decode_using(&self, count: usize, cache: &mut BasketCache) -> Result<EventBatch, Error> {
         self.file
             .check_cancelled("decoding event batch", self.metadata.key_offset)?;
+        if let Some(plan) = &self.member_projection {
+            return plan.decode(self, count, cache);
+        }
+        self.decode_body(count, cache)
+    }
+
+    fn decode_body(&self, count: usize, cache: &mut BasketCache) -> Result<EventBatch, Error> {
         if let Some(plan) = &self.split_clones {
             return plan.decode(self, count, cache);
         }

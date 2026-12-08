@@ -25,16 +25,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         fields: &[FieldHandle],
         registry: &crate::DecoderRegistry,
     ) -> Result<PreparedProjection<'a, S>, Error> {
-        let invalid = |kind, reason| {
-            let mut error = Error::new(kind, reason, self.metadata.key_offset, 0);
-            error.read_context = Some(crate::ReadContext {
-                dataset_key_offset: self.metadata.key_offset,
-                field_index: None,
-                entries: None,
-                accounting: self.file.accounting(),
-            });
-            error
-        };
+        let invalid = |kind, reason| self.projection_error(kind, reason);
         if fields.is_empty() {
             return Err(invalid(ErrorKind::InvalidRequest, "empty TTree projection"));
         }
@@ -53,9 +44,6 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             }
         }
         let budget = self.file.memory_budget();
-        let charge = budget.reserve(
-            (std::mem::size_of::<Projection<'_, S>>() + 2 * std::mem::size_of::<usize>()) as u64,
-        )?;
         let mut layouts = BudgetArray::empty_slots(&budget, fields.len())?;
         let mut preparation = FieldPreparation {
             catalog: None,
@@ -64,6 +52,75 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         for (slot, field) in layouts.as_mut_slice().iter_mut().zip(fields) {
             *slot = Some(self.prepare_field(field, registry, &mut preparation)?);
         }
+        self.freeze_projection(layouts)
+    }
+
+    /// Combine prepared fields and member selections from this tree in caller order.
+    /// Bind mappings against the returned projection's schema.
+    pub fn combine_prepared(
+        &self,
+        plans: impl IntoIterator<IntoIter: ExactSizeIterator, Item = PreparedRead<'a, S>>,
+    ) -> Result<PreparedProjection<'a, S>, Error> {
+        let plans = plans.into_iter();
+        let invalid = |kind, context| self.projection_error(kind, context);
+        if plans.len() == 0 {
+            return Err(invalid(ErrorKind::InvalidRequest, "empty TTree projection"));
+        }
+        let mut layouts = BudgetArray::empty_slots(&self.file.memory_budget(), plans.len())?;
+        for (index, plan) in plans.enumerate() {
+            if !Rc::ptr_eq(&self.metadata, &plan.metadata) {
+                return Err(invalid(
+                    ErrorKind::InvalidHandle,
+                    "prepared selection belongs to another tree",
+                ));
+            }
+            let (prior, remaining) = layouts.as_mut_slice().split_at_mut(index);
+            let slot = remaining.first_mut().ok_or_else(|| {
+                invalid(
+                    ErrorKind::InvalidRequest,
+                    "incorrect prepared selection count",
+                )
+            })?;
+            if prior
+                .iter()
+                .flatten()
+                .any(|prior: &PreparedRead<'_, S>| prior.field().name() == plan.field().name())
+            {
+                return Err(invalid(
+                    ErrorKind::InvalidRequest,
+                    "duplicate projected root name",
+                ));
+            }
+            *slot = Some(plan);
+        }
+        if layouts.as_slice().last().is_some_and(Option::is_none) {
+            return Err(invalid(
+                ErrorKind::InvalidRequest,
+                "incorrect prepared selection count",
+            ));
+        }
+        self.freeze_projection(layouts)
+    }
+
+    fn projection_error(&self, kind: ErrorKind, reason: &'static str) -> Error {
+        let mut error = Error::new(kind, reason, self.metadata.key_offset, 0);
+        error.read_context = Some(crate::ReadContext {
+            dataset_key_offset: self.metadata.key_offset,
+            field_index: None,
+            entries: None,
+            accounting: self.file.accounting(),
+        });
+        error
+    }
+
+    fn freeze_projection(
+        &self,
+        layouts: BudgetArray<Option<PreparedRead<'a, S>>>,
+    ) -> Result<PreparedProjection<'a, S>, Error> {
+        let budget = self.file.memory_budget();
+        let charge = budget.reserve(
+            (std::mem::size_of::<Projection<'_, S>>() + 2 * std::mem::size_of::<usize>()) as u64,
+        )?;
         let schema = Schema::projection(
             &budget,
             self.name(),

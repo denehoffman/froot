@@ -361,7 +361,47 @@ impl Plan {
         field: &FieldHandle,
         catalog: &SourceCatalog,
     ) -> Result<(Self, FieldHandle), Error> {
-        let inventory = &tree.metadata.branches;
+        let mut plan = Self::for_field(&tree.metadata.branches, field, catalog)?;
+        let budget = tree.file.memory_budget();
+        let mut bound = 0;
+        let mut projection = Projection {
+            inventory: &tree.metadata.branches,
+            selected: field.index,
+            budget: &budget,
+            members: &mut plan.members,
+            next: &mut bound,
+        };
+        let element = projection.record(plan.master)?;
+        plan.validate_members(tree, catalog)?;
+        let schema = Schema::record(
+            &budget,
+            tree.name(),
+            &[RecordField {
+                name: field.name(),
+                value: FieldType::Sequence(&element),
+            }],
+        )?;
+        Ok((plan, schema.field_at(0).expect("one selected sequence")))
+    }
+
+    pub(in crate::ttree) fn prepare_selected<S: ByteSource>(
+        tree: &TTree<'_, S>,
+        field: &FieldHandle,
+        selected: &[usize],
+        catalog: &SourceCatalog,
+    ) -> Result<Self, Error> {
+        let mut plan = Self::for_field(&tree.metadata.branches, field, catalog)?;
+        let mut members = plan.members.iter_mut();
+        bind_selected(&tree.metadata.branches, plan.master, selected, &mut members);
+        plan.validate_members(tree, catalog)?;
+        Ok(plan)
+    }
+
+    fn for_field(
+        inventory: &Inventory,
+        field: &FieldHandle,
+        catalog: &SourceCatalog,
+    ) -> Result<Self, Error> {
         let binding = qualified(inventory, field.index);
         let master = binding.clones_root.expect("split clones projection");
         let source = qualified(inventory, master)
@@ -375,20 +415,21 @@ impl Plan {
                     0,
                 )
             })?;
+        Ok(Self {
+            master,
+            source,
+            members: [None; MAX_MEMBERS],
+        })
+    }
+
+    fn validate_members<S: ByteSource>(
+        &self,
+        tree: &TTree<'_, S>,
+        catalog: &SourceCatalog,
+    ) -> Result<(), Error> {
         let budget = tree.file.memory_budget();
-        let mut members = [None; MAX_MEMBERS];
-        let mut selected = 0;
-        let mut projection = Projection {
-            inventory,
-            selected: field.index,
-            budget: &budget,
-            members: &mut members,
-            next: &mut selected,
-        };
-        let element = projection.record(master)?;
-        for branch in
-            std::iter::once(master).chain(members.iter().flatten().map(|binding| binding.branch))
-        {
+        let inventory = &tree.metadata.branches;
+        for (branch, _) in self.branches() {
             validate_index(
                 &tree.metadata,
                 inventory.as_slice()[branch],
@@ -398,22 +439,7 @@ impl Plan {
             )?;
             validate_selection(inventory, branch, catalog)?;
         }
-        let schema = Schema::record(
-            &budget,
-            tree.name(),
-            &[RecordField {
-                name: field.name(),
-                value: FieldType::Sequence(&element),
-            }],
-        )?;
-        Ok((
-            Self {
-                master,
-                source,
-                members,
-            },
-            schema.field_at(0).expect("one selected sequence"),
-        ))
+        Ok(())
     }
 
     pub(in crate::ttree) fn decode<S: ByteSource>(
@@ -670,6 +696,31 @@ impl Projection<'_> {
             qualified(self.inventory, index).value_class.name(),
             &fields[..length],
         )
+    }
+}
+
+fn bind_selected(
+    inventory: &Inventory,
+    index: usize,
+    selected: &[usize],
+    members: &mut std::slice::IterMut<'_, Option<Binding>>,
+) {
+    let element = inventory.as_slice()[index]
+        .element
+        .expect("logical split record");
+    for child in element
+        .children
+        .iter()
+        .filter(|child| selected.binary_search(child).is_ok())
+    {
+        if let Some(spec) = qualified(inventory, child).clones_column {
+            *members.next().expect("qualified split member count") = Some(Binding {
+                branch: child,
+                spec,
+            });
+        } else {
+            bind_selected(inventory, child, selected, members);
+        }
     }
 }
 
