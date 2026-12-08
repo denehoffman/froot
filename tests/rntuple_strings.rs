@@ -236,7 +236,8 @@ fn reserves_string_page_locations_before_writes_and_finishes_with_that_budget() 
     )
     .unwrap();
     let data = value(4);
-    let input = [RNTupleInput::Bytes(&[data.as_slice()])];
+    let rows = [data.as_slice()];
+    let input = [RNTupleInput::Bytes(&rows)];
     let budget = writer.memory_budget();
     let baseline = budget.snapshot();
     budget.set_limit(baseline.retained_bytes).unwrap();

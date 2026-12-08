@@ -2,6 +2,7 @@
 name = "froot"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 
 [features]
 default = ["zlib", "lz4", "zstd", "lzma"]

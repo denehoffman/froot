@@ -10,6 +10,9 @@ manifest. The matrix runs offline and requires only the checked-in ROOT files.
 python3 -B tests/fixtures/codec_profiles/matrix.py --report /tmp/froot-codecs.json
 ```
 
+The `--compile-only` mode is the [MSRV discovery predicate](../../../docs/research/ttree-linux-qualification.md).
+It type-checks the repository and consumer targets with the same feature selections.
+
 The sixteen explicit feature sets run the external consumer, the TTree codec
 and RNTuple integrity suites, doctests, and the four writer examples. The
 consumer exercises `ByteSource`, `EventMapping`, `WriterInputMapping`, and

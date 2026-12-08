@@ -43,6 +43,18 @@ def command(*args, capture=False):
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
+def select_rustup_toolchain():
+    selected = ENV.get("RUSTUP_TOOLCHAIN")
+    if selected:
+        # Rustup launches this Python script with an override, but standalone
+        # Cargo and rustc binaries earlier on PATH do not honor that override.
+        cargo_path = command("rustup", "which", "--toolchain", selected, "cargo", capture=True)
+        bin_dir = Path(cargo_path.strip()).parent
+        ENV["PATH"] = str(bin_dir) + os.pathsep + ENV.get("PATH", "")
+        ENV["RUSTC"] = str(bin_dir / "rustc")
+        ENV["RUSTDOC"] = str(bin_dir / "rustdoc")
+
+
 def cargo(operation, manifest, *args, capture=False):
     return command("cargo", operation, "--locked", "--offline", "--manifest-path",
                    manifest, *args, capture=capture)
@@ -210,9 +222,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", type=Path, default=REPO / "target" / "codec-profiles")
     parser.add_argument("--report", type=Path, help="write the verified graph and provenance as JSON")
+    parser.add_argument("--compile-only", action="store_true",
+                        help="check all targets without executing tests or examples")
     args = parser.parse_args()
     if not __debug__:
         parser.error("the matrix requires Python assertions")
+    if args.compile_only and args.report:
+        parser.error("the qualification report requires the runtime matrix")
+    select_rustup_toolchain()
     rustc = command("rustc", "-vV", capture=True).strip().splitlines()
     if f"host: {TARGET}" not in rustc:
         parser.error(f"the qualified matrix must run on {TARGET}")
@@ -222,25 +239,31 @@ def main():
     target_flags = ("--target", TARGET, "--target-dir", target_dir)
 
     cases = {}
+    profiles = []
     for count in range(len(CODECS) + 1):
         for features in combinations(CODECS, count):
-            name = "+".join(features) or "none"
-            print(f"\n== {name} ==", flush=True)
-            flags = feature_flags(features)
-            codecs = set(features)
-            nodes = graph(flags, codecs, False)
-            cases[name] = {"features": {name: features for name, (_, features) in nodes.items()},
-                           **external_tests(target_flags, flags, nodes)}
-            repository_tests(target_flags, flags, target_dir)
-
-    print("\n== consumer defaults and unified default edge ==", flush=True)
-    for name, flags, default_edge in (
-        ("consumer-default", [], False),
-        ("unified-default-edge", feature_flags(("lz4", "default-edge")), True),
-    ):
-        nodes = graph(flags, set(CODECS), default_edge)
+            profiles.append(("+".join(features) or "none", feature_flags(features),
+                             set(features), False, True))
+    profiles.extend((
+        ("consumer-default", [], set(CODECS), False, False),
+        ("unified-default-edge", feature_flags(("lz4", "default-edge")), set(CODECS), True, False),
+    ))
+    for name, flags, codecs, default_edge, check_repository in profiles:
+        print(f"\n== {name} ==", flush=True)
+        if args.compile_only:
+            if check_repository:
+                cargo("check", REPO / "Cargo.toml", *target_flags, *flags, "--all-targets")
+            cargo("check", CONSUMER / "Cargo.toml", *target_flags, *flags, "--all-targets")
+            continue
+        nodes = graph(flags, codecs, default_edge)
         cases[name] = {"features": {name: features for name, (_, features) in nodes.items()},
                        **external_tests(target_flags, flags, nodes)}
+        if check_repository:
+            repository_tests(target_flags, flags, target_dir)
+
+    if args.compile_only:
+        print("Compiled 16 codec profiles, consumer defaults, and a unified default dependency edge.")
+        return
 
     lock_path = CONSUMER / "Cargo.lock"
     report = {"target": TARGET, "rustc": rustc, "cargo": command("cargo", "--version", capture=True).strip(),
