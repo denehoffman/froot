@@ -1,0 +1,53 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "compact_source": {
+    "prefix_sha256": "5447acfa84f47510a1741be1fb0f5f9bd9adff0d10a5ea54403ce0c8d71486ba",
+    "suffix_sha256": "af1486717600d41e976649db0a0599b915db80655e4d465398308a2ca084a20f",
+    "suffix_offset": 4294971392
+  },
+  "root_output": {
+    "before": {
+      "directory": 309,
+      "index": 4294987017,
+      "child": 420,
+      "child_key_version": 4
+    },
+    "after": {
+      "directory": 4294971392,
+      "index": 4294987137,
+      "child": 4294971509,
+      "child_key_version": 1004
+    },
+    "file": {
+      "extent": 4294987334,
+      "streamer_info": 4294972553,
+      "index": 4294986746,
+      "early_basket": 505,
+      "late_basket": 4294971605,
+      "version": 1064004
+    }
+  },
+  "froot_output": {
+    "before": {
+      "directory": 309,
+      "index": 4303460952,
+      "child": 414,
+      "child_key_version": 4
+    },
+    "after": {
+      "directory": 4303405356,
+      "index": 4303461066,
+      "child": 4303405468,
+      "child_key_version": 1004
+    },
+    "file": {
+      "extent": 4303461258,
+      "streamer_info": 4303406468,
+      "index": 4303422590,
+      "early_basket": 499,
+      "late_basket": 4303405564,
+      "version": 1064004
+    }
+  }
+}

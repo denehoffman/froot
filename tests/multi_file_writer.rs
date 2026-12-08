@@ -185,7 +185,7 @@ fn key_and_tree_additions_use_one_retryable_budget() {
 }
 
 #[test]
-fn standalone_keys_share_the_small_file_extent_limit() {
+fn standalone_keys_can_reserve_output_across_the_wide_position_transition() {
     let mut writer = MultiFileWriter::new(
         Cursor::new(Vec::new()),
         WriteOptions::new(1_000_000, 2).unwrap(),
@@ -200,17 +200,12 @@ fn standalone_keys_share_the_small_file_extent_limit() {
     writer
         .add_object(&root, b"first", target, &registry)
         .unwrap();
-    let before = writer.accounting().retained_bytes;
-    let error = writer
+    writer
         .add_object(&root, b"second", target, &registry)
-        .err()
         .unwrap();
-    assert_eq!(error.kind, ErrorKind::InvalidRequest);
-    assert_eq!(error.context, "small-file writer format limit");
-    assert_eq!(writer.accounting().retained_bytes, before);
     assert_eq!(writer.state(), WriterState::Open);
     writer
-        .add_scalar_tree(&root, b"second", b"x", PrimitiveType::I32)
+        .add_scalar_tree(&root, b"events", b"x", PrimitiveType::I32)
         .unwrap();
     writer.abort().unwrap();
 }

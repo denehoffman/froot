@@ -333,7 +333,7 @@ struct PendingSize {
 fn overflow() -> Error {
     Error::codec(
         ErrorKind::InvalidRequest,
-        "counted tree exceeds small-file or extent limits",
+        "counted tree exceeds record or file extent limits",
     )
 }
 
@@ -394,7 +394,7 @@ impl TreeMetadata<'_> {
     }
 
     fn size(&self) -> Result<usize, Error> {
-        let key = encode::key_bytes(b"TTree", self.tree, b"", false) as u64;
+        let key = encode::key_bytes(b"TTree", self.tree, b"", true) as u64;
         let mut counter = encode::Counter::default();
         counter.seek(SeekFrom::Start(key)).map_err(|_| overflow())?;
         let mut encoder = Encoder {
@@ -807,7 +807,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 .ok_or_else(overflow)?;
             metadata_body = metadata_body
                 .checked_add(added_index)
-                .filter(|&size| size + tree_key < 0x4000_0000)
+                .filter(|&size| size + tree_key + 8 < 0x4000_0000)
                 .ok_or_else(overflow)?;
             end = end
                 .checked_add(needed.payload_bytes)
@@ -816,15 +816,15 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             output_body = output_body.max(needed.body);
             reserve(branch, needed)?;
         }
-        let finish_bytes = 2 * tree_key
+        let finish_bytes = 2 * (tree_key + 8)
             + metadata_body
             + info_bytes
-            + encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
-            + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
-            + 14;
+            + encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", true)
+            + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", true)
+            + 30;
         if end
             .checked_add(finish_bytes as u64)
-            .is_none_or(|total| total >= encode::SMALL_FILE_LIMIT)
+            .is_none_or(|total| total > encode::MAX_FILE_EXTENT)
         {
             return Err(overflow());
         }
@@ -1070,7 +1070,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 extent: self.extent,
                 progress,
                 schema: self.schema.clone(),
-                file_version: 64004,
+                file_version: encode::file_version(self.extent),
             }),
             Err(error) => Err(WriteFailure {
                 destination,

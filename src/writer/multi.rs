@@ -278,7 +278,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             receipt: Some(receipt),
             target_count: 0,
             declarations: classes,
-            index_bytes: (2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 14)
+            index_bytes: (2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", true) + 30)
                 as u64,
             extent: encode::PREFIX_END,
             entries: 0,
@@ -333,8 +333,8 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         )?;
         let start = self.extent;
         let location = self.location(&pending.key, start);
-        let header = encode::key_bytes(b"TDirectory", name, b"", false);
-        let index_growth = (2 * header + 4) as u64;
+        let header = encode::key_bytes(b"TDirectory", name, b"", location.wide());
+        let index_growth = (header + encode::key_bytes(b"TDirectory", name, b"", true) + 12) as u64;
         let output_growth = index_growth + (header + 60) as u64;
         check_extent(
             start,
@@ -687,7 +687,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 progress,
                 entries,
                 owner: self.owner,
-                file_version: 64004,
+                file_version: encode::file_version(self.extent),
             }),
             Err(error) => Err(WriteFailure {
                 destination,
@@ -818,7 +818,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             .map(|storage| BudgetArray::empty_slots(&self.budget, storage.as_slice().len()))
             .transpose()?;
         let declarations = classes.as_ref().unwrap_or(&self.declarations);
-        let index_growth = encode::key_bytes(target.key_class(), name, b"", false) as u64;
+        let index_growth = encode::key_bytes(target.key_class(), name, b"", true) as u64;
         let output_growth = index_growth + target.remaining_output()?;
         check_extent(
             self.extent,
@@ -856,7 +856,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         if name.is_empty()
             || name.contains(&0)
             || title.len() > i16::MAX as usize
-            || encode::key_bytes(class, name, title, false) > i16::MAX as usize
+            || encode::key_bytes(class, name, title, true) > i16::MAX as usize
         {
             return Err(Error::codec(
                 ErrorKind::InvalidRequest,
@@ -1018,7 +1018,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             .enumerate()
             .filter(|(index, _)| Some(*index) != selected)
             .try_fold(
-                self.index_bytes + catalogue.record_bytes,
+                self.index_bytes + catalogue.record_bytes + 8,
                 |total, (_, target)| Ok(total + target.remaining_output()?),
             )
     }
@@ -1114,7 +1114,10 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             };
             let target = targets[target_index].as_mut().expect("registered target");
             let record = target.final_key()?;
-            check_extent(output.pos, (record.header_bytes() + record.decoded) as u64)?;
+            check_extent(
+                output.pos,
+                (record.header_bytes(location.wide()) + record.decoded) as u64,
+            )?;
             let payload = record.write_in(&mut output, location, self.compression.as_mut())?;
             let key = keys[index].as_mut().expect("registered key");
             key.seek = location.seek;
@@ -1133,8 +1136,12 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             decoded: info_bytes - info_header,
             body: KeyBody::SharedStreamerInfo(classes),
         };
-        check_extent(info, info_bytes as u64)?;
+        check_extent(
+            info,
+            (catalogue.header_bytes(info > encode::SMALL_FILE_LIMIT) + catalogue.decoded) as u64,
+        )?;
         catalogue.write(&mut output, None)?;
+        let info_bytes = (output.pos - info) as u32;
         let mut listed = 0;
         for directory in 0..=self.key_count {
             if directory != 0
@@ -1152,25 +1159,16 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             listed += list;
             write_directory(&mut output, directory, children, keys, targets).map_err(failure)?;
         }
-        let free = output.pos;
-        let free_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 10;
-        check_extent(free, free_bytes as u64)?;
-        let end = free + free_bytes as u64;
+        let (free, free_bytes, end) = output.free_list().map_err(failure)?;
         output
-            .key(b"TFile", encode::FILE_NAME, b"", free, encode::BEGIN, 10)
-            .and_then(|()| output.u16(1))
-            .and_then(|()| output.u32(end as u32))
-            .and_then(|()| output.u32(encode::SMALL_FILE_LIMIT as u32))
-            .and_then(|()| {
-                output.header(
-                    end,
-                    free,
-                    free_bytes as u32,
-                    info,
-                    info_bytes as u32,
-                    self.config.compression.settings(),
-                )
-            })
+            .header(
+                end,
+                free,
+                free_bytes,
+                info,
+                info_bytes,
+                self.config.compression.settings(),
+            )
             .and_then(|()| output.seek(end))
             .map_err(failure)?;
         self.extent = end;
@@ -1197,27 +1195,48 @@ fn write_directory<W: Write + Seek>(
         let key = keys[directory - 1].as_ref().expect("registered directory");
         let name = key.name.as_slice();
         let class = b"TDirectory".as_slice();
+        let parent = directory_seek(keys, key.directory);
+        let location = KeyLocation {
+            seek,
+            parent,
+            cycle: 1,
+        };
         (
             class,
             name,
-            encode::key_bytes(class, name, b"", false) as u32,
-            directory_seek(keys, key.directory),
+            encode::key_bytes(class, name, b"", location.wide()) as u32,
+            parent,
         )
     };
     let list = output.pos;
+    let list_location = KeyLocation {
+        seek: list,
+        parent: seek,
+        cycle: 1,
+    };
+    let padding = if list > encode::SMALL_FILE_LIMIT {
+        8
+    } else {
+        0
+    };
     let body = children
         .iter()
-        .try_fold(4usize, |bytes, &index| {
+        .try_fold(4usize + padding, |bytes, &index| {
             let key = keys[index].as_ref().expect("registered key");
+            let location = KeyLocation {
+                seek: key.seek,
+                parent: seek,
+                cycle: key.wire_cycle(),
+            };
             bytes.checked_add(encode::key_bytes(
                 key.class(targets),
                 key.name.as_slice(),
                 key.title.as_slice(),
-                false,
+                location.wide(),
             ))
         })
         .ok_or_else(|| io::Error::other("directory key list size overflow"))?;
-    let list_bytes = encode::key_bytes(class, name, b"", false) + body;
+    let list_bytes = encode::key_bytes(class, name, b"", list_location.wide()) + body;
     check_extent(list, list_bytes as u64).map_err(io::Error::other)?;
     output.key(class, name, b"", list, seek, body)?;
     output.u32(children.len() as u32)?;
@@ -1236,6 +1255,7 @@ fn write_directory<W: Write + Seek>(
             key.payload,
         )?;
     }
+    output.bytes(&[0; 8][..padding])?;
     let end = output.pos;
     output.seek(seek + u64::from(name_bytes))?;
     output.directory_header(DirectoryHeader {
@@ -1272,13 +1292,13 @@ fn check_handle(owner: &Rc<Reservation>, handle: &Handle) -> Result<usize, Error
 pub(super) fn check_extent(offset: u64, bytes: u64) -> Result<(), Error> {
     if offset
         .checked_add(bytes)
-        .is_some_and(|end| end < encode::SMALL_FILE_LIMIT)
+        .is_some_and(|end| end <= encode::MAX_FILE_EXTENT)
     {
         Ok(())
     } else {
         Err(Error::new(
             ErrorKind::InvalidRequest,
-            "small-file writer format limit",
+            "ROOT writer file extent",
             offset,
             bytes,
         ))

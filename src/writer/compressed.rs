@@ -169,8 +169,8 @@ pub(super) fn write_basket<W: Write + Seek>(
 }
 
 pub(super) fn metadata_stage(tree_key: usize, tree_body: usize, info_body: usize) -> usize {
-    (tree_key + tree_body)
-        .max(encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false) + info_body)
+    (tree_key + 8 + tree_body)
+        .max(encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", true) + info_body)
 }
 
 pub(super) enum KeyBody<'a> {
@@ -215,8 +215,8 @@ pub(super) struct KeyRecord<'a> {
     pub body: KeyBody<'a>,
 }
 impl KeyRecord<'_> {
-    pub(super) fn header_bytes(&self) -> usize {
-        encode::key_bytes(self.class, self.name, self.title, false)
+    pub(super) fn header_bytes(&self, wide: bool) -> usize {
+        encode::key_bytes(self.class, self.name, self.title, wide)
     }
     pub(super) fn header<W: Write + Seek>(
         &self,
@@ -270,7 +270,7 @@ impl KeyRecord<'_> {
                 _ => {
                     // Bootstrap relative object tags from the same key position
                     // in the staging buffer as in the raw serializer.
-                    let header = self.header_bytes();
+                    let header = self.header_bytes(location.wide());
                     let size = header.checked_add(self.decoded).ok_or_else(|| {
                         Error::new(
                             ErrorKind::InvalidRequest,
@@ -353,12 +353,15 @@ pub(super) fn finalize<W: Write + Seek>(
     };
     let size = key.write(&mut e, compression.as_deref_mut())?;
     let info = e.pos;
-    let info_size = catalogue.write(&mut e, compression)?;
-    let info_bytes = catalogue.header_bytes() + info_size.stored;
+    catalogue.write(&mut e, compression)?;
+    let info_bytes = (e.pos - info) as u32;
     (|| {
         let list = e.pos;
-        let list_body = 4 + key.header_bytes();
-        let list_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + list_body;
+        let list_wide = list > encode::SMALL_FILE_LIMIT;
+        let list_body = 4
+            + key.header_bytes(tree_offset > encode::SMALL_FILE_LIMIT)
+            + if list_wide { 8 } else { 0 };
+        let list_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", list_wide) + list_body;
         e.key(
             b"TFile",
             encode::FILE_NAME,
@@ -369,23 +372,13 @@ pub(super) fn finalize<W: Write + Seek>(
         )?;
         e.u32(1)?;
         key.header(&mut e, tree_offset, size)?;
-        let free = e.pos;
-        let free_bytes = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false) + 10;
-        let end = free + free_bytes as u64;
-        e.key(b"TFile", encode::FILE_NAME, b"", free, encode::BEGIN, 10)?;
-        e.u16(1)?;
-        e.u32(end as u32)?;
-        e.u32(encode::SMALL_FILE_LIMIT as u32)?;
+        if list_wide {
+            e.bytes(&[0; 8])?;
+        }
+        let (free, free_bytes, end) = e.free_list()?;
         e.seek(encode::BEGIN + encode::NAME_BYTES as u64)?;
         e.directory(list, list_bytes as u32)?;
-        e.header(
-            end,
-            free,
-            free_bytes as u32,
-            info,
-            info_bytes as u32,
-            settings,
-        )?;
+        e.header(end, free, free_bytes, info, info_bytes, settings)?;
         e.seek(end)?;
         Ok(end)
     })()

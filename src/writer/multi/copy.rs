@@ -87,7 +87,8 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             decoded,
             body: KeyBody::Value(&object),
         };
-        let header = record.header_bytes();
+        let location = self.location(&pending.key, offset);
+        let header = record.header_bytes(location.wide());
         check_extent(
             offset,
             self.remaining_output(None, catalogue.as_ref().unwrap_or(&self.declarations))?
@@ -105,7 +106,6 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 .expect("zlib workspace")
                 .apply(growth);
         }
-        let location = self.location(&pending.key, offset);
         let mut output = Encoder {
             sink: self.destination.as_mut().expect("writer destination"),
             pos: offset,

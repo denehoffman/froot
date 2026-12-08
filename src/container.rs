@@ -6,10 +6,8 @@ use std::{io, path::Path, rc::Rc};
 // Fixed byte arrays used while opening. Parsing uses borrowed metadata slices.
 const OPEN_BYTES: u64 = 64 + 60;
 
-/// An opened file owner. This initial slice inspects root key descriptors from
-/// finalized ROOT 6.40.04 small files (32-bit positions, directory 5, key 4).
-/// Directory navigation and lookup are explicit. TTree opening adds the
-/// separately documented uncompressed scalar i32 payload profile.
+/// An opened file owner for finalized ROOT 6.40.04 files with narrow or wide
+/// positions. Directory navigation and lookup are explicit.
 pub struct RootFile<S> {
     source: ReadSource<S>,
     version: u32,
@@ -48,27 +46,38 @@ impl<S: ByteSource> RootFile<S> {
             return Err(wire.bad("ROOT magic"));
         }
         let version = wire.u32()?;
-        if version != 64004 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "file version (requires ROOT 6.40.04 small-file layout)",
-                4,
-                4,
-            ));
-        }
+        let wide = match version {
+            64_004 => false,
+            1_064_004 => true,
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "file version (requires ROOT 6.40.04)",
+                    4,
+                    4,
+                ));
+            }
+        };
         let begin = u64::from(wire.u32()?);
-        let end = u64::from(wire.u32()?);
-        wire.take(12)?; // free-list seek, size and count
+        let end = wire.position_value(wide)?;
+        wire.position_value(wide)?; // free-list seek
+        wire.take(8)?; // free-list size and count
         let name_bytes = u64::from(wire.u32()?);
-        if wire.take(1)? != [4] {
+        let units_at = wire.position as u64;
+        if wire.take(1)? != [if wide { 8 } else { 4 }] {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "file position width",
-                32,
+                units_at,
                 1,
             ));
         }
-        if begin < 64 || end < begin || end > source.len() || name_bytes < 26 {
+        if begin < 64
+            || end < begin
+            || end > source.len()
+            || end > i64::MAX as u64
+            || name_bytes < 26
+        {
             return Err(wire.bad("invalid file extent or root directory location"));
         }
         let directory_offset = begin
@@ -81,8 +90,8 @@ impl<S: ByteSource> RootFile<S> {
             return Err(wire.bad("root directory outside file extent"));
         }
         // The bootstrap record is ROOT's TFile key, independent of user keys.
-        read(&source, begin, &mut header[..32], "root TFile key")?;
-        let mut bootstrap = Wire::new(&header[..32], begin, "root TFile key");
+        read(&source, begin, &mut header[..40], "root TFile key")?;
+        let mut bootstrap = Wire::new(&header[..40], begin, "root TFile key");
         let numbers = parse_key_numbers(&mut bootstrap)?;
         if bootstrap.string()? != b"TFile"
             || numbers.offset != begin
@@ -101,23 +110,15 @@ impl<S: ByteSource> RootFile<S> {
             "root directory header",
         )?;
         let mut wire = Wire::new(&directory, directory_offset, "root directory header");
-        if wire.u16()? != 5 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "root directory version",
-                directory_offset,
-                2,
-            ));
-        }
-        wire.take(8)?; // creation/modification timestamps
-        let list_bytes = wire.u32()? as usize;
-        if u64::from(wire.u32()?) != name_bytes
-            || u64::from(wire.u32()?) != begin
-            || wire.u32()? != 0
+        let directory = parse_directory(&mut wire)?;
+        if u64::from(directory.name_bytes) != name_bytes
+            || directory.seek != begin
+            || directory.parent != 0
         {
             return Err(wire.bad("inconsistent root directory identity"));
         }
-        let list_offset = u64::from(wire.u32()?);
+        let list_offset = directory.list;
+        let list_bytes = directory.list_bytes;
         if list_offset == 0
             || list_bytes < 30
             || list_offset < begin
@@ -140,7 +141,7 @@ impl<S: ByteSource> RootFile<S> {
             "root key list",
         )?;
         let (list_start, count) =
-            validate_key_list(key_data.as_slice(), list_offset, begin, begin, end)?;
+            validate_key_list(key_data.as_slice(), list_offset, begin, begin, end, wide)?;
         let catalog = KeyCatalog::new(key_data, list_start, list_offset, count, begin)?;
         source.check("opening ROOT source", begin)?;
         Ok(Self {
@@ -189,13 +190,24 @@ impl<S: ByteSource> RootFile<S> {
         self.read_source_catalog(true)
     }
     fn read_source_catalog(&self, allow_empty: bool) -> Result<crate::SourceCatalog, Error> {
+        let (wide, at, width) = if self.version >= 1_000_000 {
+            (true, 45, 12)
+        } else {
+            (false, 37, 8)
+        };
         let _workspace = self
             .accounting
-            .reserve_at(8, "StreamerInfo header workspace", 37)?;
-        let mut location = [0; 8];
-        read(&self.source, 37, &mut location, "StreamerInfo location")?;
-        let offset = u32::from_be_bytes(location[..4].try_into().unwrap()) as u64;
-        let len = u32::from_be_bytes(location[4..].try_into().unwrap()) as usize;
+            .reserve_at(12, "StreamerInfo header workspace", at)?;
+        let mut location = [0; 12];
+        read(
+            &self.source,
+            at,
+            &mut location[..width],
+            "StreamerInfo location",
+        )?;
+        let mut header = Wire::new(&location[..width], at, "StreamerInfo location");
+        let offset = header.position_value(wide)?;
+        let len = header.u32()? as usize;
         if allow_empty && offset == 0 && len == 0 {
             return crate::SourceCatalog::empty(&self.accounting);
         }
@@ -531,24 +543,15 @@ impl<'a, S: ByteSource> Directory<'a, S> {
             "directory header",
         )?;
         let mut wire = Wire::new(&body, body_offset, "directory header");
-        if wire.u16()? != 5 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "directory header version",
-                body_offset,
-                2,
-            ));
-        }
-        wire.take(8)?;
-        let list_bytes = usize::try_from(wire.u32()?)
-            .map_err(|_| wire.bad("directory index length exceeds usize"))?;
-        if wire.u32()? != u32::from(key.key_bytes)
-            || u64::from(wire.u32()?) != key.offset
-            || u64::from(wire.u32()?) != self.offset
+        let directory = parse_directory(&mut wire)?;
+        if directory.name_bytes != u32::from(key.key_bytes)
+            || directory.seek != key.offset
+            || directory.parent != self.offset
         {
             return Err(wire.bad("inconsistent directory identity"));
         }
-        let list_offset = u64::from(wire.u32()?);
+        let list_offset = directory.list;
+        let list_bytes = directory.list_bytes;
         if (list_offset == 0) != (list_bytes == 0)
             || (list_offset != 0
                 && (list_bytes < 30
@@ -580,6 +583,7 @@ impl<'a, S: ByteSource> Directory<'a, S> {
                 key.offset,
                 self.file.root_offset,
                 self.file.end,
+                self.file.version >= 1_000_000,
             )?
         };
         let catalog = KeyCatalog::new(bytes, start, list_offset, count, key.offset)?;
@@ -882,6 +886,7 @@ fn validate_key_list(
     parent: u64,
     begin: u64,
     end: u64,
+    wide_file: bool,
 ) -> Result<(usize, usize), Error> {
     let mut list = Wire::new(bytes, offset, "directory key list");
     let list_key = parse_key(&mut list)?;
@@ -916,7 +921,8 @@ fn validate_key_list(
             return Err(list.bad("key record outside directory or file extent"));
         }
     }
-    if list.remaining() != 0 {
+    // ROOT reserves eight additional bytes for indexes written in large files.
+    if list.remaining() != 0 && !(wide_file && list.remaining() == 8) {
         return Err(list.bad("trailing key list bytes"));
     }
     Ok((start, count))
@@ -932,17 +938,59 @@ struct KeyNumbers {
     parent_offset: u64,
 }
 
+struct DirectoryNumbers {
+    name_bytes: u32,
+    list_bytes: usize,
+    seek: u64,
+    parent: u64,
+    list: u64,
+}
+
+fn parse_directory(wire: &mut Wire<'_>) -> Result<DirectoryNumbers, Error> {
+    let wide = match wire.u16()? {
+        5 => false,
+        1005 => true,
+        _ => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "directory header version",
+                wire.origin,
+                2,
+            ));
+        }
+    };
+    wire.take(8)?; // creation/modification timestamps
+    let list_bytes = wire.u32()? as usize;
+    let name_bytes = wire.u32()?;
+    let seek = wire.position_value(wide)?;
+    let parent = wire.position_value(wide)?;
+    let list = wire.position_value(wide)?;
+    Ok(DirectoryNumbers {
+        name_bytes,
+        list_bytes,
+        seek,
+        parent,
+        list,
+    })
+}
+
+pub(crate) const KEY_PARENT_LIMIT: u64 = 1 << 48;
+
 fn parse_key_numbers(wire: &mut Wire<'_>) -> Result<KeyNumbers, Error> {
     let start = wire.position;
     let record_bytes = wire.u32()?;
-    if wire.u16()? != 4 {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            "ROOT key version",
-            wire.origin + start as u64 + 4,
-            2,
-        ));
-    }
+    let wide = match wire.u16()? {
+        4 => false,
+        1004 => true,
+        _ => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "ROOT key version",
+                wire.origin + start as u64 + 4,
+                2,
+            ));
+        }
+    };
     let object_bytes = wire.u32()?;
     wire.take(4)?; // timestamp
     let key_bytes = wire.u16()?;
@@ -951,11 +999,19 @@ fn parse_key_numbers(wire: &mut Wire<'_>) -> Result<KeyNumbers, Error> {
     let cycle = stored_cycle
         .checked_abs()
         .ok_or_else(|| wire.bad("invalid key cycle magnitude"))?;
-    let offset = u64::from(wire.u32()?);
-    let parent_offset = u64::from(wire.u32()?);
+    let offset = wire.position_value(wide)?;
+    let parent_offset = wire.position_value(wide)?;
+    if parent_offset >= KEY_PARENT_LIMIT {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "ROOT key process-ID offset",
+            wire.origin + start as u64 + 26,
+            8,
+        ));
+    }
     if record_bytes > i32::MAX as u32
         || object_bytes > i32::MAX as u32
-        || key_bytes < 26
+        || key_bytes < if wide { 34 } else { 26 }
         || key_bytes > i16::MAX as u16
         || record_bytes < u32::from(key_bytes)
         || cycle == 0
@@ -1022,6 +1078,13 @@ impl<'a> Wire<'a> {
     fn u32(&mut self) -> Result<u32, Error> {
         let bytes = self.take(4)?;
         Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+    fn position_value(&mut self, wide: bool) -> Result<u64, Error> {
+        if wide {
+            Ok(u64::from_be_bytes(self.take(8)?.try_into().unwrap()))
+        } else {
+            Ok(u64::from(self.u32()?))
+        }
     }
     fn string(&mut self) -> Result<&'a [u8], Error> {
         let prefix = self.take(1)?[0];

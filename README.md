@@ -1090,8 +1090,8 @@ bytes are deleted/truncated by abort. Drop performs no I/O or finalization.
 Caller input, destination storage, allocator overhead and bounded diagnostics
 are excluded from the working-memory limit. Retained schemas keep their charges.
 
-This writer profile uses small-file positions below ROOT's 2,000,000,000-byte
-boundary, cycle 1, ordinary scalar baskets and the pinned built-in
+This TTree writer selects narrow or wide ROOT positions as the file grows. It
+uses cycle 1, ordinary scalar baskets, and the pinned built-in
 class declarations. It writes a deterministic timestamp and nil file UUID;
 reference graphs and process-ID transport are outside this profile. Multiple
 datasets/directories, other values/codecs, append/update, path publication and

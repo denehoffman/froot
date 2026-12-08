@@ -859,7 +859,7 @@ impl<W: Write + Seek> FileWriter<W> {
         if entries > i64::MAX as u64 || baskets > 0x3fffffff / 20 - 1 {
             return Err(Error::new(
                 ErrorKind::InvalidRequest,
-                "small-file writer format limit",
+                "ROOT tree entry or basket count",
                 self.extent,
                 0,
             ));
@@ -885,13 +885,14 @@ impl<W: Write + Seek> FileWriter<W> {
             .size(self.extra_declarations())
             .map_err(|cause| Error::io("measuring class metadata", self.extent, 0, cause))?;
         let other_output = self.coordinated_tail.unwrap_or_else(|| {
-            (encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
+            (encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", true)
                 + info
-                + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
+                + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", true)
                 + tree_key
-                + 14) as u64
+                + 8
+                + 30) as u64
         });
-        let finish = (tree_key + tree_body) as u64 + other_output;
+        let finish = (tree_key + 8 + tree_body) as u64 + other_output;
         let end = self
             .extent
             .checked_add((rows as u64).saturating_mul(
@@ -901,10 +902,10 @@ impl<W: Write + Seek> FileWriter<W> {
                 n.checked_add(((baskets - self.baskets) as u64).saturating_mul(header as u64))
             })
             .and_then(|n| n.checked_add(finish));
-        if end.is_none_or(|n| n >= encode::SMALL_FILE_LIMIT) {
+        if end.is_none_or(|n| n > encode::MAX_FILE_EXTENT) {
             return Err(Error::new(
                 ErrorKind::InvalidRequest,
-                "small-file writer format limit",
+                "ROOT writer file extent",
                 self.extent,
                 0,
             ));
@@ -1279,7 +1280,7 @@ impl<W: Write + Seek> FileWriter<W> {
 
     fn remaining_output(&self) -> Result<u64, Error> {
         let names = self.names();
-        let header = encode::key_bytes(self.key_class(), names.tree, b"", false);
+        let header = encode::key_bytes(self.key_class(), names.tree, b"", true);
         if let Some(record) = self.record.as_ref().filter(|record| record.standalone) {
             let body = if self.entries == 0 {
                 record.encoder.encoded_capacity()
@@ -1412,7 +1413,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 extent: self.extent,
                 progress,
                 schema: self.schema.clone(),
-                file_version: 64004,
+                file_version: encode::file_version(self.extent),
             }),
             Err(error) => Err(WriteFailure {
                 destination,

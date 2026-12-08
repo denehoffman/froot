@@ -1509,17 +1509,30 @@ impl BasketView {
         let branch = branch.physical_name(names);
         let mut b = Wire::new(raw, offset);
         let record = b.u32()? as usize;
-        if b.u16()? != 1004 {
-            return Err(b.unsupported("basket key version"));
-        }
+        let wide = match b.u16()? {
+            4 => false,
+            1004 => true,
+            _ => return Err(b.unsupported("basket key version")),
+        };
         let object_bytes = b.u32()? as usize;
         b.take(4)?;
         let key_bytes = b.u16()? as usize;
         b.take(2)?;
-        if b.u64()? != offset {
+        let position = |wire: &mut Wire<'_>| {
+            if wide {
+                wire.u64()
+            } else {
+                wire.u32().map(u64::from)
+            }
+        };
+        if position(&mut b)? != offset {
             return Err(b.bad("basket key self position"));
         }
-        if b.u64()? != file.source_begin() {
+        let parent = position(&mut b)?;
+        if parent >= crate::container::KEY_PARENT_LIMIT {
+            return Err(b.unsupported("basket key process-ID offset"));
+        }
+        if parent != file.source_begin() {
             return Err(b.bad("basket parent directory identity"));
         }
         if b.string()? != b"TBasket" || b.string()? != branch || b.string()? != tree {

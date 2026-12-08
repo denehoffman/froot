@@ -5,12 +5,26 @@ pub(super) const BEGIN: u64 = 100;
 pub(super) const NAME_BYTES: u32 = 56;
 pub(super) const PREFIX_END: u64 = BEGIN + NAME_BYTES as u64 + 60;
 pub(super) const SMALL_FILE_LIMIT: u64 = 2_000_000_000;
+pub(super) const MAX_FILE_EXTENT: u64 = crate::container::KEY_PARENT_LIMIT - 1;
+pub(super) const fn file_version(end: u64) -> u32 {
+    if end > SMALL_FILE_LIMIT {
+        1_064_004
+    } else {
+        64_004
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct KeyLocation {
     pub seek: u64,
     pub parent: u64,
     pub cycle: i16,
+}
+
+impl KeyLocation {
+    pub(super) fn wide(self) -> bool {
+        self.seek > SMALL_FILE_LIMIT || self.parent > SMALL_FILE_LIMIT
+    }
 }
 
 pub(super) struct DirectoryHeader {
@@ -279,15 +293,26 @@ impl<W: Write + Seek> Encoder<'_, W> {
         location: KeyLocation,
         body: PayloadSize,
     ) -> io::Result<()> {
-        let key = key_bytes(class, name, title, false);
+        let wide = location.wide();
+        let key = key_bytes(class, name, title, wide);
+        if key > i16::MAX as usize
+            || body.decoded > i32::MAX as usize
+            || body.stored > i32::MAX as usize - key
+            || location.parent >= crate::container::KEY_PARENT_LIMIT
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ROOT key exceeds record width",
+            ));
+        }
         self.u32((key + body.stored) as u32)?;
-        self.u16(4)?;
+        self.u16(if wide { 1004 } else { 4 })?;
         self.u32(body.decoded as u32)?;
         self.u32(0x7c420000)?;
         self.u16(key as u16)?;
         self.u16(location.cycle as u16)?;
-        self.u32(location.seek as u32)?;
-        self.u32(location.parent as u32)?;
+        self.file_position(location.seek, wide)?;
+        self.file_position(location.parent, wide)?;
         self.string(class)?;
         self.string(name)?;
         self.string(title)
@@ -301,22 +326,60 @@ impl<W: Write + Seek> Encoder<'_, W> {
         info_bytes: u32,
         compression: u32,
     ) -> io::Result<()> {
+        let wide = end > SMALL_FILE_LIMIT;
         self.seek(0)?;
         self.bytes(b"root")?;
-        self.u32(64004)?;
+        self.u32(file_version(end))?;
         self.u32(BEGIN as u32)?;
-        self.u32(end as u32)?;
-        self.u32(free as u32)?;
+        self.file_position(end, wide)?;
+        self.file_position(free, wide)?;
         self.u32(free_bytes)?;
         self.u32(u32::from(free != 0))?;
         self.u32(NAME_BYTES)?;
-        self.u8(4)?;
+        self.u8(if wide { 8 } else { 4 })?;
         self.u32(compression)?;
-        self.u32(info as u32)?;
+        self.file_position(info, wide)?;
         self.u32(info_bytes)?;
         self.u16(1)?;
         self.bytes(&[0; 16])?;
-        self.bytes(&[0; 37])
+        self.bytes(&[0; 37][..(BEGIN - self.pos) as usize])
+    }
+    fn file_position(&mut self, position: u64, wide: bool) -> io::Result<()> {
+        if wide {
+            self.u64(position)
+        } else {
+            let position = u32::try_from(position).map_err(io::Error::other)?;
+            self.u32(position)
+        }
+    }
+
+    pub(super) fn free_list(&mut self) -> io::Result<(u64, u32, u64)> {
+        let free = self.pos;
+        let location = KeyLocation {
+            seek: free,
+            parent: BEGIN,
+            cycle: 1,
+        };
+        let key = key_bytes(b"TFile", FILE_NAME, b"", location.wide());
+        let wide = free + key as u64 + 10 > SMALL_FILE_LIMIT;
+        let body = if wide { 18 } else { 10 };
+        let end = free + (key + body) as u64;
+        if end > MAX_FILE_EXTENT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ROOT free list exceeds file extent",
+            ));
+        }
+        let last = if wide {
+            (end + 1_000_000_000).min(MAX_FILE_EXTENT)
+        } else {
+            SMALL_FILE_LIMIT
+        };
+        self.located_key(b"TFile", FILE_NAME, b"", location, PayloadSize::raw(body))?;
+        self.u16(if wide { 1001 } else { 1 })?;
+        self.file_position(end, wide)?;
+        self.file_position(last, wide)?;
+        Ok((free, (key + body) as u32, end))
     }
     pub fn directory(&mut self, list: u64, list_bytes: u32) -> io::Result<()> {
         self.directory_header(DirectoryHeader {
@@ -331,17 +394,18 @@ impl<W: Write + Seek> Encoder<'_, W> {
         })
     }
     pub(super) fn directory_header(&mut self, header: DirectoryHeader) -> io::Result<()> {
-        self.u16(5)?;
+        let wide = header.location.wide() || header.list > SMALL_FILE_LIMIT;
+        self.u16(if wide { 1005 } else { 5 })?;
         self.u32(0x7c420000)?;
         self.u32(0x7c420000)?;
         self.u32(header.list_bytes)?;
         self.u32(header.name_bytes)?;
-        self.u32(header.location.seek as u32)?;
-        self.u32(header.location.parent as u32)?;
-        self.u32(header.list as u32)?;
+        self.file_position(header.location.seek, wide)?;
+        self.file_position(header.location.parent, wide)?;
+        self.file_position(header.list, wide)?;
         self.u16(1)?;
         self.bytes(&[0; 16])?;
-        self.bytes(&[0; 12])
+        if wide { Ok(()) } else { self.bytes(&[0; 12]) }
     }
     pub fn prefix(&mut self, compression: u32) -> io::Result<()> {
         self.header(0, 0, 0, 0, 0, compression)?;
@@ -685,7 +749,7 @@ pub(super) fn tree_size(
     index: &[BasketIndex],
     entries: u64,
 ) -> io::Result<usize> {
-    let key = key_bytes(b"TTree", names.tree, b"", false) as u64;
+    let key = key_bytes(b"TTree", names.tree, b"", true) as u64;
     let mut counter = Counter::default();
     counter.seek(SeekFrom::Start(key))?;
     let mut e = Encoder {

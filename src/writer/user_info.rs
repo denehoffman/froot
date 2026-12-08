@@ -764,11 +764,11 @@ impl<W: Write + Seek> FileWriter<W> {
                 .map_err(|cause| {
                     Error::io("measuring UserInfo declarations", self.extent, 0, cause)
                 })?;
-            let other = (encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
+            let other = (encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", true)
                 + info_body
-                + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
-                + encode::key_bytes(b"TTree", names.tree, b"", false)
-                + 14) as u64;
+                + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", true)
+                + encode::key_bytes(b"TTree", names.tree, b"", true)
+                + 30) as u64;
             let growth = self.admit_user_info(
                 &names,
                 self.compression.as_ref(),
@@ -831,7 +831,7 @@ impl<W: Write + Seek> FileWriter<W> {
             )
         })?;
         let tree_key = encode::key_bytes(b"TTree", names.tree, b"", false);
-        let output = self.remaining_output_for(names, tree_body, tree_key)?;
+        let output = self.remaining_output_for(names, tree_body, tree_key + 8)?;
         super::multi::check_extent(extent, other_output + output)?;
         compression
             .map(|compression| {
