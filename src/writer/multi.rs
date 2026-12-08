@@ -1,7 +1,7 @@
 use super::{
     Aborted, Durability, FileWriter, FixedLeaf, KeyBody, KeyRecord, RecordRequest, TargetRequest,
-    WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterConfig, WriterInput,
-    WriterInputMapping, WriterState, ZlibOutput, check_empty,
+    UserInfoBuilder, WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage,
+    WriterConfig, WriterInput, WriterInputMapping, WriterState, ZlibOutput, check_empty,
     encode::{self, DirectoryHeader, Encoder, KeyLocation, PayloadSize},
     metadata, open_compression,
     output::Output,
@@ -101,8 +101,8 @@ struct KeyStorage {
     order: BudgetArray<usize>,
 }
 
-struct Declarations {
-    classes: BudgetArray<Option<&'static metadata::Class>>,
+pub(super) struct Declarations {
+    pub(super) classes: BudgetArray<Option<&'static metadata::Class>>,
     record_bytes: u64,
     _scope: Reservation,
 }
@@ -439,6 +439,89 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         values: PrimitiveSlice<'_>,
     ) -> Result<(), WriteError> {
         self.access(&dataset.0, true, |target| target.append_scalars(values))
+    }
+
+    /// Set or replace a tree's UserInfo, or clear it with `None`.
+    pub fn set_user_info(
+        &mut self,
+        dataset: &DatasetHandle,
+        input: Option<&UserInfoBuilder<'_>>,
+    ) -> Result<(), WriteError> {
+        self.set_user_info_with_registry(dataset, input, &EncoderRegistry::standard())
+    }
+
+    /// Attach UserInfo containing records bound through the supplied encoder registry.
+    pub fn set_user_info_with_registry(
+        &mut self,
+        dataset: &DatasetHandle,
+        input: Option<&UserInfoBuilder<'_>>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.check_open()?;
+        let index = check_handle(&self.owner, &dataset.0)
+            .map_err(|error| self.with_progress(error.into()))?;
+        let target = self.target(&dataset.0)?;
+        let prepared = (|| {
+            let snapshot = target.prepare_user_info(input, registry)?;
+            let extra = target.extra_declarations_for(snapshot.as_ref());
+            let catalogue = if extra == target.extra_declarations() {
+                None
+            } else {
+                let classes = self.targets.as_slice()[..self.target_count]
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .flat_map(|(position, target)| {
+                        let extra = if position == index {
+                            extra
+                        } else {
+                            target.extra_declarations()
+                        };
+                        target
+                            .metadata_profile()
+                            .classes()
+                            .chain(extra.iter().flatten().copied())
+                    });
+                declarations(
+                    &self.budget,
+                    &[],
+                    metadata::Profile::Fixed(0).classes().chain(classes),
+                )?
+            };
+            let tail = self.remaining_output(
+                Some(index),
+                catalogue.as_ref().unwrap_or(&self.declarations),
+            )?;
+            let names = target.names_with_user_info(snapshot.as_ref());
+            let info = target.metadata_profile().size(extra).map_err(|cause| {
+                Error::io("measuring UserInfo declarations", self.extent, 0, cause)
+            })?;
+            let growth = target.admit_user_info(
+                &names,
+                self.compression.as_ref(),
+                info,
+                tail,
+                self.extent,
+            )?;
+            Ok((snapshot, catalogue, growth))
+        })()
+        .map_err(|error| self.with_progress(target.preflight_error(error)))?;
+        self.check_cancelled("accepting coordinated TTree UserInfo")?;
+        let (snapshot, catalogue, growth) = prepared;
+        self.targets.as_mut_slice()[index]
+            .as_mut()
+            .expect("validated target")
+            .user_info = snapshot;
+        if let Some(catalogue) = catalogue {
+            self.declarations = catalogue;
+        }
+        if let Some(growth) = growth {
+            self.compression
+                .as_mut()
+                .expect("zlib workspace")
+                .apply(growth);
+        }
+        Ok(())
     }
 
     /// Append a mapping to a tree owned by this file writer.
@@ -1091,7 +1174,7 @@ fn check_handle(owner: &Rc<Reservation>, handle: &Handle) -> Result<usize, Error
     }
 }
 
-fn check_extent(offset: u64, bytes: u64) -> Result<(), Error> {
+pub(super) fn check_extent(offset: u64, bytes: u64) -> Result<(), Error> {
     if offset
         .checked_add(bytes)
         .is_some_and(|end| end < encode::SMALL_FILE_LIMIT)
@@ -1146,7 +1229,7 @@ fn replace_slots<T>(
     }
 }
 
-fn declarations(
+pub(super) fn declarations(
     budget: &MemoryBudget,
     existing: &[Option<&'static metadata::Class>],
     incoming: impl Iterator<Item = &'static metadata::Class> + Clone,

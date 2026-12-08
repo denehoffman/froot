@@ -27,6 +27,8 @@ pub use rntuple::{
     RNTupleWriter,
 };
 mod strings;
+mod user_info;
+pub use user_info::{UserInfoBuilder, UserInfoProperties, UserInfoTarget};
 mod vector_metadata;
 mod vectors;
 use crate::resources::BudgetArray;
@@ -291,6 +293,7 @@ pub struct FileWriter<W> {
     record: Option<RecordTarget>,
     fixed: Option<fixed::Target>,
     cstring: Option<strings::CStringTarget>,
+    user_info: Option<user_info::Snapshot>,
     index: BudgetArray<BasketIndex>,
     baskets: usize,
     entries: u64,
@@ -668,6 +671,7 @@ impl<W: Write + Seek> FileWriter<W> {
             record,
             fixed,
             cstring,
+            user_info: None,
             index,
             baskets: 0,
             entries: 0,
@@ -778,8 +782,12 @@ impl<W: Write + Seek> FileWriter<W> {
         self.index.release();
         self._finish.release();
         self.compression = None;
+        self.user_info = None;
     }
     fn names(&self) -> Names<'_> {
+        self.names_with_user_info(self.user_info.as_ref())
+    }
+    fn names_with_user_info<'a>(&'a self, user_info: Option<&'a user_info::Snapshot>) -> Names<'a> {
         Names {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
@@ -788,6 +796,7 @@ impl<W: Write + Seek> FileWriter<W> {
             cstring: self.cstring.map(|target| target.extent),
             scalar: self.scalar,
             compression: self.compression_settings,
+            user_info,
             class: self
                 .record
                 .as_ref()
@@ -1180,6 +1189,7 @@ impl<W: Write + Seek> FileWriter<W> {
             cstring: self.cstring.map(|target| target.extent),
             scalar: self.scalar,
             compression: self.compression_settings,
+            user_info: None,
             class: self
                 .record
                 .as_ref()
@@ -1246,6 +1256,16 @@ impl<W: Write + Seek> FileWriter<W> {
         }
     }
     fn extra_declarations(&self) -> &[Option<&'static metadata::Class>] {
+        self.extra_declarations_for(self.user_info.as_ref())
+    }
+    fn extra_declarations_for<'a>(
+        &'a self,
+        snapshot: Option<&'a user_info::Snapshot>,
+    ) -> &'a [Option<&'static metadata::Class>] {
+        let base = self.base_extra_declarations();
+        snapshot.map_or(base, |snapshot| snapshot.declarations_or(base))
+    }
+    fn base_extra_declarations(&self) -> &[Option<&'static metadata::Class>] {
         self.record
             .as_ref()
             .map_or(&[], |record| record.declarations.as_slice())
@@ -1272,7 +1292,16 @@ impl<W: Write + Seek> FileWriter<W> {
         let index = &self.index.as_slice()[..self.baskets + pending];
         let tree = encode::tree_size(&names, index, self.entries)
             .map_err(|cause| Error::io("measuring pending tree output", self.extent, 0, cause))?;
-        let basket = if pending == 0 {
+        self.remaining_output_for(&names, tree, header)
+    }
+
+    fn remaining_output_for(
+        &self,
+        names: &Names<'_>,
+        tree: usize,
+        header: usize,
+    ) -> Result<u64, Error> {
+        let basket = if self.pending_rows == 0 {
             0
         } else {
             let offsets = if self.has_offsets() {
@@ -1280,7 +1309,7 @@ impl<W: Write + Seek> FileWriter<W> {
             } else {
                 0
             };
-            encode::basket_key_bytes(&names) + self.used + offsets
+            encode::basket_key_bytes(names) + self.used + offsets
         };
         Ok((header + tree + basket) as u64)
     }

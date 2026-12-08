@@ -27,8 +27,9 @@ manifest records the raw offsets used by the Rust test to simulate a four-byte
 reads back the files through ROOT. The C++ verifier inspects the persisted
 `fUserInfo` member directly so observing an absent list leaves it absent. The
 Python verifier independently inspects the tree payloads and checks the readback
-against `manifest.json`. Run `--check` for the ROOT-free manifest and file hash
-check.
+against `manifest.json`. It also generates raw and zlib files with the Rust
+writer and verifies their event values and UserInfo through ROOT. Run `--check`
+for the ROOT-free manifest and file hash check.
 
 ```sh
 python3 tests/fixtures/ttree_user_info/verify.py --check

@@ -37,6 +37,7 @@ pub(super) struct Names<'a> {
     pub class: Option<&'a [u8]>,
     pub fixed: Option<&'a super::fixed::Target>,
     pub cstring: Option<usize>,
+    pub user_info: Option<&'a super::user_info::Snapshot>,
 }
 impl<'a> Names<'a> {
     fn native_branch(&self) -> Option<(crate::MetadataClass<'static>, u32)> {
@@ -434,7 +435,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
             self.u32(references.leaf(leaf, CounterReference::default())?)?;
         }
         self.end_frame(aliases)?;
-        self.tree_footer(tree)
+        self.tree_footer(tree, names.user_info)
     }
 
     pub(super) fn tree_header(
@@ -480,10 +481,20 @@ impl<W: Write + Seek> Encoder<'_, W> {
         Ok(tree)
     }
 
-    pub(super) fn tree_footer(&mut self, tree: u64) -> io::Result<()> {
-        for _ in 0..7 {
+    pub(super) fn tree_footer(
+        &mut self,
+        tree: u64,
+        user_info: Option<&super::user_info::Snapshot>,
+    ) -> io::Result<()> {
+        for _ in 0..5 {
             self.u32(0)?;
         }
+        if let Some(info) = user_info {
+            info.emit(self)?;
+        } else {
+            self.u32(0)?;
+        }
+        self.u32(0)?;
         self.end_frame(tree)
     }
 
@@ -682,6 +693,21 @@ pub(super) fn tree_size(
         pos: key,
         base: 0,
     };
-    e.tree(names, index, entries)?;
-    Ok((e.pos - key) as usize)
+    let without_info = Names {
+        user_info: None,
+        ..*names
+    };
+    e.tree(&without_info, index, entries)?;
+    let base = (e.pos - key) as usize;
+    let Some(info) = names.user_info else {
+        return Ok(base);
+    };
+    let size = base + info.added_tree_bytes();
+    if key + size as u64 >= 0x4000_0000 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "UserInfo exceeds TTree metadata framing",
+        ));
+    }
+    Ok(size)
 }

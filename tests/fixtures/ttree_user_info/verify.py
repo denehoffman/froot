@@ -2,6 +2,7 @@
 """Cross-check TTree-owned UserInfo readback and wire references with pinned ROOT."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shlex
 import struct
@@ -239,6 +240,22 @@ def main(mode):
             subprocess.run([parameters, "generate", PARAMETERS], check=True)
         sources = {profile: inspect(exe, path) for profile, path in FILES.items()}
         numeric = inspect_parameters(parameters, PARAMETERS)
+        if mode == "--verify":
+            subprocess.run(
+                ["cargo", "test", "--locked", "--offline", "--features", "zlib",
+                 "--test", "ttree_write_user_info"],
+                cwd=DIRECTORY.parents[2],
+                env={**os.environ, "FROOT_USER_INFO_WRITE_OUTPUT": temporary},
+                check=True,
+            )
+            subprocess.run([parameters, "verify-single", Path(temporary) / "single.root"], check=True)
+            for profile in FILES:
+                subprocess.run(
+                    [parameters, "verify-written", Path(temporary) / f"written-{profile}.root",
+                     DIRECTORY.parent / "physics" / "physics.root"],
+                    check=True,
+                )
+                subprocess.run([parameters, "verify-counted", Path(temporary) / f"counted-{profile}.root"], check=True)
     assert sources["raw"]["trees"]["events"]["transport"] == "raw"
     assert sources["zlib"]["trees"]["events"]["transport"] == "zlib"
     for name in sources["raw"]["trees"]:

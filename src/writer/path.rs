@@ -2,8 +2,8 @@ mod staging;
 
 use super::{
     DatasetHandle, DirectoryHandle, Durability, KeyCycle, LeafValues, MultiFileWriter,
-    MultiFinished, ObjectHandle, TreeWriteTarget, WriteError, WriteOptions, WriteProgress,
-    WriteStage, WriterInput, WriterInputMapping, WriterState,
+    MultiFinished, ObjectHandle, TreeWriteTarget, UserInfoBuilder, WriteError, WriteOptions,
+    WriteProgress, WriteStage, WriterInput, WriterInputMapping, WriterState,
 };
 use crate::{
     Accounting, EncodeTarget, EncoderRegistry, Error, ErrorKind, MemoryBudget, PreparedEncoder,
@@ -312,6 +312,26 @@ impl PathWriter {
         values: PrimitiveSlice<'_>,
     ) -> Result<(), WriteError> {
         self.writer.append_scalars(dataset, values)
+    }
+
+    /// Set or replace a staged tree's UserInfo, or clear it with `None`.
+    pub fn set_user_info(
+        &mut self,
+        dataset: &DatasetHandle,
+        input: Option<&UserInfoBuilder<'_>>,
+    ) -> Result<(), WriteError> {
+        self.writer.set_user_info(dataset, input)
+    }
+
+    /// Attach UserInfo containing records bound through the supplied encoder registry.
+    pub fn set_user_info_with_registry(
+        &mut self,
+        dataset: &DatasetHandle,
+        input: Option<&UserInfoBuilder<'_>>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.writer
+            .set_user_info_with_registry(dataset, input, registry)
     }
 
     /// Append a mapping to a tree in the staged file.

@@ -338,6 +338,8 @@ pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
     crate::vector::VectorClass::named(name).is_some()
         || crate::StringEncoding::named(name).is_some()
         || name == b"TLeafC"
+        || name == USER_STRING.name
+        || USER_PARAMETERS.iter().any(|(class, _)| class.name == name)
         || Profile::Clones
             .classes()
             .chain(&EXTRA_LEAVES)
@@ -364,6 +366,99 @@ pub(crate) fn declaration(name: &[u8], version: u16) -> Option<&'static Class> {
         .chain(super::vector_metadata::CLASSES)
         .find(|class| class.name == name && class.version == version as u32)
 }
+
+pub(super) const USER_STRING: Class = Class::new(
+    b"TObjString",
+    1,
+    2626570240,
+    &[
+        Element::tobject_base(),
+        Element::internal_string(b"fString", b"wrapped TString"),
+    ],
+);
+
+const PARAMETER_NAME: Element = Element::internal_string(b"fName", b"");
+const PARAMETER_BASE: Element = Element::tobject_base();
+pub(super) const USER_PARAMETERS: &[(&Class, PrimitiveType)] = &[
+    (
+        &Class::new(
+            b"TParameter<bool>",
+            2,
+            3329780652,
+            &[
+                PARAMETER_BASE,
+                PARAMETER_NAME,
+                Element::scalar(b"fVal", b"", PrimitiveType::Bool),
+            ],
+        ),
+        PrimitiveType::Bool,
+    ),
+    (
+        &Class::new(
+            b"TParameter<float>",
+            2,
+            1396280242,
+            &[
+                PARAMETER_BASE,
+                PARAMETER_NAME,
+                Element::scalar(b"fVal", b"", PrimitiveType::F32),
+            ],
+        ),
+        PrimitiveType::F32,
+    ),
+    (
+        &Class::new(
+            b"TParameter<double>",
+            2,
+            1968899544,
+            &[
+                PARAMETER_BASE,
+                PARAMETER_NAME,
+                Element::scalar(b"fVal", b"", PrimitiveType::F64),
+            ],
+        ),
+        PrimitiveType::F64,
+    ),
+    (
+        &Class::new(
+            b"TParameter<int>",
+            2,
+            4270151672,
+            &[
+                PARAMETER_BASE,
+                PARAMETER_NAME,
+                Element::scalar(b"fVal", b"", PrimitiveType::I32),
+            ],
+        ),
+        PrimitiveType::I32,
+    ),
+    (
+        &Class::new(
+            b"TParameter<long>",
+            2,
+            2441802020,
+            &[
+                PARAMETER_BASE,
+                PARAMETER_NAME,
+                Element::member(b"TStreamerBasicType", b"fVal", b"", b"long", 4, 8),
+            ],
+        ),
+        PrimitiveType::I64,
+    ),
+    (
+        &Class::new(
+            b"TParameter<Long64_t>",
+            2,
+            3647805264,
+            &[
+                PARAMETER_BASE,
+                PARAMETER_NAME,
+                Element::scalar(b"fVal", b"", PrimitiveType::I64),
+            ],
+        ),
+        PrimitiveType::I64,
+    ),
+];
 pub(super) fn target_schema(
     budget: &crate::MemoryBudget,
     tree: &[u8],

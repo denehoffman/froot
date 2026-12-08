@@ -7,6 +7,7 @@
 #include <TROOT.h>
 #include <TStreamerElement.h>
 #include <TStreamerInfo.h>
+#include <TLorentzVector.h>
 #include <TTree.h>
 
 #include <bit>
@@ -124,12 +125,136 @@ void verify(const char *path)
     delete key;
 }
 
+TList *storedUserInfo(TTree &tree)
+{
+    const auto offset = TTree::Class()->GetDataMemberOffset("fUserInfo");
+    assert(offset >= 0);
+    return *reinterpret_cast<TList **>(reinterpret_cast<char *>(&tree) + offset);
+}
+
+void verifyWritten(const char *path, const char *physicsPath)
+{
+    TFile file(path, "READ");
+    assert(!file.IsZombie() && !file.TestBit(TFile::kRecovered));
+    const std::unique_ptr<TTree> events(file.Get<TTree>("events"));
+    const std::unique_ptr<TTree> empty(file.Get<TTree>("empty"));
+    const std::unique_ptr<TTree> absent(file.Get<TTree>("absent"));
+    assert(events && events->GetEntries() == 4);
+    assert(empty && empty->GetEntries() == 3);
+    assert(absent && absent->GetEntries() == 3 && storedUserInfo(*absent) == nullptr);
+    auto *emptyList = storedUserInfo(*empty);
+    assert(emptyList && emptyList->IsEmpty() && std::string_view(emptyList->GetName()) == "present empty");
+    int event = 0;
+    assert(events->SetBranchAddress("value", &event) == 0);
+    for (int i = 0; i < 4; ++i) {
+        assert(events->GetEntry(i) > 0 && event == (i == 3 ? 11 : 3 + 2 * i));
+    }
+
+    auto *list = storedUserInfo(*events);
+    assert(list && list->GetEntries() == 11 && list->At(0) == list->At(10));
+    assert(std::string_view(list->GetName()) == "ordered info");
+    assert(list->GetUniqueID() == 712 && list->TestBits(flags) == BIT(17));
+    check<bool>(list->At(0), "dupe", true, 301, BIT(17));
+    check<float>(list->At(1), "float", floatBits, 302, BIT(18));
+    check<double>(list->At(2), "double", doubleBits, 303, BIT(16));
+    check<int>(list->At(3), "integer", -101, 304, 0);
+    check<Long_t>(list->At(4), "long\xfe", longValue, 305, BIT(19));
+    check<Long64_t>(list->At(5), "int64", long64Value, 306, BIT(20));
+    assert(list->At(6) != list->At(7));
+    for (int i : {6, 7}) {
+        const auto *named = dynamic_cast<const TNamed *>(list->At(i));
+        assert(named && std::string_view(named->GetName()) == "dupe");
+        assert(std::string_view(named->GetTitle()) == "title\xff");
+    }
+    const auto *text = dynamic_cast<const TObjString *>(list->At(8));
+    assert(text && std::string_view(text->GetString().Data(), text->GetString().Length())
+        == std::string_view("A\0\x80\xffZ", 5));
+    const auto *vector = dynamic_cast<const TLorentzVector *>(list->At(9));
+    TFile physics(physicsPath, "READ");
+    const std::unique_ptr<TLorentzVector> expected(physics.Get<TLorentzVector>("p4"));
+    assert(vector && expected);
+    assert(vector->E() == expected->E() && vector->X() == expected->X()
+        && vector->Y() == expected->Y() && vector->Z() == expected->Z());
+    assert(vector->GetUniqueID() == expected->GetUniqueID());
+    assert(vector->TestBits(flags) == expected->TestBits(flags));
+    const auto momentumOffset = TLorentzVector::Class()->GetDataMemberOffset("fP");
+    assert(momentumOffset >= 0);
+    const auto &momentum = *reinterpret_cast<const TVector3 *>(
+        reinterpret_cast<const char *>(vector) + momentumOffset);
+    const auto &expectedMomentum = *reinterpret_cast<const TVector3 *>(
+        reinterpret_cast<const char *>(expected.get()) + momentumOffset);
+    assert(momentum.GetUniqueID() == expectedMomentum.GetUniqueID());
+    assert(momentum.TestBits(flags) == expectedMomentum.TestBits(flags));
+
+    std::string extended(260, 'o');
+    extended[0] = 'L';
+    extended.back() = char(0xfe);
+    const std::string_view options[] = {
+        "parameter", "parameter", "parameter", "parameter", "parameter", "parameter",
+        "named", extended, "text", "record", "alias",
+    };
+    auto *link = list->FirstLink();
+    for (const auto option : options) {
+        assert(link && std::string_view(link->GetAddOption()) == option);
+        link = link->Next();
+    }
+    assert(!link);
+    list->RemoveLast();
+}
+
+void verifySingleWriter(const char *path, bool counted)
+{
+    TFile file(path, "READ");
+    assert(!file.IsZombie() && !file.TestBit(TFile::kRecovered));
+    const std::unique_ptr<TTree> tree(file.Get<TTree>(counted ? "counted" : "events"));
+    assert(tree && tree->GetEntries() == (counted ? 11 : 4));
+    auto *list = storedUserInfo(*tree);
+    assert(list && std::string_view(list->GetName()) == (counted ? "counted metadata" : "accepted metadata"));
+    int value = 0;
+    if (counted) {
+        int count = 0;
+        int data[1] = {};
+        assert(tree->SetBranchAddress("n", &count) == 0);
+        assert(tree->SetBranchAddress("data", data) == 0);
+        for (int i = 0; i < 11; ++i) {
+            assert(tree->GetEntry(i) > 0 && count == 1 && data[0] == 12);
+        }
+        assert(list->GetEntries() == 2 && list->At(0) == list->At(1));
+        const auto *text = dynamic_cast<const TObjString *>(list->At(0));
+        assert(text && std::string_view(text->GetName()) == "attached");
+        assert(std::string_view(list->FirstLink()->GetAddOption()) == "one");
+        assert(std::string_view(list->LastLink()->GetAddOption()) == "two");
+    } else {
+        assert(tree->SetBranchAddress("value", &value) == 0);
+        for (int i = 0; i < 4; ++i) {
+            assert(tree->GetEntry(i) > 0 && value == (i == 3 ? 11 : 3 + 2 * i));
+        }
+        assert(list->GetEntries() == 3 && list->At(0) == list->At(2) && list->At(0) != list->At(1));
+        for (int i : {0, 1}) {
+            const auto *named = dynamic_cast<const TNamed *>(list->At(i));
+            assert(named && std::string_view(named->GetName()) == "source");
+            assert(std::string_view(named->GetTitle()) == "title\xff");
+        }
+        assert(std::string_view(list->FirstLink()->GetAddOption()) == "first");
+        assert(std::string_view(list->FirstLink()->Next()->GetAddOption()) == "equal");
+        assert(std::string_view(list->LastLink()->GetAddOption()) == "alias");
+    }
+    list->RemoveLast();
+}
+
 int main(int argc, char **argv)
 {
-    assert(argc == 3 && gROOT->GetVersionInt() == 64004);
-    if (std::string_view(argv[1]) == "generate") generate(argv[2]);
-    else {
-        assert(std::string_view(argv[1]) == "verify");
-        verify(argv[2]);
+    assert(argc >= 3 && gROOT->GetVersionInt() == 64004);
+    if (std::string_view(argv[1]) == "verify-written") {
+        assert(argc == 4);
+        verifyWritten(argv[2], argv[3]);
+        return 0;
     }
+    assert(argc == 3);
+    const std::string_view mode(argv[1]);
+    if (mode == "generate") generate(argv[2]);
+    else if (mode == "verify") verify(argv[2]);
+    else if (mode == "verify-counted") verifySingleWriter(argv[2], true);
+    else if (mode == "verify-single") verifySingleWriter(argv[2], false);
+    else assert(false);
 }

@@ -51,8 +51,9 @@ pub use writer::{
     MultiFinished, NamedLeaf, ObjectHandle, PathAborted, PathFinished, PathWriteError,
     PathWriteOptions, PathWriteProgress, PathWriter, RNTupleFieldTarget, RNTupleInput,
     RNTupleVariantTag, RNTupleWriteField, RNTupleWriteOptions, RNTupleWriter, ReplacePolicy,
-    TreeWriteTarget, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
-    WriteStage, WriterInput, WriterInputMapping, WriterState,
+    TreeWriteTarget, UserInfoBuilder, UserInfoProperties, UserInfoTarget, WriteCompression,
+    WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterInput,
+    WriterInputMapping, WriterState,
 };
 
 mod decoder;

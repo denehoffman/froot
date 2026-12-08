@@ -113,6 +113,10 @@ fn annotate(
     error
 }
 impl TargetClass {
+    pub(crate) fn declaration(self) -> &'static metadata::Class {
+        self.declaration
+    }
+
     fn same_declaration(self, other: Self) -> bool {
         std::ptr::eq(self.declaration, other.declaration)
             && match (self.external_objects, other.external_objects) {
@@ -679,6 +683,20 @@ pub struct PreparedEncoder {
     data: Rc<PreparedData>,
 }
 impl PreparedEncoder {
+    pub(crate) fn counted_tobject(&self) -> bool {
+        self.data.framing == EncoderFraming::Counted && self.derives_from_tobject()
+    }
+
+    fn derives_from_tobject(&self) -> bool {
+        self.target().name() == b"TObject"
+            || self.target().members().any(|member| {
+                member.element.base_version.is_some()
+                    && self.data.children.iter().flatten().any(|child| {
+                        child.field.name() == member.name() && child.encoder.derives_from_tobject()
+                    })
+            })
+    }
+
     pub(crate) fn extra_declarations(
         &self,
     ) -> Result<crate::resources::BudgetArray<Option<&'static ClassDeclaration>>, Error> {

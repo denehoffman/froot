@@ -1,14 +1,15 @@
 use super::compressed::{self, KeyBody, KeyRecord, ZlibOutput};
 use super::encode::{self, BasketIndex, CounterReference, Encoder, LeafSpec, Names};
 use super::metadata::Profile;
+use super::user_info::{Snapshot, UserInfoBuilder};
 use super::{
     Aborted, Finished, WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage,
     WriterState, open_compression, output::Output,
 };
 use crate::resources::BudgetArray;
 use crate::{
-    Accounting, BudgetBuffer, Error, ErrorKind, MemoryBudget, PrimitiveSlice, PrimitiveType,
-    Reservation, ScalarValue, Schema, Shape,
+    Accounting, BudgetBuffer, EncoderRegistry, Error, ErrorKind, MemoryBudget, PrimitiveSlice,
+    PrimitiveType, Reservation, ScalarValue, Schema, Shape,
 };
 use std::cell::Cell;
 use std::io::{self, Seek, SeekFrom, Write};
@@ -136,6 +137,7 @@ impl Branch {
             class: None,
             fixed: None,
             cstring: None,
+            user_info: None,
         }
     }
 
@@ -292,6 +294,7 @@ impl Branch {
             class: None,
             fixed: None,
             cstring: None,
+            user_info: None,
         };
         let mut index = compressed::write_basket(
             output,
@@ -340,6 +343,7 @@ pub(super) struct TreeMetadata<'a> {
     entries: u64,
     settings: u32,
     maximum: u32,
+    user_info: Option<&'a Snapshot>,
 }
 
 impl TreeMetadata<'_> {
@@ -386,7 +390,7 @@ impl TreeMetadata<'_> {
             output.u32(branch.alias.get())?;
         }
         output.end_frame(leaves)?;
-        output.tree_footer(tree)
+        output.tree_footer(tree, self.user_info)
     }
 
     fn size(&self) -> Result<usize, Error> {
@@ -413,6 +417,7 @@ pub struct CountedTreeWriter<W> {
     settings: u32,
     compression: Option<ZlibOutput>,
     profile: Profile,
+    user_info: Option<Snapshot>,
     info_bytes: usize,
     empty_tree_bytes: usize,
     extent: u64,
@@ -538,6 +543,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 entries: 0,
                 settings,
                 maximum: 0,
+                user_info: None,
             }
             .size()?;
             if let Some(compression) = &mut compression {
@@ -622,6 +628,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             settings,
             compression,
             profile,
+            user_info: None,
             info_bytes,
             empty_tree_bytes,
             extent: encode::PREFIX_END,
@@ -677,6 +684,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 branch.index.release();
             }
             self.compression = None;
+            self.user_info = None;
         }
         let error = self.wrap(error, true);
         self.failure = Some(error.clone());
@@ -740,16 +748,48 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             .filter(|&entries| entries <= i64::MAX as u64)
             .ok_or_else(overflow)?;
         let mut growth = BudgetArray::empty_slots(&self.budget, self.branches.as_slice().len())?;
-        let mut metadata_body = self.empty_tree_bytes;
-        let mut output_body = 0;
-        let mut end = self.extent;
+        let mut slots = growth.as_mut_slice().iter_mut();
+        let compression_growth = self.admit_output(
+            counts,
+            self.user_info.as_ref(),
+            self.info_bytes,
+            |branch, needed| {
+                *slots.next().expect("branch growth slot") =
+                    Some(branch.reserve(&self.budget, needed, self.extent)?);
+                Ok(())
+            },
+        )?;
         for (branch, slot) in self
             .branches
-            .as_slice()
-            .iter()
+            .as_mut_slice()
+            .iter_mut()
             .flatten()
             .zip(growth.as_mut_slice())
         {
+            branch.apply(slot.take().expect("admitted branch growth"));
+        }
+        if let Some(growth) = compression_growth {
+            self.compression
+                .as_mut()
+                .expect("zlib output")
+                .apply(growth);
+        }
+        Ok(())
+    }
+
+    fn admit_output(
+        &self,
+        counts: &[i32],
+        snapshot: Option<&Snapshot>,
+        info_bytes: usize,
+        mut reserve: impl FnMut(&Branch, PendingSize) -> Result<(), Error>,
+    ) -> Result<Option<compressed::BufferGrowth>, Error> {
+        let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
+        let mut metadata_body =
+            self.empty_tree_bytes + snapshot.map_or(0, Snapshot::added_tree_bytes);
+        let mut output_body = 0;
+        let mut end = self.extent;
+        for branch in self.branches.as_slice().iter().flatten() {
             let needed = branch.pending_size(counts)?;
             let header =
                 encode::basket_key_bytes(&branch.names(self.tree.as_slice(), self.settings));
@@ -767,19 +807,18 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 .ok_or_else(overflow)?;
             metadata_body = metadata_body
                 .checked_add(added_index)
-                .filter(|&size| size < 0x4000_0000)
+                .filter(|&size| size + tree_key < 0x4000_0000)
                 .ok_or_else(overflow)?;
             end = end
                 .checked_add(needed.payload_bytes)
                 .and_then(|end| end.checked_add(needed.future as u64 * header as u64))
                 .ok_or_else(overflow)?;
             output_body = output_body.max(needed.body);
-            *slot = Some(branch.reserve(&self.budget, needed, self.extent)?);
+            reserve(branch, needed)?;
         }
-        let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
         let finish_bytes = 2 * tree_key
             + metadata_body
-            + self.info_bytes
+            + info_bytes
             + encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", false)
             + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false)
             + 14;
@@ -789,28 +828,47 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         {
             return Err(overflow());
         }
-        let compression_growth = self
-            .compression
+        self.compression
             .as_ref()
             .map(|compression| {
                 compression.reserve(
                     &self.budget,
-                    output_body.max(metadata_body).max(self.info_bytes),
-                    compressed::metadata_stage(tree_key, metadata_body, self.info_bytes),
+                    output_body.max(metadata_body).max(info_bytes),
+                    compressed::metadata_stage(tree_key, metadata_body, info_bytes),
                     self.extent,
                 )
             })
-            .transpose()?;
-        for (branch, slot) in self
-            .branches
-            .as_mut_slice()
-            .iter_mut()
-            .flatten()
-            .zip(growth.as_mut_slice())
-        {
-            branch.apply(slot.take().expect("admitted branch growth"));
-        }
-        if let Some(growth) = compression_growth {
+            .transpose()
+    }
+
+    /// Set or replace the tree's UserInfo, or clear it with `None`.
+    pub fn set_user_info(&mut self, input: Option<&UserInfoBuilder<'_>>) -> Result<(), WriteError> {
+        self.set_user_info_with_registry(input, &EncoderRegistry::standard())
+    }
+
+    /// Attach UserInfo containing records bound through the supplied encoder registry.
+    pub fn set_user_info_with_registry(
+        &mut self,
+        input: Option<&UserInfoBuilder<'_>>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.check_open()?;
+        let (snapshot, info_bytes, growth) = (|| {
+            let snapshot = input
+                .map(|input| Snapshot::prepare(&self.budget, input, registry, self.profile, &[]))
+                .transpose()?;
+            let extra = snapshot
+                .as_ref()
+                .map_or(&[][..], Snapshot::extra_declarations);
+            let info_bytes = self.profile.size(extra).map_err(|_| overflow())?;
+            let growth = self.admit_output(&[], snapshot.as_ref(), info_bytes, |_, _| Ok(()))?;
+            Ok((snapshot, info_bytes, growth))
+        })()
+        .map_err(|error| self.wrap(error, false))?;
+        self.check_cancelled("accepting counted TTree UserInfo")?;
+        self.user_info = snapshot;
+        self.info_bytes = info_bytes;
+        if let Some(growth) = growth {
             self.compression
                 .as_mut()
                 .expect("zlib output")
@@ -916,6 +974,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             entries: self.entries,
             settings: self.settings,
             maximum: self.maximum,
+            user_info: self.user_info.as_ref(),
         };
         let key = KeyRecord {
             class: b"TTree",
@@ -931,7 +990,10 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             decoded: self.info_bytes,
             body: KeyBody::StreamerInfo {
                 profile: self.profile,
-                extra: &[],
+                extra: self
+                    .user_info
+                    .as_ref()
+                    .map_or(&[][..], Snapshot::extra_declarations),
             },
         };
         self.extent = compressed::finalize(
