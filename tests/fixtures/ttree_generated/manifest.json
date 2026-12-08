@@ -1,0 +1,153 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "valid_generator": "tests/ttree_generated.rs",
+  "mutated_sources": {
+    "root_keys/keys.root": {
+      "bytes": 11867,
+      "sha256": "ee60ca34c2721f2b9dcd0c02c100ecd58b78eda707e28180ab2ec1bea0a78d77",
+      "producer": "root_keys/producer.cxx"
+    },
+    "physics/physics.root": {
+      "bytes": 1830,
+      "sha256": "b4b00a37be6426b1cff1d0f53f6ef9a9912c4814eca6cb8857cd1ba34e8bc315",
+      "producer": "physics/producer.cxx"
+    },
+    "ttree_user_info/events.root": {
+      "bytes": 19450,
+      "sha256": "2e9348f07dcc6a60bb02d9ddb119c700ea80c69adc69d2b4a565f6761f371db0",
+      "producer": "ttree_user_info/producer.cxx"
+    },
+    "ttree_counted/events.root": {
+      "bytes": 19449,
+      "sha256": "44fb7dbd4dbfc243fc6cf179e6ac204ed4aceb7d470dba9f961af3f0c50192c9",
+      "producer": "ttree_counted/producer.cxx"
+    },
+    "codec_profiles/payloads.root": {
+      "bytes": 18675,
+      "sha256": "9ebd515eae8d41760090c3acef7e97815d87d96d1b223637293edf6c58ce32ed",
+      "producer": "codec_profiles/producer.cxx"
+    }
+  },
+  "mutation_trace": {
+    "bytes": 4568,
+    "sha256": "636bc3962fcfa7ff4e05fccc8acc9a42b27ba86bac49677637a0bf4cf7862e75",
+    "cases": 64
+  },
+  "valid_cases": [
+    {
+      "seed": "0x0000000000000000",
+      "codec": "raw",
+      "rows": 0,
+      "artifacts": {
+        "profiles": {
+          "bytes": 19255,
+          "sha256": "0e5ece512238fcfa551d2c2a885af7235b6bcdff5fb389f7bc2289a9fb9d068a"
+        },
+        "counted": {
+          "bytes": 17981,
+          "sha256": "9659df83e9b1b7ba008933e0bf265649add8486ab182e9f26fbbfa7ff0e6cdba"
+        },
+        "expected_values": {
+          "bytes": 2,
+          "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+        }
+      }
+    },
+    {
+      "seed": "0x0000000000000000",
+      "codec": "zlib",
+      "rows": 0,
+      "artifacts": {
+        "profiles": {
+          "bytes": 17593,
+          "sha256": "c50148fd4d88b177a7d903dc947b86cc4a36f6a893da8f8ae3b2e5a041d64bed"
+        },
+        "counted": {
+          "bytes": 4924,
+          "sha256": "64433bf2c9098baa92b03fd577de3f981ee3a98d064ad0dadcb4e811bafdaf60"
+        },
+        "expected_values": {
+          "bytes": 2,
+          "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+        }
+      }
+    },
+    {
+      "seed": "0x0000000000000017",
+      "codec": "raw",
+      "rows": 33,
+      "artifacts": {
+        "profiles": {
+          "bytes": 22079,
+          "sha256": "773a5a707055b53879c4146c9b6d9f732ea50f627484898b78df46028bc502d6"
+        },
+        "counted": {
+          "bytes": 19925,
+          "sha256": "986774495cb50ef1af0492719a98612dbdaf09f94c52e6e6fd8cf2523978d4b4"
+        },
+        "expected_values": {
+          "bytes": 2907,
+          "sha256": "61ba070c259d0900cf7e359032a576753ec078536e25f12b63196db39c578e2a"
+        }
+      }
+    },
+    {
+      "seed": "0x0000000000000017",
+      "codec": "zlib",
+      "rows": 33,
+      "artifacts": {
+        "profiles": {
+          "bytes": 20628,
+          "sha256": "bf9fbeb072fc5587e28818998d4bd3073a1f81d364e6793f160660154603f1de"
+        },
+        "counted": {
+          "bytes": 6813,
+          "sha256": "41bf4eeaee6aa432f7a87c8ceba02740e54b85cffa3a10356d8d82352407da47"
+        },
+        "expected_values": {
+          "bytes": 2907,
+          "sha256": "61ba070c259d0900cf7e359032a576753ec078536e25f12b63196db39c578e2a"
+        }
+      }
+    },
+    {
+      "seed": "0x000000000000c0de",
+      "codec": "raw",
+      "rows": 31,
+      "artifacts": {
+        "profiles": {
+          "bytes": 21585,
+          "sha256": "dc3de33aef9777eac693148acb0035aae32e46f6e5c2218e44f2eb0703842551"
+        },
+        "counted": {
+          "bytes": 20111,
+          "sha256": "43a1cef70c170b798b9e8652f0bc0995d986e858021a4acf4801ed6b47ea7c5d"
+        },
+        "expected_values": {
+          "bytes": 2619,
+          "sha256": "3bf98f8d4f38159fa82ea2684c3a05f2905a4a950c76183397dce08e23d7c478"
+        }
+      }
+    },
+    {
+      "seed": "0x000000000000c0de",
+      "codec": "zlib",
+      "rows": 31,
+      "artifacts": {
+        "profiles": {
+          "bytes": 20114,
+          "sha256": "503968d9ad85dd167c3d936923d30fa2cd81ea5dfeb1508b12f5b162928ad2e5"
+        },
+        "counted": {
+          "bytes": 7152,
+          "sha256": "8b8e5c324c97b78a551fe51c0197fdf6a131b885a827d5743494ed6ed3a10059"
+        },
+        "expected_values": {
+          "bytes": 2619,
+          "sha256": "3bf98f8d4f38159fa82ea2684c3a05f2905a4a950c76183397dce08e23d7c478"
+        }
+      }
+    }
+  ]
+}
