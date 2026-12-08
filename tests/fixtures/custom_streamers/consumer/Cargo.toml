@@ -4,5 +4,14 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["zlib", "lz4", "zstd", "lzma"]
+zlib = ["froot/zlib"]
+lz4 = ["froot/lz4"]
+zstd = ["froot/zstd"]
+lzma = ["froot/lzma"]
+default-edge = ["dep:froot-consumer-default-edge"]
+
 [dependencies]
-froot = { path = "../../../.." }
+froot = { path = "../../../..", default-features = false }
+froot-consumer-default-edge = { path = "default-edge", optional = true }

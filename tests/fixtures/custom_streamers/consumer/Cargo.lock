@@ -46,10 +46,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "froot-consumer-default-edge"
+version = "0.0.0"
+dependencies = [
+ "froot",
+]
+
+[[package]]
 name = "froot-custom-streamer-consumer"
 version = "0.0.0"
 dependencies = [
  "froot",
+ "froot-consumer-default-edge",
 ]
 
 [[package]]
