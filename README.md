@@ -74,6 +74,30 @@ and SplitIndex64. Split indexes reconstruct their offsets within each page.
 Strings pair the index with a Char column. Variants use the 96-bit Switch
 column. Select a field from `schema()` and read into the same
 retained `EventBatch` used for TTree. Use `prepare_mapping()` for a typed view.
+
+`RNTuple::prepare_members` selects literal paths within an admitted native
+top-level field. Read and bind mappings using `plan.field()`. The projected
+schema keeps records, collection offsets, fixed dimensions, and choice states.
+Project a variant as a whole or provide a path through every alternative so
+its tags retain their original meaning.
+
+```rust,ignore
+let nested = ntuple.schema().field_named(b"nested")?.unwrap();
+let plan = ntuple.prepare_members(&nested, &[&[b"_0", b"_1"]])?;
+let mut reader = plan.reader(1..14, 4, 8192)?;
+```
+
+`source_field_id()` maps projected handles to stored field IDs, and
+`physical_columns()` reports required columns and their representation
+alternatives. The reader fetches complete intersecting payload pages and the
+index pages required to interpret their child coordinates. It can combine
+selected ranges across clusters in one contiguous batch. The file budget
+accounts for pages, assembly workspace, and retained batches. When pressure
+prevents a complete entry, `try_next_batch()` returns `ResourceLimit` at the
+same entry so the caller can release retained batches or change the limit and
+retry. The [composite and pressure fixtures](tests/fixtures/rntuple_composites/README.md)
+exercise these reads against pinned ROOT producer data.
+
 Stored projections retain their own field handles. `projection_source()` and
 `alias_columns()` expose the references that share the underlying physical
 storage. The reader selects the active representation independently in each cluster.

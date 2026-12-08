@@ -287,6 +287,30 @@ fn collection_and_string_projections_follow_their_sources() {
         }
     }
     assert_eq!(xs_reader.next_entry(), 18);
+    let selected = ntuple.prepare_members(&points, &[&[b"_0"]]).unwrap();
+    assert!(selected.physical_columns().eq(xs_columns));
+    let x = selected.field().children().unwrap().next().unwrap();
+    let mut reader = selected.reader(1..17, 7, 8192).unwrap();
+    for result in reader.batches() {
+        let batch = result.unwrap();
+        let values = batch
+            .column(selected.field())
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        assert!(values.elements().field_named(b"_1").unwrap().is_none());
+        for (local, row) in batch.entry_range().enumerate() {
+            let view = values.row(local).unwrap();
+            assert_eq!(view.len(), (row % 5) as usize);
+            for slot in 0..view.len() {
+                assert_eq!(
+                    view.row(slot).unwrap().i32(&x).unwrap(),
+                    event(row) - slot as i32 * 9
+                );
+            }
+        }
+    }
+    assert_eq!(reader.next_entry(), 17);
     let length = ntuple.schema().field_named(b"length").unwrap().unwrap();
     let plan = ntuple.prepare(&length).unwrap();
     assert_eq!(plan.physical_columns().count(), 2);

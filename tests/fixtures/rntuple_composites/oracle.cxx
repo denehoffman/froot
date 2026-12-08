@@ -15,6 +15,7 @@
 using Record = std::pair<std::int32_t, std::uint64_t>;
 using Nested = std::vector<std::vector<Record>>;
 using Flat = std::vector<std::array<std::int32_t, 2>>;
+using Pressure = std::pair<std::pair<std::string, Flat>, std::vector<std::uint64_t>>;
 
 constexpr unsigned entries = 15;
 
@@ -72,32 +73,25 @@ void generate(const char *path)
    }
 }
 
-void inspect(const char *path)
+void describe(const ROOT::RNTupleDescriptor &desc, unsigned fields, unsigned columns,
+              unsigned clusters, unsigned clusterEntries)
 {
-   auto reader = ROOT::RNTupleReader::Open("events", path);
-   require(reader->GetNEntries() == entries);
-   auto pair = reader->GetView<Record>("pair");
-   auto records = reader->GetView<Nested>("nested");
-   auto arrays = reader->GetView<Flat>("flat");
-   for (auto i : reader->GetEntryRange())
-      require(pair(i) == value(i) && records(i) == nested(i) && arrays(i) == flat(i));
-   const auto &desc = reader->GetDescriptor();
-   require(desc.GetNPhysicalColumns() == 8 && desc.GetNClusters() == 3);
-   for (unsigned i = 0; i < 11; ++i) {
+   require(desc.GetNPhysicalColumns() == columns && desc.GetNClusters() == clusters);
+   for (unsigned i = 0; i < fields; ++i) {
       const auto &field = desc.GetFieldDescriptor(i);
       std::cout << "field " << i << ' ' << field.GetParentId() << ' '
                 << int(field.GetStructure()) << ' ' << field.GetFieldVersion() << ' '
                 << field.GetTypeVersion() << ' ' << field.GetFieldName() << ' '
                 << field.GetTypeName() << '\n';
    }
-   for (unsigned i = 0; i < 8; ++i) {
+   for (unsigned i = 0; i < columns; ++i) {
       const auto &column = desc.GetColumnDescriptor(i);
       std::cout << "encoding " << i << ' ' << column.GetFieldId() << ' '
                 << int(column.GetType()) << ' ' << column.GetBitsOnStorage() << '\n';
    }
    for (const auto &cluster : desc.GetClusterIterable()) {
-      require(cluster.GetNEntries() == 5);
-      for (unsigned column = 0; column < 8; ++column) {
+      require(cluster.GetNEntries() == clusterEntries);
+      for (unsigned column = 0; column < columns; ++column) {
          const auto &range = cluster.GetColumnRange(column);
          const auto &pages = cluster.GetPageRange(column).GetPageInfos();
          std::cout << "column " << cluster.GetId() << ' ' << column << ' ' << range.GetFirstElementIndex() << ' '
@@ -112,11 +106,67 @@ void inspect(const char *path)
    }
 }
 
+void inspect(const char *path)
+{
+   auto reader = ROOT::RNTupleReader::Open("events", path);
+   require(reader->GetNEntries() == entries);
+   auto pair = reader->GetView<Record>("pair");
+   auto records = reader->GetView<Nested>("nested");
+   auto arrays = reader->GetView<Flat>("flat");
+   for (auto i : reader->GetEntryRange())
+      require(pair(i) == value(i) && records(i) == nested(i) && arrays(i) == flat(i));
+   describe(reader->GetDescriptor(), 11, 8, 3, 5);
+}
+
+Pressure pressure(unsigned row)
+{
+   auto text = row % 3 == 0 ? std::string() : std::string(1, char('a' + row % 26)) + std::string("\0\xff", 2);
+   std::vector<std::uint64_t> big;
+   for (unsigned j = 0; j < 144 + row % 3; ++j)
+      big.push_back((1ULL << 63) + 1000 * row + j);
+   return {{std::move(text), flat(row)}, std::move(big)};
+}
+
+void generatePressure(const char *path)
+{
+   TFile file((std::string(path) + "?reproducible=pressure.root").c_str(), "RECREATE");
+   require(!file.IsZombie());
+   file.SetCompressionSettings(0);
+   auto model = ROOT::RNTupleModel::Create();
+   auto record = model->MakeField<Pressure>("record");
+   ROOT::RNTupleWriteOptions options;
+   options.SetCompression(0);
+   options.SetInitialUnzippedPageSize(16384);
+   options.SetMaxUnzippedPageSize(16384);
+   options.SetEnableSamePageMerging(false);
+   auto writer = ROOT::RNTupleWriter::Append(std::move(model), "events", file, options);
+   for (unsigned i = 0; i < 40; ++i) {
+      *record = pressure(i);
+      writer->Fill();
+      if (i == 19)
+         writer->CommitCluster(true);
+   }
+}
+
+void inspectPressure(const char *path)
+{
+   auto reader = ROOT::RNTupleReader::Open("events", path);
+   require(reader->GetNEntries() == 40);
+   auto record = reader->GetView<Pressure>("record");
+   for (auto i : reader->GetEntryRange())
+      require(record(i) == pressure(i));
+   describe(reader->GetDescriptor(), 8, 6, 2, 20);
+}
+
 int main(int argc, char **argv)
 {
    require(argc == 3);
    if (std::string(argv[1]) == "generate")
       generate(argv[2]);
+   else if (std::string(argv[1]) == "generate-pressure")
+      generatePressure(argv[2]);
+   else if (std::string(argv[1]) == "inspect-pressure")
+      inspectPressure(argv[2]);
    else
       inspect(argv[2]);
 }

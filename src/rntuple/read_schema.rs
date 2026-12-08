@@ -114,6 +114,18 @@ pub(super) enum Selection {
 }
 
 impl Selection {
+    pub(super) fn dependencies(self) -> impl Iterator<Item = RNTuplePhysicalColumn> {
+        let pair = match self {
+            Self::Record(_) => [None, None],
+            Self::Bytes(columns) | Self::Streamed(columns, _) => {
+                [Some(columns.index), Some(columns.bytes)]
+            }
+            Self::PrimitiveSequence { index, child } => [Some(index), Some(child.column)],
+            other => [other.primary(), None],
+        };
+        pair.into_iter().flatten()
+    }
+
     pub(super) fn primary(self) -> Option<RNTuplePhysicalColumn> {
         Some(match self {
             Self::Fixed(fixed) => fixed.column,
@@ -154,9 +166,13 @@ pub(super) struct ReadSchema {
     pub(super) schema: Schema,
     pub(super) fields: BudgetArray<LogicalField>,
     decoders: StreamedBindings,
+    logical_count: usize,
 }
 
 impl ReadSchema {
+    pub(super) fn logical_field(&self, index: usize) -> Option<&LogicalField> {
+        self.fields.as_slice()[..self.logical_count].get(index)
+    }
     pub(super) fn decoder(&self, index: usize) -> Option<&PreparedDecoder> {
         decoder(&self.decoders, index)
     }
@@ -466,6 +482,7 @@ impl ReadSchema {
             schema,
             fields,
             decoders,
+            logical_count: next,
         })
     }
 

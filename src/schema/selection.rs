@@ -25,11 +25,6 @@ impl MemberSelection {
             let mut field = root.clone();
             for &name in *path {
                 retained.as_mut_slice()[field.index] = true;
-                if field.shape() == Some(Shape::Variant) {
-                    return Err(invalid(
-                        "a variant can only be selected with all of its alternatives",
-                    ));
-                }
                 let mut matches = field
                     .children()
                     .into_iter()
@@ -59,6 +54,17 @@ impl MemberSelection {
                 .filter_map(|(i, &keep)| keep.then_some(i)),
         ) {
             *target = source;
+        }
+        for &field in fields.as_slice() {
+            if source.shape_at(field) == Some(Shape::Variant)
+                && source
+                    .fields_for(source.child(field).expect("variant scope"))
+                    .any(|case| !retained.as_slice()[case.index])
+            {
+                return Err(invalid(
+                    "a variant can only be selected with all of its alternatives",
+                ));
+            }
         }
         terminals.as_mut_slice().sort_unstable();
         if terminals

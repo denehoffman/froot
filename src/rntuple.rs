@@ -7,6 +7,7 @@ mod index;
 mod layout;
 pub(crate) mod native;
 mod pages;
+mod projection;
 mod read;
 mod read_schema;
 mod strings;

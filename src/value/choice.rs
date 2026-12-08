@@ -3,8 +3,8 @@ use crate::{Column, Error, FieldHandle, Fields, Schema, Shape, resources::Budget
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct CaseSlot {
-    tag: u8,
-    index: usize,
+    pub(super) tag: u8,
+    pub(super) index: usize,
 }
 
 impl CaseSlot {

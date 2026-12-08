@@ -3,10 +3,11 @@ use super::{
     attributes::AttributeRead,
     index::IndexEncoding,
     pages::{Cluster, ColumnPages, Page, PageList},
+    projection::MemberProjection,
     read_schema::{FixedSelection, Selection},
 };
 use crate::{
-    Error, ErrorKind, EventBatch, FieldHandle, PrimitiveType, ScalarValue,
+    Error, ErrorKind, EventBatch, FieldHandle, PrimitiveType, ScalarValue, Schema,
     io::ByteSource,
     primitive::PrimitiveColumn,
     resources::BudgetArray,
@@ -35,7 +36,96 @@ pub(super) fn decode<S: ByteSource>(
     byte_target: usize,
     previous: Option<&ColumnTails>,
     attributes: Option<AttributeRead>,
+    members: Option<&MemberProjection>,
 ) -> Result<(EventBatch, ColumnTails), Error> {
+    let file = ntuple.file;
+    let budget = file.memory_budget();
+    let before = budget.snapshot().retained_bytes;
+    let charge = EventBatch::reserve_control(&budget)?;
+    let output = members.map_or(field, |members| &members.layout.field);
+    let Segment {
+        mut end,
+        mut storage,
+        mut tails,
+    } = read_segment(
+        ntuple,
+        output,
+        entries.clone(),
+        previous,
+        attributes,
+        members,
+    )?;
+    if members.is_some() && end < entries.end {
+        let max_parts = (entries.end - entries.start) as usize;
+        let mut parts = BudgetArray::empty_slots(&budget, max_parts.min(4))?;
+        parts.as_mut_slice()[0] = Some(storage);
+        let mut count = 1;
+        while end < entries.end {
+            let next = read_segment(
+                ntuple,
+                output,
+                end..entries.end,
+                Some(&tails),
+                attributes,
+                members,
+            )?;
+            end = next.end;
+            tails = next.tails;
+            if count == parts.as_slice().len() {
+                let mut expanded =
+                    BudgetArray::empty_slots(&budget, count.saturating_mul(2).min(max_parts))?;
+                for (new, old) in expanded.as_mut_slice().iter_mut().zip(parts.as_mut_slice()) {
+                    *new = old.take();
+                }
+                parts = expanded;
+            }
+            parts.as_mut_slice()[count] = Some(next.storage);
+            count += 1;
+        }
+        let mut refs = BudgetArray::filled(&budget, count, None, ntuple.key_offset)?;
+        for (reference, part) in refs.as_mut_slice().iter_mut().zip(parts.as_slice()) {
+            *reference = part.as_ref();
+        }
+        storage = RecordStorage::concatenate(output.schema(), refs.as_slice())?;
+    }
+    let rows = (end - entries.start) as usize;
+    if rows > 1 && budget.snapshot().retained_bytes - before > byte_target as u64 {
+        return Err(Error::new(
+            ErrorKind::ResourceLimit,
+            "RNTuple structural batch extent exceeds its target",
+            ntuple.key_offset,
+            0,
+        ));
+    }
+    file.check_cancelled("publishing native RNTuple composite", ntuple.key_offset)?;
+    Ok((
+        EventBatch::structural(
+            output.clone(),
+            field.clone(),
+            None,
+            entries.start,
+            rows,
+            storage,
+            charge,
+        ),
+        tails,
+    ))
+}
+
+struct Segment {
+    end: u64,
+    storage: RecordStorage,
+    tails: ColumnTails,
+}
+
+fn read_segment<S: ByteSource>(
+    ntuple: &RNTuple<'_, S>,
+    output: &FieldHandle,
+    entries: Range<u64>,
+    previous: Option<&ColumnTails>,
+    attributes: Option<AttributeRead>,
+    members: Option<&MemberProjection>,
+) -> Result<Segment, Error> {
     let group = ntuple.groups_for(entries.clone()).next().ok_or_else(|| {
         Error::new(
             ErrorKind::Malformed,
@@ -56,8 +146,7 @@ pub(super) fn decode<S: ByteSource>(
         let end = entries.end.min(cluster.entries.end);
         let rows = (end - entries.start) as usize;
         let budget = file.memory_budget();
-        let before = budget.snapshot().retained_bytes;
-        let charge = EventBatch::reserve_control(&budget)?;
+        let schema = output.schema();
         let mut storage = match attributes {
             Some(read) if !read.include_values => RecordStorage::new_columns(
                 &budget,
@@ -66,11 +155,14 @@ pub(super) fn decode<S: ByteSource>(
                 rows,
             )?,
             Some(_) => RecordStorage::new(&budget, ntuple.schema(), rows)?,
-            None => RecordStorage::new_field(&budget, ntuple.schema(), field.index, rows)?,
+            None => RecordStorage::new_field(&budget, schema, output.index, rows)?,
         };
         let mut tails = BudgetArray::filled(
             &budget,
-            ntuple.physical_columns().len(),
+            members.map_or_else(
+                || ntuple.physical_columns().len(),
+                MemberProjection::lane_count,
+            ),
             None,
             extent.offset,
         )?;
@@ -88,6 +180,8 @@ pub(super) fn decode<S: ByteSource>(
             cluster,
             extent,
             tails: &mut tails,
+            schema,
+            members,
         };
         if let Some(read) = attributes {
             input.read_field(read.start, &domain, &mut storage)?;
@@ -95,28 +189,14 @@ pub(super) fn decode<S: ByteSource>(
             read.validate(&storage, extent)?;
         }
         if attributes.is_none_or(|read| read.include_values) {
-            input.read_field(field.index, &domain, &mut storage)?;
+            input.read_field(output.index, &domain, &mut storage)?;
         }
         crate::value::validate(&mut storage)?;
-        if rows > 1 && budget.snapshot().retained_bytes - before > byte_target as u64 {
-            return Err(extent.error(
-                ErrorKind::ResourceLimit,
-                "RNTuple structural batch extent exceeds its target",
-            ));
-        }
-        file.check_cancelled("publishing native RNTuple composite", ntuple.key_offset)?;
-        return Ok((
-            EventBatch::structural(
-                field.clone(),
-                field.clone(),
-                None,
-                entries.start,
-                rows,
-                storage,
-                charge,
-            ),
+        return Ok(Segment {
+            end,
+            storage,
             tails,
-        ));
+        });
     }
     Err(extent.error(
         ErrorKind::Malformed,
@@ -135,9 +215,20 @@ struct ReadCluster<'a, 'r, 'w, S> {
     cluster: Cluster<'w>,
     extent: RNTupleEnvelopeExtent,
     tails: &'r mut ColumnTails,
+    schema: &'r Schema,
+    members: Option<&'r MemberProjection>,
 }
 
 impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
+    fn selection(&self, field: usize) -> Selection {
+        let source = self
+            .members
+            .map_or(field, |members| members.layout.sources.as_slice()[field]);
+        self.ntuple.read_schema.fields.as_slice()[source]
+            .selection
+            .expect("bound RNTuple composite child")
+    }
+
     fn bad(&self, context: &'static str) -> Error {
         self.extent.error(ErrorKind::Malformed, context)
     }
@@ -148,10 +239,8 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         domain: &Domain,
         storage: &mut RecordStorage,
     ) -> Result<(), Error> {
-        let schema = self.ntuple.schema();
-        let selection = self.ntuple.read_schema.fields.as_slice()[field]
-            .selection
-            .expect("bound RNTuple composite child");
+        let schema = self.schema;
+        let selection = self.selection(field);
         self.ntuple
             .file
             .check_cancelled("reading RNTuple composite field", self.extent.offset)?;
@@ -273,11 +362,6 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             Selection::Sequence(column) => {
                 let index = self.offsets(column, domain)?;
                 let node = schema.child(field).unwrap();
-                let first = schema
-                    .fields_for(node)
-                    .next()
-                    .expect("admitted sequence element");
-                self.check_element_extent(first.index, &index.child)?;
                 let size = *index.offsets.as_slice().last().unwrap();
                 let mut elements =
                     RecordStorage::new_node(&self.ntuple.file.memory_budget(), schema, node, size)?;
@@ -291,8 +375,8 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
     }
 
     fn read_case(&mut self, field: usize, domain: &Domain) -> Result<Option<RecordStorage>, Error> {
-        self.check_element_extent(field, domain)?;
         if domain.selected.is_empty() {
+            self.check_element_extent(field, domain)?;
             return Ok(None);
         }
         let len = usize::try_from(domain.selected.end - domain.selected.start).map_err(|_| {
@@ -301,12 +385,8 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
                 "RNTuple choice exceeds addressable memory",
             )
         })?;
-        let mut storage = RecordStorage::new_field(
-            &self.ntuple.file.memory_budget(),
-            self.ntuple.schema(),
-            field,
-            len,
-        )?;
+        let mut storage =
+            RecordStorage::new_field(&self.ntuple.file.memory_budget(), self.schema, field, len)?;
         self.read_field(field, domain, &mut storage)?;
         Ok(Some(storage))
     }
@@ -384,11 +464,9 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
 
     fn check_element_extent(&self, mut field: usize, domain: &Domain) -> Result<(), Error> {
         loop {
-            let selection = self.ntuple.read_schema.fields.as_slice()[field]
-                .selection
-                .expect("bound sequence element");
+            let selection = self.selection(field);
             if matches!(selection, Selection::Record(_)) {
-                let schema = self.ntuple.schema();
+                let schema = self.schema;
                 field = schema.record_start(schema.child(field).unwrap());
                 continue;
             }
@@ -490,7 +568,11 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             .map_err(|e| self.extent.attribute(e))?;
         let base = column.elements.start;
         let cluster = self.cluster.entries.start;
-        let lane = physical.id.index() as usize;
+        let lane = self
+            .members
+            .map_or(physical.id.index() as usize, |members| {
+                members.lane_slot(physical.id)
+            });
         let previous = self.tails.as_slice()[lane];
         let expected = previous.and_then(|tail| {
             if tail.cluster == cluster {

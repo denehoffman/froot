@@ -1,9 +1,10 @@
 use super::{
-    RNTuple, RNTupleClusterGroup, RNTuplePhysicalColumn,
+    RNTuple, RNTupleClusterGroup, RNTupleFieldId, RNTuplePhysicalColumn,
     attributes::AttributeRead,
     columns::belongs_to,
     composites::{self, ColumnTail},
     pages::{Page, PageList},
+    projection::MemberProjection,
     read_schema::{FixedSelection, Selection},
     strings::{self, PageTails},
 };
@@ -11,7 +12,7 @@ use crate::{
     Error, ErrorKind, EventBatch, FieldHandle, MemoryBudget, ReadContext, Reservation,
     batch::fit_batch, io::ByteSource, primitive::PrimitiveColumn, resources::BudgetArray,
 };
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 impl<'a, S: ByteSource> RNTuple<'a, S> {
     /// Bind a top-level logical field to its admitted native columns.
@@ -43,6 +44,7 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
             ntuple: self,
             field: field.clone(),
             selection,
+            members: None,
         })
     }
 }
@@ -51,16 +53,53 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
 pub struct RNTuplePreparedRead<'r, 'a, S> {
     ntuple: &'r RNTuple<'a, S>,
     field: FieldHandle,
-    selection: Selection,
+    pub(super) selection: Selection,
+    pub(super) members: Option<Rc<MemberProjection>>,
 }
 
 impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
     pub fn field(&self) -> &FieldHandle {
-        &self.field
+        self.members
+            .as_ref()
+            .map_or(&self.field, |members| &members.layout.field)
+    }
+
+    /// On-disk field ID for a logical handle within this plan.
+    pub fn source_field_id(&self, field: &FieldHandle) -> Result<RNTupleFieldId, Error> {
+        let invalid = || {
+            Error::codec(
+                ErrorKind::InvalidHandle,
+                "field is outside this RNTuple selection",
+            )
+        };
+        if !self.field().schema().owns(field) {
+            return Err(invalid());
+        }
+        let fields = self.ntuple.read_schema.fields.as_slice();
+        let source = self.members.as_ref().map_or(field.index, |members| {
+            members.layout.sources.as_slice()[field.index]
+        });
+        let stored = self
+            .ntuple
+            .read_schema
+            .logical_field(source)
+            .filter(|_| self.ntuple.schema().shape_at(source).is_some())
+            .ok_or_else(invalid)?;
+        let id = RNTupleFieldId(stored.source as u32);
+        belongs_to(
+            self.ntuple.header.fields.as_slice(),
+            id,
+            fields[self.field.index].source,
+        )
+        .then_some(id)
+        .ok_or_else(invalid)
     }
 
     /// A bound physical column. Use `physical_columns` for dependencies and alternatives.
     pub fn physical_column(&self) -> RNTuplePhysicalColumn {
+        if let Some(members) = &self.members {
+            return self.ntuple.physical_columns()[members.primary().index() as usize];
+        }
         self.selection
             .primary()
             .expect("ordinary RNTuple fields have a physical dependency")
@@ -74,6 +113,9 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             .iter()
             .copied()
             .filter(move |column| {
+                if let Some(members) = &self.members {
+                    return members.needs(self.ntuple, *column);
+                }
                 let fields = self.ntuple.header.fields.as_slice();
                 belongs_to(fields, column.field, root)
                     || self.ntuple.alias_columns().iter().any(|alias| {
@@ -87,7 +129,7 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
         &self,
     ) -> Result<crate::PreparedMapping<M>, Error> {
         crate::PreparedMapping::new(
-            &self.field,
+            self.field(),
             ReadContext {
                 dataset_key_offset: self.ntuple.key_offset,
                 field_index: Some(self.field.index),
@@ -141,6 +183,7 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             ntuple,
             field: self.field.clone(),
             selection: self.selection,
+            members: self.members.clone(),
             next: range.start,
             end: range.end,
             cap: event_cap.min(byte_target / row_bytes),
@@ -159,6 +202,7 @@ pub struct RNTupleBatchReader<'r, 'a, S> {
     ntuple: &'r RNTuple<'a, S>,
     field: FieldHandle,
     selection: Selection,
+    members: Option<Rc<MemberProjection>>,
     next: u64,
     end: u64,
     cap: usize,
@@ -266,6 +310,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             self.byte_target,
             self.composite_tails.as_ref(),
             self.attribute_read,
+            self.members.as_deref(),
         )
         .map(|(batch, tails)| (batch, Progress::Composite(tails)))
     }

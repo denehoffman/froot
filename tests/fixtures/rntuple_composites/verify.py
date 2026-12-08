@@ -14,6 +14,7 @@ DIRECTORY = Path(__file__).resolve().parent
 REPOSITORY = DIRECTORY.parents[2]
 MANIFEST = DIRECTORY / "manifest.json"
 PRODUCER = DIRECTORY / "producer.root"
+PRESSURE = DIRECTORY / "pressure.root"
 VERSION = "6.40.04"
 REVISION = "1211eda93010f26710eafd527d1e66921bffdf8e"
 
@@ -27,8 +28,8 @@ def fingerprint(path):
     return {"size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def inspect(oracle, path):
-    lines = subprocess.check_output([oracle, "inspect", path], text=True).splitlines()
+def inspect(oracle, path, mode="inspect"):
+    lines = subprocess.check_output([oracle, mode, path], text=True).splitlines()
     pages = sorted(line for line in lines if line.startswith("page "))
     return {
         **fingerprint(path),
@@ -41,8 +42,9 @@ def inspect(oracle, path):
 
 def main(mode):
     if mode == "--check":
-        saved = json.loads(MANIFEST.read_text())["producer"]
-        assert all(saved[key] == value for key, value in fingerprint(PRODUCER).items())
+        saved = json.loads(MANIFEST.read_text())
+        for name, path in (("producer", PRODUCER), ("pressure", PRESSURE)):
+            assert all(saved[name][key] == value for key, value in fingerprint(path).items())
         return
     if mode not in ("--generate", "--record-layout", "--verify"):
         raise SystemExit("usage: verify.py --generate|--record-layout|--verify|--check")
@@ -63,7 +65,9 @@ def main(mode):
         )
         if mode == "--generate":
             subprocess.run([oracle, "generate", PRODUCER], check=True)
+            subprocess.run([oracle, "generate-pressure", PRESSURE], check=True)
         observed["producer"] = inspect(oracle, PRODUCER)
+        observed["pressure"] = inspect(oracle, PRESSURE, "inspect-pressure")
         subprocess.run(
             ["cargo", "test", "--locked", "--offline", "--no-default-features",
              "--test", "rntuple_composites", "writes_native_records_and_vectors_with_checked_child_counts"],
@@ -76,7 +80,7 @@ def main(mode):
         assert json.loads(MANIFEST.read_text()) == observed
     else:
         MANIFEST.write_text(json.dumps(observed, indent=2) + "\n")
-    print("Pinned ROOT verified native pairs, nested vectors, fixed axes and page inventories")
+    print("Pinned ROOT verified native pairs, nested vectors, fixed axes and oversized page inventories")
 
 
 if __name__ == "__main__":

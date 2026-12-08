@@ -39,10 +39,11 @@ fn open(bytes: &[u8]) -> RootFile<MemorySource<&[u8]>> {
 
 #[test]
 fn reads_optional_and_variant_cases_from_root() {
-    read_choices(PRODUCER, false);
+    read_choices(PRODUCER, false, false);
+    read_choices(PRODUCER, false, true);
 }
 
-fn read_choices(bytes: &[u8], written: bool) {
+fn read_choices(bytes: &[u8], written: bool, projected: bool) {
     let file = open(bytes);
     let keys = file.key_catalog();
     let ntuple = file
@@ -56,7 +57,12 @@ fn read_choices(bytes: &[u8], written: bool) {
         Some(Shape::Primitive(PrimitiveType::I32))
     );
     assert_eq!(variant.shape(), Some(Shape::Variant));
-    let plan = ntuple.prepare(&optional).unwrap();
+    let plan = if projected {
+        ntuple.prepare_members(&optional, &[&[b"_0"]]).unwrap()
+    } else {
+        ntuple.prepare(&optional).unwrap()
+    };
+    let optional = plan.field().clone();
     assert_eq!(plan.physical_columns().count(), 2);
     assert_eq!(
         plan.physical_column().bits_on_storage,
@@ -88,7 +94,22 @@ fn read_choices(bytes: &[u8], written: bool) {
             }
         }
     }
-    let plan = ntuple.prepare(&variant).unwrap();
+    let plan = if projected {
+        assert_eq!(
+            ntuple
+                .prepare_members(&variant, &[&[b"_0"]])
+                .err()
+                .unwrap()
+                .kind,
+            ErrorKind::InvalidRequest
+        );
+        ntuple
+            .prepare_members(&variant, &[&[b"_0"], &[b"_1"]])
+            .unwrap()
+    } else {
+        ntuple.prepare(&variant).unwrap()
+    };
+    let variant = plan.field().clone();
     assert_eq!(plan.physical_columns().count(), 3);
     assert_eq!(plan.physical_column().bits_on_storage, 96);
     let binding = plan.prepare_mapping::<ActiveVariant>().unwrap();
@@ -253,7 +274,8 @@ fn writes_native_choices_with_explicit_valueless_switches() {
     append(&mut writer, 4..9, false);
     append(&mut writer, 9..15, false);
     let output = writer.finish().unwrap().destination.into_inner();
-    read_choices(&output, true);
+    read_choices(&output, true, false);
+    read_choices(&output, true, true);
     if let Some(path) = std::env::var_os("FROOT_RNTUPLE_CHOICE_OUTPUT") {
         std::fs::write(path, output).unwrap();
     }
