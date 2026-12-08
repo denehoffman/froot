@@ -46,7 +46,7 @@ impl EncoderFactory for StringCodec {
             }],
         )?;
         let field = schema.field_at(0).expect("declared string bytes");
-        request.finish(
+        let mut encoder = request.finish(
             schema,
             EncoderFraming::Unframed,
             EncoderCapabilities::OBJECTWISE,
@@ -56,7 +56,11 @@ impl EncoderFactory for StringCodec {
                 field,
                 maximum: self.max_bytes,
             },
-        )
+        )?;
+        Rc::get_mut(&mut encoder.data)
+            .expect("newly prepared encoder")
+            .exact_string_size = true;
+        Ok(encoder)
     }
 }
 

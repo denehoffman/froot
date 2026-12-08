@@ -15,6 +15,8 @@ use std::cell::Cell;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::rc::Rc;
 
+const BASKET_CAPACITY: &str = "counted basket exceeds ROOT record width";
+
 /// A primitive branch whose outer sequence length comes from the shared
 /// signed i32 counter supplied to the writer. Each branch has its own basket target.
 #[derive(Clone, Copy, Debug)]
@@ -159,19 +161,30 @@ impl Branch {
         &self.index.as_slice()[..self.baskets]
     }
 
-    fn pending_size(&self, counts: &[i32]) -> Result<PendingSize, Error> {
+    fn pending_size(&self, counts: &[i32], limit: usize) -> Result<PendingSize, Error> {
+        let target = self.target.min(limit);
         let mut used = self.used;
         let mut rows = self.rows;
         let mut max_body = 0;
         let mut payload_bytes = used as u64;
         let pending_rows = rows.checked_add(counts.len()).ok_or_else(overflow)?;
-        let future = pending_rows.div_ceil(self.target);
+        let flush_pending = rows >= target;
+        let future = if flush_pending {
+            1 + counts.len().div_ceil(target)
+        } else {
+            pending_rows.div_ceil(target)
+        };
         let baskets = self
             .baskets
             .checked_add(future)
             .filter(|&count| count < 0x3fff_ffff / 20)
             .ok_or_else(overflow)?;
         let stride = self.elements * self.primitive.width();
+        if flush_pending {
+            max_body = self.body_bytes(used, rows)?;
+            used = 0;
+            rows = 0;
+        }
         for &count in counts {
             let length = if self.counted {
                 stride.checked_mul(count as usize).ok_or_else(overflow)?
@@ -183,7 +196,7 @@ impl Branch {
                 .checked_add(length as u64)
                 .ok_or_else(overflow)?;
             rows += 1;
-            if rows == self.target {
+            if rows == target {
                 max_body = max_body.max(self.body_bytes(used, rows)?);
                 rows = 0;
                 used = 0;
@@ -201,7 +214,7 @@ impl Branch {
         Ok(PendingSize {
             body: max_body,
             offsets: if self.counted {
-                pending_rows.min(self.target)
+                pending_rows.min(target)
             } else {
                 0
             },
@@ -215,7 +228,7 @@ impl Branch {
         let table = if self.counted { (rows + 2) * 4 } else { 0 };
         data.checked_add(table)
             .filter(|&size| size <= i32::MAX as usize)
-            .ok_or_else(overflow)
+            .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, BASKET_CAPACITY))
     }
 
     fn reserve(
@@ -742,15 +755,44 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         Ok(maximum)
     }
 
-    fn preflight(&mut self, counts: &[i32]) -> Result<(), Error> {
+    fn admit_counts(&mut self, counts: &[i32]) -> Result<usize, WriteError> {
         self.entries
             .checked_add(counts.len() as u64)
             .filter(|&entries| entries <= i64::MAX as u64)
-            .ok_or_else(overflow)?;
+            .ok_or_else(|| self.wrap(overflow(), false))?;
+        let branches = self.branches.as_slice().iter().flatten();
+        let combined = counts.len().saturating_add(
+            branches
+                .clone()
+                .map(|branch| branch.rows)
+                .max()
+                .unwrap_or(0),
+        );
+        let mut limit = branches
+            .map(|branch| branch.target)
+            .max()
+            .expect("counter branch");
+        loop {
+            match self.preflight(counts, limit) {
+                Ok(()) => return Ok(limit),
+                Err(error)
+                    if limit > 1
+                        && (error.kind == ErrorKind::ResourceLimit
+                            || error.context == BASKET_CAPACITY) =>
+                {
+                    limit = (limit.min(combined) / 2).max(1);
+                }
+                Err(error) => return Err(self.wrap(error, false)),
+            }
+        }
+    }
+
+    fn preflight(&mut self, counts: &[i32], limit: usize) -> Result<(), Error> {
         let mut growth = BudgetArray::empty_slots(&self.budget, self.branches.as_slice().len())?;
         let mut slots = growth.as_mut_slice().iter_mut();
         let compression_growth = self.admit_output(
             counts,
+            limit,
             self.user_info.as_ref(),
             self.info_bytes,
             |branch, needed| {
@@ -780,6 +822,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
     fn admit_output(
         &self,
         counts: &[i32],
+        limit: usize,
         snapshot: Option<&Snapshot>,
         info_bytes: usize,
         mut reserve: impl FnMut(&Branch, PendingSize) -> Result<(), Error>,
@@ -790,7 +833,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         let mut output_body = 0;
         let mut end = self.extent;
         for branch in self.branches.as_slice().iter().flatten() {
-            let needed = branch.pending_size(counts)?;
+            let needed = branch.pending_size(counts, limit)?;
             let header =
                 encode::basket_key_bytes(&branch.names(self.tree.as_slice(), self.settings));
             if needed
@@ -798,7 +841,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 .checked_add(header)
                 .is_none_or(|size| size > i32::MAX as usize)
             {
-                return Err(overflow());
+                return Err(Error::codec(ErrorKind::InvalidRequest, BASKET_CAPACITY));
             }
             let added_index = needed
                 .baskets
@@ -900,7 +943,13 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 .as_ref()
                 .map_or(&[][..], Snapshot::extra_declarations);
             let info_bytes = self.profile.size(extra).map_err(|_| overflow())?;
-            let growth = self.admit_output(&[], snapshot.as_ref(), info_bytes, |_, _| Ok(()))?;
+            let growth = self.admit_output(
+                &[],
+                usize::MAX,
+                snapshot.as_ref(),
+                info_bytes,
+                |_, _| Ok(()),
+            )?;
             Ok((snapshot, info_bytes, growth))
         })()
         .map_err(|error| self.wrap(error, false))?;
@@ -931,8 +980,9 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         if counts.is_empty() {
             return Ok(());
         }
-        self.preflight(counts)
-            .map_err(|error| self.wrap(error, false))?;
+        let target = self.admit_counts(counts)?;
+        self.flush_baskets(Some(target))
+            .map_err(|error| self.fail(error))?;
         for (row, count) in counts.iter().copied().enumerate() {
             self.check_cancelled("accepting counted tree entry")?;
             let (counter, branches) = self
@@ -953,21 +1003,21 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 branch.rows += 1;
             }
             self.entries += 1;
-            self.flush_baskets(false)
+            self.flush_baskets(Some(target))
                 .map_err(|error| self.fail(error))?;
         }
         self.maximum = maximum;
         self.check_cancelled("completing counted tree append")
     }
 
-    fn flush_baskets(&mut self, all: bool) -> Result<(), Error> {
+    fn flush_baskets(&mut self, limit: Option<usize>) -> Result<(), Error> {
         let mut output = Encoder {
             sink: self.destination.as_mut().expect("writer destination"),
             pos: self.extent,
             base: self.extent,
         };
         for branch in self.branches.as_mut_slice().iter_mut().flatten() {
-            if all || branch.rows == branch.target {
+            if limit.is_none_or(|limit| branch.rows >= branch.target.min(limit)) {
                 output
                     .sink
                     .check("starting counted output basket", output.pos)?;
@@ -986,7 +1036,11 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
 
     pub fn flush(&mut self) -> Result<(), WriteError> {
         self.check_open()?;
-        self.flush_baskets(true).map_err(|error| self.fail(error))?;
+        self.flush_baskets(None).map_err(|error| self.fail(error))?;
+        for branch in self.branches.as_mut_slice().iter_mut().flatten() {
+            branch.pending.release();
+            branch.offsets.release();
+        }
         self.flush_destination()?;
         self.check_cancelled("completing counted tree flush")
     }
@@ -1050,7 +1104,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
     pub fn finish(mut self) -> Result<Finished<W>, WriteFailure<W>> {
         let result = self
             .check_open()
-            .and_then(|()| self.flush_baskets(true).map_err(|error| self.fail(error)))
+            .and_then(|()| self.flush_baskets(None).map_err(|error| self.fail(error)))
             .and_then(|()| self.finalize().map_err(|error| self.fail(error)))
             .and_then(|()| self.flush_destination())
             .and_then(|()| {

@@ -70,54 +70,67 @@ impl<W: Write + Seek> FileWriter<W> {
         if let Some(target) = self.cstring {
             return self.append_cstrings(target, values);
         }
-        let (schema, storage) = self.string_rows(false, values)?;
-        self.append_records(crate::RecordColumns::new_at(&schema, &storage, 0, 0))
+        let encoder = self.string_encoder(false)?;
+        let Some(largest) = values.iter().map(|bytes| bytes.len()).max() else {
+            return Ok(());
+        };
+        let mut scratch = self.string_row(&encoder, largest)?;
+        for (row, bytes) in values.iter().enumerate() {
+            self.check_record_row(&encoder, scratch.set(bytes), row)?;
+        }
+        let row_bytes = encoder
+            .string_size(largest)
+            .unwrap_or_else(|| self.row_capacity());
+        let target = self.admit_append(values.len(), row_bytes)?;
+        for bytes in values {
+            self.write_record_row(&encoder, scratch.set(bytes), target)?;
+        }
+        self.check_cancelled("completing record append")
     }
 
     /// Write exactly one standalone byte-preserving string class.
     pub fn write_string(&mut self, value: &[u8]) -> Result<(), WriteError> {
         self.check_open()?;
-        let (schema, storage) = self.string_rows(true, &[value])?;
-        self.write_object(
-            crate::RecordColumns::new_at(&schema, &storage, 0, 0)
-                .row(0)
-                .expect("one string row"),
-        )
+        let encoder = self.string_encoder(true)?;
+        let mut scratch = self.string_row(&encoder, value.len())?;
+        self.write_object(scratch.set(value))
     }
 
-    fn string_rows(
-        &self,
-        standalone: bool,
-        values: &[&[u8]],
-    ) -> Result<(crate::Schema, crate::value::RecordStorage), WriteError> {
-        let invalid =
-            |reason| self.preflight_error(Error::codec(ErrorKind::InvalidRequest, reason));
+    fn string_encoder(&self, standalone: bool) -> Result<crate::PreparedEncoder, WriteError> {
         let record = self
             .record
             .as_ref()
             .filter(|record| {
                 record.standalone == standalone && record.encoder.string_encoding().is_some()
             })
-            .ok_or_else(|| invalid("writer has no string class target for this mode"))?;
-        let schema = record.encoder.schema();
-        let field = schema
-            .single_bytes()
-            .ok_or_else(|| invalid("encoder requires structured string input"))?;
-        if values
-            .iter()
-            .any(|value| value.len() > record.encoder.encoded_capacity())
-        {
-            return Err(invalid("string input exceeds encoder capacity"));
+            .ok_or_else(|| {
+                self.preflight_error(Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "writer has no string class target for this mode",
+                ))
+            })?;
+        if record.encoder.schema().single_bytes().is_none() {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "encoder requires structured string input",
+            )));
         }
-        let mut storage = crate::value::RecordStorage::new(&self.budget, schema, values.len())
-            .map_err(|error| self.preflight_error(error))?;
-        for (row, value) in values.iter().enumerate() {
-            crate::RecordBuilder::for_row(schema, &mut storage, row)
-                .set_bytes(field.name(), value)
-                .map_err(|error| self.preflight_error(error))?;
+        Ok(record.encoder.clone())
+    }
+
+    fn string_row(
+        &self,
+        encoder: &crate::PreparedEncoder,
+        largest: usize,
+    ) -> Result<crate::value::variable::SingleBytesRow, WriteError> {
+        if largest > encoder.encoded_capacity() {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "string input exceeds encoder capacity",
+            )));
         }
-        crate::value::validate(&mut storage).map_err(|error| self.preflight_error(error))?;
-        Ok((schema.clone(), storage))
+        crate::value::variable::SingleBytesRow::new(&self.budget, encoder.schema(), largest)
+            .map_err(|error| self.preflight_error(error))
     }
 
     fn append_cstrings(
@@ -125,6 +138,7 @@ impl<W: Write + Seek> FileWriter<W> {
         target: CStringTarget,
         values: &[&[u8]],
     ) -> Result<(), WriteError> {
+        let mut maximum = 0;
         for bytes in values {
             if bytes.len() > target.maximum || bytes.contains(&0) {
                 return Err(self.preflight_error(Error::codec(
@@ -132,12 +146,15 @@ impl<W: Write + Seek> FileWriter<W> {
                     "character leaf byte limit or embedded terminator",
                 )));
             }
+            if !bytes.is_empty() {
+                let (_, length) = crate::strings::prefix(bytes.len());
+                maximum = maximum.max(length + bytes.len());
+            }
         }
         if values.is_empty() {
             return Ok(());
         }
-        self.preflight(values.len())
-            .map_err(|error| self.preflight_error(error))?;
+        let basket_rows = self.admit_append(values.len(), maximum)?;
         for bytes in values {
             self.check_cancelled("accepting character leaf entry")?;
             self.offsets.as_mut_slice()[self.pending_rows] = self.used as u32;
@@ -154,7 +171,7 @@ impl<W: Write + Seek> FileWriter<W> {
             target.extent = target.extent.max(bytes.len() + 1);
             self.pending_rows += 1;
             self.entries += 1;
-            if self.pending_rows == self.target {
+            if self.pending_rows == basket_rows {
                 self.flush_basket()?;
             }
         }

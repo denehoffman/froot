@@ -237,8 +237,7 @@ impl<W: Write + Seek> FileWriter<W> {
         if rows == 0 {
             return Ok(());
         }
-        self.preflight(rows)
-            .map_err(|error| self.preflight_error(error))?;
+        let basket_rows = self.admit_append(rows, target.width)?;
         for row in 0..rows {
             self.check_cancelled("accepting fixed leaf-list entry")?;
             let target = self.fixed.as_ref().expect("checked fixed target");
@@ -257,7 +256,7 @@ impl<W: Write + Seek> FileWriter<W> {
             self.used += target.width;
             self.pending_rows += 1;
             self.entries += 1;
-            if self.pending_rows == self.target {
+            if self.pending_rows == basket_rows {
                 self.flush_basket()?;
             }
         }

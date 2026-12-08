@@ -24,3 +24,7 @@ direnv exec . python3 tests/fixtures/multi_file_writer/verify.py --verify
 
 Use `--generate` in the pinned environment to regenerate the fixture and record
 fresh output hashes.
+
+`--verify` also reopens the bounded writer workloads through ROOT. These cover
+scalar and string appends under the owner limit, independently shortened
+counted baskets, and explicit tree and standalone object flushes.

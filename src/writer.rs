@@ -46,6 +46,8 @@ use std::{
     rc::Rc,
 };
 
+const BASKET_CAPACITY: &str = "basket payload capacity exceeds admitted width";
+
 /// Explicit finite owner budget and physical basket target. No calibrated
 /// default basket target is claimed by this initial writer slice.
 pub struct WriteOptions {
@@ -710,11 +712,8 @@ impl<W: Write + Seek> FileWriter<W> {
             .size(self.extra_declarations())
             .map_err(measure)?;
         let standalone = self.record.as_ref().filter(|record| record.standalone);
-        let (output_body, metadata) = if let Some(record) = standalone {
-            (
-                record.encoder.encoded_capacity(),
-                compressed::metadata_stage(0, 0, info_body),
-            )
+        let (output_body, metadata) = if standalone.is_some() {
+            (0, compressed::metadata_stage(0, 0, info_body))
         } else {
             let tree_key = encode::key_bytes(b"TTree", names.tree, b"", false);
             let tree_body = match fixed_tree_size {
@@ -833,8 +832,38 @@ impl<W: Write + Seek> FileWriter<W> {
         self.failure = Some(error.clone());
         error
     }
-    fn preflight(&mut self, rows: usize) -> Result<(), Error> {
-        let rows = self.pending_rows.checked_add(rows).ok_or_else(|| {
+    fn admit_append(&mut self, rows: usize, row_bytes: usize) -> Result<usize, WriteError> {
+        if rows == 0 {
+            return Ok(self.target);
+        }
+        let combined = self.pending_rows.checked_add(rows).ok_or_else(|| {
+            self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "append size overflow",
+            ))
+        })?;
+        let mut target = self.target;
+        loop {
+            match self.preflight(rows, target, row_bytes) {
+                Ok(()) => break,
+                Err(error)
+                    if target > 1
+                        && (error.kind == ErrorKind::ResourceLimit
+                            || error.context == BASKET_CAPACITY) =>
+                {
+                    target = (target.min(combined) / 2).max(1);
+                }
+                Err(error) => return Err(self.preflight_error(error)),
+            }
+        }
+        if self.pending_rows >= target {
+            self.flush_basket()?;
+        }
+        Ok(target)
+    }
+
+    fn preflight(&mut self, appended: usize, target: usize, row_bytes: usize) -> Result<(), Error> {
+        let rows = self.pending_rows.checked_add(appended).ok_or_else(|| {
             Error::new(
                 ErrorKind::InvalidRequest,
                 "append size overflow",
@@ -842,13 +871,21 @@ impl<W: Write + Seek> FileWriter<W> {
                 0,
             )
         })?;
-        let baskets = rows
-            .div_ceil(self.target)
-            .checked_add(self.baskets)
+        // A smaller target may close the pending basket before any new entry
+        // is accepted. Admit the existing basket and all new baskets together.
+        let flush_pending = self.pending_rows >= target;
+        let (pending, used) = if flush_pending {
+            (0, 0)
+        } else {
+            (self.pending_rows, self.used)
+        };
+        let baskets = (pending + appended)
+            .div_ceil(target)
+            .checked_add(self.baskets + usize::from(flush_pending))
             .ok_or_else(|| Error::new(ErrorKind::InvalidRequest, "basket count overflow", 0, 0))?;
         let entries = self
             .entries
-            .checked_add(rows as u64 - self.pending_rows as u64)
+            .checked_add(appended as u64)
             .ok_or_else(|| Error::new(ErrorKind::InvalidRequest, "entry count overflow", 0, 0))?;
         let header = encode::key_bytes(
             b"TBasket",
@@ -895,9 +932,15 @@ impl<W: Write + Seek> FileWriter<W> {
         let finish = (tree_key + 8 + tree_body) as u64 + other_output;
         let end = self
             .extent
-            .checked_add((rows as u64).saturating_mul(
-                self.row_capacity() as u64 + if self.has_offsets() { 12 } else { 0 },
-            ))
+            .checked_add(self.used as u64)
+            .and_then(|n| n.checked_add((appended as u64).saturating_mul(row_bytes as u64)))
+            .and_then(|n| {
+                n.checked_add(if self.has_offsets() {
+                    (rows as u64).saturating_mul(12)
+                } else {
+                    0
+                })
+            })
             .and_then(|n| {
                 n.checked_add(((baskets - self.baskets) as u64).saturating_mul(header as u64))
             })
@@ -910,25 +953,41 @@ impl<W: Write + Seek> FileWriter<W> {
                 0,
             ));
         }
-        let needed_rows = rows.min(self.target);
-        let needed = needed_rows
-            .checked_mul(self.row_capacity())
-            .and_then(|payload| {
-                let suffix = if needed_rows != 0 && self.compression.is_some() && self.has_offsets()
-                {
-                    needed_rows.checked_add(2)?.checked_mul(4)?
+        let first = appended.min(target - pending);
+        let later = (appended - first).min(target);
+        let stored_size = |existing: usize, occupied: usize, payload_rows: usize| {
+            let payload = payload_rows.checked_mul(row_bytes)?.checked_add(existing)?;
+            let offsets = if occupied != 0 && self.has_offsets() {
+                occupied.checked_add(2)?.checked_mul(4)?
+            } else {
+                0
+            };
+            let logical = payload.checked_add(offsets)?;
+            (logical <= i32::MAX as usize - header).then_some((
+                if self.compression.is_some() {
+                    logical
                 } else {
-                    0
-                };
-                payload.checked_add(suffix)
-            })
-            .filter(|&bytes| bytes < i32::MAX as usize)
-            .ok_or_else(|| {
-                Error::codec(
-                    ErrorKind::InvalidRequest,
-                    "basket payload capacity exceeds admitted width",
+                    payload
+                },
+                logical,
+            ))
+        };
+        let prior = if flush_pending {
+            stored_size(self.used, self.pending_rows, 0)
+        } else {
+            Some((0, 0))
+        };
+        let (needed, compression_input) = stored_size(used, pending + first, first)
+            .zip(stored_size(0, later, later))
+            .zip(prior)
+            .map(|((first, later), old)| {
+                (
+                    first.0.max(later.0).max(old.0),
+                    first.1.max(later.1).max(old.1),
                 )
-            })?;
+            })
+            .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, BASKET_CAPACITY))?;
+        let needed_rows = rows.min(target);
         let mut new_offsets = if self.has_offsets() && needed_rows > self.offsets.as_slice().len() {
             Some(BudgetArray::filled(
                 &self.budget,
@@ -950,7 +1009,7 @@ impl<W: Write + Seek> FileWriter<W> {
             .map(|compression| {
                 compression.reserve(
                     &self.budget,
-                    needed.max(tree_body).max(info),
+                    compression_input.max(tree_body).max(info),
                     compressed::metadata_stage(tree_key, tree_body, info),
                     self.extent,
                 )
@@ -1028,26 +1087,26 @@ impl<W: Write + Seek> FileWriter<W> {
         if values.is_empty() {
             return Ok(());
         }
-        self.preflight(values.len())
-            .map_err(|error| self.preflight_error(error))?;
+        let target = self.admit_append(values.len(), self.row_capacity())?;
         use crate::PrimitiveSlice::*;
         match values {
-            Bool(values) => self.append_native(values, |value| [u8::from(value)]),
-            I8(values) => self.append_native(values, i8::to_be_bytes),
-            U8(values) => self.append_native(values, u8::to_be_bytes),
-            I16(values) => self.append_native(values, i16::to_be_bytes),
-            U16(values) => self.append_native(values, u16::to_be_bytes),
-            I32(values) => self.append_native(values, i32::to_be_bytes),
-            U32(values) => self.append_native(values, u32::to_be_bytes),
-            I64(values) => self.append_native(values, i64::to_be_bytes),
-            U64(values) => self.append_native(values, u64::to_be_bytes),
-            F32(values) => self.append_native(values, f32::to_be_bytes),
-            F64(values) => self.append_native(values, f64::to_be_bytes),
+            Bool(values) => self.append_native(values, target, |value| [u8::from(value)]),
+            I8(values) => self.append_native(values, target, i8::to_be_bytes),
+            U8(values) => self.append_native(values, target, u8::to_be_bytes),
+            I16(values) => self.append_native(values, target, i16::to_be_bytes),
+            U16(values) => self.append_native(values, target, u16::to_be_bytes),
+            I32(values) => self.append_native(values, target, i32::to_be_bytes),
+            U32(values) => self.append_native(values, target, u32::to_be_bytes),
+            I64(values) => self.append_native(values, target, i64::to_be_bytes),
+            U64(values) => self.append_native(values, target, u64::to_be_bytes),
+            F32(values) => self.append_native(values, target, f32::to_be_bytes),
+            F64(values) => self.append_native(values, target, f64::to_be_bytes),
         }
     }
     fn append_native<T: Copy, const WIDTH: usize>(
         &mut self,
         values: &[T],
+        target: usize,
         encode: fn(T) -> [u8; WIDTH],
     ) -> Result<(), WriteError> {
         for &value in values {
@@ -1057,7 +1116,7 @@ impl<W: Write + Seek> FileWriter<W> {
             self.used += WIDTH;
             self.pending_rows += 1;
             self.entries += 1;
-            if self.pending_rows == self.target {
+            if self.pending_rows == target {
                 self.flush_basket()?;
             }
         }
@@ -1087,57 +1146,80 @@ impl<W: Write + Seek> FileWriter<W> {
             )));
         }
         let encoder = record.encoder.clone();
+        let mut row_bytes = 0;
+        let bound = self.row_capacity();
         for row in 0..input.len() {
-            self.check_cancelled("checking record input")?;
-            encoder
-                .preflight(input.row(row).expect("validated record row"))
-                .map_err(|mut error| {
-                    if let Some(context) = error.encode_context_mut() {
-                        let entry = self.entries.saturating_add(row as u64);
-                        context.entries = Some(entry..entry.saturating_add(1));
-                    }
-                    self.preflight_error(error)
-                })?;
+            let value = input.row(row).expect("validated record row");
+            self.check_record_row(&encoder, value, row)?;
+            row_bytes = row_bytes.max(encoder.record_string_size(value).unwrap_or(bound));
         }
-        self.preflight(input.len())
-            .map_err(|error| self.preflight_error(error))?;
-        let class = encoder.target().name();
+        let target = self.admit_append(input.len(), row_bytes)?;
         for row in 0..input.len() {
-            self.check_cancelled("encoding record entry")?;
-            self.offsets.as_mut_slice()[self.pending_rows] = self.used as u32;
-            let input = input.row(row).expect("validated record row");
-            let (start, result) = if encoder.is_vector() {
-                (
-                    self.used,
-                    encoder.run_vector_entry(input, &mut self.pending.as_mut_slice()[self.used..]),
-                )
-            } else if encoder.string_encoding().is_some() {
-                (
-                    self.used,
-                    encoder.run(input, &mut self.pending.as_mut_slice()[self.used..]),
-                )
-            } else {
-                let prefix = self.used;
-                self.pending.as_mut_slice()[prefix] = class.len() as u8;
-                self.pending.as_mut_slice()[prefix + 1..prefix + 1 + class.len()]
-                    .copy_from_slice(class);
-                self.pending.as_mut_slice()[prefix + 1 + class.len()] = 0;
-                let start = prefix + class.len() + 2;
-                (
-                    start,
-                    encoder.run(input, &mut self.pending.as_mut_slice()[start..]),
-                )
-            };
-            let bytes = result.map_err(|error| self.failed(error))?;
-            self.check_cancelled("accepting encoded record entry")?;
-            self.used = start + bytes;
-            self.pending_rows += 1;
-            self.entries += 1;
-            if self.pending_rows == self.target {
-                self.flush_basket()?;
-            }
+            self.write_record_row(
+                &encoder,
+                input.row(row).expect("validated record row"),
+                target,
+            )?;
         }
         self.check_cancelled("completing record append")
+    }
+
+    fn check_record_row(
+        &mut self,
+        encoder: &crate::PreparedEncoder,
+        input: crate::RecordView<'_>,
+        row: usize,
+    ) -> Result<(), WriteError> {
+        self.check_cancelled("checking record input")?;
+        encoder.preflight(input).map_err(|mut error| {
+            if let Some(context) = error.encode_context_mut() {
+                let entry = self.entries.saturating_add(row as u64);
+                context.entries = Some(entry..entry.saturating_add(1));
+            }
+            self.preflight_error(error)
+        })
+    }
+
+    fn write_record_row(
+        &mut self,
+        encoder: &crate::PreparedEncoder,
+        input: crate::RecordView<'_>,
+        target: usize,
+    ) -> Result<(), WriteError> {
+        self.check_cancelled("encoding record entry")?;
+        self.offsets.as_mut_slice()[self.pending_rows] = self.used as u32;
+        let class = encoder.target().name();
+        let (start, result) = if encoder.is_vector() {
+            (
+                self.used,
+                encoder.run_vector_entry(input, &mut self.pending.as_mut_slice()[self.used..]),
+            )
+        } else if encoder.string_encoding().is_some() {
+            (
+                self.used,
+                encoder.run(input, &mut self.pending.as_mut_slice()[self.used..]),
+            )
+        } else {
+            let prefix = self.used;
+            self.pending.as_mut_slice()[prefix] = class.len() as u8;
+            self.pending.as_mut_slice()[prefix + 1..prefix + 1 + class.len()]
+                .copy_from_slice(class);
+            self.pending.as_mut_slice()[prefix + 1 + class.len()] = 0;
+            let start = prefix + class.len() + 2;
+            (
+                start,
+                encoder.run(input, &mut self.pending.as_mut_slice()[start..]),
+            )
+        };
+        let bytes = result.map_err(|error| self.failed(error))?;
+        self.check_cancelled("accepting encoded record entry")?;
+        self.used = start + bytes;
+        self.pending_rows += 1;
+        self.entries += 1;
+        if self.pending_rows == target {
+            self.flush_basket()?;
+        }
+        Ok(())
     }
     /// Accept exactly one declared standalone value. Empty object output and
     /// implicit replacement of an accepted value are rejected.
@@ -1160,10 +1242,25 @@ impl<W: Write + Seek> FileWriter<W> {
             .preflight(input)
             .map_err(|error| self.preflight_error(error))?;
         self.check_cancelled("encoding standalone object")?;
+        let capacity = encoder
+            .record_string_size(input)
+            .unwrap_or_else(|| encoder.encoded_capacity());
         let pending = self
             .budget
-            .allocate_buffer(encoder.encoded_capacity())
+            .allocate_buffer(capacity)
             .map_err(|error| self.preflight_error(error))?;
+        let compression_growth = self
+            .compression
+            .as_ref()
+            .map(|compression| compression.reserve(&self.budget, capacity, 0, self.extent))
+            .transpose()
+            .map_err(|error| self.preflight_error(error))?;
+        if let Some(growth) = compression_growth {
+            self.compression
+                .as_mut()
+                .expect("admitted zlib output")
+                .apply(growth);
+        }
         self.pending = pending;
         let result = encoder.run(input, self.pending.as_mut_slice());
         let used = result.map_err(|error| self.failed(error))?;
@@ -1231,9 +1328,23 @@ impl<W: Write + Seek> FileWriter<W> {
             Err(error) => Err(self.failed(error)),
         }
     }
+    fn release_payload(&mut self) {
+        self.pending.release();
+        self.offsets.release();
+        self.used = 0;
+    }
+
+    fn flush_and_release_basket(&mut self) -> Result<(), WriteError> {
+        self.flush_basket()?;
+        if !self.record.as_ref().is_some_and(|record| record.standalone) {
+            self.release_payload();
+        }
+        Ok(())
+    }
+
     pub fn flush(&mut self) -> Result<(), WriteError> {
         self.check_open()?;
-        self.flush_basket()?;
+        self.flush_and_release_basket()?;
         if let Err(cause) = self.destination.as_mut().unwrap().flush() {
             return Err(self.failed(Error::io(
                 "flushing incomplete destination",
@@ -1355,7 +1466,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 "standalone output requires one accepted object",
             )));
         }
-        self.flush_basket()?;
+        self.flush_and_release_basket()?;
         let tree_offset = self.extent;
         let mut destination = self.destination.take().expect("writer destination");
         let mut compression = self.compression.take();

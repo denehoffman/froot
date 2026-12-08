@@ -3,6 +3,7 @@
 #include <TFile.h>
 #include <TKey.h>
 #include <TList.h>
+#include <TROOT.h>
 #include <TStreamerInfo.h>
 #include <TString.h>
 #include <TTree.h>
@@ -161,11 +162,74 @@ void verify(const char *path, bool producer) {
     require(classes.contains({"TTree", 20}) && classes.contains({"TLeafI", 1}), "tree declarations");
 }
 
+void check_budget_output(const char *path, std::string_view test) {
+    TFile file(path, "READ");
+    require(!file.IsZombie() && !file.TestBit(TFile::kRecovered), "open bounded writer output");
+    require(static_cast<std::uintmax_t>(file.GetEND()) == std::filesystem::file_size(path), "bounded file EOF");
+    if (test == "budget-strings") {
+        const std::unique_ptr<TTree> tree(file.Get<TTree>("metadata"));
+        require(tree && tree->GetEntries() == 512, "budget string entry count");
+        TString *value = nullptr;
+        require(tree->SetBranchAddress("text", &value) >= 0, "bind budget string branch");
+        const std::string expected(512, 'q');
+        for (int row = 0; row < 512; ++row) {
+            require(tree->GetEntry(row) > 0 && value, "read budget string entry");
+            require(std::string_view(value->Data(), value->Length()) == expected, "budget string value");
+        }
+        tree->ResetBranchAddresses();
+        delete value;
+    } else if (test == "budget-counted") {
+        const std::unique_ptr<TTree> tree(file.Get<TTree>("counted"));
+        require(tree && tree->GetEntries() == 512, "budget counted entry count");
+        int count = 0;
+        int values[64] = {};
+        require(tree->SetBranchAddress("n", &count) == 0, "bind budget counter");
+        require(tree->SetBranchAddress("values", values) == 0, "bind budget sequence");
+        int expected = 0;
+        for (int row = 0; row < 512; ++row) {
+            const auto width = row < 200 ? 1 : 64;
+            require(tree->GetEntry(row) > 0 && count == width, "read budget counted entry");
+            for (int column = 0; column < width; ++column)
+                require(values[column] == expected++, "budget counted value");
+        }
+    } else if (test == "budget-flush") {
+        for (const char *name : {"first_object", "second_object"}) {
+            const std::unique_ptr<TString> object(file.Get<TString>(name));
+            require(object && object->Length() == 8192, "read independently flushed object");
+            require(std::string_view(object->Data(), object->Length()) == std::string(8192, 'r'),
+                    "independently flushed object value");
+        }
+        for (const char *name : {"first", "second"}) {
+            const bool first = std::string_view(name) == "first";
+            const auto rows = first ? 4001 : 10;
+            const std::unique_ptr<TTree> tree(file.Get<TTree>(name));
+            require(tree && tree->GetEntries() == rows, "independently flushed tree count");
+            int value = 0;
+            require(tree->SetBranchAddress("x", &value) == 0, "bind independently flushed tree");
+            for (int row = 0; row < rows; ++row)
+                require(tree->GetEntry(row) > 0 && value == (first ? (row == 4000 ? 27 : 17) : 23),
+                        "independently flushed scalar value");
+        }
+    } else {
+        const std::unique_ptr<TTree> tree(file.Get<TTree>("events"));
+        require(tree && tree->GetEntries() == 32000, "budget scalar count");
+        int value = 0;
+        require(tree->SetBranchAddress("x", &value) == 0, "bind budget scalar branch");
+        for (int row = 0; row < 32000; ++row)
+            require(tree->GetEntry(row) > 0 && value == row, "budget scalar value");
+        auto *branch = tree->GetBranch("x");
+        require(branch && branch->GetWriteBasket() > 1, "budget split into smaller baskets");
+    }
+}
+
 int main(int argc, char **argv) {
     require(argc == 3, "usage: verify generate|producer|output file");
+    require(gROOT->GetVersionInt() == 64004, "ROOT 6.40.04 required");
     std::string_view mode(argv[1]);
     if (mode == "generate")
         generate(argv[2]);
+    else if (mode.starts_with("budget-"))
+        check_budget_output(argv[2], mode);
     else
         verify(argv[2], mode == "producer");
 }

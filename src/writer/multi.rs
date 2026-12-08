@@ -655,11 +655,56 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         self.access(&object.0, false, |target| target.write_string(value))
     }
 
+    /// Flush one tree's pending basket and release its reusable payload storage.
+    pub fn flush_tree(&mut self, dataset: &DatasetHandle) -> Result<(), WriteError> {
+        self.access(&dataset.0, false, FileWriter::flush)
+    }
+
+    /// Emit an accepted standalone object and release its encoded payload.
+    /// Repeating this for an emitted object leaves exactly one key in the file.
+    pub fn flush_object(&mut self, object: &ObjectHandle) -> Result<(), WriteError> {
+        self.check_open()?;
+        let index = check_handle(&self.owner, &object.0)
+            .map_err(|error| self.with_progress(error.into()))?;
+        let target = self.target(&object.0)?;
+        if target.entries != 1 {
+            return Err(self.with_progress(target.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "standalone output requires one accepted object",
+            ))));
+        }
+        let keys = self.keys.as_mut_slice();
+        let position = keys[..self.key_count].iter().position(|key| {
+            matches!(key.as_ref().expect("registered key").target, KeyTarget::Pending(i) if i == index)
+        }).expect("registered object key");
+        let start = self.extent;
+        let mut output = Encoder {
+            sink: self.destination.as_mut().expect("writer destination"),
+            pos: start,
+            base: start,
+        };
+        let result = write_deferred_key(
+            &mut output,
+            keys,
+            position,
+            self.targets.as_mut_slice(),
+            self.compression.as_mut(),
+        );
+        let end = output.pos;
+        result.map_err(|error| self.fail(error.into()))?;
+        self.extent = end;
+        self.flush_destination()
+    }
+
     pub fn flush(&mut self) -> Result<(), WriteError> {
         self.check_open()?;
         for index in 0..self.target_count {
-            self.run_target(index, false, FileWriter::flush_basket)?;
+            self.run_target(index, false, FileWriter::flush_and_release_basket)?;
         }
+        self.flush_destination()
+    }
+
+    fn flush_destination(&mut self) -> Result<(), WriteError> {
         self.destination
             .as_mut()
             .expect("writer destination")
@@ -1012,14 +1057,18 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         selected: Option<usize>,
         catalogue: &Declarations,
     ) -> Result<u64, Error> {
-        self.targets.as_slice()[..self.target_count]
+        self.keys.as_slice()[..self.key_count]
             .iter()
             .flatten()
-            .enumerate()
-            .filter(|(index, _)| Some(*index) != selected)
+            .filter_map(|key| match key.target {
+                KeyTarget::Pending(index) if key.seek == 0 && Some(index) != selected => {
+                    self.targets.as_slice()[index].as_ref()
+                }
+                _ => None,
+            })
             .try_fold(
                 self.index_bytes + catalogue.record_bytes + 8,
-                |total, (_, target)| Ok(total + target.remaining_output()?),
+                |total, target| Ok(total + target.remaining_output()?),
             )
     }
 
@@ -1062,7 +1111,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 .then_with(|| right.cycle.cmp(&left.cycle))
         });
         for index in 0..self.target_count {
-            self.run_target(index, false, FileWriter::flush_basket)?;
+            self.run_target(index, false, FileWriter::flush_and_release_basket)?;
         }
         let result = self.finish_container(order);
         if let Err(error) = result {
@@ -1103,25 +1152,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             base: start,
         };
         for index in 0..self.key_count {
-            let key = keys[index].as_ref().expect("registered key");
-            let KeyTarget::Pending(target_index) = key.target else {
-                continue;
-            };
-            let location = KeyLocation {
-                seek: output.pos,
-                parent: directory_seek(keys, key.directory),
-                cycle: key.cycle,
-            };
-            let target = targets[target_index].as_mut().expect("registered target");
-            let record = target.final_key()?;
-            check_extent(
-                output.pos,
-                (record.header_bytes(location.wide()) + record.decoded) as u64,
-            )?;
-            let payload = record.write_in(&mut output, location, self.compression.as_mut())?;
-            let key = keys[index].as_mut().expect("registered key");
-            key.seek = location.seek;
-            key.payload = payload;
+            write_deferred_key(&mut output, keys, index, targets, self.compression.as_mut())?;
         }
         let classes = self.declarations.classes.as_slice();
         let info = output.pos;
@@ -1174,6 +1205,39 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         self.extent = end;
         Ok(())
     }
+}
+
+fn write_deferred_key<W: Write + Seek>(
+    output: &mut Encoder<'_, Output<W>>,
+    keys: &mut [Option<Key>],
+    position: usize,
+    targets: &mut [Option<FileWriter<W>>],
+    compression: Option<&mut ZlibOutput>,
+) -> Result<(), Error> {
+    let key = keys[position].as_ref().expect("registered key");
+    let KeyTarget::Pending(index) = key.target else {
+        return Ok(());
+    };
+    if key.seek != 0 {
+        return Ok(());
+    }
+    let location = KeyLocation {
+        seek: output.pos,
+        parent: directory_seek(keys, key.directory),
+        cycle: key.wire_cycle(),
+    };
+    let target = targets[index].as_mut().expect("registered target");
+    let record = target.final_key()?;
+    check_extent(
+        output.pos,
+        (record.header_bytes(location.wide()) + record.decoded) as u64,
+    )?;
+    let payload = record.write_in(output, location, compression)?;
+    let key = keys[position].as_mut().expect("registered key");
+    key.seek = location.seek;
+    key.payload = payload;
+    target.release_payload();
+    Ok(())
 }
 
 fn write_directory<W: Write + Seek>(

@@ -47,6 +47,15 @@ def main(mode):
                        env={**os.environ, "FROOT_MULTI_OUTPUT": str(temporary)}, check=True)
         outputs = {profile: inspect(executable, "output", temporary / f"{profile}.root")
                    for profile in ("raw", "zlib")}
+        if mode == "--verify":
+            subprocess.run(
+                ["cargo", "test", "--locked", "--offline", "--all-features", "--test", "writer_budget"],
+                cwd=REPOSITORY, env={**os.environ, "FROOT_WRITER_BUDGET_OUTPUT": str(temporary)},
+                check=True,
+            )
+            for profile in ("raw", "zlib", "strings", "counted", "flush"):
+                name = f"budget-{profile}"
+                subprocess.run([executable, name, temporary / f"{name}.root"], check=True)
     result = {"root_version": root_config("--version"), "environment": "repository flake.lock",
               "producer": producer, "outputs": outputs}
     if mode == "--generate":

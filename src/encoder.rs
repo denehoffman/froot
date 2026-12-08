@@ -642,6 +642,7 @@ impl EncodeRequest<'_> {
                 framing,
                 capabilities,
                 capacity,
+                exact_string_size: false,
                 body: Box::new(plan),
                 children,
                 budget: self.budget.clone(),
@@ -666,6 +667,7 @@ struct PreparedData {
     framing: EncoderFraming,
     capabilities: EncoderCapabilities,
     capacity: usize,
+    exact_string_size: bool,
     body: Box<dyn EncoderPlan>,
     children: [Option<PreparedChild>; 2],
     budget: MemoryBudget,
@@ -782,6 +784,25 @@ impl PreparedEncoder {
     }
     pub fn encoded_capacity(&self) -> usize {
         self.data.capacity
+    }
+
+    pub(crate) fn string_size(&self, length: usize) -> Option<usize> {
+        self.data
+            .exact_string_size
+            .then(|| length + crate::strings::prefix(length).1)
+    }
+
+    pub(crate) fn record_string_size(&self, input: RecordView<'_>) -> Option<usize> {
+        if !self.data.exact_string_size {
+            return None;
+        }
+        let field = self.schema().single_bytes().expect("prepared string field");
+        let length = input
+            .rebind(self.schema())
+            .bytes(&field)
+            .expect("preflighted string")
+            .len();
+        self.string_size(length)
     }
     /// Maximum bytes this encoder writes through `EncodeContext::encode_child`.
     pub fn embedded_capacity(&self) -> usize {

@@ -424,6 +424,16 @@ impl PathWriter {
     }
 
     /// Flush staged data while leaving the writer open.
+    /// Flush one staged tree's pending basket and release its payload storage.
+    pub fn flush_tree(&mut self, dataset: &DatasetHandle) -> Result<(), WriteError> {
+        self.writer.flush_tree(dataset)
+    }
+
+    /// Emit one accepted staged object and release its encoded payload.
+    pub fn flush_object(&mut self, object: &ObjectHandle) -> Result<(), WriteError> {
+        self.writer.flush_object(object)
+    }
+
     pub fn flush(&mut self) -> Result<(), WriteError> {
         self.writer.flush()
     }

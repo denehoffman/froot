@@ -908,6 +908,12 @@ The writer rejects duplicate names within a directory by default. Use
 within the supplied directory handle. Finishing returns the destination and a
 receipt with entry counts for the declared trees.
 
+Basket entry targets are nominal. An append can use shorter baskets to fit the
+owner budget, and accepted data, indexes, and finish workspace remain charged.
+Call `flush_tree` to release one tree's reusable payload buffers, or
+`flush_object` to emit an accepted standalone object and release its encoded
+payload. Both can run while the rest of the file is open.
+
 ```rust
 use froot::{MultiFileWriter, PrimitiveSlice, PrimitiveType, WriteOptions};
 use std::io::Cursor;

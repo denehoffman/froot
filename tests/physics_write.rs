@@ -390,9 +390,10 @@ fn input_and_budget_preflight_refusals_are_recoverable_but_encoder_workspace_fai
         b"p4",
         EncodeTarget::objectwise(b"TLorentzVector", 4),
         &registry,
-        WriteOptions::new(300_000, 7).unwrap(),
+        WriteOptions::new(300_000, 1).unwrap(),
     )
     .unwrap();
+    writer.append_records(input).unwrap();
     let budget = writer.memory_budget();
     budget
         .set_limit(budget.snapshot().retained_bytes + 5000)
@@ -402,9 +403,18 @@ fn input_and_budget_preflight_refusals_are_recoverable_but_encoder_workspace_fai
     assert_eq!(error.context, "encoder workspace");
     assert_eq!(error.encode_context().unwrap().target.name(), b"TObject");
     assert_eq!(writer.state(), WriterState::Failed);
-    assert_eq!(writer.entries(), 0);
+    assert_eq!(writer.entries(), 2);
+    assert_eq!(error.encode_context().unwrap().entries, Some(2..3));
     budget.set_limit(300_000).unwrap();
-    assert!(writer.finish().is_err());
+    let failure = writer.finish().err().unwrap();
+    assert_eq!(failure.progress.accepted_entries, 2);
+    assert!(
+        RootFile::from_source(
+            MemorySource::new(failure.destination.into_inner()),
+            ReadOptions::with_budget(300_000).unwrap()
+        )
+        .is_err()
+    );
 }
 
 struct ConflictFactory;

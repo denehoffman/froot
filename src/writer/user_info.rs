@@ -404,7 +404,10 @@ impl<'a> BoundObject<'a> {
             ));
         }
         encoder.preflight(input)?;
-        let mut bytes = budget.allocate_buffer(encoder.encoded_capacity())?;
+        let capacity = encoder
+            .record_string_size(input)
+            .unwrap_or_else(|| encoder.encoded_capacity());
+        let mut bytes = budget.allocate_buffer(capacity)?;
         let used = encoder.run(input, bytes.as_mut_slice())?;
         Ok(Self {
             class: encoder.target().declaration(),

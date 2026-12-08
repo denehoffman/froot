@@ -26,6 +26,67 @@ pub(super) struct VariableColumns {
     validity: Option<BudgetBuffer>,
     _control: Reservation,
 }
+
+/// Reusable storage for the single byte field of a prepared string encoder.
+pub(crate) struct SingleBytesRow {
+    schema: Schema,
+    field: usize,
+    storage: RecordStorage,
+}
+
+impl SingleBytesRow {
+    pub(crate) fn new(
+        budget: &MemoryBudget,
+        schema: &Schema,
+        capacity: usize,
+    ) -> Result<Self, Error> {
+        let field = schema
+            .single_bytes()
+            .ok_or_else(|| invalid("encoder requires structured string input"))?;
+        let mut storage = RecordStorage::new(budget, schema, 1)?;
+        RecordBuilder::for_row(schema, &mut storage, 0).set_bytes(field.name(), &[])?;
+        super::validate(&mut storage)?;
+        let mut row = Self {
+            schema: schema.clone(),
+            field: field.index,
+            storage,
+        };
+        let VariableColumn::Bytes { bytes, .. } = row.column() else {
+            unreachable!("prepared byte field")
+        };
+        bytes.resize(capacity)?;
+        Ok(row)
+    }
+
+    fn column(&mut self) -> &mut VariableColumn {
+        self.storage
+            .variables
+            .as_mut()
+            .expect("prepared variable storage")
+            .columns
+            .as_mut_slice()[self.field]
+            .as_mut()
+            .expect("prepared byte field")
+    }
+
+    pub(crate) fn set(&mut self, value: &[u8]) -> RecordView<'_> {
+        let VariableColumn::Bytes {
+            offsets,
+            bytes,
+            used,
+        } = self.column()
+        else {
+            unreachable!("prepared byte field")
+        };
+        bytes.as_mut_slice()[..value.len()].copy_from_slice(value);
+        *used = value.len();
+        offsets.as_mut_slice()[1] = *used;
+        RecordColumns::new_at(&self.schema, &self.storage, 0, 0)
+            .row(0)
+            .expect("prepared byte row")
+    }
+}
+
 pub(super) fn columns(
     budget: &MemoryBudget,
     schema: &Schema,
