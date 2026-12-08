@@ -379,6 +379,29 @@ pub(super) const USER_STRING: Class = Class::new(
 
 const PARAMETER_NAME: Element = Element::internal_string(b"fName", b"");
 const PARAMETER_BASE: Element = Element::tobject_base();
+const fn long_parameter(width: u32) -> Class {
+    Class::new(
+        b"TParameter<long>",
+        2,
+        2441802020,
+        if width == 4 {
+            &LONG_PARAMETER_FIELDS_32
+        } else {
+            &LONG_PARAMETER_FIELDS_64
+        },
+    )
+}
+const LONG_PARAMETER_FIELDS_32: [Element; 3] = [
+    PARAMETER_BASE,
+    PARAMETER_NAME,
+    Element::member(b"TStreamerBasicType", b"fVal", b"", b"long", 4, 4),
+];
+const LONG_PARAMETER_FIELDS_64: [Element; 3] = [
+    PARAMETER_BASE,
+    PARAMETER_NAME,
+    Element::member(b"TStreamerBasicType", b"fVal", b"", b"long", 4, 8),
+];
+pub(super) const USER_LONG32: Class = long_parameter(4);
 pub(super) const USER_PARAMETERS: &[(&Class, PrimitiveType)] = &[
     (
         &Class::new(
@@ -432,19 +455,7 @@ pub(super) const USER_PARAMETERS: &[(&Class, PrimitiveType)] = &[
         ),
         PrimitiveType::I32,
     ),
-    (
-        &Class::new(
-            b"TParameter<long>",
-            2,
-            2441802020,
-            &[
-                PARAMETER_BASE,
-                PARAMETER_NAME,
-                Element::member(b"TStreamerBasicType", b"fVal", b"", b"long", 4, 8),
-            ],
-        ),
-        PrimitiveType::I64,
-    ),
+    (&long_parameter(8), PrimitiveType::I64),
     (
         &Class::new(
             b"TParameter<Long64_t>",

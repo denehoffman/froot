@@ -31,6 +31,11 @@ against `manifest.json`. It also generates raw and zlib files with the Rust
 writer and verifies their event values and UserInfo through ROOT. Run `--check`
 for the ROOT-free manifest and file hash check.
 
+The same oracle independently checks semantic copies of the UserInfo lists and
+of the named keys in `../root_keys/directories.root`. It checks exact cycles
+and KEEP status, separate key and payload titles, converted physics class
+identity from `../physics/physics.root`, and selected link order and aliases.
+
 ```sh
 python3 tests/fixtures/ttree_user_info/verify.py --check
 direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify

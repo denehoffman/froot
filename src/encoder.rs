@@ -754,7 +754,11 @@ impl PreparedEncoder {
         &self,
         visit: &mut impl FnMut(&'static ClassDeclaration) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        visit(self.target().declaration)?;
+        // Collection targets with compiled ROOT dictionaries use their
+        // placeholders for encoder selection only.
+        if !self.is_vector() && self.string_encoding().is_none() {
+            visit(self.target().declaration)?;
+        }
         for child in self.data.children.iter().flatten() {
             // Ordinary TObject bases are described by their parent's base element.
             if child.encoder.target().name() != b"TObject" {

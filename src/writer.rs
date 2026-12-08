@@ -11,8 +11,8 @@ pub use input::{NamedLeaf, WriterInput, WriterInputMapping};
 pub(crate) mod metadata;
 mod multi;
 pub use multi::{
-    DatasetHandle, DirectoryHandle, KeyCycle, MultiFileWriter, MultiFinished, ObjectHandle,
-    TreeWriteTarget,
+    DatasetHandle, DirectoryHandle, KeyCopyOptions, KeyCycle, MultiFileWriter, MultiFinished,
+    ObjectHandle, TreeWriteTarget,
 };
 mod output;
 mod path;

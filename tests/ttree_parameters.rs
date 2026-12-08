@@ -1,7 +1,9 @@
 use froot::{
-    DecoderRegistry, ErrorKind, LoadedObject, ObjectAvailability, PrimitiveType, ReadOptions,
-    RootFile, ScalarValue, Shape, io::MemorySource,
+    DecoderRegistry, EncoderRegistry, ErrorKind, KeyCopyOptions, LoadedObject, MultiFileWriter,
+    ObjectAvailability, PrimitiveType, ReadOptions, RootFile, ScalarValue, Shape, WriteOptions,
+    io::MemorySource,
 };
+use std::io::Cursor;
 
 const INPUT: &[u8] = include_bytes!("fixtures/ttree_user_info/parameters.root");
 
@@ -250,8 +252,47 @@ fn long_uses_its_source_schema_and_checks_the_eight_byte_wire_value() {
     let plan = file
         .prepare_object(&key, &DecoderRegistry::standard())
         .unwrap();
+    let loaded = file.load_object(&plan).unwrap();
+    assert_eq!(scalar(&loaded), ScalarValue::I32(-12345));
+
+    let mut writer = MultiFileWriter::new(
+        Cursor::new(Vec::new()),
+        WriteOptions::new(1_000_000, 4).unwrap(),
+    )
+    .unwrap();
+    let encoder = EncoderRegistry::standard();
+    writer
+        .copy_object(
+            &writer.root(),
+            &key,
+            &loaded,
+            KeyCopyOptions::default(),
+            &encoder,
+        )
+        .unwrap();
+    let tree = writer
+        .add_scalar_tree(&writer.root(), b"copied", b"x", PrimitiveType::I32)
+        .unwrap();
+    writer
+        .copy_user_info_selected(&tree, &info, &[4], &encoder)
+        .unwrap();
+    let output = open(writer.finish().unwrap().destination.into_inner());
+    let keys = output.key_catalog();
+    let key = keys.key_latest(b"parameter-key").unwrap().unwrap();
+    let plan = output
+        .prepare_object(&key, &DecoderRegistry::standard())
+        .unwrap();
     assert_eq!(
-        scalar(&file.load_object(&plan).unwrap()),
+        scalar(&output.load_object(&plan).unwrap()),
         ScalarValue::I32(-12345)
     );
+    let copied = output
+        .open_tree(&keys.key_latest(b"copied").unwrap().unwrap())
+        .unwrap();
+    let metadata = copied.load_user_info().unwrap().unwrap();
+    let ObjectAvailability::Available(value) = metadata.entry(0).unwrap().object() else {
+        panic!("copied four-byte Long_t declaration disappeared");
+    };
+    assert_eq!(value.source_class().members().last().unwrap().size, 4);
+    assert_eq!(scalar(value), ScalarValue::I32(-12345));
 }

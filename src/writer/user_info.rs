@@ -4,13 +4,17 @@ use super::{
     metadata, multi,
 };
 use crate::{
-    BudgetBuffer, EncodeTarget, EncodeTransport, EncoderRegistry, Error, ErrorKind, MemoryBudget,
-    PreparedEncoder, RecordView, ScalarValue, resources::BudgetArray,
+    BudgetBuffer, EncodeTarget, EncodeTransport, EncoderRegistry, Error, ErrorKind, LoadedObject,
+    MemoryBudget, ObjectAvailability, PreparedEncoder, RecordView, ScalarValue, UserInfo,
+    UserInfoEntry, resources::BudgetArray,
 };
 use std::{
     io::{self, Cursor, Seek, Write},
     rc::Rc,
 };
+
+// ROOT derives these two flags from the lifetime of the new object.
+const LIFETIME_BITS: u32 = (1 << 24) | (1 << 25);
 
 /// Persisted TObject properties for a list or an object in UserInfo.
 #[derive(Clone, Copy, Default)]
@@ -152,8 +156,89 @@ pub(super) struct Snapshot {
     declarations: Option<multi::Declarations>,
 }
 
-struct BoundObject<'a> {
-    class: &'static metadata::Class,
+#[derive(Clone, Copy)]
+pub(super) enum SnapshotInput<'a> {
+    Build(&'a UserInfoBuilder<'a>),
+    Copy {
+        source: &'a UserInfo,
+        positions: Option<&'a [usize]>,
+    },
+}
+
+enum LinkTarget<'a> {
+    Built(&'a Target<'a>),
+    Loaded(UserInfoEntry<'a>),
+}
+
+struct InfoLink<'a> {
+    index: usize,
+    option: &'a [u8],
+    target: LinkTarget<'a>,
+}
+
+impl<'a> SnapshotInput<'a> {
+    fn header(self) -> (&'a [u8], UserInfoProperties) {
+        match self {
+            Self::Build(builder) => (builder.name, builder.properties),
+            Self::Copy { source, .. } => (
+                source.name_bytes(),
+                UserInfoProperties {
+                    unique_id: source.unique_id(),
+                    status_bits: source.status_bits() & !LIFETIME_BITS,
+                },
+            ),
+        }
+    }
+
+    fn len(self) -> usize {
+        match self {
+            Self::Build(builder) => builder.links.len(),
+            Self::Copy { source, positions } => {
+                positions.map_or(source.len(), |positions| positions.len())
+            }
+        }
+    }
+
+    fn target_slots(self) -> usize {
+        if self.len() == 0 {
+            return 0;
+        }
+        match self {
+            Self::Build(builder) => builder.targets.len(),
+            Self::Copy { source, .. } => source.len(),
+        }
+    }
+
+    fn link(self, position: usize) -> Result<InfoLink<'a>, Error> {
+        match self {
+            Self::Build(builder) => {
+                let (index, option) = builder.links[position];
+                Ok(InfoLink {
+                    index,
+                    option,
+                    target: LinkTarget::Built(&builder.targets[index]),
+                })
+            }
+            Self::Copy { source, positions } => {
+                let position = positions.map_or(position, |positions| positions[position]);
+                let entry = source.entry(position).ok_or_else(|| {
+                    Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "UserInfo selection position is outside the source list",
+                    )
+                })?;
+                Ok(InfoLink {
+                    index: entry.target_index(),
+                    option: entry.option_bytes(),
+                    target: LinkTarget::Loaded(entry),
+                })
+            }
+        }
+    }
+}
+
+pub(super) struct BoundObject<'a> {
+    pub(super) class: &'static metadata::Class,
     body: ObjectBody<'a>,
 }
 
@@ -226,32 +311,123 @@ impl<'a> Target<'a> {
                 standard(class, [Some(name), None], Some(value))
             }
             ObjectInput::Record(target, input) => {
-                let encoder = registry.prepare(target, budget)?;
-                if !encoder.counted_tobject() || !input.compatible(encoder.schema()) {
-                    return Err(Error::codec(
-                        ErrorKind::InvalidRequest,
-                        "UserInfo requires a compatible counted TObject-derived encoder",
-                    ));
-                }
-                encoder.preflight(input)?;
-                let mut bytes = budget.allocate_buffer(encoder.encoded_capacity())?;
-                let used = encoder.run(input, bytes.as_mut_slice())?;
-                let class = encoder.target().declaration();
-                Ok(BoundObject {
-                    class,
-                    body: ObjectBody::Record {
-                        encoder,
-                        bytes,
-                        used,
-                    },
-                })
+                BoundObject::bind_record(budget, registry, target, input, true)
             }
         }
     }
 }
 
-impl BoundObject<'_> {
-    fn emit<W: Write + Seek>(&self, e: &mut Encoder<'_, W>) -> io::Result<()> {
+impl<'a> BoundObject<'a> {
+    pub(super) fn from_loaded(
+        budget: &MemoryBudget,
+        registry: &EncoderRegistry,
+        input: &'a LoadedObject,
+        user_info: bool,
+    ) -> Result<Self, Error> {
+        let source = input.source_class();
+        let target = EncodeTarget::objectwise(source.name(), source.version());
+        let record = input.record();
+        let long32 = source.name() == b"TParameter<long>"
+            && source
+                .members()
+                .any(|member| member.name == b"fVal" && member.size == 4);
+        let standard = match source.name() {
+            b"TNamed" if source.version() == 1 => Some(ObjectInput::Named(
+                record.bytes(&copy_field(record, b"fName")?)?,
+                record.bytes(&copy_field(record, b"fTitle")?)?,
+            )),
+            b"TObjString" if source.version() == 1 => Some(ObjectInput::String(
+                record.bytes(&copy_field(record, b"fString")?)?,
+            )),
+            class
+                if source.version() == 2
+                    && metadata::USER_PARAMETERS
+                        .iter()
+                        .any(|(entry, _)| entry.name == class) =>
+            {
+                let value = record.scalar(&copy_field(record, b"fVal")?)?;
+                let value = match (long32, value) {
+                    (true, ScalarValue::I32(value)) => ScalarValue::I64(i64::from(value)),
+                    (_, value) => value,
+                };
+                Some(ObjectInput::Parameter(
+                    target,
+                    record.bytes(&copy_field(record, b"fName")?)?,
+                    value,
+                ))
+            }
+            _ => None,
+        };
+        let mut bound = if let Some(input) = standard {
+            let base = record.record(&copy_field(record, b"TObject")?)?;
+            let properties = UserInfoProperties {
+                unique_id: base.u32(&copy_field(base, b"fUniqueID")?)?,
+                status_bits: base.u32(&copy_field(base, b"fBits")?)? & !LIFETIME_BITS,
+            };
+            Target { input, properties }.bind(budget, registry)?
+        } else {
+            Self::bind_record(budget, registry, target, record, user_info)?
+        };
+        if source
+            .checksum()
+            .is_some_and(|checksum| checksum != bound.class.checksum)
+        {
+            return Err(Error::codec(
+                ErrorKind::Unsupported,
+                "source and output class checksums differ",
+            ));
+        }
+        if long32 {
+            bound.class = &metadata::USER_LONG32;
+        }
+        Ok(bound)
+    }
+
+    pub(super) fn bind_record(
+        budget: &MemoryBudget,
+        registry: &EncoderRegistry,
+        target: EncodeTarget<'_>,
+        input: RecordView<'_>,
+        user_info: bool,
+    ) -> Result<Self, Error> {
+        let encoder = registry.prepare(target, budget)?;
+        if user_info && !encoder.counted_tobject() {
+            return Err(Error::codec(
+                ErrorKind::InvalidRequest,
+                "UserInfo requires a counted TObject-derived encoder",
+            ));
+        }
+        if !input.compatible(encoder.schema()) {
+            return Err(Error::codec(
+                ErrorKind::InvalidRequest,
+                "incompatible object schema for output encoder",
+            ));
+        }
+        encoder.preflight(input)?;
+        let mut bytes = budget.allocate_buffer(encoder.encoded_capacity())?;
+        let used = encoder.run(input, bytes.as_mut_slice())?;
+        Ok(Self {
+            class: encoder.target().declaration(),
+            body: ObjectBody::Record {
+                encoder,
+                bytes,
+                used,
+            },
+        })
+    }
+
+    pub(super) fn size(&self) -> io::Result<usize> {
+        let mut counter = Counter::default();
+        let mut encoder = Encoder {
+            sink: &mut counter,
+            pos: 0,
+            base: 0,
+        };
+        self.emit(&mut encoder)?;
+        Ok(encoder.pos as usize)
+    }
+
+    pub(super) fn emit<W: Write + Seek>(&self, e: &mut Encoder<'_, W>) -> io::Result<()> {
         match &self.body {
             ObjectBody::Standard {
                 properties,
@@ -275,7 +451,7 @@ impl BoundObject<'_> {
         }
     }
 
-    fn visit_declarations(
+    pub(super) fn visit_declarations(
         &self,
         visit: &mut impl FnMut(&'static metadata::Class) -> Result<(), Error>,
     ) -> Result<(), Error> {
@@ -284,6 +460,15 @@ impl BoundObject<'_> {
             ObjectBody::Record { encoder, .. } => encoder.visit_streamer_declarations(visit),
         }
     }
+}
+
+fn copy_field(record: RecordView<'_>, name: &[u8]) -> Result<crate::FieldHandle, Error> {
+    record.field_named(name)?.ok_or_else(|| {
+        Error::codec(
+            ErrorKind::Unsupported,
+            "required metadata field is unavailable",
+        )
+    })
 }
 
 impl Snapshot {
@@ -308,27 +493,44 @@ impl Snapshot {
 
     pub(super) fn prepare(
         budget: &MemoryBudget,
-        input: &UserInfoBuilder<'_>,
+        input: SnapshotInput<'_>,
         registry: &EncoderRegistry,
         profile: metadata::Profile,
         extra: &[Option<&'static metadata::Class>],
     ) -> Result<Self, Error> {
-        validate_string(input.name, true)?;
-        validate_properties(input.properties)?;
-        if input.links.len() > i32::MAX as usize {
+        let (name, properties) = input.header();
+        validate_string(name, true)?;
+        validate_properties(properties)?;
+        if input.len() > i32::MAX as usize {
             return Err(Error::codec(
                 ErrorKind::InvalidRequest,
                 "too many UserInfo links",
             ));
         }
-        let mut tags = BudgetArray::filled(budget, input.targets.len(), 0u32, 0)?;
-        let mut objects = BudgetArray::empty_slots(budget, input.targets.len())?;
+        let mut tags = BudgetArray::filled(budget, input.target_slots(), 0u32, 0)?;
+        let mut objects = BudgetArray::empty_slots(budget, input.target_slots())?;
         let mut originals = 0;
-        for &(index, option) in &input.links {
-            validate_string(option, true)?;
-            let output = &mut objects.as_mut_slice()[index];
+        for position in 0..input.len() {
+            let link = input.link(position)?;
+            validate_string(link.option, true)?;
+            let output = &mut objects.as_mut_slice()[link.index];
             if output.is_none() {
-                *output = Some(input.targets[index].bind(budget, registry)?);
+                *output = Some(match link.target {
+                    LinkTarget::Built(target) => target.bind(budget, registry)?,
+                    LinkTarget::Loaded(entry) => match entry.object() {
+                        ObjectAvailability::Available(object) => {
+                            BoundObject::from_loaded(budget, registry, object, true)?
+                        }
+                        ObjectAvailability::Unavailable(object) => {
+                            return Err(Error::new(
+                                ErrorKind::Unsupported,
+                                "required UserInfo copy target is unavailable",
+                                object.tree_key_offset(),
+                                0,
+                            ));
+                        }
+                    },
+                });
                 originals += 1;
             }
         }
@@ -342,7 +544,7 @@ impl Snapshot {
             None,
         )?;
         let mut bytes = budget.allocate_buffer(size)?;
-        let mut aliases = BudgetArray::filled(budget, input.links.len() - originals, 0u32, 0)?;
+        let mut aliases = BudgetArray::filled(budget, input.len() - originals, 0u32, 0)?;
         tags.as_mut_slice().fill(0);
         let mut sink = Cursor::new(bytes.as_mut_slice());
         encode_info(
@@ -442,7 +644,7 @@ fn validate_properties(properties: UserInfoProperties) -> Result<(), Error> {
 
 fn encode_info<W: Write + Seek>(
     sink: &mut W,
-    input: &UserInfoBuilder<'_>,
+    input: SnapshotInput<'_>,
     objects: &[Option<BoundObject<'_>>],
     tags: &mut [u32],
     mut aliases: Option<&mut [u32]>,
@@ -455,10 +657,13 @@ fn encode_info<W: Write + Seek>(
     let emit = (|| {
         let (object, _) = e.object(b"TList")?;
         let list = e.begin_frame(5)?;
-        tobject(&mut e, input.properties)?;
-        e.string(input.name)?;
-        e.u32(input.links.len() as u32)?;
-        for &(index, option) in &input.links {
+        let (name, properties) = input.header();
+        tobject(&mut e, properties)?;
+        e.string(name)?;
+        e.u32(input.len() as u32)?;
+        for position in 0..input.len() {
+            let InfoLink { index, option, .. } =
+                input.link(position).expect("validated UserInfo link");
             if tags[index] == 0 {
                 let item = objects[index].as_ref().expect("bound UserInfo target");
                 let (target, tag) = e.object(item.class.name)?;
@@ -510,6 +715,45 @@ impl<W: Write + Seek> FileWriter<W> {
         input: Option<&UserInfoBuilder<'_>>,
         registry: &EncoderRegistry,
     ) -> Result<(), WriteError> {
+        self.update_user_info(input.map(SnapshotInput::Build), registry)
+    }
+
+    /// Re-encode the source list with fresh ROOT references. `None` clears the list.
+    pub fn copy_user_info(
+        &mut self,
+        source: Option<&UserInfo>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.update_user_info(
+            source.map(|source| SnapshotInput::Copy {
+                source,
+                positions: None,
+            }),
+            registry,
+        )
+    }
+
+    /// Copy only the given source link positions, in the supplied order.
+    pub fn copy_user_info_selected(
+        &mut self,
+        source: &UserInfo,
+        positions: &[usize],
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.update_user_info(
+            Some(SnapshotInput::Copy {
+                source,
+                positions: Some(positions),
+            }),
+            registry,
+        )
+    }
+
+    fn update_user_info(
+        &mut self,
+        input: Option<SnapshotInput<'_>>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
         self.check_open()?;
         let (snapshot, growth) = (|| {
             let snapshot = self.prepare_user_info(input, registry)?;
@@ -548,7 +792,7 @@ impl<W: Write + Seek> FileWriter<W> {
 
     pub(super) fn prepare_user_info(
         &self,
-        input: Option<&UserInfoBuilder<'_>>,
+        input: Option<SnapshotInput<'_>>,
         registry: &EncoderRegistry,
     ) -> Result<Option<Snapshot>, Error> {
         if self.key_class() != b"TTree" {

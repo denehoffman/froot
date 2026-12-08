@@ -155,6 +155,10 @@ pub struct Reservation {
     bytes: u64,
 }
 impl Reservation {
+    pub(crate) fn owner(&self) -> &OwnerIdentity {
+        self.budget.identity()
+    }
+
     pub fn bytes(&self) -> u64 {
         self.bytes
     }

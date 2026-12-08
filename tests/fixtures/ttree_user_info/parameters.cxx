@@ -1,4 +1,5 @@
 #include <TFile.h>
+#include <TKey.h>
 #include <TList.h>
 #include <TNamed.h>
 #include <TObjArray.h>
@@ -19,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 constexpr auto floatBits = 0x80000000u;
 constexpr auto doubleBits = 0x7ff8000000004b17ull;
@@ -242,6 +244,89 @@ void verifySingleWriter(const char *path, bool counted)
     list->RemoveLast();
 }
 
+void verifyCopiedKeys(const char *path)
+{
+    TFile file(path, "READ");
+    assert(!file.IsZombie() && !file.TestBit(TFile::kRecovered));
+    auto *directory = file.GetDirectory("output");
+    assert(directory && directory->GetListOfKeys()->GetSize() == 2);
+    const auto *latest = directory->GetKey("same");
+    const auto *earlier = directory->GetKey("same", 1);
+    assert(latest && latest->GetCycle() == 2 && latest->GetKeep() == 1);
+    assert(std::string_view(latest->GetClassName()) == "TNamed");
+    assert(std::string_view(latest->GetTitle()) == "root second");
+    assert(earlier && std::string_view(earlier->GetTitle()) == "nested value");
+    const auto *renamed = file.GetKey("renamed", 2);
+    assert(renamed && renamed->GetKeep() == 1 && std::string_view(renamed->GetTitle()) == "rewritten\xff");
+    const std::unique_ptr<TNamed> named(file.Get<TNamed>("renamed;2"));
+    assert(named && std::string_view(named->GetName()) == "payload-internal-name");
+    assert(std::string_view(named->GetTitle()) == "root second");
+    const auto *converted = file.GetKey("converted", 7);
+    assert(converted && std::string_view(converted->GetClassName()) == "TVector3");
+    const std::unique_ptr<TVector3> momentum(file.Get<TVector3>("converted;7"));
+    assert(momentum && momentum->X() == 1.25 && momentum->Y() == -2.5 && momentum->Z() == 3.75);
+    const std::unique_ptr<std::vector<int>> values(file.Get<std::vector<int>>("i32"));
+    assert(values && values->size() == 1 && values->front() == INT32_MIN);
+}
+
+void verifyCopiedLists(const char *path)
+{
+    TFile file(path, "READ");
+    assert(!file.IsZombie() && !file.TestBit(TFile::kRecovered));
+    const std::unique_ptr<TTree> copied(file.Get<TTree>("copied"));
+    assert(copied && copied->GetEntries() == 1);
+    auto *list = storedUserInfo(*copied);
+    assert(list && list->GetEntries() == 9 && list->At(0) == list->At(8));
+    check<bool>(list->At(0), "dupe", true, 301, BIT(17));
+    check<float>(list->At(1), "float", floatBits, 302, BIT(18));
+    check<double>(list->At(2), "double", doubleBits, 303, BIT(16));
+    check<int>(list->At(3), "integer", -101, 304, 0);
+    check<Long_t>(list->At(4), "long\xfe", longValue, 305, BIT(19));
+    check<Long64_t>(list->At(5), "int64", long64Value, 306, BIT(20));
+    const auto *named = dynamic_cast<const TNamed *>(list->At(6));
+    const auto *text = dynamic_cast<const TObjString *>(list->At(7));
+    assert(named && std::string_view(named->GetTitle()) == "distinct target");
+    assert(text && std::string_view(text->GetName()) == "text");
+    const std::string_view options[] = {
+        "parameter", "parameter", "parameter", "parameter", "parameter", "parameter", "named", "string", "alias",
+    };
+    auto *link = list->FirstLink();
+    for (auto option : options) {
+        assert(link && std::string_view(link->GetAddOption()) == option);
+        link = link->Next();
+    }
+    assert(!link);
+    list->RemoveLast();
+
+    const std::unique_ptr<TTree> selected(file.Get<TTree>("selected"));
+    assert(selected);
+    auto *selection = storedUserInfo(*selected);
+    assert(selection && selection->GetEntries() == 3 && selection->At(0) == selection->At(1));
+    assert(std::string_view(selection->FirstLink()->GetAddOption()) == "alias");
+    assert(std::string_view(selection->FirstLink()->Next()->GetAddOption()) == "parameter");
+    check<double>(selection->At(2), "double", doubleBits, 303, BIT(16));
+    selection->Remove(selection->At(0));
+
+    const std::unique_ptr<TTree> subset(file.Get<TTree>("subset"));
+    assert(subset);
+    auto *items = storedUserInfo(*subset);
+    assert(items && items->GetEntries() == 4 && items->GetUniqueID() == 712 && items->TestBits(flags) == BIT(17));
+    assert(std::string_view(items->GetName()) == "ordered info");
+    assert(items->At(0) == items->At(2) && items->At(0) != items->At(3));
+    const auto *raw = dynamic_cast<const TObjString *>(items->At(1));
+    assert(raw && std::string_view(raw->GetString().Data(), raw->GetString().Length())
+        == std::string_view("A\0\x80\xffZ", 5));
+    std::string extended(260, 'o');
+    extended[0] = 'L';
+    extended.back() = char(0xfe);
+    assert(std::string_view(items->LastLink()->GetAddOption()) == extended);
+    items->Remove(items->At(0));
+    const std::unique_ptr<TTree> empty(file.Get<TTree>("empty"));
+    const std::unique_ptr<TTree> absent(file.Get<TTree>("absent"));
+    assert(empty && storedUserInfo(*empty) && storedUserInfo(*empty)->IsEmpty());
+    assert(absent && !storedUserInfo(*absent));
+}
+
 int main(int argc, char **argv)
 {
     assert(argc >= 3 && gROOT->GetVersionInt() == 64004);
@@ -256,5 +341,7 @@ int main(int argc, char **argv)
     else if (mode == "verify") verify(argv[2]);
     else if (mode == "verify-counted") verifySingleWriter(argv[2], true);
     else if (mode == "verify-single") verifySingleWriter(argv[2], false);
+    else if (mode == "verify-copied-keys") verifyCopiedKeys(argv[2]);
+    else if (mode == "verify-copied-lists") verifyCopiedLists(argv[2]);
     else assert(false);
 }

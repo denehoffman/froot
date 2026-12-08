@@ -764,6 +764,10 @@ pub struct ObjectPlan {
     _charge: Reservation,
 }
 impl ObjectPlan {
+    pub(crate) fn directory_offset(&self) -> u64 {
+        self.keys.directory_offset()
+    }
+
     pub fn interpretation(&self) -> DecoderInterpretation {
         self.decoder.interpretation()
     }
@@ -786,11 +790,20 @@ impl<S: ByteSource> RootFile<S> {
         key: &KeyDescriptor<'_>,
         registry: &DecoderRegistry,
     ) -> Result<ObjectPlan, Error> {
+        self.prepare_object_in(key, registry, self.key_catalog())
+    }
+
+    pub(crate) fn prepare_object_in(
+        &self,
+        key: &KeyDescriptor<'_>,
+        registry: &DecoderRegistry,
+        keys: KeyCatalog,
+    ) -> Result<ObjectPlan, Error> {
         self.check_cancelled("preparing standalone object", key.offset())?;
         let mut observed_version = None;
         let mut observed_transport = DecodeTransport::Objectwise;
         let result = (|| {
-            let bytes = self.payload(key, key.class_name())?;
+            let bytes = self.payload_in(key, key.class_name(), keys.directory_offset())?;
             let origin = key.offset() + key.key_bytes() as u64;
             let vector = crate::vector::VectorClass::named(key.class_name());
             let string = crate::StringEncoding::named(key.class_name());
@@ -807,7 +820,7 @@ impl<S: ByteSource> RootFile<S> {
                 let charge = budget.reserve(size_of::<ObjectPlan>() as u64)?;
                 return Ok(ObjectPlan {
                     decoder,
-                    keys: self.key_catalog(),
+                    keys,
                     key_offset: key.offset(),
                     _charge: charge,
                 });
@@ -842,7 +855,7 @@ impl<S: ByteSource> RootFile<S> {
             let charge = budget.reserve(std::mem::size_of::<ObjectPlan>() as u64)?;
             Ok(ObjectPlan {
                 decoder,
-                keys: self.key_catalog(),
+                keys,
                 key_offset: key.offset(),
                 _charge: charge,
             })
@@ -903,7 +916,7 @@ impl<S: ByteSource> RootFile<S> {
                         0,
                     )
                 })?;
-            let bytes = self.payload(&key, key.class_name())?;
+            let bytes = self.payload_in(&key, key.class_name(), plan.directory_offset())?;
             self.check_cancelled("decoding standalone object", key.offset())?;
             plan.decoder
                 .load_value(
@@ -913,8 +926,9 @@ impl<S: ByteSource> RootFile<S> {
                 .map_err(|error| key.attribute_payload_error(error))
         })();
         result
-            .and_then(|value| {
+            .and_then(|mut value| {
                 self.check_cancelled("publishing standalone object", plan.key_offset)?;
+                value.set_standalone_key(plan.key_offset);
                 Ok(value)
             })
             .map_err(|e| plan.decoder.annotate(e, Some(plan.key_offset), "load"))

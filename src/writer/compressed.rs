@@ -175,6 +175,7 @@ pub(super) fn metadata_stage(tree_key: usize, tree_body: usize, info_body: usize
 
 pub(super) enum KeyBody<'a> {
     Object(&'a [u8]),
+    Value(&'a super::user_info::BoundObject<'a>),
     Counted(super::counted::TreeMetadata<'a>),
     Tree {
         names: Names<'a>,
@@ -191,6 +192,7 @@ impl KeyBody<'_> {
     fn emit<W: Write + Seek>(&self, output: &mut Encoder<'_, W>) -> io::Result<()> {
         match self {
             Self::Object(data) => output.bytes(data),
+            Self::Value(object) => object.emit(output),
             Self::Counted(tree) => tree.emit(output),
             Self::Tree {
                 names,

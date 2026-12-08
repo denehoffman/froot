@@ -412,6 +412,29 @@ impl<'a, S: ByteSource> Directory<'a, S> {
         self.catalog.clone()
     }
 
+    /// Prepare a standalone object stored in this directory.
+    pub fn prepare_object(
+        &self,
+        key: &KeyDescriptor<'_>,
+        registry: &crate::DecoderRegistry,
+    ) -> Result<crate::ObjectPlan, Error> {
+        self.file
+            .prepare_object_in(key, registry, self.key_catalog())
+    }
+
+    /// Load a prepared object belonging to this directory and file owner.
+    pub fn load_object(&self, plan: &crate::ObjectPlan) -> Result<crate::LoadedObject, Error> {
+        if plan.directory_offset() != self.offset {
+            return Err(Error::new(
+                ErrorKind::InvalidHandle,
+                "object plan belongs to another directory",
+                plan.directory_offset(),
+                0,
+            ));
+        }
+        self.file.load_object(plan)
+    }
+
     /// Inspect a finalized RNTuple key from this file and directory.
     pub fn open_rntuple(&self, key: &KeyDescriptor<'_>) -> Result<crate::RNTuple<'a, S>, Error> {
         crate::rntuple::open(self.file, self.offset, key, None)
@@ -711,6 +734,10 @@ pub struct KeyDescriptor<'a> {
 }
 
 impl<'a> KeyDescriptor<'a> {
+    pub(crate) fn belongs_to(self, owner: &OwnerIdentity) -> bool {
+        self.owner.is_some_and(|actual| std::ptr::eq(owner, actual))
+    }
+
     pub(crate) fn compressed_extent(self) -> Option<crate::compression::StoredExtent> {
         (self.object_bytes > self.record_bytes - u32::from(self.key_bytes)).then_some(
             crate::compression::StoredExtent {

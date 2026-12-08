@@ -1,3 +1,7 @@
+mod copy;
+pub use copy::KeyCopyOptions;
+
+use super::user_info::SnapshotInput;
 use super::{
     Aborted, Durability, FileWriter, FixedLeaf, KeyBody, KeyRecord, RecordRequest, TargetRequest,
     UserInfoBuilder, WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage,
@@ -6,6 +10,7 @@ use super::{
     metadata, open_compression,
     output::Output,
 };
+use crate::UserInfo;
 use crate::{
     Accounting, BudgetBuffer, EncodeTarget, EncoderRegistry, Error, ErrorKind, LeafValues,
     MemoryBudget, PreparedEncoder, PrimitiveSlice, PrimitiveType, RecordColumns, RecordView,
@@ -84,11 +89,22 @@ impl<W> MultiFinished<W> {
 
 struct Key {
     name: BudgetBuffer,
+    title: BudgetBuffer,
     directory: usize,
     cycle: i16,
+    kept: bool,
     seek: u64,
     payload: PayloadSize,
-    target: Option<usize>,
+    target: KeyTarget,
+}
+
+enum KeyTarget {
+    Directory,
+    Pending(usize),
+    Written {
+        class: &'static metadata::Class,
+        declarations: BudgetArray<Option<&'static metadata::Class>>,
+    },
 }
 
 struct PendingKey {
@@ -110,12 +126,17 @@ pub(super) struct Declarations {
 impl Key {
     fn class<'a, W: Write + Seek>(&self, targets: &'a [Option<FileWriter<W>>]) -> &'a [u8] {
         match self.target {
-            Some(index) => targets[index]
+            KeyTarget::Pending(index) => targets[index]
                 .as_ref()
                 .expect("declared target")
                 .key_class(),
-            None => b"TDirectory",
+            KeyTarget::Directory => b"TDirectory",
+            KeyTarget::Written { class, .. } => class.name,
         }
+    }
+
+    fn wire_cycle(&self) -> i16 {
+        if self.kept { -self.cycle } else { self.cycle }
     }
 }
 
@@ -303,8 +324,13 @@ impl<W: Write + Seek> MultiFileWriter<W> {
     ) -> Result<DirectoryHandle, WriteError> {
         self.check_open()?;
         let directory = check_handle(&self.owner, &parent.0)?;
-        let mut pending =
-            self.prepare_key(directory, name, b"TDirectory", KeyCycle::RejectDuplicate)?;
+        let mut pending = self.prepare_key(
+            directory,
+            name,
+            b"",
+            b"TDirectory",
+            KeyCycle::RejectDuplicate,
+        )?;
         let start = self.extent;
         let location = self.location(&pending.key, start);
         let header = encode::key_bytes(b"TDirectory", name, b"", false);
@@ -457,6 +483,50 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         input: Option<&UserInfoBuilder<'_>>,
         registry: &EncoderRegistry,
     ) -> Result<(), WriteError> {
+        self.update_user_info(dataset, input.map(SnapshotInput::Build), registry)
+    }
+
+    /// Re-encode the source list with fresh ROOT references. `None` clears the list.
+    pub fn copy_user_info(
+        &mut self,
+        dataset: &DatasetHandle,
+        source: Option<&UserInfo>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.update_user_info(
+            dataset,
+            source.map(|source| SnapshotInput::Copy {
+                source,
+                positions: None,
+            }),
+            registry,
+        )
+    }
+
+    /// Copy only the given source link positions, in the supplied order.
+    pub fn copy_user_info_selected(
+        &mut self,
+        dataset: &DatasetHandle,
+        source: &UserInfo,
+        positions: &[usize],
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.update_user_info(
+            dataset,
+            Some(SnapshotInput::Copy {
+                source,
+                positions: Some(positions),
+            }),
+            registry,
+        )
+    }
+
+    fn update_user_info(
+        &mut self,
+        dataset: &DatasetHandle,
+        input: Option<SnapshotInput<'_>>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
         self.check_open()?;
         let index = check_handle(&self.owner, &dataset.0)
             .map_err(|error| self.with_progress(error.into()))?;
@@ -485,7 +555,10 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 declarations(
                     &self.budget,
                     &[],
-                    metadata::Profile::Fixed(0).classes().chain(classes),
+                    metadata::Profile::Fixed(0)
+                        .classes()
+                        .chain(classes)
+                        .chain(self.written_classes()),
                 )?
             };
             let tail = self.remaining_output(
@@ -722,7 +795,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
     ) -> Result<Handle, WriteError> {
         self.check_open()?;
         let directory = check_handle(&self.owner, &directory.0)?;
-        let mut pending = self.prepare_key(directory, name, request.key_class(), cycle)?;
+        let mut pending = self.prepare_key(directory, name, b"", request.key_class(), cycle)?;
         let mut target = FileWriter::prepare_target(
             name,
             branch,
@@ -757,7 +830,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         admission?;
         self.check_cancelled("registering output target")?;
         let index = self.target_count;
-        pending.key.target = Some(index);
+        pending.key.target = KeyTarget::Pending(index);
         self.insert_key(pending);
         replace_slots(&mut self.targets, target_growth);
         if let Some(receipt) = receipt_growth {
@@ -776,12 +849,14 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         &self,
         directory: usize,
         name: &[u8],
+        title: &[u8],
         class: &[u8],
         policy: KeyCycle,
     ) -> Result<PendingKey, Error> {
         if name.is_empty()
             || name.contains(&0)
-            || encode::key_bytes(class, name, b"", false) > i16::MAX as usize
+            || title.len() > i16::MAX as usize
+            || encode::key_bytes(class, name, title, false) > i16::MAX as usize
         {
             return Err(Error::codec(
                 ErrorKind::InvalidRequest,
@@ -792,7 +867,10 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             .iter()
             .flatten()
             .filter(|key| key.directory == directory && key.name.as_slice() == name);
-        if previous.clone().any(|key| key.target.is_none()) {
+        if previous
+            .clone()
+            .any(|key| matches!(key.target, KeyTarget::Directory))
+        {
             return Err(Error::codec(
                 ErrorKind::InvalidRequest,
                 "key name is already used by a directory",
@@ -827,13 +905,17 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         };
         let mut stored_name = self.budget.allocate_buffer(name.len())?;
         stored_name.as_mut_slice().copy_from_slice(name);
+        let mut stored_title = self.budget.allocate_buffer(title.len())?;
+        stored_title.as_mut_slice().copy_from_slice(title);
         let key = Key {
             name: stored_name,
+            title: stored_title,
             directory,
             cycle,
+            kept: false,
             seek: 0,
             payload: PayloadSize::raw(0),
-            target: None,
+            target: KeyTarget::Directory,
         };
         let storage = grow(&self.budget, &self.keys, self.key_count)?
             .map(|keys| {
@@ -907,8 +989,22 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         KeyLocation {
             seek,
             parent: directory_seek(self.keys.as_slice(), key.directory),
-            cycle: key.cycle,
+            cycle: key.wire_cycle(),
         }
+    }
+
+    fn written_classes(&self) -> impl Iterator<Item = &'static metadata::Class> + Clone + '_ {
+        self.keys
+            .as_slice()
+            .iter()
+            .flatten()
+            .filter_map(|key| match &key.target {
+                KeyTarget::Written { declarations, .. } => Some(declarations.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .flatten()
+            .copied()
     }
 
     fn remaining_output(
@@ -1008,7 +1104,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         };
         for index in 0..self.key_count {
             let key = keys[index].as_ref().expect("registered key");
-            let Some(target_index) = key.target else {
+            let KeyTarget::Pending(target_index) = key.target else {
                 continue;
             };
             let location = KeyLocation {
@@ -1042,11 +1138,10 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         let mut listed = 0;
         for directory in 0..=self.key_count {
             if directory != 0
-                && keys[directory - 1]
-                    .as_ref()
-                    .expect("registered key")
-                    .target
-                    .is_some()
+                && !matches!(
+                    keys[directory - 1].as_ref().expect("registered key").target,
+                    KeyTarget::Directory,
+                )
             {
                 continue;
             }
@@ -1117,7 +1212,7 @@ fn write_directory<W: Write + Seek>(
             bytes.checked_add(encode::key_bytes(
                 key.class(targets),
                 key.name.as_slice(),
-                b"",
+                key.title.as_slice(),
                 false,
             ))
         })
@@ -1131,12 +1226,12 @@ fn write_directory<W: Write + Seek>(
         let location = KeyLocation {
             seek: key.seek,
             parent: seek,
-            cycle: key.cycle,
+            cycle: key.wire_cycle(),
         };
         output.located_key(
             key.class(targets),
             key.name.as_slice(),
-            b"",
+            key.title.as_slice(),
             location,
             key.payload,
         )?;

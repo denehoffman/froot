@@ -249,6 +249,12 @@ def main(mode):
                 check=True,
             )
             subprocess.run([parameters, "verify-single", Path(temporary) / "single.root"], check=True)
+            subprocess.run(
+                ["cargo", "test", "--locked", "--offline", "--features", "zlib", "--test", "metadata_copy"],
+                cwd=DIRECTORY.parents[2],
+                env={**os.environ, "FROOT_METADATA_COPY_OUTPUT": temporary},
+                check=True,
+            )
             for profile in FILES:
                 subprocess.run(
                     [parameters, "verify-written", Path(temporary) / f"written-{profile}.root",
@@ -256,6 +262,8 @@ def main(mode):
                     check=True,
                 )
                 subprocess.run([parameters, "verify-counted", Path(temporary) / f"counted-{profile}.root"], check=True)
+                subprocess.run([parameters, "verify-copied-keys", Path(temporary) / f"keys-{profile}.root"], check=True)
+                subprocess.run([parameters, "verify-copied-lists", Path(temporary) / f"userinfo-{profile}.root"], check=True)
     assert sources["raw"]["trees"]["events"]["transport"] == "raw"
     assert sources["zlib"]["trees"]["events"]["transport"] == "zlib"
     for name in sources["raw"]["trees"]:

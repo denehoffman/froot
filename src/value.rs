@@ -371,6 +371,7 @@ struct ObjectData {
     schema: Schema,
     source: SourceClass,
     slots: RecordStorage,
+    standalone_key: Option<u64>,
     _charge: Reservation,
 }
 /// An immutable standalone value. It retains its schema, source evidence and
@@ -391,12 +392,23 @@ impl LoadedObject {
                 schema,
                 source,
                 slots,
+                standalone_key: None,
                 _charge: charge,
             }),
         }
     }
     pub(crate) fn control_bytes() -> u64 {
         (std::mem::size_of::<ObjectData>() + 2 * std::mem::size_of::<usize>()) as u64
+    }
+
+    pub(crate) fn set_standalone_key(&mut self, offset: u64) {
+        Rc::get_mut(&mut self.data)
+            .expect("newly decoded object")
+            .standalone_key = Some(offset);
+    }
+
+    pub(crate) fn matches_key(&self, key: &crate::KeyDescriptor<'_>) -> bool {
+        self.data.standalone_key == Some(key.offset()) && key.belongs_to(self.data._charge.owner())
     }
     pub fn schema(&self) -> &Schema {
         &self.data.schema

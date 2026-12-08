@@ -262,10 +262,10 @@ fn coordinated_trees_write_admitted_classes_options_and_absence() {
             output.entry(8).unwrap().name_bytes(),
             Some(b"A\0\x80\xffZ".as_slice())
         );
-        let ObjectAvailability::Unavailable(vector) = output.entry(9).unwrap().object() else {
-            panic!("missing framed vector")
+        let ObjectAvailability::Available(vector) = output.entry(9).unwrap().object() else {
+            panic!("missing qualified vector")
         };
-        assert_eq!(vector.source_class().unwrap().name(), b"TLorentzVector");
+        assert_eq!(vector.source_class().name(), b"TLorentzVector");
         assert!(
             output
                 .entry(0)

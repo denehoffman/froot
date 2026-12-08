@@ -1,13 +1,14 @@
 mod staging;
 
 use super::{
-    DatasetHandle, DirectoryHandle, Durability, KeyCycle, LeafValues, MultiFileWriter,
-    MultiFinished, ObjectHandle, TreeWriteTarget, UserInfoBuilder, WriteError, WriteOptions,
-    WriteProgress, WriteStage, WriterInput, WriterInputMapping, WriterState,
+    DatasetHandle, DirectoryHandle, Durability, KeyCopyOptions, KeyCycle, LeafValues,
+    MultiFileWriter, MultiFinished, ObjectHandle, TreeWriteTarget, UserInfoBuilder, WriteError,
+    WriteOptions, WriteProgress, WriteStage, WriterInput, WriterInputMapping, WriterState,
 };
 use crate::{
-    Accounting, EncodeTarget, EncoderRegistry, Error, ErrorKind, MemoryBudget, PreparedEncoder,
-    PrimitiveSlice, PrimitiveType, RecordColumns, RecordView, Schema, cancellation,
+    Accounting, EncodeTarget, EncoderRegistry, Error, ErrorKind, KeyDescriptor, LoadedObject,
+    MemoryBudget, PreparedEncoder, PrimitiveSlice, PrimitiveType, RecordColumns, RecordView,
+    Schema, UserInfo, cancellation,
 };
 use staging::{Staging, StagingFile};
 use std::{
@@ -332,6 +333,41 @@ impl PathWriter {
     ) -> Result<(), WriteError> {
         self.writer
             .set_user_info_with_registry(dataset, input, registry)
+    }
+
+    /// Re-encode the source list with fresh ROOT references. `None` clears the list.
+    pub fn copy_user_info(
+        &mut self,
+        dataset: &DatasetHandle,
+        source: Option<&UserInfo>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.writer.copy_user_info(dataset, source, registry)
+    }
+
+    /// Copy only the given source link positions, in the supplied order.
+    pub fn copy_user_info_selected(
+        &mut self,
+        dataset: &DatasetHandle,
+        source: &UserInfo,
+        positions: &[usize],
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.writer
+            .copy_user_info_selected(dataset, source, positions, registry)
+    }
+
+    /// Re-encode an object into the staged file using its source key properties.
+    pub fn copy_object(
+        &mut self,
+        directory: &DirectoryHandle,
+        source: &KeyDescriptor<'_>,
+        value: &LoadedObject,
+        options: KeyCopyOptions<'_>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.writer
+            .copy_object(directory, source, value, options, registry)
     }
 
     /// Append a mapping to a tree in the staged file.

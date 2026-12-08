@@ -1,7 +1,7 @@
 use super::compressed::{self, KeyBody, KeyRecord, ZlibOutput};
 use super::encode::{self, BasketIndex, CounterReference, Encoder, LeafSpec, Names};
 use super::metadata::Profile;
-use super::user_info::{Snapshot, UserInfoBuilder};
+use super::user_info::{Snapshot, SnapshotInput, UserInfoBuilder};
 use super::{
     Aborted, Finished, WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage,
     WriterState, open_compression, output::Output,
@@ -9,7 +9,7 @@ use super::{
 use crate::resources::BudgetArray;
 use crate::{
     Accounting, BudgetBuffer, EncoderRegistry, Error, ErrorKind, MemoryBudget, PrimitiveSlice,
-    PrimitiveType, Reservation, ScalarValue, Schema, Shape,
+    PrimitiveType, Reservation, ScalarValue, Schema, Shape, UserInfo,
 };
 use std::cell::Cell;
 use std::io::{self, Seek, SeekFrom, Write};
@@ -850,6 +850,45 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
     pub fn set_user_info_with_registry(
         &mut self,
         input: Option<&UserInfoBuilder<'_>>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.update_user_info(input.map(SnapshotInput::Build), registry)
+    }
+
+    /// Re-encode the source list with fresh ROOT references. `None` clears the list.
+    pub fn copy_user_info(
+        &mut self,
+        source: Option<&UserInfo>,
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.update_user_info(
+            source.map(|source| SnapshotInput::Copy {
+                source,
+                positions: None,
+            }),
+            registry,
+        )
+    }
+
+    /// Copy only the given source link positions, in the supplied order.
+    pub fn copy_user_info_selected(
+        &mut self,
+        source: &UserInfo,
+        positions: &[usize],
+        registry: &EncoderRegistry,
+    ) -> Result<(), WriteError> {
+        self.update_user_info(
+            Some(SnapshotInput::Copy {
+                source,
+                positions: Some(positions),
+            }),
+            registry,
+        )
+    }
+
+    fn update_user_info(
+        &mut self,
+        input: Option<SnapshotInput<'_>>,
         registry: &EncoderRegistry,
     ) -> Result<(), WriteError> {
         self.check_open()?;

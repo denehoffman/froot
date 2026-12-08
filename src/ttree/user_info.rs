@@ -192,6 +192,10 @@ impl<'a> UserInfoEntry<'a> {
         self.info.data.links.as_slice()[self.position]
     }
 
+    pub(crate) fn target_index(self) -> usize {
+        self.link().target
+    }
+
     pub fn position(self) -> usize {
         self.position
     }
@@ -452,14 +456,24 @@ impl<S: ByteSource> TargetDecoder<'_, S> {
                 reason,
             })
         };
-        if crate::decoder::metadata_name_field(class).is_none() {
-            return Ok(unavailable(
-                counted_version(&body),
-                None,
-                "unsupported UserInfo object class",
-            ));
-        }
-        let (version, _) = body.clone().frame_any()?;
+        let version = if crate::decoder::metadata_name_field(class).is_some() {
+            body.clone().frame_any()?.0
+        } else {
+            let version = counted_version(&body);
+            let require_explicit = !matches!(class, b"TVector3" | b"TLorentzVector");
+            let Some(version) = version.filter(|&version| {
+                self.registry
+                    .has_registration(class, version, require_explicit)
+                    && !self.registry.needs_collection_header(class, version)
+            }) else {
+                return Ok(unavailable(
+                    version,
+                    None,
+                    "unsupported UserInfo object class",
+                ));
+            };
+            version
+        };
         if self.catalogue.is_none() {
             self.catalogue = Some(self.file.source_catalog()?);
         }

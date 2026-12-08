@@ -47,13 +47,13 @@ pub use ttree::{
 };
 pub use writer::{
     Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
-    Durability, FileWriter, Finished, FixedLeaf, KeyCycle, LeafValues, MultiFileWriter,
-    MultiFinished, NamedLeaf, ObjectHandle, PathAborted, PathFinished, PathWriteError,
-    PathWriteOptions, PathWriteProgress, PathWriter, RNTupleFieldTarget, RNTupleInput,
-    RNTupleVariantTag, RNTupleWriteField, RNTupleWriteOptions, RNTupleWriter, ReplacePolicy,
-    TreeWriteTarget, UserInfoBuilder, UserInfoProperties, UserInfoTarget, WriteCompression,
-    WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterInput,
-    WriterInputMapping, WriterState,
+    Durability, FileWriter, Finished, FixedLeaf, KeyCopyOptions, KeyCycle, LeafValues,
+    MultiFileWriter, MultiFinished, NamedLeaf, ObjectHandle, PathAborted, PathFinished,
+    PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter, RNTupleFieldTarget,
+    RNTupleInput, RNTupleVariantTag, RNTupleWriteField, RNTupleWriteOptions, RNTupleWriter,
+    ReplacePolicy, TreeWriteTarget, UserInfoBuilder, UserInfoProperties, UserInfoTarget,
+    WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage,
+    WriterInput, WriterInputMapping, WriterState,
 };
 
 mod decoder;
