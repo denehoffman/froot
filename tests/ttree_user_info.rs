@@ -115,6 +115,10 @@ fn check_list(info: &UserInfo) {
     assert!(record.field_named(b"fTitle").unwrap().is_none());
     let value = record.field_named(b"fString").unwrap().unwrap();
     assert_eq!(record.bytes(&value).unwrap(), b"A\0\x80\xffZ");
+    assert_eq!(
+        info.entry(1).unwrap().name_bytes(),
+        Some(b"A\0\x80\xffZ".as_slice())
+    );
     assert_base(text, 202, 18);
     let ObjectAvailability::Unavailable(unknown) = info.entry(4).unwrap().object() else {
         panic!("missing framed unavailable UserInfo target");
@@ -139,6 +143,7 @@ fn preserves_absence_empty_lists_order_options_and_duplicate_targets() {
         assert_eq!(empty.name_bytes(), b"empty metadata");
         assert_eq!(empty.unique_id(), 56);
         assert!(empty.entries().next().is_none());
+        assert!(empty.find_unique_named(b"missing").unwrap().is_none());
         let info = load(&file, b"events").unwrap();
         check_list(&info);
         let another = load(&file, b"events").unwrap();

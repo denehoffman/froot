@@ -2,6 +2,7 @@ use super::*;
 use crate::compression::StoredExtent;
 use crate::{
     DecoderRegistry, LoadedObject, MemoryBudget, MetadataClass, ReadContext, SourceCatalog,
+    SourceClass,
 };
 
 pub(super) struct Location {
@@ -53,6 +54,7 @@ enum TargetValue {
 struct Descriptor {
     class: Span,
     version: Option<u16>,
+    source: Option<SourceClass>,
     body: Span,
     reason: &'static str,
 }
@@ -117,6 +119,65 @@ impl UserInfo {
             position,
         })
     }
+
+    /// Find every link with the given literal name, in list order. An entry
+    /// without known naming information prevents an exhaustive result.
+    pub fn find_all_named<'a>(
+        &'a self,
+        name: &[u8],
+    ) -> Result<impl Iterator<Item = UserInfoEntry<'a>>, Error> {
+        if let Some(entry) = self.entries().find(|entry| entry.name_bytes().is_none()) {
+            return Err(self.name_error(
+                ErrorKind::Unsupported,
+                "UserInfo name lookup is incomplete",
+                entry.position(),
+            ));
+        }
+        Ok(self
+            .entries()
+            .filter(move |entry| entry.name_bytes() == Some(name)))
+    }
+
+    /// Return the unique matching link if every entry's name can be checked.
+    /// Duplicate links are ambiguous even when they reference one object.
+    pub fn find_unique_named(&self, name: &[u8]) -> Result<Option<UserInfoEntry<'_>>, Error> {
+        let mut found = None;
+        let mut unknown = None;
+        for entry in self.entries() {
+            let Some(candidate) = entry.name_bytes() else {
+                unknown.get_or_insert(entry.position());
+                continue;
+            };
+            if candidate == name && found.replace(entry).is_some() {
+                return Err(self.name_error(
+                    ErrorKind::InvalidRequest,
+                    "ambiguous UserInfo link name",
+                    entry.position(),
+                ));
+            }
+        }
+        if let Some(position) = unknown {
+            return Err(self.name_error(
+                ErrorKind::Unsupported,
+                "UserInfo name lookup is incomplete",
+                position,
+            ));
+        }
+        Ok(found)
+    }
+
+    fn name_error(&self, kind: ErrorKind, context: &'static str, position: usize) -> Error {
+        let owner = &self.data.owner;
+        let mut error = Error::new(kind, context, owner.key_offset, 0);
+        error.set_element_index(position);
+        error.read_context = Some(ReadContext {
+            dataset_key_offset: owner.key_offset,
+            field_index: None,
+            entries: None,
+            accounting: owner.bytes.budget().snapshot(),
+        });
+        error
+    }
 }
 
 /// A link in the original TList order. Options belong to links.
@@ -137,6 +198,18 @@ impl<'a> UserInfoEntry<'a> {
 
     pub fn option_bytes(self) -> &'a [u8] {
         self.link().option.bytes(self.info.raw())
+    }
+
+    /// Literal naming bytes from the target's admitted class semantics.
+    /// A TObjString uses its string payload as its name.
+    pub fn name_bytes(self) -> Option<&'a [u8]> {
+        let ObjectAvailability::Available(object) = self.object() else {
+            return None;
+        };
+        let name = crate::decoder::metadata_name_field(object.source_class().name())?;
+        let value = object.record();
+        let field = value.field_named(name).ok()??;
+        value.bytes(&field).ok()
     }
 
     /// Check whether two links reference the same target in this snapshot.
@@ -182,6 +255,11 @@ impl<'a> UnavailableUserObject<'a> {
 
     pub fn class_version(self) -> Option<u16> {
         self.descriptor.version
+    }
+
+    /// Exact source declaration when available in the catalog.
+    pub fn source_class(self) -> Option<&'a SourceClass> {
+        self.descriptor.source.as_ref()
     }
 
     pub fn tree_key_offset(self) -> u64 {
@@ -326,6 +404,18 @@ impl<S: ByteSource> TTree<'_, S> {
         }
         list.finish()?;
         body.finish()?;
+        if let Some(catalogue) = &decode.catalogue {
+            for target in targets.as_mut_slice()[..unique].iter_mut().flatten() {
+                if let TargetValue::Unavailable(descriptor) = &mut target.value
+                    && descriptor.source.is_none()
+                    && let Some(version) = descriptor.version
+                {
+                    descriptor.source = catalogue
+                        .resolve(descriptor.class.bytes(bytes), Some(version))
+                        .ok();
+                }
+            }
+        }
         Ok(UserInfo {
             data: Rc::new(ListData {
                 owner: self.metadata.clone(),
@@ -350,10 +440,11 @@ struct TargetDecoder<'a, S> {
 
 impl<S: ByteSource> TargetDecoder<'_, S> {
     fn decode(&mut self, class: &[u8], body: Wire<'_>) -> Result<TargetValue, Error> {
-        let unavailable = |version, reason| {
+        let unavailable = |version, source, reason| {
             TargetValue::Unavailable(Descriptor {
                 class: Span::of(class, body.bytes),
                 version,
+                source,
                 body: Span {
                     start: body.at,
                     len: body.remaining(),
@@ -361,21 +452,29 @@ impl<S: ByteSource> TargetDecoder<'_, S> {
                 reason,
             })
         };
-        if !matches!(class, b"TNamed" | b"TObjString") {
-            return Ok(unavailable(None, "unsupported UserInfo object class"));
+        if crate::decoder::metadata_name_field(class).is_none() {
+            return Ok(unavailable(
+                counted_version(&body),
+                None,
+                "unsupported UserInfo object class",
+            ));
         }
         let (version, _) = body.clone().frame_any()?;
         if self.catalogue.is_none() {
             self.catalogue = Some(self.file.source_catalog()?);
         }
         let catalogue = self.catalogue.as_ref().expect("UserInfo source catalogue");
-        let decoder = catalogue
-            .resolve(class, Some(version))
-            .and_then(|source| self.registry.prepare(source, self.budget, 0));
-        let decoder = match decoder {
+        let source = match catalogue.resolve(class, Some(version)) {
+            Ok(source) => source,
+            Err(error) if error.kind == ErrorKind::Unsupported => {
+                return Ok(unavailable(Some(version), None, error.context));
+            }
+            Err(error) => return Err(error),
+        };
+        let decoder = match self.registry.prepare(source.clone(), self.budget, 0) {
             Ok(decoder) => decoder,
             Err(error) if error.kind == ErrorKind::Unsupported => {
-                return Ok(unavailable(Some(version), error.context));
+                return Ok(unavailable(Some(version), Some(source), error.context));
             }
             Err(error) => return Err(error),
         };
@@ -386,6 +485,13 @@ impl<S: ByteSource> TargetDecoder<'_, S> {
             .map_err(|error| decoder.annotate(error, Some(self.key_offset), "load UserInfo target"))
             .map(TargetValue::Available)
     }
+}
+
+fn counted_version(body: &Wire<'_>) -> Option<u16> {
+    let mut outer = body.clone();
+    let (version, _) = outer.frame_any().ok()?;
+    outer.finish().ok()?;
+    (1..0x4000).contains(&version).then_some(version)
 }
 
 fn unresolved_pointer(

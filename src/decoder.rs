@@ -3,6 +3,7 @@ pub(crate) mod clones;
 mod conventional;
 mod memberwise;
 mod metadata_objects;
+pub(crate) use metadata_objects::metadata_name_field;
 mod strings;
 mod vector;
 use crate::io::ByteSource;
@@ -131,7 +132,7 @@ impl DecoderRegistry {
         for metadata in metadata_objects::MetadataObject::ALL {
             registry.entries.push(Registration {
                 name: metadata.name.to_vec(),
-                version: 1,
+                version: metadata.version,
                 factory: Rc::new(metadata),
                 collection_header: false,
                 explicit: false,
@@ -202,7 +203,7 @@ impl DecoderRegistry {
             b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
         ) || crate::vector::VectorClass::named(name).is_some()
             || crate::StringEncoding::named(name).is_some()
-            || metadata_objects::MetadataObject::handles(name)
+            || metadata_name_field(name).is_some()
             || self.custom_only.iter().any(|class| class == name)
     }
     pub fn set_metadata_policy(&mut self, policy: MetadataPolicy) {

@@ -12,6 +12,7 @@ import zlib
 
 DIRECTORY = Path(__file__).resolve().parent
 FILES = {"raw": DIRECTORY / "events.root", "zlib": DIRECTORY / "events-zlib.root"}
+PARAMETERS = DIRECTORY / "parameters.root"
 MANIFEST = DIRECTORY / "manifest.json"
 STATUS_MASK = 0x00FFFFFF
 
@@ -178,11 +179,48 @@ def inspect(exe, path):
     return {"size": len(content), "sha256": digest(content), "trees": trees}
 
 
+def inspect_parameters(exe, path):
+    content = path.read_bytes()
+    parameters = []
+    unavailable = None
+    for line in subprocess.check_output([exe, "verify", path], text=True).splitlines():
+        kind, *parts = line.split("|")
+        if kind == "parameter":
+            name, version, checksum, member_type, code, size, uid, bits, value, name_hex = parts
+            parameters.append({
+                "class": name, "version": int(version), "checksum": int(checksum),
+                "member_type": member_type, "type_code": int(code), "size": int(size),
+                "unique_id": int(uid), "status_bits": int(bits), "value_or_float_bits": int(value),
+                "name_hex": name_hex,
+            })
+        else:
+            assert kind == "unavailable"
+            unavailable = {"class": parts[0], "version": int(parts[1])}
+    assert len(parameters) == 6 and unavailable is not None
+    declaration = next(entry for entry in parameters if entry["member_type"] == "long")
+    member = b"\x04fVal\0" + struct.pack(">II", declaration["type_code"], declaration["size"])
+    member += bytes(28) + b"\x04long"
+    assert content.count(member) == 1
+    name = bytes.fromhex(declaration["name_hex"])
+    prefix = bytes([len(name)]) + name
+    payload = prefix + struct.pack(">q", declaration["value_or_float_bits"])
+    assert content.count(payload) == 2
+    return {
+        "size": len(content), "sha256": digest(content), "parameters": parameters,
+        "unavailable": unavailable,
+        "long_width_mutation": {
+            "streamer_size": content.index(member) + len(b"\x04fVal\0") + 4,
+            "values": [content.index(payload) + len(prefix), content.rindex(payload) + len(prefix)],
+        },
+    }
+
+
 def main(mode):
     if mode == "--check":
-        stored = json.loads(MANIFEST.read_text())["files"]
+        stored = json.loads(MANIFEST.read_text())
         for profile, path in FILES.items():
-            assert stored[profile]["sha256"] == digest(path.read_bytes())
+            assert stored["files"][profile]["sha256"] == digest(path.read_bytes())
+        assert stored["numeric"]["sha256"] == digest(PARAMETERS.read_bytes())
         print("UserInfo producer hashes verified without ROOT")
         return
     if mode not in ("--generate", "--record-layout", "--verify"):
@@ -190,12 +228,17 @@ def main(mode):
     assert config("--version") == "6.40.04"
     with tempfile.TemporaryDirectory(prefix="froot-userinfo-") as temporary:
         exe = Path(temporary) / "producer"
+        parameters = Path(temporary) / "parameters"
         subprocess.run(["c++", *shlex.split(config("--cflags")), DIRECTORY / "producer.cxx",
                         "-o", exe, *shlex.split(config("--libs"))], check=True)
+        subprocess.run(["c++", *shlex.split(config("--cflags")), DIRECTORY / "parameters.cxx",
+                        "-o", parameters, *shlex.split(config("--libs"))], check=True)
         if mode == "--generate":
             for profile, path in FILES.items():
                 subprocess.run([exe, "generate", path, profile], check=True)
+            subprocess.run([parameters, "generate", PARAMETERS], check=True)
         sources = {profile: inspect(exe, path) for profile, path in FILES.items()}
+        numeric = inspect_parameters(parameters, PARAMETERS)
     assert sources["raw"]["trees"]["events"]["transport"] == "raw"
     assert sources["zlib"]["trees"]["events"]["transport"] == "zlib"
     for name in sources["raw"]["trees"]:
@@ -203,12 +246,12 @@ def main(mode):
         b = sources["zlib"]["trees"][name]
         assert a["metadata"] == b["metadata"] and a["links"] == b["links"] and a["wire"] == b["wire"]
     result = {"root_version": config("--version"), "environment": "repository flake.lock",
-              "files": sources}
+              "files": sources, "numeric": numeric}
     if mode == "--verify":
         assert json.loads(MANIFEST.read_text()) == result
     else:
         MANIFEST.write_text(json.dumps(result, indent=2) + "\n")
-    print("Pinned ROOT verified optional UserInfo, ordered links, distinct objects, and aliases")
+    print("Pinned ROOT verified ordered UserInfo, aliases, and all six numeric parameter dictionaries")
 
 
 if __name__ == "__main__":

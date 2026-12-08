@@ -641,10 +641,19 @@ with zero entries. The snapshot retains list-level status and exposes links in
 stored order, including option bytes. Use `UserInfoEntry::same_target` to check
 whether two links in one snapshot point to the same object. `TNamed` and
 `TObjString` targets expose their class-specific byte fields and `TObject` base
-through the shared loaded-object API. Safely bounded targets with unavailable
-decoders carry an explicit descriptor. Snapshots and cloned loaded objects keep
-their file-owner budget charges and can be inspected after the reader is dropped.
-See the [UserInfo fixtures](tests/fixtures/ttree_user_info/README.md).
+through the shared loaded-object API. Version-2 `TParameter` dictionaries for
+`Bool_t`, `Float_t`, `Double_t`, `Int_t`, `Long_t`, and `Long64_t` expose `fName`,
+the exact scalar `fVal`, and the persisted `TObject` base. The source dictionary
+determines the logical width of `Long_t`.
+
+`find_all_named()` yields matching links in stored order, including aliases.
+`find_unique_named()` returns an error for duplicate names. Both operations
+report incomplete lookup when a link's name is unknown. Use
+`UserInfoEntry::name_bytes()` to inspect known names by position. Safely bounded
+unavailable targets retain their class, location, reason, and available source
+declaration. Snapshots and cloned loaded objects keep their file-owner budget
+charges and can be inspected after the reader is dropped. See the
+[UserInfo fixtures](tests/fixtures/ttree_user_info/README.md).
 
 `TClonesArray` version 4 loads through the same standalone object and unsplit
 TTree entry points for dense and sparse objectwise arrays and dense memberwise

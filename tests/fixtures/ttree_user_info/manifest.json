@@ -326,5 +326,94 @@
         }
       }
     }
+  },
+  "numeric": {
+    "size": 19777,
+    "sha256": "af016ff970bbfcbc11eb803881cf698f3ee5b5074db203fbf42a75f6ee5640bb",
+    "parameters": [
+      {
+        "class": "TParameter<bool>",
+        "version": 2,
+        "checksum": 3329780652,
+        "member_type": "bool",
+        "type_code": 18,
+        "size": 1,
+        "unique_id": 301,
+        "status_bits": 2228224,
+        "value_or_float_bits": 1,
+        "name_hex": "64757065"
+      },
+      {
+        "class": "TParameter<float>",
+        "version": 2,
+        "checksum": 1396280242,
+        "member_type": "float",
+        "type_code": 5,
+        "size": 4,
+        "unique_id": 302,
+        "status_bits": 2359296,
+        "value_or_float_bits": 2147483648,
+        "name_hex": "666c6f6174"
+      },
+      {
+        "class": "TParameter<double>",
+        "version": 2,
+        "checksum": 1968899544,
+        "member_type": "double",
+        "type_code": 8,
+        "size": 8,
+        "unique_id": 303,
+        "status_bits": 2162688,
+        "value_or_float_bits": 9221120237041109783,
+        "name_hex": "646f75626c65"
+      },
+      {
+        "class": "TParameter<int>",
+        "version": 2,
+        "checksum": 4270151672,
+        "member_type": "int",
+        "type_code": 3,
+        "size": 4,
+        "unique_id": 304,
+        "status_bits": 2097152,
+        "value_or_float_bits": -101,
+        "name_hex": "696e7465676572"
+      },
+      {
+        "class": "TParameter<long>",
+        "version": 2,
+        "checksum": 2441802020,
+        "member_type": "long",
+        "type_code": 4,
+        "size": 8,
+        "unique_id": 305,
+        "status_bits": 2621440,
+        "value_or_float_bits": -35184372088841,
+        "name_hex": "6c6f6e67fe"
+      },
+      {
+        "class": "TParameter<Long64_t>",
+        "version": 2,
+        "checksum": 3647805264,
+        "member_type": "Long64_t",
+        "type_code": 16,
+        "size": 8,
+        "unique_id": 306,
+        "status_bits": 3145728,
+        "value_or_float_bits": 18014398509482003,
+        "name_hex": "696e743634"
+      }
+    ],
+    "unavailable": {
+      "class": "TObjArray",
+      "version": 3
+    },
+    "long_width_mutation": {
+      "streamer_size": 16924,
+      "values": [
+        1464,
+        2825
+      ]
+    }
   }
 }

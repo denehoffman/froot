@@ -15,8 +15,16 @@ The files exercise raw text and option bytes, extended option lengths, persisted
 `nested` tree exercises rejection when resolving a link requires interpreting an
 unavailable object's contents.
 
+`parameters.root` contains the six registered `TParameter` specializations,
+duplicate names and aliases, a standalone parameter key, and a list with a
+safely unavailable `TObjArray` before a named parameter. ROOT verifies the
+source dictionary, member size, value and status properties for each
+specialization, including the bit patterns of negative zero and a NaN. The
+manifest records the raw offsets used by the Rust test to simulate a four-byte
+`Long_t` source declaration with ROOT's eight-byte wire representation.
+
 `verify.py --verify` compiles the producer against the pinned ROOT runtime and
-reads back both files through ROOT. The C++ verifier inspects the persisted
+reads back the files through ROOT. The C++ verifier inspects the persisted
 `fUserInfo` member directly so observing an absent list leaves it absent. The
 Python verifier independently inspects the tree payloads and checks the readback
 against `manifest.json`. Run `--check` for the ROOT-free manifest and file hash
@@ -29,4 +37,5 @@ direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
 
 `producer.cxx` accepts `generate <path> raw` or `generate <path> zlib`. After
 regenerating either file with the pinned runtime, run `verify.py --record-layout`
-in that environment to refresh the manifest.
+in that environment to refresh the manifest. `parameters.cxx` accepts
+`generate <path>` for the numeric fixture.
