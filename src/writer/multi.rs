@@ -1,7 +1,7 @@
 use super::{
     Aborted, Durability, FileWriter, FixedLeaf, KeyBody, KeyRecord, RecordRequest, TargetRequest,
-    WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterConfig, WriterState,
-    ZlibOutput, check_empty,
+    WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterConfig, WriterInput,
+    WriterInputMapping, WriterState, ZlibOutput, check_empty,
     encode::{self, DirectoryHeader, Encoder, KeyLocation, PayloadSize},
     metadata, open_compression,
     output::Output,
@@ -439,6 +439,28 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         values: PrimitiveSlice<'_>,
     ) -> Result<(), WriteError> {
         self.access(&dataset.0, true, |target| target.append_scalars(values))
+    }
+
+    /// Append a mapping to a tree owned by this file writer.
+    pub fn append_mapped(
+        &mut self,
+        dataset: &DatasetHandle,
+        mapping: &(impl WriterInputMapping + ?Sized),
+    ) -> Result<(), WriteError> {
+        self.check_open()?;
+        let target = self.target(&dataset.0)?;
+        let input = mapping
+            .bind()
+            .map_err(|error| self.with_progress(target.preflight_error(error)))?;
+        self.append_input(dataset, input)
+    }
+
+    pub fn append_input(
+        &mut self,
+        dataset: &DatasetHandle,
+        input: WriterInput<'_>,
+    ) -> Result<(), WriteError> {
+        self.access(&dataset.0, true, |target| target.append_input(input))
     }
 
     pub fn append_leaflist(

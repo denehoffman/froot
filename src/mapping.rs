@@ -94,6 +94,8 @@ impl EventBatch {
             columns,
             start: self.entry_range().start,
             len: self.len(),
+            context: mapping.context.clone(),
+            budget: mapping.budget.clone(),
         })
     }
 }
@@ -104,6 +106,8 @@ pub struct TypedBatch<'batch, M: EventMapping> {
     columns: M::Columns<'batch>,
     start: u64,
     len: usize,
+    context: ReadContext,
+    budget: MemoryBudget,
 }
 impl<'batch, M: EventMapping> TypedBatch<'batch, M> {
     pub fn len(&self) -> usize {
@@ -134,6 +138,28 @@ impl<'batch, M: EventMapping> TypedBatch<'batch, M> {
             batch: self,
             next: 0,
         }
+    }
+
+    /// Convert borrowed rows on demand. Each failed conversion carries its
+    /// source entry, and the batch stays available for other views.
+    pub fn try_map_rows<T>(
+        &self,
+        mut convert: impl FnMut(M::View<'batch>) -> Result<T, Error>,
+    ) -> impl ExactSizeIterator<Item = Result<T, Error>> {
+        self.rows().enumerate().map(move |(row, view)| {
+            convert(view).map_err(|mut error| {
+                error.read_context.get_or_insert_with(|| {
+                    let entry = self.start + row as u64;
+                    ReadContext {
+                        field_index: None,
+                        entries: Some(entry..entry + 1),
+                        accounting: self.budget.snapshot(),
+                        ..self.context.clone()
+                    }
+                });
+                error
+            })
+        })
     }
 }
 

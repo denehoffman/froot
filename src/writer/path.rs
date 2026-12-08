@@ -3,7 +3,7 @@ mod staging;
 use super::{
     DatasetHandle, DirectoryHandle, Durability, KeyCycle, LeafValues, MultiFileWriter,
     MultiFinished, ObjectHandle, TreeWriteTarget, WriteError, WriteOptions, WriteProgress,
-    WriteStage, WriterState,
+    WriteStage, WriterInput, WriterInputMapping, WriterState,
 };
 use crate::{
     Accounting, EncodeTarget, EncoderRegistry, Error, ErrorKind, MemoryBudget, PreparedEncoder,
@@ -312,6 +312,23 @@ impl PathWriter {
         values: PrimitiveSlice<'_>,
     ) -> Result<(), WriteError> {
         self.writer.append_scalars(dataset, values)
+    }
+
+    /// Append a mapping to a tree in the staged file.
+    pub fn append_mapped(
+        &mut self,
+        dataset: &DatasetHandle,
+        mapping: &(impl WriterInputMapping + ?Sized),
+    ) -> Result<(), WriteError> {
+        self.writer.append_mapped(dataset, mapping)
+    }
+
+    pub fn append_input(
+        &mut self,
+        dataset: &DatasetHandle,
+        input: WriterInput<'_>,
+    ) -> Result<(), WriteError> {
+        self.writer.append_input(dataset, input)
     }
 
     pub fn append_leaflist(

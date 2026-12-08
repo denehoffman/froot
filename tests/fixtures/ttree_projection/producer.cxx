@@ -1,6 +1,7 @@
 #include <TBranch.h>
 #include <TFile.h>
 #include <TLeaf.h>
+#include <TLeafC.h>
 #include <TLorentzVector.h>
 #include <TROOT.h>
 #include <TTree.h>
@@ -88,9 +89,51 @@ void verify_output(const char *path) {
     delete p4;
 }
 
+void verify_converted(const char *path) {
+    TFile file(path, "READ");
+    require(!file.IsZombie() && !file.TestBit(TFile::kRecovered) && file.GetEND() == file.GetSize(),
+            "converted file did not reopen normally");
+    auto *tree = file.Get<TTree>("converted");
+    require(tree && tree->GetEntries() == 8 && tree->GetListOfBranches()->GetEntriesFast() == 1,
+            "converted tree schema or extent differs");
+    auto *branch = tree->GetBranch("flat");
+    require(branch && branch->GetListOfLeaves()->GetEntriesFast() == 3, "flattened branch differs");
+    auto *px = branch->GetLeaf("px");
+    auto *number = branch->GetLeaf("event_number");
+    auto *category = branch->GetLeaf("category");
+    require(px && std::string(px->GetTypeName()) == "Double_t" &&
+            number && std::string(number->GetTypeName()) == "Char_t" &&
+            category && std::string(category->GetTypeName()) == "UShort_t", "converted leaf types differ");
+    for (int entry = 0; entry < 8; ++entry) {
+        const int source = 41 + entry % 4;
+        require(tree->GetEntry(entry) > 0 && px->GetValue() == source + .125 &&
+                number->GetValue() == 3 * source - 10 && category->GetValue() == 7,
+                "converted row differs");
+    }
+}
+
+void verify_text(const char *path) {
+    TFile file(path, "READ");
+    require(!file.IsZombie() && !file.TestBit(TFile::kRecovered) && file.GetEND() == file.GetSize(),
+            "text file did not reopen normally");
+    auto *tree = file.Get<TTree>("labels");
+    require(tree && tree->GetEntries() == 4 && tree->GetListOfBranches()->GetEntriesFast() == 1,
+            "text tree schema or extent differs");
+    char label[16] = {};
+    require(dynamic_cast<TLeafC *>(tree->GetLeaf("label")) && tree->SetBranchAddress("label", label) == 0,
+            "bind mapped strings");
+    for (int entry = 0; entry < 4; ++entry) {
+        require(tree->GetEntry(entry) >= 0 && std::string(label) == (entry % 2 ? "plain" : ""),
+                "mapped text differs");
+    }
+    tree->ResetBranchAddresses();
+}
+
 int main(int argc, char **argv) {
     require(argc == 3 && std::string(gROOT->GetVersion()) == "6.40.04", "pinned ROOT required");
     if (std::string(argv[1]) == "generate") generate(argv[2]);
     else if (std::string(argv[1]) == "verify-output") verify_output(argv[2]);
+    else if (std::string(argv[1]) == "verify-converted") verify_converted(argv[2]);
+    else if (std::string(argv[1]) == "verify-text") verify_text(argv[2]);
     else verify(argv[2]);
 }

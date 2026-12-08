@@ -15,11 +15,15 @@ explicit retry, and a malformed later branch. Retry resumes at the first
 unpublished entry. An oversized physical basket fails within the configured
 limit even when the caller requests just one entry.
 
-An independent ROOT test reopens a fresh Rust output file built directly from
-the projected record column and checks all four records.
+Independent ROOT readback checks all four projected records in a fresh Rust
+output. It also checks mapped output that flattens a momentum member, renames
+and narrows an event number, and supplies a new required category column.
+A second mapped output verifies four string entries after a failed UTF-8
+conversion. The text test uses the [pinned string producer](../ttree_strings/README.md).
 
 ```sh
 cargo test --locked --test ttree_projection
+cargo test --locked --test ttree_conversions
 python3 tests/fixtures/ttree_projection/verify.py --check
 direnv exec . python3 tests/fixtures/ttree_projection/verify.py --verify
 ```

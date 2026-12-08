@@ -209,5 +209,17 @@
     "file": "projected.root",
     "size": 19310,
     "sha256": "59493241bc07654c928780c5e8d560020fcc9e3974337a0e9354ad44517d0c1a"
-  }
+  },
+  "mapped_writers": [
+    {
+      "file": "converted.root",
+      "size": 18628,
+      "sha256": "b04cf9da2d78f18728341b29f510ffa567bf7705b95c13c456fc0c1eabfdaea6"
+    },
+    {
+      "file": "converted-text.root",
+      "size": 17133,
+      "sha256": "49b613c255289eb5093f8c57f4d4367882966d55fc364e894038913ad336d714"
+    }
+  ]
 }

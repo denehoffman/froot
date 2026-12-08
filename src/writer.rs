@@ -6,6 +6,8 @@ pub use counted::{CountedBranch, CountedTreeWriter, CountedValues};
 mod encode;
 mod fixed;
 pub use fixed::{FixedLeaf, LeafValues};
+mod input;
+pub use input::{NamedLeaf, WriterInput, WriterInputMapping};
 pub(crate) mod metadata;
 mod multi;
 pub use multi::{

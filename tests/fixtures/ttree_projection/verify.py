@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an unequal-basket projection and Rust-written records with pinned ROOT."""
+"""Verify unequal-basket projections and mapped writer output with pinned ROOT."""
 import hashlib
 import json
 import os
@@ -57,6 +57,13 @@ def main(mode):
                 "nested_record_and_sequence_handles_belong_to_the_projection_schema",
                 cwd=repo, env={**os.environ, "FROOT_PROJECTION_FIXTURE_OUTPUT": str(output)})
         command(oracle, "verify-output", output)
+        converted = build / "converted.root"
+        text = build / "converted-text.root"
+        command("cargo", "test", "--locked", "--offline", "--test", "ttree_conversions", cwd=repo,
+                env={**os.environ, "FROOT_CONVERSION_FIXTURE_OUTPUT": str(converted),
+                     "FROOT_CONVERSION_TEXT_OUTPUT": str(text)})
+        command(oracle, "verify-converted", converted)
+        command(oracle, "verify-text", text)
         result = {
             "root_version": config("--version"),
             "root_prefix": config("--prefix"),
@@ -66,12 +73,13 @@ def main(mode):
             "basket_indexes": branches,
             "mutations": {"second_y_self_seek_last_byte": branches["y"][1]["seek"] + 25},
             "writer": fingerprint(output),
+            "mapped_writers": [fingerprint(converted), fingerprint(text)],
         }
     if mode == "--verify":
         assert json.loads(manifest.read_text()) == result
     else:
         manifest.write_text(json.dumps(result, indent=2) + "\n")
-    print("Pinned ROOT verified unequal basket indexes, every source entry, and projected record output")
+    print("Pinned ROOT verified source baskets and rows, projected records, flattened leaves, and mapped text")
 
 
 if __name__ == "__main__":

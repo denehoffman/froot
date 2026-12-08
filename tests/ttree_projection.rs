@@ -135,7 +135,12 @@ fn nested_record_and_sequence_handles_belong_to_the_projection_schema() {
         froot::WriteOptions::new(800_000, 2).unwrap(),
     )
     .unwrap();
-    writer.append_records(projected).unwrap();
+    writer
+        .append_input(froot::WriterInput::Records {
+            branch: b"p4",
+            rows: projected,
+        })
+        .unwrap();
     let written = writer.finish().unwrap();
     assert_eq!(written.entries, 4);
     if let Some(path) = std::env::var_os("FROOT_PROJECTION_FIXTURE_OUTPUT") {

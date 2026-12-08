@@ -295,6 +295,38 @@ physical field, entry range and current accounting. Row views may outlive mappin
 iterators, but cannot outlive their batch. Caller mapping code is responsible for
 its declared validation and any allocations it makes.
 
+Use `TypedBatch::try_map_rows` to apply fallible conversions to borrowed rows.
+For example, pass `OutputEvent::try_from` and collect the results to build
+owned rows with checked numeric narrowing. For strings, use the batch's
+checked `utf8` accessors or validate the bytes in the conversion. A failure
+from `try_map_rows` carries the source entry and leaves the batch usable.
+
+`WriterInputMapping` binds application data to a named TTree writer input.
+The mapping can borrow native columns from a typed view or buffers populated
+by an explicit conversion. Name the output branch literally and provide all
+declared leaves in order for a fixed leaf list.
+
+```rust,ignore
+struct EventNumbers<'a>(&'a [i32]);
+
+impl WriterInputMapping for EventNumbers<'_> {
+    fn bind(&self) -> Result<WriterInput<'_>, Error> {
+        Ok(WriterInput::Scalars {
+            branch: b"event_number",
+            values: PrimitiveSlice::I32(self.0),
+        })
+    }
+}
+
+writer.append_mapped(&EventNumbers(typed.columns()))?;
+```
+
+`append_input` takes the same descriptor directly. Input descriptors cover
+scalar columns, fixed leaf lists, string bytes, and structured encoder input.
+The existing append checks enforce the target's types, dimensions, row counts,
+and required members. Rename or flatten fields by binding them to the desired
+output names, and supply values for any new required columns before appending.
+
 `TTree::prepare_projection(&[field_a, field_b])` prepares multiple fields in
 caller order. Use the projection's schema to find output handles and its
 `explain()` iterator to inspect each field's physical branches. The same

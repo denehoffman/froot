@@ -3,6 +3,7 @@
 use froot::{
     DatasetHandle, Durability, ErrorKind, MultiFileWriter, PathWriteOptions, PathWriter,
     PrimitiveSlice, PrimitiveType, ReadOptions, ReplacePolicy, RootFile, WriteOptions, WriteStage,
+    WriterInput,
 };
 use std::{
     fs::{self, OpenOptions},
@@ -44,7 +45,13 @@ fn stage_values(writer: &mut PathWriter, values: &[i32]) -> DatasetHandle {
         .add_scalar_tree(&writer.root(), b"events", b"value.I", PrimitiveType::I32)
         .unwrap();
     writer
-        .append_scalars(&tree, PrimitiveSlice::I32(values))
+        .append_input(
+            &tree,
+            WriterInput::Scalars {
+                branch: b"value.I",
+                values: PrimitiveSlice::I32(values),
+            },
+        )
         .unwrap();
     tree
 }

@@ -191,6 +191,13 @@ impl<W: Write + Seek> FileWriter<W> {
     /// Append columns in the declared leaf order, with exact dimensions and
     /// equal logical row counts. Each array column is flattened in row order.
     pub fn append_leaflist(&mut self, columns: &[LeafValues<'_>]) -> Result<(), WriteError> {
+        self.append_leaves(columns.iter().map(|&values| (None, values)))
+    }
+
+    pub(super) fn append_leaves<'a>(
+        &mut self,
+        columns: impl ExactSizeIterator<Item = (Option<&'a [u8]>, LeafValues<'a>)> + Clone,
+    ) -> Result<(), WriteError> {
         self.check_open()?;
         let target = self
             .fixed
@@ -202,7 +209,13 @@ impl<W: Write + Seek> FileWriter<W> {
         let field = self.schema.field_at(0).expect("one leaf-list branch");
         let mut rows = None;
         let fields = field.children().unwrap_or_else(|| self.schema.fields());
-        for ((input, layout), field) in columns.iter().zip(target.leaves.as_slice()).zip(fields) {
+        for (((name, input), layout), field) in
+            columns.clone().zip(target.leaves.as_slice()).zip(fields)
+        {
+            if name.is_some_and(|name| name != field.name()) {
+                return Err(self
+                    .preflight_error(invalid("writer input leaf differs from the declared name")));
+            }
             let (dimensions, values) = input.parts();
             if values.kind() != layout.kind
                 || dimensions != field.dimensions().unwrap_or(&[])
@@ -230,7 +243,7 @@ impl<W: Write + Seek> FileWriter<W> {
             self.check_cancelled("accepting fixed leaf-list entry")?;
             let target = self.fixed.as_ref().expect("checked fixed target");
             let output = &mut self.pending.as_mut_slice()[self.used..self.used + target.width];
-            for (input, layout) in columns.iter().zip(target.leaves.as_slice()) {
+            for ((_, input), layout) in columns.clone().zip(target.leaves.as_slice()) {
                 let (_, values) = input.parts();
                 let width = layout.kind.width();
                 let bytes = &mut output[layout.offset..layout.offset + layout.elements * width];
