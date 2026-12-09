@@ -1171,6 +1171,8 @@ runtime profile is qualified on `x86_64-unknown-linux-gnu`.
 
 The [primitive TTree benchmark](benchmarks/ttree_primitives/README.md) reproduces
 qualified froot, ROOT, and uproot timings from fresh processes.
+The [RNTuple benchmark matrix](benchmarks/rntuple_matrix/README.md) covers native
+collections, streamed classes, and linked attribute sets.
 
 The Nix flake provides Cargo, rustc, Clippy, rustfmt, rust-analyzer, ROOT,
 CMake, pkg-config, and a C++ compiler. `flake.lock` pins the environment.
