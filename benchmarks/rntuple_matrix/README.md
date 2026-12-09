@@ -99,5 +99,5 @@ Two trials per configuration qualified across all six profiles, totaling 64
 reads and 32 writes. The run used one logical CPU. The
 [complete report](shared-run.json.xz) records the measured values and readback
 details. Use `xz -dc shared-run.json.xz` to read the JSON. Controlled release
-calibration is tracked in
-[#96](https://github.com/denehoffman/froot/issues/96).
+calibration and the TTree reference replay are tracked in
+[the calibration report](CALIBRATION.md).

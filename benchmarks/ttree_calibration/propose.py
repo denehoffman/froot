@@ -17,6 +17,8 @@ NEAR_FAST = 1.10
 ELAPSED_HEADROOM = 1.25
 OWNER_HEADROOM = 1.15
 RSS_HEADROOM = 1.20
+OWNER_METRICS = ("accounted_peak", "destination_accounted_peak", "accounted_peak_bytes",
+                 "destination_accounted_peak_bytes")
 
 
 def load(path):
@@ -60,8 +62,7 @@ def samples_summary(samples, accepted, rows, logical_bytes, *, owner_metrics=())
                    logical_MB_per_second=spread([logical_bytes * 1000 / t for t in times]),
                    relative_mad=timing["mad"] / timing["median"],
                    max_to_median=timing["max"] / timing["median"])
-    for name in ("rss_kib", "accounted_peak", "destination_accounted_peak", "accounted_peak_bytes",
-                 "setup_ns", "finish_ns", "finalization_ns", "sync_and_close_ns"):
+    for name in ("rss_kib", *OWNER_METRICS, "setup_ns", "finish_ns", "finalization_ns", "sync_and_close_ns"):
         values = [value[name] for value in measurements if value.get(name) is not None]
         if values:
             metrics[name] = spread(values)
@@ -92,7 +93,7 @@ def limits(metrics, rows, logical_bytes):
               "operations_per_second_floor": rows * 1e9 / time,
               "logical_MB_per_second_floor": logical_bytes * 1000 / time,
               "rss_kib_ceiling": round_up(metrics["rss_kib"]["max"] * RSS_HEADROOM, 256)}
-    for key in ("accounted_peak", "destination_accounted_peak", "accounted_peak_bytes"):
+    for key in OWNER_METRICS:
         if key in metrics:
             result[key + "_ceiling"] = round_up(metrics[key]["max"] * OWNER_HEADROOM, 65536)
     return result
