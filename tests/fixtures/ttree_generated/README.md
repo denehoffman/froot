@@ -28,8 +28,8 @@ recorded byte replacement, and first failing public read in a focused test.
 ```sh
 cargo test --locked --offline --test ttree_generated
 cargo test --locked --offline --no-default-features --test ttree_generated
-python3 tests/fixtures/ttree_generated/verify.py --check
-direnv exec . python3 tests/fixtures/ttree_generated/verify.py --verify
+python3 -B tests/fixtures/ttree_generated/verify.py --check
+direnv exec . python3 -B tests/fixtures/ttree_generated/verify.py --verify
 ```
 
 Each reader or writer has a 2,000,000-byte owner budget. The replay runs the

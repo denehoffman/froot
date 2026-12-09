@@ -1,30 +1,19 @@
 use froot::io::{ByteSource, MemorySource};
 use froot::{
-    CountedBranch, CountedTreeWriter, CountedValues, Error, EventBatch, EventMapping, FieldHandle,
-    FixedLeaf, LeafValues, MultiFileWriter, PrimitiveSlice, PrimitiveType, ReadOptions, RootFile,
-    TTree, TreeWriteTarget, WriteCompression, WriteOptions,
+    CountedBranch, CountedTreeWriter, CountedValues, FieldHandle, FixedLeaf, LeafValues,
+    MultiFileWriter, PrimitiveSlice, PrimitiveType, ReadOptions, RootFile, TTree, TreeWriteTarget,
+    WriteCompression, WriteOptions,
 };
 use std::io::Cursor;
 
 #[path = "fixtures/ttree_generated/mutations.rs"]
 mod mutations;
+#[path = "fixtures/seeded.rs"]
+mod seeded;
+use seeded::{I32Mapping, Random};
 
 const BUDGET: u64 = 2_000_000;
 const SEEDS: [u64; 8] = [0, 1, 9, 23, 44, 256, 0xc0de, 0x51c_e065];
-
-// SplitMix64 with a fixed stream. All lengths below are bounded independently
-// of the selected seed and of any sizes read back from a file.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        value ^ (value >> 31)
-    }
-}
 
 struct Row {
     id: i32,
@@ -205,29 +194,6 @@ fn field<S: ByteSource>(tree: &TTree<'_, S>, name: &[u8]) -> FieldHandle {
     tree.schema().field_named(name).unwrap().unwrap()
 }
 
-struct Ids;
-
-impl EventMapping for Ids {
-    type Binding = FieldHandle;
-    type Columns<'batch> = &'batch [i32];
-    type View<'batch> = i32;
-
-    fn bind(field: &FieldHandle) -> Result<FieldHandle, Error> {
-        Ok(field.clone())
-    }
-
-    fn bind_batch<'batch>(
-        field: &FieldHandle,
-        batch: &'batch EventBatch,
-    ) -> Result<&'batch [i32], Error> {
-        batch.column(field)?.as_i32()
-    }
-
-    fn view<'batch>(columns: &Self::Columns<'batch>, row: usize) -> Self::View<'batch> {
-        columns[row]
-    }
-}
-
 fn check_written(rows: &[Row], profiles: &[u8], sequences: &[u8], seed: u64) {
     let profiles = open(profiles);
     let ids = tree(&profiles, b"ids");
@@ -241,7 +207,7 @@ fn check_written(rows: &[Row], profiles: &[u8], sequences: &[u8], seed: u64) {
     for (index, cap) in [1, 3 + (seed % 9) as usize, 19].into_iter().enumerate() {
         let cap_bytes = 512;
         let plan = ids.prepare(&field(&ids, b"id")).unwrap();
-        let mapping = plan.prepare_mapping::<Ids>().unwrap();
+        let mapping = plan.prepare_mapping::<I32Mapping>().unwrap();
         let mut cursor = 0;
         for batch in plan
             .reader(range.clone(), cap, cap_bytes)

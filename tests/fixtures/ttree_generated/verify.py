@@ -2,17 +2,16 @@
 """Replay the bounded TTree corpus and optionally check output with pinned ROOT."""
 
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
-import shlex
-import subprocess
+import sys
 import tempfile
 
 DIRECTORY = Path(__file__).resolve().parent
+sys.path.insert(0, str(DIRECTORY.parent))
+from seeded_replay import export_test, fingerprint, root_oracle, run
+
 FIXTURES = DIRECTORY.parent
-REPO = DIRECTORY.parents[2]
 MANIFEST = DIRECTORY / "manifest.json"
 TRACE = DIRECTORY / "mutations.tsv"
 ROOT_VERSION = "6.40.04"
@@ -24,40 +23,6 @@ SOURCES = (
     "ttree_counted/events.root",
     "codec_profiles/payloads.root",
 )
-
-
-def fingerprint(path):
-    data = path.read_bytes()
-    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-
-
-def run(*args, timeout, capture=False, env=None):
-    return subprocess.run(args, cwd=REPO, check=True, text=True, timeout=timeout,
-                          stdout=subprocess.PIPE if capture else None, env=env).stdout
-
-
-def export(directory):
-    messages = run("cargo", "test", "--locked", "--offline", "--all-features",
-                   "--test", "ttree_generated", "--no-run", "--message-format=json",
-                   timeout=300, capture=True)
-    executables = [message["executable"] for message in map(json.loads, messages.splitlines())
-                   if message["reason"] == "compiler-artifact"
-                   and message["target"]["name"] == "ttree_generated"]
-    if len(executables) != 1 or not executables[0]:
-        raise RuntimeError("Cargo did not produce the ttree_generated test executable")
-    run(executables[0], timeout=20, env={**os.environ, "FROOT_GENERATED_OUTPUT": str(directory)})
-
-
-def root_oracle(directory):
-    version = run("root-config", "--version", timeout=10, capture=True).strip()
-    if version != ROOT_VERSION:
-        raise RuntimeError(f"expected ROOT {ROOT_VERSION}, found {version}")
-    cflags = run("root-config", "--cflags", timeout=10, capture=True)
-    libraries = run("root-config", "--libs", timeout=10, capture=True)
-    executable = directory / "verify"
-    run("c++", *shlex.split(cflags), DIRECTORY / "verify.cxx", *shlex.split(libraries),
-        "-o", executable, timeout=120)
-    return executable
 
 
 def profile_report(output, oracle):
@@ -92,8 +57,8 @@ def main():
         temp = Path(directory)
         output = temp / "cases"
         output.mkdir()
-        export(output)
-        oracle = root_oracle(temp) if args.verify or args.record else None
+        export_test("ttree_generated", output, "FROOT_GENERATED_OUTPUT")
+        oracle = root_oracle(temp, DIRECTORY / "verify.cxx", ROOT_VERSION) if args.verify or args.record else None
         trace = output / "mutations.tsv"
         report = {
             "root_version": ROOT_VERSION,

@@ -1295,5 +1295,7 @@ The [multi-branch corpus](tests/fixtures/ttree_projection/README.md) records
 unequal basket boundaries and ROOT readback of Rust output from a projection.
 The [writer qualification](tests/fixtures/ttree_write/README.md) verifies fresh
 Rust outputs independently with ROOT and records reproducible output hashes.
+The [seeded RNTuple corpus](tests/fixtures/rntuple_generated/README.md) records
+pinned inputs, generated output hashes, and single-byte malformed replays.
 
 Build the Rust library with `nix build` and format the flake with `nix fmt`.
