@@ -1,0 +1,94 @@
+2026-12-09T20:34:58+00:00
+qcdcomp-0-22
+Linux qcdcomp-0-22 5.14.0-741.27.1.el9_9.x86_64 #1 SMP PREEMPT_DYNAMIC Tue Nov 24 08:14:48 EST 2026 x86_64 x86_64 x86_64 GNU/Linux
+CPU CORE SOCKET ONLINE    MINMHZ    MAXMHZ
+  0    0      0    yes 1200.0000 3100.0000
+  1    1      0    yes 1200.0000 3100.0000
+  2    2      0    yes 1200.0000 3100.0000
+  3    3      0    yes 1200.0000 3100.0000
+  4    4      0    yes 1200.0000 3100.0000
+  5    5      0    yes 1200.0000 3100.0000
+  6    6      0    yes 1200.0000 3100.0000
+  7    7      0    yes 1200.0000 3100.0000
+  8    8      0    yes 1200.0000 3100.0000
+  9    9      0    yes 1200.0000 3100.0000
+ 10   10      0    yes 1200.0000 3100.0000
+ 11   11      0    yes 1200.0000 3100.0000
+ 12   12      1    yes 1200.0000 3100.0000
+ 13   13      1    yes 1200.0000 3100.0000
+ 14   14      1    yes 1200.0000 3100.0000
+ 15   15      1    yes 1200.0000 3100.0000
+ 16   16      1    yes 1200.0000 3100.0000
+ 17   17      1    yes 1200.0000 3100.0000
+ 18   18      1    yes 1200.0000 3100.0000
+ 19   19      1    yes 1200.0000 3100.0000
+ 20   20      1    yes 1200.0000 3100.0000
+ 21   21      1    yes 1200.0000 3100.0000
+ 22   22      1    yes 1200.0000 3100.0000
+ 23   23      1    yes 1200.0000 3100.0000
+ 24    0      0    yes 1200.0000 3100.0000
+ 25    1      0    yes 1200.0000 3100.0000
+ 26    2      0    yes 1200.0000 3100.0000
+ 27    3      0    yes 1200.0000 3100.0000
+ 28    4      0    yes 1200.0000 3100.0000
+ 29    5      0    yes 1200.0000 3100.0000
+ 30    6      0    yes 1200.0000 3100.0000
+ 31    7      0    yes 1200.0000 3100.0000
+ 32    8      0    yes 1200.0000 3100.0000
+ 33    9      0    yes 1200.0000 3100.0000
+ 34   10      0    yes 1200.0000 3100.0000
+ 35   11      0    yes 1200.0000 3100.0000
+ 36   12      1    yes 1200.0000 3100.0000
+ 37   13      1    yes 1200.0000 3100.0000
+ 38   14      1    yes 1200.0000 3100.0000
+ 39   15      1    yes 1200.0000 3100.0000
+ 40   16      1    yes 1200.0000 3100.0000
+ 41   17      1    yes 1200.0000 3100.0000
+ 42   18      1    yes 1200.0000 3100.0000
+ 43   19      1    yes 1200.0000 3100.0000
+ 44   20      1    yes 1200.0000 3100.0000
+ 45   21      1    yes 1200.0000 3100.0000
+ 46   22      1    yes 1200.0000 3100.0000
+ 47   23      1    yes 1200.0000 3100.0000
+JobId=1932363 JobName=froot-calibration JobState=RUNNING RunTime=00:00:13 StartTime=2026-12-09T15:34:45 EndTime=2026-12-09T17:34:45 Partition=green NodeList=qcdcomp-0-22 NumNodes=1 NumCPUs=40 NumTasks=1 CPUs/Task=4 OverSubscribe=NO
+/dev/sda6 xfs    /scratch rw,relatime,attr2,inode64,logbufs=8,logbsize=32k,noquota
+NAME   ROTA TYPE PKNAME MODEL               FSTYPE MOUNTPOINTS
+sda       1 disk        ST1000NM0033-9ZM173
+|-sda1    1 part sda                        ext4   /boot
+|-sda2    1 part sda                        swap   [SWAP]
+|-sda3    1 part sda                        ext4   /
+|-sda4    1 part sda
+|-sda5    1 part sda                        ext4   /var
+`-sda6    1 part sda                        xfs    /scratch
+benchmark affinity 0,1, telemetry CPU 2
+CPU 0
+topology/thread_siblings_list 0,24
+cpufreq/scaling_governor performance
+cpufreq/scaling_driver intel_cpufreq
+cpufreq/scaling_min_freq 3100000
+cpufreq/scaling_max_freq 3100000
+CPU 1
+topology/thread_siblings_list 1,25
+cpufreq/scaling_governor performance
+cpufreq/scaling_driver intel_cpufreq
+cpufreq/scaling_min_freq 3100000
+cpufreq/scaling_max_freq 3100000
+00e2fea3cde708c135bf35f2421031a5d036770604652d137b2e65badb01356d  root_v6.40.04.Linux-almalinux9.8-x86_64-gcc11.5.tar.gz
+6.40.04
+-pthread -std=c++17 -m64 -fsized-deallocation -I/scratch/slurm_1932363/inputs/root/include
+-pthread -std=c++20 -m64 -fsized-deallocation -I/scratch/slurm_1932363/inputs/root/include
+g++ (GCC) 15.2.1 20260123 (Red Hat 15.2.1-7)
+Copyright (C) 2025 Free Software Foundation, Inc.
+This is free software; see the source for copying conditions.  There is NO
+warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+rustc 1.98.1 (48a229cea 2026-09-01)
+binary: rustc
+commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985
+commit-date: 2026-09-01
+host: x86_64-unknown-linux-gnu
+release: 1.98.1
+LLVM version: 22.1.8
+Python 3.13.15
+Slurm final JobID|State|Elapsed|AllocCPUS|ExitCode|NodeList
+1932363|COMPLETED|00:27:15|40|0:0|qcdcomp-0-22

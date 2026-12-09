@@ -7,12 +7,14 @@ performance reference. [TTree qualification](https://github.com/denehoffman/froo
 
 ## Performance status
 
-Both milestones remain open. Shared-host calibration reproduced unstable
-TTree and RNTuple write timings, leaving several cases without a stable
-reference. The calibration records the original TTree proposal, the replay,
-and the supported RNTuple candidate limits. Completing the performance
-gate requires a controlled run with equivalent workloads and the declared
-file-sync boundary. [Calibration and replay evidence](../../benchmarks/rntuple_matrix/CALIBRATION.md)
+Both milestones remain open. The exclusive CMU run matched 55 of 69 TTree
+configurations against their proposed limits, and 16 of 18 RNTuple
+configurations were stable across both runs and met their candidates.
+The remaining write timings were variable on the node's rotating system
+disk. Completing the performance gate requires a stable reference with
+the declared file-sync boundary. The earlier ROOT corpus and Rust feature
+matrix still apply because the runtime source and locks are unchanged.
+[Controlled calibration and replay](../../benchmarks/rntuple_matrix/controlled/README.md)
 
 ## Verified compatibility scope
 

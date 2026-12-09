@@ -57,7 +57,18 @@ def workloads(report, suite):
 
 
 def evidence_differences(reference, current, suite):
-    differences = [key for key in ("settings", "software", "environment") if reference[key] != current[key]]
+    differences = [key for key in ("settings", "environment") if reference[key] != current[key]]
+    software = []
+    for report in (reference, current):
+        recorded = report["software"].copy()
+        if "froot_dependencies" in recorded:
+            package, newline, graph = recorded["froot_dependencies"].partition("\n")
+            name, separator, _checkout_path = package.rpartition(" (")
+            if separator and package.endswith(")"):
+                recorded["froot_dependencies"] = name + newline + graph
+        software.append(recorded)
+    if software[0] != software[1]:
+        differences.append("software")
     harness_key = "sources" if suite == "primitives" else "harness"
     for path in reference[harness_key].keys() | current[harness_key].keys():
         if reference[harness_key].get(path) != current[harness_key].get(path):
@@ -153,12 +164,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("rntuple", "rntuple-retest", "primitives", "extended", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--ttree-proposal", default=TTREE / "proposal.json", type=Path,
+                        help="reference proposal with its archives in a sibling evidence directory")
     args = parser.parse_args()
-    proposal = load(TTREE / "proposal.json")
+    proposal = load(args.ttree_proposal)
     references = {}
     for suite in ("primitives", "extended"):
         evidence = proposal["evidence"][suite]
-        path = TTREE / "evidence" / evidence["file"]
+        path = args.ttree_proposal.parent / "evidence" / evidence["file"]
         if fingerprint(path) != evidence["sha256"]:
             raise ValueError(f"{suite} reference hash differs from the proposal")
         references[suite] = load(path)

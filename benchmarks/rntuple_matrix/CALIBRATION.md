@@ -1,5 +1,9 @@
 # RNTuple calibration and TTree reference replay
 
+The [controlled CMU follow-up](controlled/README.md) contains the newer
+exclusive-node calibration and same-node reference replay. This report
+preserves the original shared-host evidence.
+
 The calibration for [#96](https://github.com/denehoffman/froot/issues/96)
 uses the native, streamed, and linked-attribute profiles in the
 [RNTuple matrix](README.md). The TTree replay keeps the archived
