@@ -3,6 +3,8 @@
 This is the review artifact for [froot #68](https://github.com/denehoffman/froot/issues/68).
 The settings and limits are candidates for the recorded reference conditions.
 Release defaults and thresholds require explicit approval before activation.
+The [controlled CMU replay](controlled/README.md) records the follow-up
+reference, tuning sweep, and file-sync stability findings.
 
 ## Recorded conditions
 
