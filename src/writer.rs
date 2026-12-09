@@ -12,7 +12,7 @@ pub(crate) mod metadata;
 mod multi;
 pub use multi::{
     DatasetHandle, DirectoryHandle, KeyCopyOptions, KeyCycle, MultiFileWriter, MultiFinished,
-    ObjectHandle, TreeWriteTarget,
+    ObjectHandle, RNTupleHandle, TreeWriteTarget,
 };
 mod output;
 mod path;
@@ -24,7 +24,7 @@ mod physics_metadata;
 mod rntuple;
 pub use rntuple::{
     RNTupleFieldTarget, RNTupleInput, RNTupleVariantTag, RNTupleWriteField, RNTupleWriteOptions,
-    RNTupleWriter,
+    RNTupleWriteTarget, RNTupleWriter,
 };
 mod strings;
 mod user_info;

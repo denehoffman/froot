@@ -908,15 +908,20 @@ Reader columns expose typed accessors such as `as_u64` and `as_f32`, and
 `as_primitive` exposes the same borrowed slice with its type. Integer widths,
 signedness, and ordinary float bits are preserved through each direction.
 
-Use `MultiFileWriter` to interleave appends to several trees and add standalone
-objects while the file is open. It supports scalar trees, fixed leaf lists,
-character leaves, and trees with registered record encoders. Handles belong to
-one file writer. All targets share its memory limit and class declarations.
+Use `MultiFileWriter` to interleave appends to trees and RNTuples and add
+standalone objects while the file is open. Handles belong to one file writer.
+All targets share its memory limit and directory catalog. Use `add_rntuple`
+with `RNTupleWriteTarget` to declare the fields and page and cluster targets.
+`append_rntuple` accepts native or streamed columns in declaration order.
+Use `create_rntuple_attribute_set` and `append_rntuple_attribute` for linked
+attribute ranges, and `set_user_info` for tree-owned metadata. Read either
+dataset through its directory's `open_tree` or `open_rntuple` method.
+[Mixed-file verification](tests/fixtures/mixed_rntuple_writer/README.md)
 The writer rejects duplicate names within a directory by default. Use
 `KeyCycle::Next` for one higher than the greatest existing cycle or
 `KeyCycle::Exact` for a specific free positive cycle. Names are literal bytes
 within the supplied directory handle. Finishing returns the destination and a
-receipt with entry counts for the declared trees.
+receipt with entry counts for the declared trees and RNTuples.
 
 Basket entry targets are nominal. An append can use shorter baskets to fit the
 owner budget, and accepted data, indexes, and finish workspace remain charged.
@@ -944,7 +949,7 @@ assert_eq!(finished.entries(&summary)?, 1);
 ```
 
 Use `PathWriter` to publish a completed file at a filesystem path. It exposes
-the coordinated writer's tree, object, and directory operations. `finish`
+the coordinated writer's tree, RNTuple, object, and directory operations. `finish`
 completes and flushes the file in private sibling staging before publishing the
 final pathname. The default policy keeps any existing target, including one
 created concurrently. Select `ReplacePolicy::ReplaceExisting` to let readers

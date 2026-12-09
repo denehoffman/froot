@@ -1,0 +1,28 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "output": {
+    "raw": {
+      "size_bytes": 24345,
+      "sha256": "76fc2dcf9558868b6f00a8f44e3a1060542f8e6a832a0c47bbbb43ebc19b3715",
+      "layout": [
+        "mixed 0 keys 2 2 anchors 4355 3404"
+      ]
+    },
+    "zlib": {
+      "size_bytes": 23797,
+      "sha256": "9e86d7015bee57d58e262853133501a21b36d9f2e4e3116a9fe63ce945ac9fb5",
+      "layout": [
+        "mixed 104 keys 2 2 anchors 4355 3404"
+      ]
+    },
+    "cycles": {
+      "size_bytes": 18402,
+      "sha256": "907c2c88b5c4a35c9aebb5bd0d5cde44e1ad526b9527ddc671e106c93887f2e5",
+      "layout": [
+        "cycles 1 2 anchors 1531 1405"
+      ]
+    }
+  }
+}

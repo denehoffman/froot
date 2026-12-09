@@ -144,7 +144,15 @@ impl FieldPreparation {
 }
 impl<S: ByteSource> RootFile<S> {
     pub fn open_tree(&self, key: &KeyDescriptor<'_>) -> Result<TTree<'_, S>, Error> {
-        let bytes = self.payload(key, b"TTree")?;
+        self.root_directory().open_tree(key)
+    }
+
+    pub(crate) fn open_tree_in(
+        &self,
+        directory_offset: u64,
+        key: &KeyDescriptor<'_>,
+    ) -> Result<TTree<'_, S>, Error> {
+        let bytes = self.payload_in(key, b"TTree", directory_offset)?;
         let tree = self
             .interpret_tree(key, bytes)
             .map_err(|error| key.attribute_payload_error(error))?;

@@ -9,6 +9,8 @@ The Rust workload uses the regular coordinated writer and copies zero-filled
 `TObjString` values to move its output positions across the boundary. Its
 test destination maps only the verified zero payloads to file holes. ROOT
 independently reads the writer's trees, directories, and both key widths.
+The same file contains an RNTuple with a narrow header, sealed pages on
+both sides of 4 GiB, and a wide footer and anchor key.
 
 Routine Rust tests use the compact prefix and suffix of the source file with a
 virtual zero-filled gap. The compact fixture zeroes ROOT's unused large

@@ -28,7 +28,7 @@ use streamed::StreamedOutput;
 use wire::{Blob, Group, PageLocation};
 
 const PAGE_CHECKSUM: usize = size_of::<u64>();
-const CLASS: &[u8] = b"ROOT::RNTuple";
+pub(super) const CLASS: &[u8] = b"ROOT::RNTuple";
 const INFO_CLASS: &[u8] = b"TList";
 const INFO_NAME: &[u8] = b"StreamerInfo";
 const INFO_TITLE: &[u8] = b"Doubly linked list";
@@ -46,17 +46,10 @@ pub struct RNTupleWriteOptions {
 
 impl RNTupleWriteOptions {
     pub fn new(budget: u64, page_entries: usize, cluster_entries: usize) -> Result<Self, Error> {
-        if budget == 0
-            || page_entries == 0
-            || !(page_entries..=i32::MAX as usize).contains(&cluster_entries)
-            || cluster_entries.div_ceil(page_entries)
-                > (wire::MAX_BLOB - wire::page_list_size(1, 0)) / wire::PAGE_LOCATION_SIZE
-        {
-            return Err(Error::codec(
-                ErrorKind::InvalidRequest,
-                "invalid RNTuple writer budget or page and cluster targets",
-            ));
+        if budget == 0 {
+            return Err(invalid("invalid RNTuple writer budget"));
         }
+        validate_targets(page_entries, cluster_entries)?;
         Ok(Self {
             memory: ReadOptions::with_budget(budget)?,
             page_entries,
@@ -85,6 +78,27 @@ impl RNTupleWriteOptions {
         self.cancellation = Some(token);
         self
     }
+}
+
+fn validate_targets(page_entries: usize, cluster_entries: usize) -> Result<(), Error> {
+    if page_entries == 0
+        || !(page_entries..=i32::MAX as usize).contains(&cluster_entries)
+        || cluster_entries.div_ceil(page_entries)
+            > (wire::MAX_BLOB - wire::page_list_size(1, 0)) / wire::PAGE_LOCATION_SIZE
+    {
+        return Err(invalid("invalid RNTuple page and cluster targets"));
+    }
+    Ok(())
+}
+
+/// Fixed RNTuple schema and page targets within a coordinated ROOT file.
+/// The enclosing writer supplies the budget, compression, and durability.
+#[derive(Clone, Copy)]
+pub struct RNTupleWriteTarget<'a> {
+    pub fields: &'a [RNTupleWriteField<'a>],
+    pub page_entries: usize,
+    pub cluster_entries: usize,
+    pub registry: Option<&'a EncoderRegistry>,
 }
 
 /// A top-level native field. Dimensions are ordered outermost to innermost.
@@ -287,7 +301,7 @@ struct ColumnOutput {
 /// A supplied destination with a fixed RNTuple schema.
 /// Finished output contains checksummed pages. Drop performs no output I/O.
 pub struct RNTupleWriter<W> {
-    destination: Output<W>,
+    destination: Option<Output<W>>,
     page_compression: PageCompression,
     main: DatasetOutput,
     attributes: BudgetArray<Option<AttributeOutput>>,
@@ -297,12 +311,43 @@ pub struct RNTupleWriter<W> {
     stage: WriteStage,
     failure: Option<WriteError>,
     sync: Option<FileSync<W>>,
+    coordinated_tail: Option<u64>,
     _charge: Reservation,
 }
 
 struct PageCompression {
     settings: u32,
     zlib: Option<ZlibOutput>,
+}
+
+pub(super) struct PreparedRNTuple<W> {
+    pub(super) writer: RNTupleWriter<W>,
+    layout: wire::HeaderLayout,
+}
+
+impl<W: Write + Seek> PreparedRNTuple<W> {
+    pub(super) fn header_bytes(&self) -> u64 {
+        (wire::BLOB_KEY + self.layout.bytes) as u64
+    }
+
+    pub(super) fn write_header<'a>(
+        self,
+        output: &mut Encoder<'_, Output<W>>,
+        fields: impl ExactSizeIterator<Item = RNTupleWriteField<'a>> + Clone,
+    ) -> io::Result<RNTupleWriter<W>> {
+        let mut writer = self.writer;
+        writer.main.write_header(output, fields, self.layout)?;
+        writer.extent = output.pos;
+        Ok(writer)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DatasetConfig {
+    page_entries: usize,
+    cluster_entries: usize,
+    compression: WriteCompression,
+    standalone: bool,
 }
 
 struct DatasetOutput {
@@ -477,44 +522,21 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         let open = (|| {
             check_supplied_durability(options.durability, sync.is_some())?;
             check_empty(&mut destination)?;
-            let valid =
-                |name: &[u8]| std::str::from_utf8(name).is_ok_and(crate::rntuple::valid_name);
-            if name.len() > i16::MAX as usize
-                || encode::key_bytes(CLASS, name, b"", false) > i16::MAX as usize
-                || fields.len() == 0
-                || !valid(name)
-                || fields
-                    .clone()
-                    .any(|field| field.name().len() > wire::MAX_BLOB || !valid(field.name()))
-            {
-                return Err(invalid("invalid RNTuple dataset or field names"));
-            }
             let budget = crate::capacity::resolve(options.memory)?;
             let mut zlib = super::open_compression(&budget, options.compression, None)?;
-            let (main, layout) = DatasetOutput::prepare(
-                &budget,
+            let prepared = Self::prepare_dataset(
                 name,
                 fields.clone(),
-                options.page_entries,
-                options.cluster_entries,
+                &budget,
+                DatasetConfig {
+                    page_entries: options.page_entries,
+                    cluster_entries: options.cluster_entries,
+                    compression: options.compression,
+                    standalone: true,
+                },
                 registry,
-                false,
             )?;
-            if let Some(encoder) = &mut zlib {
-                encoder.apply(encoder.reserve(&budget, main.max_page_bytes(), 0, 0)?);
-            }
-            let page_compression = PageCompression {
-                settings: options.compression.settings(),
-                zlib,
-            };
-            let attributes = BudgetArray::empty_slots(&budget, 0)?;
-            let charge = budget.reserve(
-                (size_of::<Self>() - size_of::<W>()) as u64
-                    + size_of::<xxhash_rust::xxh3::Xxh3>() as u64
-                    + wire::ANCHOR_SIZE as u64,
-            )?;
-            let info_size = metadata::measure_classes(std::iter::empty())
-                .map_err(|cause| Error::io("measuring RNTuple StreamerInfo", 0, 0, cause))?;
+            prepared.writer.admit_compression(zlib.as_mut(), 0)?;
             if let Some(sync) = sync {
                 destination.sync(
                     sync,
@@ -522,16 +544,9 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     0,
                 )?;
             }
-            Ok((
-                main,
-                attributes,
-                charge,
-                info_size,
-                layout,
-                page_compression,
-            ))
+            Ok((prepared, zlib))
         })();
-        let (mut main, attributes, charge, info_size, layout, page_compression) = match open {
+        let (prepared, zlib) = match open {
             Ok(ready) => ready,
             Err(error) => return Err(open_failure(destination, error, WriteStage::Untouched)),
         };
@@ -542,33 +557,22 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         };
         let opened = output
             .prefix(0)
-            .and_then(|()| main.write_header(&mut output, fields, layout));
-        match opened {
-            Ok(()) => (),
+            .and_then(|()| prepared.write_header(&mut output, fields));
+        let mut writer = match opened {
+            Ok(writer) => writer,
             Err(cause) => {
                 let error = Error::io("writing RNTuple file header", output.pos, 0, cause);
                 let stage = destination.bootstrap_stage(&error);
                 return Err(open_failure(destination, error, stage));
             }
         };
-        let extent = output.pos;
-        let mut writer = Self {
-            destination,
-            page_compression,
-            main,
-            attributes,
-            attribute_count: 0,
-            info_size,
-            extent,
-            stage: WriteStage::Incomplete,
-            failure: None,
-            sync,
-            _charge: charge,
-        };
+        writer.destination = Some(destination);
+        writer.page_compression.zlib = zlib;
+        writer.sync = sync;
         if let Err(error) = writer.check_open("completing RNTuple writer creation") {
             let progress = writer.progress(true);
             return Err(WriteFailure {
-                destination: writer.destination.into_inner(),
+                destination: writer.destination.take().unwrap().into_inner(),
                 error,
                 progress,
             });
@@ -576,8 +580,137 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         Ok(writer)
     }
 
+    pub(super) fn prepare_coordinated(
+        name: &[u8],
+        target: RNTupleWriteTarget<'_>,
+        budget: &MemoryBudget,
+        compression: WriteCompression,
+    ) -> Result<PreparedRNTuple<W>, Error> {
+        validate_targets(target.page_entries, target.cluster_entries)?;
+        Self::prepare_dataset(
+            name,
+            target.fields.iter().copied(),
+            budget,
+            DatasetConfig {
+                page_entries: target.page_entries,
+                cluster_entries: target.cluster_entries,
+                compression,
+                standalone: false,
+            },
+            target.registry,
+        )
+    }
+
+    fn prepare_dataset<'t>(
+        name: &[u8],
+        fields: impl ExactSizeIterator<Item = RNTupleWriteField<'t>> + Clone,
+        budget: &MemoryBudget,
+        config: DatasetConfig,
+        registry: Option<&EncoderRegistry>,
+    ) -> Result<PreparedRNTuple<W>, Error> {
+        let valid = |name: &[u8]| std::str::from_utf8(name).is_ok_and(crate::rntuple::valid_name);
+        if name.len() > i16::MAX as usize
+            || encode::key_bytes(CLASS, name, b"", true) > i16::MAX as usize
+            || fields.len() == 0
+            || !valid(name)
+            || fields
+                .clone()
+                .any(|field| field.name().len() > wire::MAX_BLOB || !valid(field.name()))
+        {
+            return Err(invalid("invalid RNTuple dataset or field names"));
+        }
+        let (mut main, layout) = DatasetOutput::prepare(
+            budget,
+            name,
+            fields,
+            config.page_entries,
+            config.cluster_entries,
+            registry,
+            false,
+        )?;
+        let attributes = BudgetArray::empty_slots(budget, 0)?;
+        // The coordinated owner's target slots already charge inline state.
+        let mut bytes = size_of::<xxhash_rust::xxh3::Xxh3>() + wire::ANCHOR_SIZE;
+        let info_size = if config.standalone {
+            if let Some(streamed) = &mut main.streamed {
+                streamed.declarations.release();
+            }
+            bytes += size_of::<Self>() - size_of::<Option<W>>();
+            metadata::measure_classes(std::iter::empty())
+                .map_err(|cause| Error::io("measuring RNTuple StreamerInfo", 0, 0, cause))?
+        } else {
+            0
+        };
+        let charge = budget.reserve(bytes as u64)?;
+        Ok(PreparedRNTuple {
+            writer: Self {
+                destination: None,
+                page_compression: PageCompression {
+                    settings: config.compression.settings(),
+                    zlib: None,
+                },
+                main,
+                attributes,
+                attribute_count: 0,
+                info_size,
+                extent: 0,
+                stage: WriteStage::Incomplete,
+                failure: None,
+                sync: None,
+                coordinated_tail: None,
+                _charge: charge,
+            },
+            layout,
+        })
+    }
+
+    pub(super) fn admit_compression(
+        &self,
+        encoder: Option<&mut ZlibOutput>,
+        position: u64,
+    ) -> Result<(), Error> {
+        if let Some(encoder) = encoder {
+            encoder.apply(encoder.reserve(
+                &self.main.budget,
+                self.main.max_page_bytes(),
+                0,
+                position,
+            )?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn with_destination<T>(
+        &mut self,
+        destination: &mut Option<Output<W>>,
+        compression: &mut Option<ZlibOutput>,
+        extent: &mut u64,
+        tail: u64,
+        run: impl FnOnce(&mut Self) -> Result<T, WriteError>,
+    ) -> Result<T, WriteError> {
+        self.destination = destination.take();
+        self.page_compression.zlib = compression.take();
+        self.extent = *extent;
+        self.coordinated_tail = Some(tail);
+        let result = run(self);
+        *destination = self.destination.take();
+        *compression = self.page_compression.zlib.take();
+        *extent = self.extent;
+        self.coordinated_tail = None;
+        result
+    }
+
     pub fn schema(&self) -> &Schema {
         &self.main.schema
+    }
+
+    pub(super) fn declarations(
+        &self,
+    ) -> impl Iterator<Item = &'static metadata::Class> + Clone + '_ {
+        self.main
+            .streamed
+            .iter()
+            .flat_map(|streamed| streamed.declarations.as_slice().iter().flatten().copied())
     }
 
     /// Inspect the encoding and leaf field ID of every physical column in storage order.
@@ -639,13 +772,17 @@ impl<W: Write + Seek> RNTupleWriter<W> {
 
     fn fail_with_schema(&mut self, error: Error, schema: Schema) -> WriteError {
         if error.kind == ErrorKind::Cancelled {
-            self.page_compression.zlib = None;
-            self.main.release_work();
-            self.attributes.release();
+            self.release_pending();
         }
         let error = self.wrap_with_schema(error, true, schema);
         self.failure = Some(error.clone());
         error
+    }
+
+    pub(super) fn release_pending(&mut self) {
+        self.page_compression.zlib = None;
+        self.main.release_work();
+        self.attributes.release();
     }
 
     fn check_open(&mut self, context: &'static str) -> Result<(), WriteError> {
@@ -661,6 +798,8 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             return Err(error.clone());
         }
         self.destination
+            .as_ref()
+            .expect("RNTuple destination")
             .check(context, self.extent)
             .map_err(|error| {
                 let schema = attribute
@@ -687,7 +826,8 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             None => &mut self.main,
         };
         let page_compression = &mut self.page_compression;
-        let result = write_at_extent(&mut self.destination, &mut self.extent, |output| {
+        let destination = self.destination.as_mut().expect("RNTuple destination");
+        let result = write_at_extent(destination, &mut self.extent, |output| {
             write(data, output, page_compression)
         });
         match result {
@@ -722,8 +862,11 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         let rows = if self.main.composite {
             composites::input_rows(self.main.schema.fields(), input.clone())
         } else {
-            self.main
-                .input_rows(&self.destination, self.extent, input.clone())
+            self.main.input_rows(
+                self.destination.as_ref().expect("RNTuple destination"),
+                self.extent,
+                input.clone(),
+            )
         }
         .map_err(|error| {
             if error.kind == ErrorKind::Cancelled {
@@ -753,29 +896,39 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     }
 
     fn flush_destination(&mut self) -> Result<(), WriteError> {
-        self.destination.flush().map_err(|cause| {
-            self.fail(Error::io(
-                "flushing RNTuple destination",
-                self.extent,
-                0,
-                cause,
-            ))
-        })
+        self.destination
+            .as_mut()
+            .expect("RNTuple destination")
+            .flush()
+            .map_err(|cause| {
+                self.fail(Error::io(
+                    "flushing RNTuple destination",
+                    self.extent,
+                    0,
+                    cause,
+                ))
+            })
     }
 
     /// Seal pending clusters in the main dataset and its sets, then flush the sink.
     /// Readback requires a successful `finish`.
     pub fn flush(&mut self) -> Result<(), WriteError> {
+        self.flush_pending()?;
+        self.flush_destination()?;
+        self.check_open("completing RNTuple flush")
+    }
+
+    pub(super) fn flush_pending(&mut self) -> Result<(), WriteError> {
         self.check_open("flushing RNTuple writer")?;
         self.write_dataset(None, DatasetOutput::seal_cluster)?;
         for index in 0..self.attribute_count {
             self.write_dataset(Some(index), DatasetOutput::seal_cluster)?;
         }
-        self.flush_destination()?;
-        self.check_open("completing RNTuple flush")
+        Ok(())
     }
 
-    fn finalize(&mut self) -> Result<(), WriteError> {
+    pub(super) fn finalize_dataset(&mut self) -> Result<[u8; wire::ANCHOR_SIZE], WriteError> {
+        self.check_open("finishing RNTuple dataset")?;
         self.write_dataset(None, DatasetOutput::seal_cluster)?;
         for index in 0..self.attribute_count {
             let anchor = self.write_dataset(Some(index), |data, output, compression| {
@@ -792,7 +945,8 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         }
         let attributes = &self.attributes.as_slice()[..self.attribute_count];
         let main = &self.main;
-        let footer = write_at_extent(&mut self.destination, &mut self.extent, |output| {
+        let destination = self.destination.as_mut().expect("RNTuple destination");
+        let footer = write_at_extent(destination, &mut self.extent, |output| {
             main.write_footer(
                 output,
                 attributes.iter().map(|set| {
@@ -802,7 +956,11 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             )
         })
         .map_err(|error| self.fail(error))?;
-        let anchor = wire::anchor(self.main.header, footer);
+        Ok(wire::anchor(self.main.header, footer))
+    }
+
+    fn finalize(&mut self) -> Result<(), WriteError> {
+        let anchor = self.finalize_dataset()?;
         let key = KeyRecord {
             class: CLASS,
             name: self.main.schema.dataset_name(),
@@ -818,7 +976,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             body: KeyBody::SharedStreamerInfo(&[]),
         };
         self.extent = compressed::finalize(
-            &mut self.destination,
+            self.destination.as_mut().expect("RNTuple destination"),
             self.extent,
             &key,
             &catalogue,
@@ -837,6 +995,8 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         self.stage = WriteStage::Flushed;
         if let Some(sync) = self.sync {
             self.destination
+                .as_mut()
+                .expect("RNTuple destination")
                 .sync(
                     sync,
                     "synchronizing finalized RNTuple destination",
@@ -851,7 +1011,11 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     pub fn finish(mut self) -> Result<Finished<W>, WriteFailure<W>> {
         let result = self.complete();
         let progress = self.progress(result.is_err());
-        let destination = self.destination.into_inner();
+        let destination = self
+            .destination
+            .take()
+            .expect("RNTuple destination")
+            .into_inner();
         match result {
             Ok(()) => Ok(Finished {
                 destination,
@@ -859,7 +1023,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 extent: self.extent,
                 progress,
                 schema: self.main.schema,
-                file_version: 64004,
+                file_version: encode::file_version(self.extent),
             }),
             Err(error) => Err(WriteFailure {
                 destination,
@@ -872,7 +1036,11 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     pub fn abort(mut self) -> Result<Aborted<W>, WriteFailure<W>> {
         let result = self.check_open("aborting RNTuple output");
         let progress = self.progress(result.is_err());
-        let destination = self.destination.into_inner();
+        let destination = self
+            .destination
+            .take()
+            .expect("RNTuple destination")
+            .into_inner();
         match result {
             Ok(()) => Ok(Aborted {
                 destination,
@@ -1217,9 +1385,9 @@ impl DatasetOutput {
             + footer_bytes
             + wire::BLOB_KEY as u128
             + extent.other_finish_bytes;
-        if end >= u128::from(encode::SMALL_FILE_LIMIT) || footer_bytes > wire::MAX_BLOB as u128 {
+        if end > u128::from(encode::MAX_FILE_EXTENT) || footer_bytes > wire::MAX_BLOB as u128 {
             return Err(file_limit(
-                "RNTuple output exceeds the supported small-file or footer extent",
+                "RNTuple output exceeds the supported file or footer extent",
             ));
         }
         let need = total_groups as usize;

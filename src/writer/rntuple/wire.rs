@@ -18,7 +18,8 @@ const ENVELOPE: usize = 16;
 const ANCHOR_MEMBERS: usize = 64;
 pub(super) const ANCHOR_SIZE: usize = 6 + ANCHOR_MEMBERS + 8;
 pub(super) const MAX_BLOB: usize = 1 << 30;
-pub(super) const BLOB_KEY: usize = encode::key_bytes(BLOB_CLASS, b"", b"", false);
+// Reserve the wide key size because another dataset can advance the shared sink.
+pub(super) const BLOB_KEY: usize = encode::key_bytes(BLOB_CLASS, b"", b"", true);
 pub(super) const PAGE_LOCATION_SIZE: usize = 16;
 pub(super) const GROUP_SIZE: usize = RECORD + 40;
 

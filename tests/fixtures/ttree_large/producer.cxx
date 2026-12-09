@@ -1,3 +1,5 @@
+#include <ROOT/RNTuple.hxx>
+#include <ROOT/RNTupleReader.hxx>
 #include <TBranch.h>
 #include <TFile.h>
 #include <TFree.h>
@@ -95,7 +97,17 @@ void verify(const char *path, bool writer)
         const std::unique_ptr<TObjString> padding(file.Get<TObjString>("padding;513"));
         assert(padding && padding->GetString().Length() == paddingBytes);
         assert(padding->GetString()[0] == '\0' && padding->GetString()[paddingBytes - 1] == '\0');
-        assert(file.GetListOfKeys()->GetSize() == 517);
+        const auto *modernKey = file.GetKey("modern");
+        assert(modernKey && modernKey->GetVersion() == 1004);
+        const auto *anchor = file.Get<ROOT::RNTuple>("modern");
+        assert(anchor && anchor->GetSeekHeader() < wideStart && anchor->GetSeekFooter() > wideStart);
+        auto modern = ROOT::RNTupleReader::Open(*anchor);
+        assert(modern->GetNEntries() == 2);
+        auto modernValue = modern->GetView<std::int32_t>("value");
+        assert(modernValue(0) == 14 && modernValue(1) == -22);
+        std::cout << "modern " << modernKey->GetSeekKey() << ' ' << anchor->GetSeekHeader() << ' '
+                  << anchor->GetSeekFooter() << '\n';
+        assert(file.GetListOfKeys()->GetSize() == 518);
     } else {
         assert(file.GetListOfKeys()->GetSize() == 4);
     }

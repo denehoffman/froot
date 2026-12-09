@@ -1,5 +1,7 @@
 mod copy;
 pub use copy::KeyCopyOptions;
+mod ntuples;
+pub use ntuples::RNTupleHandle;
 
 use super::user_info::SnapshotInput;
 use super::{
@@ -9,6 +11,7 @@ use super::{
     encode::{self, DirectoryHeader, Encoder, KeyLocation, PayloadSize},
     metadata, open_compression,
     output::Output,
+    rntuple::{self, RNTupleWriter},
 };
 use crate::UserInfo;
 use crate::{
@@ -66,6 +69,7 @@ pub struct MultiFinished<W> {
     pub progress: WriteProgress,
     pub file_version: u32,
     entries: BudgetArray<Option<u64>>,
+    rntuple_entries: BudgetArray<Option<u64>>,
     owner: Rc<Reservation>,
 }
 
@@ -82,6 +86,7 @@ impl<W> MultiFinished<W> {
             progress: self.progress,
             file_version: self.file_version,
             entries: self.entries,
+            rntuple_entries: self.rntuple_entries,
             owner: self.owner,
         }
     }
@@ -101,10 +106,17 @@ struct Key {
 enum KeyTarget {
     Directory,
     Pending(usize),
+    RNTuple(usize),
     Written {
         class: &'static metadata::Class,
         declarations: BudgetArray<Option<&'static metadata::Class>>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputTarget {
+    Classic(usize),
+    RNTuple(usize),
 }
 
 struct PendingKey {
@@ -131,6 +143,7 @@ impl Key {
                 .expect("declared target")
                 .key_class(),
             KeyTarget::Directory => b"TDirectory",
+            KeyTarget::RNTuple(_) => rntuple::CLASS,
             KeyTarget::Written { class, .. } => class.name,
         }
     }
@@ -156,6 +169,9 @@ pub struct MultiFileWriter<W> {
     targets: BudgetArray<Option<FileWriter<W>>>,
     receipt: Option<BudgetArray<Option<u64>>>,
     target_count: usize,
+    ntuples: BudgetArray<Option<RNTupleWriter<W>>>,
+    ntuple_receipt: Option<BudgetArray<Option<u64>>>,
+    ntuple_count: usize,
     declarations: Declarations,
     index_bytes: u64,
     extent: u64,
@@ -221,6 +237,8 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             let order = BudgetArray::filled(&budget, 0, 0usize, 0)?;
             let targets = BudgetArray::empty_slots(&budget, 0)?;
             let receipt = BudgetArray::empty_slots(&budget, 0)?;
+            let ntuples = BudgetArray::empty_slots(&budget, 0)?;
+            let ntuple_receipt = BudgetArray::empty_slots(&budget, 0)?;
             let classes = declarations(&budget, &[], metadata::Profile::Fixed(0).classes())?
                 .expect("built-in declarations");
             Ok::<_, Error>((
@@ -232,20 +250,33 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 order,
                 targets,
                 receipt,
+                ntuples,
+                ntuple_receipt,
                 classes,
             ))
         };
-        let (budget, control, owner, compression, keys, order, targets, receipt, classes) =
-            match initialize() {
-                Ok(state) => state,
-                Err(error) => {
-                    return Err(WriteFailure {
-                        destination: destination.into_inner(),
-                        error: error.into(),
-                        progress: progress(WriteStage::Untouched, 0, None),
-                    });
-                }
-            };
+        let (
+            budget,
+            control,
+            owner,
+            compression,
+            keys,
+            order,
+            targets,
+            receipt,
+            ntuples,
+            ntuple_receipt,
+            classes,
+        ) = match initialize() {
+            Ok(state) => state,
+            Err(error) => {
+                return Err(WriteFailure {
+                    destination: destination.into_inner(),
+                    error: error.into(),
+                    progress: progress(WriteStage::Untouched, 0, None),
+                });
+            }
+        };
         let mut output = Encoder {
             sink: &mut destination,
             pos: 0,
@@ -277,6 +308,9 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             targets,
             receipt: Some(receipt),
             target_count: 0,
+            ntuples,
+            ntuple_receipt: Some(ntuple_receipt),
+            ntuple_count: 0,
             declarations: classes,
             index_bytes: (2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", true) + 30)
                 as u64,
@@ -558,11 +592,18 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                     metadata::Profile::Fixed(0)
                         .classes()
                         .chain(classes)
+                        .chain(
+                            self.ntuples
+                                .as_slice()
+                                .iter()
+                                .flatten()
+                                .flat_map(RNTupleWriter::declarations),
+                        )
                         .chain(self.written_classes()),
                 )?
             };
             let tail = self.remaining_output(
-                Some(index),
+                Some(OutputTarget::Classic(index)),
                 catalogue.as_ref().unwrap_or(&self.declarations),
             )?;
             let names = target.names_with_user_info(snapshot.as_ref());
@@ -701,6 +742,9 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         for index in 0..self.target_count {
             self.run_target(index, false, FileWriter::flush_and_release_basket)?;
         }
+        for index in 0..self.ntuple_count {
+            self.run_rntuple(index, false, 0, RNTupleWriter::flush_pending)?;
+        }
         self.flush_destination()
     }
 
@@ -731,6 +775,10 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 extent: self.extent,
                 progress,
                 entries,
+                rntuple_entries: self
+                    .ntuple_receipt
+                    .take()
+                    .expect("admitted RNTuple receipt"),
                 owner: self.owner,
                 file_version: encode::file_version(self.extent),
             }),
@@ -789,7 +837,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             check_handle(&self.owner, handle).map_err(|error| self.with_progress(error.into()))?;
         if counts_entries {
             let tail = self
-                .remaining_output(Some(index), &self.declarations)
+                .remaining_output(Some(OutputTarget::Classic(index)), &self.declarations)
                 .map_err(|error| self.with_progress(error.into()))?;
             self.targets.as_mut_slice()[index]
                 .as_mut()
@@ -1003,8 +1051,12 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             for target in self.targets.as_mut_slice().iter_mut().flatten() {
                 target.release_pending();
             }
+            for target in self.ntuples.as_mut_slice().iter_mut().flatten() {
+                target.release_pending();
+            }
             self.order = None;
             self.receipt = None;
+            self.ntuple_receipt = None;
             self.compression = None;
         }
         error.progress = Some(progress(
@@ -1054,21 +1106,37 @@ impl<W: Write + Seek> MultiFileWriter<W> {
 
     fn remaining_output(
         &self,
-        selected: Option<usize>,
+        selected: Option<OutputTarget>,
         catalogue: &Declarations,
     ) -> Result<u64, Error> {
         self.keys.as_slice()[..self.key_count]
             .iter()
             .flatten()
-            .filter_map(|key| match key.target {
-                KeyTarget::Pending(index) if key.seek == 0 && Some(index) != selected => {
-                    self.targets.as_slice()[index].as_ref()
-                }
-                _ => None,
-            })
+            .filter(|key| key.seek == 0)
             .try_fold(
                 self.index_bytes + catalogue.record_bytes + 8,
-                |total, target| Ok(total + target.remaining_output()?),
+                |total, key| {
+                    let bytes = match key.target {
+                        KeyTarget::Pending(index)
+                            if Some(OutputTarget::Classic(index)) != selected =>
+                        {
+                            self.targets.as_slice()[index]
+                                .as_ref()
+                                .expect("registered target")
+                                .remaining_output()?
+                        }
+                        KeyTarget::RNTuple(index)
+                            if Some(OutputTarget::RNTuple(index)) != selected =>
+                        {
+                            self.ntuples.as_slice()[index]
+                                .as_ref()
+                                .expect("registered RNTuple")
+                                .remaining_output()?
+                        }
+                        _ => 0,
+                    };
+                    Ok(total + bytes)
+                },
             )
     }
 
@@ -1113,6 +1181,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         for index in 0..self.target_count {
             self.run_target(index, false, FileWriter::flush_and_release_basket)?;
         }
+        self.finish_rntuples()?;
         let result = self.finish_container(order);
         if let Err(error) = result {
             return Err(self.fail(error));

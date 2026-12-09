@@ -1,6 +1,7 @@
 use froot::{
-    DecoderRegistry, EncoderRegistry, ErrorKind, KeyCopyOptions, KeyCycle, MultiFileWriter,
-    PrimitiveSlice, PrimitiveType, ReadOptions, RootFile, WriteOptions, io::ByteSource,
+    DecoderRegistry, EncoderRegistry, ErrorKind, FieldValues, KeyCopyOptions, KeyCycle,
+    MultiFileWriter, PrimitiveSlice, PrimitiveType, RNTupleFieldTarget, RNTupleInput,
+    RNTupleWriteField, RNTupleWriteTarget, ReadOptions, RootFile, WriteOptions, io::ByteSource,
 };
 use std::{
     fs::File,
@@ -218,6 +219,23 @@ fn writes_mixed_root_keys_and_baskets_above_four_gib() {
     let events = writer
         .add_scalar_tree(&root, b"events", b"value", PrimitiveType::I32)
         .unwrap();
+    let fields = [RNTupleWriteField::Native(RNTupleFieldTarget {
+        name: b"value",
+        primitive: PrimitiveType::I32,
+        dimensions: &[],
+    })];
+    let modern = writer
+        .add_rntuple(
+            &root,
+            b"modern",
+            RNTupleWriteTarget {
+                fields: &fields,
+                page_entries: 1,
+                cluster_entries: 1,
+                registry: None,
+            },
+        )
+        .unwrap();
     for (name, value) in [(b"before".as_slice(), 7), (b"after", -11)] {
         let input_dir = input
             .open_directory(&input.key_latest(name).unwrap().unwrap())
@@ -232,6 +250,14 @@ fn writes_mixed_root_keys_and_baskets_above_four_gib() {
             .unwrap();
         writer
             .append_scalars(&events, PrimitiveSlice::I32(&[value]))
+            .unwrap();
+        writer
+            .append_rntuple(
+                &modern,
+                &[RNTupleInput::Native(FieldValues::Scalar(
+                    PrimitiveSlice::I32(&[2 * value]),
+                ))],
+            )
             .unwrap();
         if name == b"before" {
             for _ in 0..513 {
@@ -281,4 +307,20 @@ fn writes_mixed_root_keys_and_baskets_above_four_gib() {
         events.column(plan.field()).unwrap().as_i32().unwrap(),
         [7, -11]
     );
+    let key = root.key_latest(b"modern").unwrap().unwrap();
+    assert_eq!(key.key_version(), 1004);
+    let ntuple = root.open_rntuple(&key).unwrap();
+    assert!(ntuple.header().offset < SUFFIX_OFFSET);
+    assert!(ntuple.footer().offset > SUFFIX_OFFSET);
+    assert!(ntuple.cluster_groups()[0].page_list.offset < SUFFIX_OFFSET);
+    assert!(ntuple.cluster_groups()[1].page_list.offset > SUFFIX_OFFSET);
+    let value = ntuple.schema().field_named(b"value").unwrap().unwrap();
+    let plan = ntuple.prepare(&value).unwrap();
+    let batch = plan
+        .reader(0..2, 2, 8)
+        .unwrap()
+        .try_next_batch()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.column(&value).unwrap().as_i32().unwrap(), [14, -22]);
 }

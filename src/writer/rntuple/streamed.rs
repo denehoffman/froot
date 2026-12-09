@@ -9,6 +9,7 @@ use std::io::{self, Cursor, Seek, Write};
 pub(super) struct StreamedOutput {
     encoders: BudgetArray<Option<PreparedEncoder>>,
     pub(super) dictionary: BudgetBuffer,
+    pub(super) declarations: BudgetArray<Option<&'static ClassDeclaration>>,
     scratch: BudgetBuffer,
 }
 
@@ -66,10 +67,13 @@ impl StreamedOutput {
             capacity = capacity.max(plan.encoded_capacity());
             encoders.as_mut_slice()[field_index] = Some(plan);
         }
-        let dictionary = encode_dictionary(budget, encoders.as_slice())?;
+        let declarations = collect_declarations(budget, encoders.as_slice())?;
+        let dictionary =
+            encode_dictionary(budget, declarations.as_slice().iter().flatten().copied())?;
         Ok(Some(Self {
             encoders,
             dictionary,
+            declarations,
             scratch: budget.allocate_buffer(capacity)?,
         }))
     }
@@ -117,10 +121,10 @@ fn qualified_physics(class: TargetClass) -> bool {
     .is_some()
 }
 
-fn encode_dictionary(
+fn collect_declarations(
     budget: &MemoryBudget,
     encoders: &[Option<PreparedEncoder>],
-) -> Result<BudgetBuffer, Error> {
+) -> Result<BudgetArray<Option<&'static ClassDeclaration>>, Error> {
     let mut capacity = 0usize;
     for plan in encoders.iter().flatten() {
         plan.visit_streamer_declarations(&mut |_| {
@@ -160,7 +164,13 @@ fn encode_dictionary(
     }
     let entries = &mut inventory.as_mut_slice()[..count];
     entries.sort_unstable_by_key(|class| class.map(|class| (class.name, class.version)));
-    let classes = entries.iter().flatten().copied();
+    Ok(inventory)
+}
+
+fn encode_dictionary(
+    budget: &MemoryBudget,
+    classes: impl Iterator<Item = &'static ClassDeclaration> + Clone,
+) -> Result<BudgetBuffer, Error> {
     let write = |io| Error::io("encoding RNTuple StreamerInfo dictionary", 0, 0, io);
     let mut counter = Counter::default();
     let mut measure = Encoder {

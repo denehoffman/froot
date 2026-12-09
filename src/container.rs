@@ -259,16 +259,7 @@ impl<S: ByteSource> RootFile<S> {
             None => error,
         })
     }
-    /// Load a checked root-directory key's logical payload. Engines do
-    /// not bypass key provenance or trust a stale index over physical bytes.
-    pub(crate) fn payload(
-        &self,
-        key: &KeyDescriptor<'_>,
-        class: &[u8],
-    ) -> Result<BudgetBuffer, Error> {
-        self.payload_in(key, class, self.root_offset)
-    }
-
+    /// Load a checked key from its owning directory and validate its physical payload.
     pub(crate) fn payload_in(
         &self,
         key: &KeyDescriptor<'_>,
@@ -445,6 +436,11 @@ impl<'a, S: ByteSource> Directory<'a, S> {
             ));
         }
         self.file.load_object(plan)
+    }
+
+    /// Open a TTree key from this file and directory.
+    pub fn open_tree(&self, key: &KeyDescriptor<'_>) -> Result<crate::TTree<'a, S>, Error> {
+        self.file.open_tree_in(self.offset, key)
     }
 
     /// Inspect a finalized RNTuple key from this file and directory.

@@ -2,8 +2,9 @@ mod staging;
 
 use super::{
     DatasetHandle, DirectoryHandle, Durability, KeyCopyOptions, KeyCycle, LeafValues,
-    MultiFileWriter, MultiFinished, ObjectHandle, TreeWriteTarget, UserInfoBuilder, WriteError,
-    WriteOptions, WriteProgress, WriteStage, WriterInput, WriterInputMapping, WriterState,
+    MultiFileWriter, MultiFinished, ObjectHandle, RNTupleHandle, RNTupleInput, RNTupleWriteField,
+    RNTupleWriteTarget, TreeWriteTarget, UserInfoBuilder, WriteError, WriteOptions, WriteProgress,
+    WriteStage, WriterInput, WriterInputMapping, WriterState,
 };
 use crate::{
     Accounting, EncodeTarget, EncoderRegistry, Error, ErrorKind, KeyDescriptor, LoadedObject,
@@ -126,6 +127,10 @@ impl PathFinished {
 
     pub fn entries(&self, dataset: &DatasetHandle) -> Result<u64, Error> {
         self.file.entries(dataset)
+    }
+
+    pub fn rntuple_entries(&self, dataset: &RNTupleHandle) -> Result<u64, Error> {
+        self.file.rntuple_entries(dataset)
     }
 }
 
@@ -264,6 +269,68 @@ impl PathWriter {
     ) -> Result<DatasetHandle, WriteError> {
         self.writer
             .add_tree_with_cycle(directory, name, branch, target, cycle)
+    }
+
+    pub fn add_rntuple(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        target: RNTupleWriteTarget<'_>,
+    ) -> Result<RNTupleHandle, WriteError> {
+        self.writer.add_rntuple(directory, name, target)
+    }
+
+    pub fn add_rntuple_with_cycle(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        target: RNTupleWriteTarget<'_>,
+        cycle: KeyCycle,
+    ) -> Result<RNTupleHandle, WriteError> {
+        self.writer
+            .add_rntuple_with_cycle(directory, name, target, cycle)
+    }
+
+    pub fn rntuple_schema(&self, dataset: &RNTupleHandle) -> Result<&Schema, WriteError> {
+        self.writer.rntuple_schema(dataset)
+    }
+
+    pub fn rntuple_entries(&self, dataset: &RNTupleHandle) -> Result<u64, WriteError> {
+        self.writer.rntuple_entries(dataset)
+    }
+
+    pub fn append_rntuple(
+        &mut self,
+        dataset: &RNTupleHandle,
+        input: &[RNTupleInput<'_>],
+    ) -> Result<(), WriteError> {
+        self.writer.append_rntuple(dataset, input)
+    }
+
+    pub fn create_rntuple_attribute_set(
+        &mut self,
+        dataset: &RNTupleHandle,
+        name: &[u8],
+        fields: &[RNTupleWriteField<'_>],
+    ) -> Result<(), WriteError> {
+        self.writer
+            .create_rntuple_attribute_set(dataset, name, fields)
+    }
+
+    pub fn append_rntuple_attribute(
+        &mut self,
+        dataset: &RNTupleHandle,
+        name: &[u8],
+        start: u64,
+        length: u64,
+        input: &[RNTupleInput<'_>],
+    ) -> Result<(), WriteError> {
+        self.writer
+            .append_rntuple_attribute(dataset, name, start, length, input)
+    }
+
+    pub fn flush_rntuple(&mut self, dataset: &RNTupleHandle) -> Result<(), WriteError> {
+        self.writer.flush_rntuple(dataset)
     }
 
     pub fn add_object(

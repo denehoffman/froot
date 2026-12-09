@@ -281,7 +281,8 @@ fn conflicting_class_declarations_are_rejected_before_inserting_a_key() {
     use froot::{
         ClassDeclaration, EncodeContext, EncodeRequest, EncoderCapabilities, EncoderFactory,
         EncoderFraming, EncoderPlan, Error, FieldType, MemberDeclaration, PreparedEncoder,
-        RecordField, RecordView, RegistrationPolicy, Schema,
+        RNTupleWriteField, RNTupleWriteTarget, RecordField, RecordView, RegistrationPolicy,
+        ScalarValue, Schema, UserInfoBuilder,
     };
     use std::rc::Rc;
 
@@ -354,6 +355,29 @@ fn conflicting_class_declarations_are_rejected_before_inserting_a_key() {
     assert_eq!(error.kind, ErrorKind::InvalidRequest);
     assert_eq!(error.context, "conflicting file StreamerInfo declaration");
     assert_eq!(writer.accounting().retained_bytes, before);
+    let fields = [RNTupleWriteField::CustomStreamed {
+        name: b"record",
+        target,
+    }];
+    let modern = RNTupleWriteTarget {
+        fields: &fields,
+        page_entries: 2,
+        cluster_entries: 4,
+        registry: Some(&original),
+    };
+    let incompatible = RNTupleWriteTarget {
+        registry: Some(&conflict),
+        ..modern
+    };
+    assert_eq!(
+        writer
+            .add_rntuple(&root, b"modern", incompatible)
+            .err()
+            .unwrap()
+            .context,
+        "conflicting file StreamerInfo declaration"
+    );
+    assert_eq!(writer.accounting().retained_bytes, before);
     writer
         .add_tree(
             &root,
@@ -365,6 +389,49 @@ fn conflicting_class_declarations_are_rejected_before_inserting_a_key() {
             },
         )
         .unwrap();
+    writer.finish().unwrap();
+
+    let mut writer = MultiFileWriter::new(
+        Cursor::new(Vec::new()),
+        WriteOptions::new(1_000_000, 2).unwrap(),
+    )
+    .unwrap();
+    let root = writer.root();
+    writer.add_rntuple(&root, b"modern", modern).unwrap();
+    let tree = writer
+        .add_scalar_tree(&root, b"legacy", b"value", PrimitiveType::I32)
+        .unwrap();
+    let mut info = UserInfoBuilder::new(b"parameters");
+    let tag = info
+        .add_parameter(
+            EncodeTarget::objectwise(b"TParameter<float>", 2),
+            b"tag",
+            ScalarValue::F32(2.0),
+        )
+        .unwrap();
+    info.push(&tag, b"").unwrap();
+    writer.set_user_info(&tree, Some(&info)).unwrap();
+    let before = writer.accounting().retained_bytes;
+    let error = writer
+        .add_tree(
+            &root,
+            b"classic",
+            b"id",
+            TreeWriteTarget::Record {
+                target,
+                registry: &conflict,
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.context, "conflicting file StreamerInfo declaration");
+    let error = writer
+        .add_rntuple(&root, b"another", incompatible)
+        .err()
+        .unwrap();
+    assert_eq!(error.context, "conflicting file StreamerInfo declaration");
+    assert_eq!(writer.accounting().retained_bytes, before);
+    writer.add_rntuple(&root, b"another", modern).unwrap();
     writer.finish().unwrap();
 }
 

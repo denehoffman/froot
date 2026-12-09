@@ -27,6 +27,7 @@ def inspect(oracle, mode, path):
         "before": ("directory", "index", "child", "child_key_version"),
         "after": ("directory", "index", "child", "child_key_version"),
         "file": ("extent", "streamer_info", "index", "early_basket", "late_basket"),
+        "modern": ("anchor", "header", "footer"),
     }
     inventory = {}
     for line in output.splitlines():

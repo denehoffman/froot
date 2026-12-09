@@ -49,7 +49,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             + link_bytes as u128
             + (wire::BLOB_KEY + layout.bytes + anchor_bytes(name)) as u128
             + data.finish_bytes();
-        if end >= u128::from(encode::SMALL_FILE_LIMIT)
+        if end > u128::from(encode::MAX_FILE_EXTENT)
             || self.main.pending_footer_bytes() + link_bytes as u128 > wire::MAX_BLOB as u128
         {
             return Err(self.wrap_with_schema(
@@ -77,7 +77,8 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         if let Some(growth) = growth {
             self.page_compression.zlib.as_mut().unwrap().apply(growth);
         }
-        write_at_extent(&mut self.destination, &mut self.extent, |output| {
+        let destination = self.destination.as_mut().expect("RNTuple destination");
+        write_at_extent(destination, &mut self.extent, |output| {
             let position = output.pos;
             data.write_header(output, wrapper.into_iter(), layout)
                 .map_err(|cause| Error::io("writing linked RNTuple header", position, 0, cause))
@@ -171,16 +172,35 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         Ok(())
     }
 
+    pub(in crate::writer) fn remaining_output(&self) -> Result<u64, Error> {
+        let tail =
+            self.dataset_extent_budget(None, anchor_bytes(self.main.schema.dataset_name()) as u128);
+        u64::try_from(tail.other_finish_bytes + tail.link_bytes as u128 + self.main.finish_bytes())
+            .map_err(|_| invalid("RNTuple remaining output exceeds the file extent"))
+    }
+
     pub(super) fn extent_budget(&self, dataset: Option<usize>) -> ExtentBudget {
-        let anchor_key = encode::key_bytes(CLASS, self.main.schema.dataset_name(), b"", false);
-        let container_key = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", false);
-        let mut other_finish_bytes = (2 * anchor_key
-            + wire::ANCHOR_SIZE
-            + encode::key_bytes(INFO_CLASS, INFO_NAME, INFO_TITLE, false)
-            + self.info_size
-            + 2 * container_key
-            + 4
-            + 10) as u128;
+        let anchor_key = encode::key_bytes(CLASS, self.main.schema.dataset_name(), b"", true);
+        let anchor = (anchor_key + wire::ANCHOR_SIZE) as u128;
+        let owner_tail = match self.coordinated_tail {
+            Some(tail) => u128::from(tail),
+            None => {
+                let container_key = encode::key_bytes(b"TFile", encode::FILE_NAME, b"", true);
+                (anchor_key
+                    + encode::key_bytes(INFO_CLASS, INFO_NAME, INFO_TITLE, true)
+                    + self.info_size
+                    + 2 * container_key
+                    + 30) as u128
+            }
+        };
+        self.dataset_extent_budget(dataset, anchor + owner_tail)
+    }
+
+    fn dataset_extent_budget(
+        &self,
+        dataset: Option<usize>,
+        mut other_finish_bytes: u128,
+    ) -> ExtentBudget {
         let mut link_bytes = 0;
         for (index, set) in self.attributes.as_slice()[..self.attribute_count]
             .iter()
@@ -208,13 +228,13 @@ impl<W: Write + Seek> RNTupleWriter<W> {
 
 fn valid_name(name: &[u8]) -> bool {
     name.len() <= i16::MAX as usize
-        && encode::key_bytes(CLASS, name, b"", false) <= i16::MAX as usize
+        && encode::key_bytes(CLASS, name, b"", true) <= i16::MAX as usize
         && !name.starts_with(b"__")
         && std::str::from_utf8(name).is_ok_and(crate::rntuple::valid_name)
 }
 
 fn anchor_bytes(name: &[u8]) -> usize {
-    encode::key_bytes(CLASS, name, b"", false) + wire::ANCHOR_SIZE
+    encode::key_bytes(CLASS, name, b"", true) + wire::ANCHOR_SIZE
 }
 
 fn range_field(name: &[u8]) -> RNTupleWriteField<'_> {

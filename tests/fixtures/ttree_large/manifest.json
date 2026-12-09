@@ -30,23 +30,28 @@
   },
   "froot_output": {
     "before": {
-      "directory": 309,
-      "index": 4303460952,
-      "child": 414,
+      "directory": 515,
+      "index": 4303462022,
+      "child": 620,
       "child_key_version": 4
     },
     "after": {
-      "directory": 4303405356,
-      "index": 4303461066,
-      "child": 4303405468,
+      "directory": 4303405766,
+      "index": 4303462136,
+      "child": 4303405878,
       "child_key_version": 1004
     },
+    "modern": {
+      "anchor": 4303406522,
+      "header": 343,
+      "footer": 4303406314
+    },
     "file": {
-      "extent": 4303461258,
-      "streamer_info": 4303406468,
-      "index": 4303422590,
-      "early_basket": 499,
-      "late_basket": 4303405564,
+      "extent": 4303462328,
+      "streamer_info": 4303407482,
+      "index": 4303423604,
+      "early_basket": 705,
+      "late_basket": 4303405974,
       "version": 1064004
     }
   }

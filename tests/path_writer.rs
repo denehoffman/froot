@@ -1,9 +1,10 @@
 #![cfg(target_os = "linux")]
 
 use froot::{
-    DatasetHandle, Durability, ErrorKind, MultiFileWriter, PathWriteOptions, PathWriter,
-    PrimitiveSlice, PrimitiveType, ReadOptions, ReplacePolicy, RootFile, WriteOptions, WriteStage,
-    WriterInput,
+    CancellationToken, DatasetHandle, Durability, ErrorKind, FieldValues, MultiFileWriter,
+    PathWriteOptions, PathWriter, PrimitiveSlice, PrimitiveType, RNTupleFieldTarget, RNTupleInput,
+    RNTupleWriteField, RNTupleWriteTarget, ReadOptions, ReplacePolicy, RootFile, WriteOptions,
+    WriteStage, WriterInput,
 };
 use std::{
     fs::{self, OpenOptions},
@@ -69,6 +70,68 @@ fn read_values(path: &Path) -> Vec<i32> {
         values.extend_from_slice(batch.column(&field).unwrap().as_i32().unwrap());
     }
     values
+}
+
+#[test]
+fn mixed_path_publication_requires_a_successful_common_finish() {
+    let directory = TestDirectory::new();
+    let fields = [RNTupleWriteField::Native(RNTupleFieldTarget {
+        name: b"value",
+        primitive: PrimitiveType::I32,
+        dimensions: &[],
+    })];
+    for cancel in [false, true] {
+        let path = directory.0.join(if cancel {
+            "cancelled.root"
+        } else {
+            "mixed.root"
+        });
+        let token = CancellationToken::new();
+        let mut writer =
+            PathWriter::create(&path, options().with_cancellation(token.clone())).unwrap();
+        let tree = stage_values(&mut writer, &[3, 5]);
+        let rntuple = writer
+            .add_rntuple(
+                &writer.root(),
+                b"modern",
+                RNTupleWriteTarget {
+                    fields: &fields,
+                    page_entries: 2,
+                    cluster_entries: 3,
+                    registry: None,
+                },
+            )
+            .unwrap();
+        writer
+            .append_rntuple(
+                &rntuple,
+                &[RNTupleInput::Native(FieldValues::Scalar(
+                    PrimitiveSlice::I32(&[7, 11]),
+                ))],
+            )
+            .unwrap();
+        writer.flush().unwrap();
+        assert!(!path.exists());
+        if cancel {
+            token.cancel();
+            let error = writer.finish().err().unwrap();
+            assert_eq!(error.error.kind, ErrorKind::Cancelled);
+            assert!(!path.exists());
+        } else {
+            let receipt = writer.finish().unwrap();
+            assert_eq!(receipt.entries(&tree).unwrap(), 2);
+            assert_eq!(receipt.rntuple_entries(&rntuple).unwrap(), 2);
+            assert_eq!(read_values(&path), [3, 5]);
+            let file = RootFile::open(path, ReadOptions::with_budget(200_000).unwrap()).unwrap();
+            let keys = file.key_catalog();
+            assert_eq!(
+                file.open_rntuple(&keys.key_latest(b"modern").unwrap().unwrap())
+                    .unwrap()
+                    .entries(),
+                2
+            );
+        }
+    }
 }
 
 #[test]
