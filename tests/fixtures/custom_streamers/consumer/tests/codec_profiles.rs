@@ -1,8 +1,9 @@
 use froot::io::{ByteSource, MemorySource};
 use froot::{
-    Error, ErrorKind, EventBatch, EventMapping, FieldHandle, FileWriter, PrimitiveSlice,
-    PrimitiveType, ReadOptions, RootFile, Shape, WriteCompression, WriteOptions, WriterInput,
-    WriterInputMapping,
+    Error, ErrorKind, EventBatch, EventMapping, FieldHandle, FieldValues, FileWriter,
+    MultiFileWriter, PrimitiveSlice, PrimitiveType, RNTupleFieldTarget, RNTupleInput,
+    RNTupleWriteField, RNTupleWriteTarget, ReadOptions, RootFile, Shape, WriteCompression,
+    WriteOptions, WriteStage, WriterInput, WriterInputMapping,
 };
 use std::cell::Cell;
 use std::io::{self, Cursor};
@@ -216,6 +217,98 @@ fn manual_mappings_and_source_round_trip_the_public_writer_profiles() {
         assert_eq!(values, input);
         assert!(reads.get() > reads_before);
     }
+}
+
+#[test]
+fn a_manual_mapping_reads_a_native_rntuple_with_a_linked_attribute_set() {
+    let i32_field = |name| {
+        RNTupleWriteField::Native(RNTupleFieldTarget {
+            name,
+            primitive: PrimitiveType::I32,
+            dimensions: &[],
+        })
+    };
+    let input = (0..512).map(|entry| entry % 7 - 3).collect::<Vec<_>>();
+    let compression = if ZLIB {
+        WriteCompression::Zlib { level: 4 }
+    } else {
+        WriteCompression::Raw
+    };
+    let options = WriteOptions::new(2_000_000, 4)
+        .unwrap()
+        .with_compression(compression);
+    let mut writer = MultiFileWriter::new(Cursor::new(Vec::new()), options).unwrap();
+    let events = writer
+        .add_rntuple(
+            &writer.root(),
+            b"events",
+            RNTupleWriteTarget {
+                fields: &[i32_field(b"id")],
+                page_entries: 128,
+                cluster_entries: 192,
+                registry: None,
+            },
+        )
+        .unwrap();
+    writer
+        .create_rntuple_attribute_set(&events, b"quality", &[i32_field(b"code")])
+        .unwrap();
+    writer
+        .append_rntuple(
+            &events,
+            &[RNTupleInput::Native(FieldValues::Scalar(
+                PrimitiveSlice::I32(&input),
+            ))],
+        )
+        .unwrap();
+    writer
+        .append_rntuple_attribute(
+            &events,
+            b"quality",
+            127,
+            9,
+            &[RNTupleInput::Native(FieldValues::Scalar(
+                PrimitiveSlice::I32(&[42]),
+            ))],
+        )
+        .unwrap();
+    let written = writer.finish().unwrap();
+    assert_eq!(written.progress.stage, WriteStage::Flushed);
+
+    let reads = Rc::new(Cell::new(0));
+    let source = ApplicationSource {
+        bytes: MemorySource::new(written.destination.into_inner()),
+        reads: Rc::clone(&reads),
+    };
+    let file = RootFile::from_source(source, read_options()).unwrap();
+    let keys = file.key_catalog();
+    assert_eq!(keys.keys().count(), 1);
+    let events = file
+        .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    let field = events.schema().field_named(b"id").unwrap().unwrap();
+    let prepared = events.prepare(&field).unwrap();
+    let mapping = prepared.prepare_mapping::<ApplicationMapping>().unwrap();
+    let mut reader = prepared.reader(0..events.entries(), 73, 292).unwrap();
+    let mut values = Vec::new();
+    let before = reads.get();
+    for batch in reader.batches() {
+        values.extend(batch.unwrap().view_as(&mapping).unwrap().rows().copied());
+    }
+    assert_eq!(values, input);
+    assert!(reads.get() > before);
+    let quality = events.open_attribute_set("quality").unwrap().unwrap();
+    assert_eq!(quality.entries(), 1);
+    let batch = quality
+        .reader(0..1, 1, 4096)
+        .unwrap()
+        .try_next_batch()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.range(0).unwrap(), 127..136);
+    let values = batch.records();
+    let code = values.field_named(b"code").unwrap().unwrap();
+    assert_eq!(values.row(0).unwrap().i32(&code).unwrap(), 42);
 }
 
 #[cfg(feature = "default-edge")]

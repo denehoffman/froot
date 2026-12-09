@@ -1,6 +1,7 @@
 use froot::io::MemorySource;
 use froot::{
-    DecoderRegistry, EncodeTarget, EncoderRegistry, ErrorKind, FileWriter, ReadOptions, RecordView,
+    DecoderRegistry, EncodeTarget, EncoderRegistry, ErrorKind, FileWriter, RNTupleInput,
+    RNTupleWriteField, RNTupleWriteOptions, RNTupleWriter, ReadOptions, RecordView,
     RegistrationPolicy, RootFile, WriteOptions,
 };
 use froot_custom_streamer_consumer::{Codec, NAME, register_decoder, register_encoder};
@@ -255,6 +256,94 @@ fn external_encoder_targets_a_different_registered_version() {
     let plan = written.prepare_object(&key, &readers).unwrap();
     assert_eq!(plan.source_class().version(), 2);
     check_value(written.load_object(&plan).unwrap().record(), 3);
+}
+
+#[test]
+fn external_rntuple_streamers_transcode_to_a_registered_version() {
+    const SOURCE: &[u8] = include_bytes!("../../../rntuple_custom_streamers/version-1.root");
+    let source = RootFile::from_source(
+        MemorySource::new(SOURCE),
+        ReadOptions::with_budget(BUDGET).unwrap(),
+    )
+    .unwrap();
+    let key = source.key_catalog();
+    let mut decoders = DecoderRegistry::standard();
+    let first = Codec::default();
+    let second = Codec::default();
+    for (version, codec) in [(1, &first), (2, &second)] {
+        register_decoder(
+            &mut decoders,
+            version,
+            codec.clone(),
+            RegistrationPolicy::RejectConflict,
+        )
+        .unwrap();
+    }
+    let events = source
+        .open_rntuple_with_registry(&key.key_latest(b"events").unwrap().unwrap(), &decoders)
+        .unwrap();
+    let field = events.schema().field_named(b"record").unwrap().unwrap();
+    let plan = events.prepare(&field).unwrap();
+
+    let mut encoders = EncoderRegistry::standard();
+    let encoder = Codec::default();
+    register_encoder(
+        &mut encoders,
+        2,
+        encoder.clone(),
+        RegistrationPolicy::RejectConflict,
+    )
+    .unwrap();
+    let mut writer = RNTupleWriter::new_fields_with_registry(
+        Cursor::new(Vec::new()),
+        b"events",
+        &[RNTupleWriteField::CustomStreamed {
+            name: b"record",
+            target: EncodeTarget::objectwise(NAME, 2),
+        }],
+        &encoders,
+        RNTupleWriteOptions::new(BUDGET, 2, 3).unwrap(),
+    )
+    .unwrap();
+    drop(encoders);
+    for batch in plan.reader(0..7, 3, 8192).unwrap().batches() {
+        let batch = batch.unwrap();
+        assert_eq!(batch.source_class().unwrap().version(), 1);
+        let records = batch.column(&field).unwrap().as_record().unwrap();
+        writer
+            .append_columns(&[RNTupleInput::Streamed(records)])
+            .unwrap();
+    }
+    let output = writer.finish().unwrap().destination.into_inner();
+    assert_eq!(first.calls.get(), 7);
+    assert_eq!(encoder.calls.get(), 7);
+    assert_eq!(second.calls.get(), 0);
+
+    let written = RootFile::from_source(
+        MemorySource::new(output),
+        ReadOptions::with_budget(BUDGET).unwrap(),
+    )
+    .unwrap();
+    let keys = written.key_catalog();
+    let events = written
+        .open_rntuple_with_registry(&keys.key_latest(b"events").unwrap().unwrap(), &decoders)
+        .unwrap();
+    assert_eq!(events.entries(), 7);
+    let field = events.schema().field_named(b"record").unwrap().unwrap();
+    let plan = events.prepare(&field).unwrap();
+    for batch in plan.reader(0..events.entries(), 4, 8192).unwrap().batches() {
+        let batch = batch.unwrap();
+        let class = batch.source_class().unwrap();
+        assert_eq!(
+            (class.name(), class.version(), class.checksum()),
+            (NAME, 2, Some(564_890_707))
+        );
+        let records = batch.column(&field).unwrap().as_record().unwrap();
+        for (row, entry) in batch.entry_range().enumerate() {
+            check_value(records.row(row).unwrap(), entry as i32);
+        }
+    }
+    assert_eq!(second.calls.get(), 7);
 }
 
 #[test]

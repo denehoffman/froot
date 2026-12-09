@@ -181,10 +181,7 @@ def external_tests(target_flags, flags, nodes):
 
 
 def repository_tests(target_flags, flags, target_dir):
-    cargo("test", REPO / "Cargo.toml", *target_flags, *flags,
-          "--test", "ttree_zlib", "--test", "ttree_lz4", "--test", "ttree_zstd", "--test", "ttree_xz",
-          "--test", "rntuple_discovery", "--test", "rntuple_i32")
-    cargo("test", REPO / "Cargo.toml", *target_flags, *flags, "--doc")
+    cargo("test", REPO / "Cargo.toml", *target_flags, *flags)
     cargo("build", REPO / "Cargo.toml", *target_flags, *flags, "--examples")
     examples = target_dir / TARGET / "debug" / "examples"
     with tempfile.TemporaryDirectory(prefix="froot-codec-examples-") as directory:
@@ -270,6 +267,7 @@ def main():
               "lockfiles_sha256": {"consumer": sha256(lock_path), "repository": sha256(REPO / "Cargo.lock")},
               "native_sources": native_provenance(nodes), "packages": dependency_provenance(lock_path),
               "native_toolchain": native_toolchain(),
+              "repository_profiles": [name for name, _, _, _, enabled in profiles if enabled],
               "cases": cases}
     if args.report:
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")

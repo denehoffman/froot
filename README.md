@@ -1165,8 +1165,9 @@ return.
 
 ## Development
 
-The minimum supported Rust version is 1.88. The TTree runtime profile was
-qualified on `x86_64-unknown-linux-gnu`. [Qualification details](docs/research/ttree-linux-qualification.md)
+The minimum supported Rust version is 1.88. The combined TTree and RNTuple
+runtime profile is qualified on `x86_64-unknown-linux-gnu`.
+[Qualification details](docs/research/rntuple-linux-qualification.md)
 
 The [primitive TTree benchmark](benchmarks/ttree_primitives/README.md) reproduces
 qualified froot, ROOT, and uproot timings from fresh processes.

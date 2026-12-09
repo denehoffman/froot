@@ -10,16 +10,17 @@ manifest. The matrix runs offline and requires only the checked-in ROOT files.
 python3 -B tests/fixtures/codec_profiles/matrix.py --report /tmp/froot-codecs.json
 ```
 
-The `--compile-only` mode is the [MSRV discovery predicate](../../../docs/research/ttree-linux-qualification.md).
+The `--compile-only` mode is the [MSRV discovery predicate](../../../docs/research/rntuple-linux-qualification.md).
 It type-checks the repository and consumer targets with the same feature selections.
 
-The sixteen explicit feature sets run the external consumer, the TTree codec
-and RNTuple integrity suites, doctests, and the four writer examples. The
+The sixteen explicit feature sets run the full repository test suite, including
+doctests, the external consumer suites, and the four writer examples. The
 consumer exercises `ByteSource`, `EventMapping`, `WriterInputMapping`, and
-registered object encoders and decoders. It checks raw writing in every set
-and zlib writing where available. It also checks that a disabled codec fails
-on compressed metadata or on the first read that needs a compressed basket.
-The basket test opens and prepares the dataset successfully in every set.
+registered encoders and decoders. It checks native RNTuple data with a linked
+attribute set and transcodes a ROOT-streamed RNTuple from one registered class
+version to another. The matrix checks disabled-codec errors at TTree metadata,
+TTree baskets, and RNTuple envelope open, and verifies RNTuple page reads with
+the enabled codecs.
 
 Cargo metadata is checked for every set. The empty set resolves `xxhash-rust`
 with `xxh3` for required RNTuple checksums. `lz4` adds `xxh64` for required ROOT
@@ -41,7 +42,8 @@ and for the absence of dynamic dependencies on `libzstd` and `liblzma`.
 The froot build script also requires each wrapper's bundled build metadata
 before compiling its adapter.
 
-The report records each resolved graph, archive checksums and declared licenses
+The report records the completed repository profiles, each resolved consumer
+graph, archive checksums and declared licenses
 for the external consumer's registry packages (including target-conditional
 and build dependencies), and the native tools, build environment, and Cargo
 link directives. It also records hashes of native build scripts, version
