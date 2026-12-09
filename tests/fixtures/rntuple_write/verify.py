@@ -33,7 +33,10 @@ def main(mode):
         subprocess.run(["cargo", "test", "--locked", "--offline", "--no-default-features", "--test",
                         "rntuple_write", "finalizes_incremental_and_empty_native_i32_output"],
                        cwd=REPOSITORY, env={**os.environ, "FROOT_RNTUPLE_WRITE_OUTPUT": str(temporary)}, check=True)
-        for profile in ("incremental", "empty"):
+        subprocess.run(["cargo", "test", "--locked", "--offline", "--no-default-features", "--features", "zlib",
+                        "--test", "rntuple_write", "writes_"],
+                       cwd=REPOSITORY, env={**os.environ, "FROOT_RNTUPLE_WRITE_OUTPUT": str(temporary)}, check=True)
+        for profile in ("incremental", "empty", "zlib", "zlib-multiblock"):
             path = temporary / f"{profile}.root"
             data = path.read_bytes()
             lines = subprocess.check_output([oracle, path, profile], text=True).splitlines()

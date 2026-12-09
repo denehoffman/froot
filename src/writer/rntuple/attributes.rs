@@ -63,8 +63,20 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 data.schema.clone(),
             ));
         }
+        let growth = self
+            .page_compression
+            .zlib
+            .as_ref()
+            .map(|encoder| {
+                encoder.reserve(&self.main.budget, data.max_page_bytes(), 0, self.extent)
+            })
+            .transpose()
+            .map_err(|error| self.wrap_with_schema(error, false, data.schema.clone()))?;
         self.reserve_attribute_slot()
             .map_err(|error| self.wrap_with_schema(error, false, data.schema.clone()))?;
+        if let Some(growth) = growth {
+            self.page_compression.zlib.as_mut().unwrap().apply(growth);
+        }
         write_at_extent(&mut self.destination, &mut self.extent, |output| {
             let position = output.pos;
             data.write_header(output, wrapper.into_iter(), layout)
@@ -128,8 +140,8 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             let schema = data.schema.clone();
             return Err(self.wrap_with_schema(error, false, schema));
         }
-        self.write_dataset(Some(index), |data, output| {
-            data.append_composite(output, wrapper.into_iter(), 1)
+        self.write_dataset(Some(index), |data, output, compression| {
+            data.append_composite(output, compression, wrapper.into_iter(), 1)
         })?;
         self.check_open_for("completing RNTuple attribute append", Some(index))
     }

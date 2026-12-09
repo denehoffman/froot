@@ -7,16 +7,20 @@ completed `TFile`, checks its single `ROOT::RNTuple` key and native
 `std::int32_t` field, and reads every value independently. The files cover an
 empty dataset and nine signed values, including both extrema. The incremental
 case has two cluster groups and four checksummed pages, including two short
-pages. The corresponding ROOT-produced input corpus is
-[native i32 RNTuple page fixtures](../rntuple_i32/README.md).
+pages. The zlib case has one compressed 256-entry page and a four-entry raw
+fallback. A larger case exercises multiple zlib blocks in one page and a
+raw fallback when a final short block cannot shrink. The corresponding
+ROOT-produced inputs are the [native i32 page fixtures](../rntuple_i32/README.md)
+and the [codec corpus](../rntuple_codecs/README.md).
 
 The committed manifest records the hashes and the page inventory observed by
-ROOT. Each page row gives its cluster ID, element count, file offset, and raw
+ROOT. Each page row gives its cluster ID, element count, file offset, and stored
 payload bytes. The payload length excludes the trailing checksum, as specified
 by [the ROOT binary format](https://root.cern.ch/doc/v640/md_tree_2ntuple_2doc_2BinaryFormatSpecification.html).
 
 ```sh
 cargo test --locked --no-default-features --test rntuple_write
+cargo test --locked --no-default-features --features zlib --test rntuple_write
 direnv exec . python3 tests/fixtures/rntuple_write/verify.py --verify
 direnv exec . python3 tests/fixtures/rntuple_write/verify.py --record-layout
 ```

@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -20,9 +21,15 @@ void require(bool condition)
 int main(int argc, char **argv)
 {
    require(argc == 3);
-   const bool empty = std::string(argv[2]) == "empty";
+   const std::string profile = argv[2];
+   const bool empty = profile == "empty";
+   const bool multiblock = profile == "zlib-multiblock";
+   const bool zlib = profile == "zlib" || multiblock;
    const std::array<std::int32_t, 9> values = {std::numeric_limits<std::int32_t>::min(), -33, -1, 0, 99,
                                                 std::numeric_limits<std::int32_t>::max(), 18, -9, 42};
+   const std::array<std::int32_t, 4> tail = {values[0], values[1], values[4], values[5]};
+   const auto compressedElements = multiblock ? 32'767 : 256;
+   const auto remainingElements = multiblock ? 16'384 : tail.size();
    TFile file(argv[1]);
    require(!file.IsZombie() && file.GetNkeys() == 1);
    const auto *key = file.GetKey("events");
@@ -33,13 +40,19 @@ int main(int argc, char **argv)
            anchor->GetLenHeader() == anchor->GetNBytesHeader() && anchor->GetLenFooter() == anchor->GetNBytesFooter());
 
    auto reader = ROOT::RNTupleReader::Open("events", argv[1]);
-   require(reader->GetNEntries() == (empty ? 0 : values.size()));
+   const auto entries = empty ? 0 : zlib ? compressedElements + remainingElements : values.size();
+   require(reader->GetNEntries() == entries);
    auto field = reader->GetView<std::int32_t>("value");
-   for (auto entry : reader->GetEntryRange())
-      require(field(entry) == values.at(entry));
+   for (auto entry : reader->GetEntryRange()) {
+      if (zlib)
+         require(field(entry) == (multiblock || entry < compressedElements ? 17 : tail.at(entry - compressedElements)));
+      else
+         require(field(entry) == values.at(entry));
+   }
    const auto &desc = reader->GetDescriptor();
    require(desc.GetNFields() == 2 && desc.GetNPhysicalColumns() == 1);
-   require(desc.GetNClusterGroups() == (empty ? 0 : 2) && desc.GetNClusters() == (empty ? 0 : 2));
+   const unsigned groups = empty ? 0 : zlib ? 1 : 2;
+   require(desc.GetNClusterGroups() == groups && desc.GetNClusters() == groups);
    const auto &logical = desc.GetFieldDescriptor(0);
    const auto &column = desc.GetColumnDescriptor(0);
    require(logical.GetFieldName() == "value" && logical.GetTypeName() == "std::int32_t" &&
@@ -49,17 +62,40 @@ int main(int argc, char **argv)
    std::cout << "field value std::int32_t Int32 32\n";
    for (const auto &cluster : desc.GetClusterIterable()) {
       const auto clusterId = cluster.GetId();
-      require(clusterId < 2 && cluster.GetFirstEntryIndex() == (clusterId == 0 ? 0 : 4) &&
-              cluster.GetNEntries() == (clusterId == 0 ? 4 : 5));
+      require(clusterId < groups && cluster.GetFirstEntryIndex() == (clusterId == 0 ? 0 : 4) &&
+              cluster.GetNEntries() == (zlib ? entries : clusterId == 0 ? 4 : 5));
       const auto &range = cluster.GetColumnRange(0);
-      require(range.GetFirstElementIndex() == cluster.GetFirstEntryIndex() && range.GetCompressionSettings() == 0);
+      require(range.GetFirstElementIndex() == cluster.GetFirstEntryIndex() &&
+              range.GetCompressionSettings() == (zlib ? 104 : 0));
       const auto &pages = cluster.GetPageRange(0).GetPageInfos();
-      require(pages.size() == 2 && pages[0].GetNElements() == 3 && pages[1].GetNElements() == clusterId + 1);
+      require(pages.size() == 2 && pages[0].GetNElements() == (zlib ? compressedElements : 3) &&
+              pages[1].GetNElements() == (zlib ? remainingElements : clusterId + 1));
       for (const auto &page : pages) {
-         require(page.HasChecksum() && page.GetNElements() * 4 == page.GetLocator().GetNBytesOnStorage());
+         const auto &locator = page.GetLocator();
+         const auto stored = locator.GetNBytesOnStorage();
+         require(page.HasChecksum());
+         if (zlib && page.GetNElements() == compressedElements) {
+            require(stored < static_cast<unsigned>(compressedElements) * 4);
+            std::ifstream input(argv[1], std::ios::binary);
+            unsigned blocks = 0;
+            for (std::uint64_t offset = 0; offset < stored; ++blocks) {
+               std::array<unsigned char, 9> header{};
+               input.seekg(locator.GetPosition<std::uint64_t>() + offset);
+               input.read(reinterpret_cast<char *>(header.data()), header.size());
+               require(input.good() && header[0] == 'Z' && header[1] == 'L');
+               auto size = [&](unsigned index) {
+                  return header[index] | (unsigned(header[index + 1]) << 8) | (unsigned(header[index + 2]) << 16);
+               };
+               const auto framed = header.size() + size(3);
+               require(framed < size(6) && offset + framed <= stored);
+               offset += framed;
+            }
+            require(blocks >= (multiblock ? 2u : 1u));
+         } else {
+            require(page.GetNElements() * 4 == stored);
+         }
          std::cout << "page " << clusterId << ' ' << page.GetNElements() << ' '
-                   << page.GetLocator().GetPosition<std::uint64_t>() << ' '
-                   << page.GetLocator().GetNBytesOnStorage() << '\n';
+                   << locator.GetPosition<std::uint64_t>() << ' ' << stored << '\n';
       }
    }
 }

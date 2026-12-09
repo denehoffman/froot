@@ -22,6 +22,26 @@
         "entries 0",
         "field value std::int32_t Int32 32"
       ]
+    },
+    "zlib": {
+      "size_bytes": 1286,
+      "sha256": "16b9700d48d0eed31a4b5028a6ed4e55b076adb9b056dfc657c232118d706a3e",
+      "layout": [
+        "entries 260",
+        "field value std::int32_t Int32 32",
+        "page 0 256 456 35",
+        "page 0 4 533 16"
+      ]
+    },
+    "zlib-multiblock": {
+      "size_bytes": 66967,
+      "sha256": "92da258e9a6d49685cc682ef253ee296d15e16854c6ecaab31860fb9834e8f43",
+      "layout": [
+        "entries 49151",
+        "field value std::int32_t Int32 32",
+        "page 0 32767 456 196",
+        "page 0 16384 694 65536"
+      ]
     }
   }
 }

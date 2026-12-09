@@ -1,11 +1,11 @@
 use super::{
-    super::encode::{self, Encoder},
+    super::encode::{self, Encoder, PayloadSize},
     RNTupleWriteField,
     composites::{Target, visit_targets},
     physical_column,
     streamed::StreamedOutput,
 };
-use crate::rntuple::{FOOTER, HEADER, PAGE_LIST, native::packed_bytes};
+use crate::rntuple::{FOOTER, HEADER, PAGE_LIST};
 use std::io::{self, Seek, Write};
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
@@ -31,6 +31,8 @@ pub(super) struct Blob {
 #[derive(Clone, Copy, Default)]
 pub(super) struct PageLocation {
     pub(super) elements: u32,
+    /// Stored page payload excluding its trailing checksum.
+    pub(super) stored_bytes: u32,
     pub(super) offset: u64,
 }
 
@@ -52,13 +54,24 @@ fn blob<W: Write + Seek>(output: &mut Encoder<'_, W>, size: usize) -> io::Result
 
 pub(super) fn page<W: Write + Seek>(
     output: &mut Encoder<'_, W>,
-    payload: &mut [u8],
+    payload: &[u8],
+    packed_bytes: usize,
 ) -> io::Result<u64> {
-    let (data, checksum) = payload.split_at_mut(payload.len() - 8);
-    checksum.copy_from_slice(&xxh3_64(data).to_le_bytes());
-    let location = blob(output, payload.len())?;
+    let checksum = xxh3_64(payload).to_le_bytes();
+    let stored = payload.len() + checksum.len();
+    let size = if payload.len() == packed_bytes {
+        PayloadSize::raw(stored)
+    } else {
+        PayloadSize {
+            decoded: packed_bytes,
+            stored,
+        }
+    };
+    output.key_profile(BLOB_CLASS, b"", b"", output.pos, encode::BEGIN, size)?;
+    let offset = output.pos;
     output.bytes(payload)?;
-    Ok(location.offset)
+    output.bytes(&checksum)?;
+    Ok(offset)
 }
 
 fn string_size(value: &[u8]) -> usize {
@@ -276,7 +289,8 @@ pub(super) fn page_list<'a, W: Write + Seek>(
     header_checksum: u64,
     first: u64,
     entries: u64,
-    columns: impl ExactSizeIterator<Item = (u64, u16, &'a [PageLocation])> + Clone,
+    compression_settings: u32,
+    columns: impl ExactSizeIterator<Item = (u64, &'a [PageLocation])> + Clone,
 ) -> io::Result<Blob> {
     let column_count = columns.len();
     let (mut w, location) = Envelope::new(
@@ -284,7 +298,7 @@ pub(super) fn page_list<'a, W: Write + Seek>(
         PAGE_LIST,
         page_list_size(
             column_count,
-            columns.clone().map(|(_, _, pages)| pages.len()).sum(),
+            columns.clone().map(|(_, pages)| pages.len()).sum(),
         ),
     )?;
     w.u64(header_checksum)?;
@@ -296,20 +310,20 @@ pub(super) fn page_list<'a, W: Write + Seek>(
     let column_list = LIST
         + columns
             .clone()
-            .map(|(_, _, pages)| COLUMN_RANGE + pages.len() * PAGE_LOCATION_SIZE)
+            .map(|(_, pages)| COLUMN_RANGE + pages.len() * PAGE_LOCATION_SIZE)
             .sum::<usize>();
     w.list(LIST + column_list, 1)?;
     w.list(column_list, column_count)?;
-    for (first_element, bits, pages) in columns {
+    for (first_element, pages) in columns {
         let page_range = COLUMN_RANGE + pages.len() * PAGE_LOCATION_SIZE;
         w.list(page_range, pages.len())?;
         for page in pages {
             w.u32((-(page.elements as i32)) as u32)?; // The sign bit announces the checksum
-            w.u32(packed_bytes(bits, u64::from(page.elements)) as u32)?;
+            w.u32(page.stored_bytes)?;
             w.u64(page.offset)?;
         }
         w.u64(first_element)?;
-        w.u32(0)?; // Raw column compression settings
+        w.u32(compression_settings)?;
     }
     w.finish()?;
     Ok(location)

@@ -233,6 +233,28 @@ pub(crate) fn expand(
     origin: u64,
     token: Option<&CancellationToken>,
 ) -> Result<BudgetBuffer, Error> {
+    expand_unit(stored, prefix, logical_body, budget, origin, token, false)
+}
+
+pub(crate) fn expand_rntuple(
+    stored: BudgetBuffer,
+    logical_body: usize,
+    budget: &MemoryBudget,
+    origin: u64,
+    token: Option<&CancellationToken>,
+) -> Result<BudgetBuffer, Error> {
+    expand_unit(stored, 0, logical_body, budget, origin, token, true)
+}
+
+fn expand_unit(
+    stored: BudgetBuffer,
+    prefix: usize,
+    logical_body: usize,
+    budget: &MemoryBudget,
+    origin: u64,
+    token: Option<&CancellationToken>,
+    require_shrinking_blocks: bool,
+) -> Result<BudgetBuffer, Error> {
     cancellation::check(token, "opening ROOT record", origin)?;
     let bad = |reason| Error::new(ErrorKind::Malformed, reason, origin, stored.len() as u64);
     let input = stored
@@ -255,6 +277,16 @@ pub(crate) fn expand(
     let mut total = 0;
     while let Some(block) = scan.next()? {
         cancellation::check(token, "checking ROOT compression blocks", block.offset)?;
+        // ROOT's RNTuple decoder requires each complete frame to shrink.
+        let framed = HEADER + block.body.len();
+        if require_shrinking_blocks && framed >= block.output {
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                "RNTuple compression block does not reduce size",
+                block.offset - HEADER as u64,
+                framed as u64,
+            ));
+        }
         total = usize::checked_add(total, block.output)
             .filter(|total| *total <= logical_body)
             .ok_or_else(|| {
@@ -457,6 +489,27 @@ impl ZlibEncoder {
         offset: u64,
         token: Option<&CancellationToken>,
     ) -> Result<Option<usize>, Error> {
+        self.encode_unit(input, output, offset, token, false)
+    }
+
+    pub(crate) fn encode_rntuple(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        offset: u64,
+        token: Option<&CancellationToken>,
+    ) -> Result<Option<usize>, Error> {
+        self.encode_unit(input, output, offset, token, true)
+    }
+
+    fn encode_unit(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        offset: u64,
+        token: Option<&CancellationToken>,
+        require_shrinking_blocks: bool,
+    ) -> Result<Option<usize>, Error> {
         #[cfg(feature = "zlib")]
         {
             let mut used = 0;
@@ -467,13 +520,16 @@ impl ZlibEncoder {
                 else {
                     return Ok(None);
                 };
+                if require_shrinking_blocks && written >= chunk.len() {
+                    return Ok(None);
+                }
                 used += written;
             }
             Ok((used < input.len()).then_some(used))
         }
         #[cfg(not(feature = "zlib"))]
         {
-            let _ = (input, output, token);
+            let _ = (input, output, token, require_shrinking_blocks);
             require_zlib(offset)?;
             unreachable!("zlib feature check")
         }

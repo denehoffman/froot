@@ -1,12 +1,91 @@
 use froot::{
     CancellationToken, Durability, ErrorKind, RNTupleWriteOptions, RNTupleWriter, ReadOptions,
-    RootFile, WriteStage, WriterState, io::MemorySource,
+    RootFile, WriteCompression, WriteStage, WriterState, io::MemorySource,
 };
 use std::{
     cell::{Cell, RefCell},
     io::{self, Cursor, Seek, SeekFrom, Write},
     rc::Rc,
 };
+
+#[cfg(feature = "zlib")]
+#[test]
+fn writes_checksummed_zlib_pages_with_raw_fallback() {
+    let budget = 2 * 1024 * 1024;
+    let options = RNTupleWriteOptions::new(budget, 256, 300)
+        .unwrap()
+        .with_compression(WriteCompression::Zlib { level: 4 });
+    let mut writer =
+        RNTupleWriter::new(Cursor::new(Vec::new()), b"events", b"value", options).unwrap();
+    let mut values = vec![17; 256];
+    values.extend_from_slice(&[i32::MIN, -33, 99, i32::MAX]);
+    writer.append(&values).unwrap();
+    let account = writer.memory_budget();
+    account
+        .set_limit(account.snapshot().retained_bytes)
+        .unwrap();
+    let bytes = writer.finish().unwrap().destination.into_inner();
+    if let Some(directory) = std::env::var_os("FROOT_RNTUPLE_WRITE_OUTPUT") {
+        std::fs::write(std::path::Path::new(&directory).join("zlib.root"), &bytes).unwrap();
+    }
+    let file = RootFile::from_source(
+        MemorySource::new(bytes),
+        ReadOptions::with_budget(budget).unwrap(),
+    )
+    .unwrap();
+    let keys = file.key_catalog();
+    let key = keys.key_latest(b"events").unwrap().unwrap();
+    let ntuple = file.open_rntuple(&key).unwrap();
+    let field = ntuple.schema().field_named(b"value").unwrap().unwrap();
+    let prepared = ntuple.prepare(&field).unwrap();
+    let mut reader = prepared.reader(0..260, 129, 516).unwrap();
+    for batch in reader.batches() {
+        let batch = batch.unwrap();
+        let range = batch.entry_range();
+        assert_eq!(
+            batch.column(&field).unwrap().as_i32().unwrap(),
+            &values[range.start as usize..range.end as usize]
+        );
+    }
+    assert_eq!(reader.next_entry(), 260);
+}
+
+#[cfg(feature = "zlib")]
+#[test]
+fn writes_zlib_pages_with_multiple_shrinking_blocks() {
+    let options = RNTupleWriteOptions::new(2 * 1024 * 1024, 32_767, 65_535)
+        .unwrap()
+        .with_compression(WriteCompression::Zlib { level: 4 });
+    let mut writer =
+        RNTupleWriter::new(Cursor::new(Vec::new()), b"events", b"value", options).unwrap();
+    writer.append(&vec![17; 32_767 + 16_384]).unwrap();
+    let bytes = writer.finish().unwrap().destination.into_inner();
+    if let Some(directory) = std::env::var_os("FROOT_RNTUPLE_WRITE_OUTPUT") {
+        std::fs::write(
+            std::path::Path::new(&directory).join("zlib-multiblock.root"),
+            &bytes,
+        )
+        .unwrap();
+    }
+    let file = RootFile::from_source(
+        MemorySource::new(bytes),
+        ReadOptions::with_budget(2 * 1024 * 1024).unwrap(),
+    )
+    .unwrap();
+    let keys = file.key_catalog();
+    let ntuple = file
+        .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    let field = ntuple.schema().field_named(b"value").unwrap().unwrap();
+    let prepared = ntuple.prepare(&field).unwrap();
+    let batch = prepared
+        .reader(32_766..32_770, 4, 16)
+        .unwrap()
+        .try_next_batch()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.column(&field).unwrap().as_i32().unwrap(), &[17; 4]);
+}
 
 #[test]
 fn finalizes_incremental_and_empty_native_i32_output() {
@@ -66,6 +145,33 @@ struct SinkState {
 
 #[derive(Clone, Default)]
 struct Sink(Rc<SinkState>);
+
+#[test]
+fn rejects_unavailable_or_unaffordable_zlib_before_writing() {
+    for (level, expected) in [
+        (0, ErrorKind::InvalidRequest),
+        (10, ErrorKind::InvalidRequest),
+        (
+            4,
+            if cfg!(feature = "zlib") {
+                ErrorKind::ResourceLimit
+            } else {
+                ErrorKind::Unsupported
+            },
+        ),
+    ] {
+        let options = RNTupleWriteOptions::new(64_000, 256, 300)
+            .unwrap()
+            .with_compression(WriteCompression::Zlib { level });
+        let sink = Sink::default();
+        let failed = RNTupleWriter::new(sink.clone(), b"events", b"value", options)
+            .err()
+            .unwrap();
+        assert_eq!(failed.error.kind, expected);
+        assert_eq!(failed.progress.stage, WriteStage::Untouched);
+        assert_eq!(sink.0.write_calls.get(), 0);
+    }
+}
 
 impl Seek for Sink {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {

@@ -5,9 +5,9 @@ mod streamed;
 mod wire;
 
 use super::{
-    Aborted, Durability, Finished, WriteError, WriteFailure, WriteProgress, WriteStage,
-    WriterState, check_empty, check_supplied_durability,
-    compressed::{self, KeyBody, KeyRecord},
+    Aborted, Durability, Finished, WriteCompression, WriteError, WriteFailure, WriteProgress,
+    WriteStage, WriterState, check_empty, check_supplied_durability,
+    compressed::{self, KeyBody, KeyRecord, ZlibOutput},
     encode::{self, Encoder},
     metadata,
     output::Output,
@@ -39,6 +39,7 @@ pub struct RNTupleWriteOptions {
     memory: ReadOptions,
     page_entries: usize,
     cluster_entries: usize,
+    compression: WriteCompression,
     durability: Durability,
     cancellation: Option<CancellationToken>,
 }
@@ -60,9 +61,19 @@ impl RNTupleWriteOptions {
             memory: ReadOptions::with_budget(budget)?,
             page_entries,
             cluster_entries,
+            compression: WriteCompression::Raw,
             durability: Durability::Flushed,
             cancellation: None,
         })
+    }
+
+    /// Choose raw pages or zlib at a ROOT compression level from 1 to 9.
+    /// A page uses raw storage if any compression block would fail to shrink.
+    /// All pages carry a checksum.
+    /// Header, footer, and page-list envelopes are written raw.
+    pub fn with_compression(mut self, compression: WriteCompression) -> Self {
+        self.compression = compression;
+        self
     }
 
     pub fn with_durability(mut self, durability: Durability) -> Self {
@@ -277,6 +288,7 @@ struct ColumnOutput {
 /// Finished output contains checksummed pages. Drop performs no output I/O.
 pub struct RNTupleWriter<W> {
     destination: Output<W>,
+    page_compression: PageCompression,
     main: DatasetOutput,
     attributes: BudgetArray<Option<AttributeOutput>>,
     attribute_count: usize,
@@ -286,6 +298,11 @@ pub struct RNTupleWriter<W> {
     failure: Option<WriteError>,
     sync: Option<FileSync<W>>,
     _charge: Reservation,
+}
+
+struct PageCompression {
+    settings: u32,
+    zlib: Option<ZlibOutput>,
 }
 
 struct DatasetOutput {
@@ -473,6 +490,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 return Err(invalid("invalid RNTuple dataset or field names"));
             }
             let budget = crate::capacity::resolve(options.memory)?;
+            let mut zlib = super::open_compression(&budget, options.compression, None)?;
             let (main, layout) = DatasetOutput::prepare(
                 &budget,
                 name,
@@ -482,6 +500,13 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 registry,
                 false,
             )?;
+            if let Some(encoder) = &mut zlib {
+                encoder.apply(encoder.reserve(&budget, main.max_page_bytes(), 0, 0)?);
+            }
+            let page_compression = PageCompression {
+                settings: options.compression.settings(),
+                zlib,
+            };
             let attributes = BudgetArray::empty_slots(&budget, 0)?;
             let charge = budget.reserve(
                 (size_of::<Self>() - size_of::<W>()) as u64
@@ -497,9 +522,16 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     0,
                 )?;
             }
-            Ok((main, attributes, charge, info_size, layout))
+            Ok((
+                main,
+                attributes,
+                charge,
+                info_size,
+                layout,
+                page_compression,
+            ))
         })();
-        let (mut main, attributes, charge, info_size, layout) = match open {
+        let (mut main, attributes, charge, info_size, layout, page_compression) = match open {
             Ok(ready) => ready,
             Err(error) => return Err(open_failure(destination, error, WriteStage::Untouched)),
         };
@@ -522,6 +554,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         let extent = output.pos;
         let mut writer = Self {
             destination,
+            page_compression,
             main,
             attributes,
             attribute_count: 0,
@@ -606,6 +639,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
 
     fn fail_with_schema(&mut self, error: Error, schema: Schema) -> WriteError {
         if error.kind == ErrorKind::Cancelled {
+            self.page_compression.zlib = None;
             self.main.release_work();
             self.attributes.release();
         }
@@ -642,14 +676,19 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     fn write_dataset<T>(
         &mut self,
         attribute: Option<usize>,
-        write: impl FnOnce(&mut DatasetOutput, &mut Encoder<'_, Output<W>>) -> Result<T, Error>,
+        write: impl FnOnce(
+            &mut DatasetOutput,
+            &mut Encoder<'_, Output<W>>,
+            &mut PageCompression,
+        ) -> Result<T, Error>,
     ) -> Result<T, WriteError> {
         let data = match attribute {
             Some(index) => &mut self.attributes.as_mut_slice()[index].as_mut().unwrap().data,
             None => &mut self.main,
         };
+        let page_compression = &mut self.page_compression;
         let result = write_at_extent(&mut self.destination, &mut self.extent, |output| {
-            write(data, output)
+            write(data, output, page_compression)
         });
         match result {
             Ok(value) => Ok(value),
@@ -703,11 +742,11 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             self.main.admit_append(rows, extent, input.clone())
         };
         planned.map_err(|error| self.wrap(error, false))?;
-        self.write_dataset(None, |main, output| {
+        self.write_dataset(None, |main, output, compression| {
             if main.composite {
-                main.append_composite(output, input, rows)
+                main.append_composite(output, compression, input, rows)
             } else {
-                main.append_admitted(output, input, rows)
+                main.append_admitted(output, compression, input, rows)
             }
         })?;
         self.check_open("completing RNTuple append")
@@ -739,8 +778,8 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     fn finalize(&mut self) -> Result<(), WriteError> {
         self.write_dataset(None, DatasetOutput::seal_cluster)?;
         for index in 0..self.attribute_count {
-            let anchor = self.write_dataset(Some(index), |data, output| {
-                data.seal_cluster(output)?;
+            let anchor = self.write_dataset(Some(index), |data, output, compression| {
+                data.seal_cluster(output, compression)?;
                 let footer = data.write_footer(output, std::iter::empty())?;
                 let start = output.pos;
                 wire::hidden_anchor(output, data.schema.dataset_name(), data.header, footer)
@@ -901,6 +940,16 @@ impl DatasetOutput {
             + bytes
             + (wire::BLOB_KEY + wire::page_list_size(self.columns.as_slice().len(), 0)) as u128
             + pages * wire::PAGE_LOCATION_SIZE as u128
+    }
+
+    fn max_page_bytes(&self) -> usize {
+        self.columns
+            .as_slice()
+            .iter()
+            .flatten()
+            .map(|column| column.pending.len())
+            .max()
+            .unwrap_or(0)
     }
 
     fn write_footer<'a, W: Write + Seek>(
@@ -1254,6 +1303,7 @@ impl DatasetOutput {
     fn append_admitted<'v, W: Write + Seek>(
         &mut self,
         output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
         input: impl Iterator<Item = RNTupleInput<'v>> + Clone,
         rows: usize,
     ) -> Result<(), Error> {
@@ -1288,7 +1338,7 @@ impl DatasetOutput {
                     RNTupleInput::Bytes(values) => {
                         let data = columns.next().unwrap();
                         for value in &values[consumed..consumed + take] {
-                            primary.append_flat_bytes(output, data, value)?;
+                            primary.append_flat_bytes(output, compression, data, value)?;
                         }
                     }
                     RNTupleInput::Streamed(records) => {
@@ -1299,7 +1349,7 @@ impl DatasetOutput {
                             let body = streamed
                                 .encode(field, records.row(row)?)
                                 .map_err(|error| with_encode_entry(error, entry))?;
-                            primary.append_flat_bytes(output, data, body)?;
+                            primary.append_flat_bytes(output, compression, data, body)?;
                         }
                     }
                     _ => unreachable!("bound flat RNTuple input"),
@@ -1309,9 +1359,9 @@ impl DatasetOutput {
             self.entries += take as u64;
             consumed += take;
             if cluster_rows + take == self.cluster_entries {
-                self.seal_cluster(output)?;
+                self.seal_cluster(output, compression)?;
             } else if self.pending_rows == self.page_entries {
-                self.seal_pages(output, false)?;
+                self.seal_pages(output, compression, false)?;
             }
         }
         Ok(())
@@ -1319,35 +1369,40 @@ impl DatasetOutput {
 
     fn seal_pages<W: Write + Seek>(
         &mut self,
-        output: &mut Encoder<'_, W>,
+        output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
         include_bytes: bool,
     ) -> Result<(), Error> {
         for column in self.columns.as_mut_slice().iter_mut().flatten() {
             if include_bytes || !matches!(column.encoding, Encoding::Bytes(_)) {
-                column.seal(output)?;
+                column.seal(output, compression)?;
             }
         }
         self.pending_rows = 0;
         Ok(())
     }
 
-    fn seal_cluster<W: Write + Seek>(&mut self, output: &mut Encoder<'_, W>) -> Result<(), Error> {
+    fn seal_cluster<W: Write + Seek>(
+        &mut self,
+        output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
+    ) -> Result<(), Error> {
         let entries = self.entries - self.cluster_start;
         if entries == 0 {
             return Ok(());
         }
-        self.seal_pages(output, true)?;
+        self.seal_pages(output, compression, true)?;
         let start = output.pos;
         let page_list = wire::page_list(
             output,
             self.header_checksum,
             self.cluster_start,
             entries,
+            compression.settings,
             self.columns.as_slice().iter().map(|slot| {
                 let column = slot.as_ref().expect("initialized RNTuple column");
                 (
                     column.first_element,
-                    column.encoding.bits(),
                     &column.pages.as_slice()[..column.page_count],
                 )
             }),
@@ -1376,11 +1431,12 @@ impl DatasetOutput {
 impl ColumnOutput {
     fn append_flat_bytes<W: Write + Seek>(
         &mut self,
-        output: &mut Encoder<'_, W>,
+        output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
         data: &mut Self,
         body: &[u8],
     ) -> Result<(), Error> {
-        data.append_bytes(output, body)?;
+        data.append_bytes(output, compression, body)?;
         let from = self.pending_elements * 8;
         self.pending.as_mut_slice()[from..from + 8]
             .copy_from_slice(&data.cluster_elements.to_le_bytes());
@@ -1391,7 +1447,8 @@ impl ColumnOutput {
 
     fn append_bytes<W: Write + Seek>(
         &mut self,
-        output: &mut Encoder<'_, W>,
+        output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
         mut value: &[u8],
     ) -> Result<(), Error> {
         while !value.is_empty() {
@@ -1402,13 +1459,17 @@ impl ColumnOutput {
             self.cluster_elements += take as u64;
             value = &value[take..];
             if end == self.limit {
-                self.seal(output)?;
+                self.seal(output, compression)?;
             }
         }
         Ok(())
     }
 
-    fn seal<W: Write + Seek>(&mut self, output: &mut Encoder<'_, W>) -> Result<(), Error> {
+    fn seal<W: Write + Seek>(
+        &mut self,
+        output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
+    ) -> Result<(), Error> {
         let elements = self.pending_elements;
         if elements == 0 {
             return Ok(());
@@ -1416,15 +1477,25 @@ impl ColumnOutput {
         let bits = self.encoding.bits();
         let size = crate::rntuple::native::packed_bytes(bits, elements as u64) as usize;
         let start = output.pos;
-        let payload = &mut self.pending.as_mut_slice()[..size + PAGE_CHECKSUM];
+        let payload = &mut self.pending.as_mut_slice()[..size];
         if bits == 1 && !elements.is_multiple_of(8) {
             payload[size - 1] &= (1 << (elements % 8)) - 1;
         }
-        let offset = wire::page(output, payload).map_err(|cause| {
-            Error::io("writing RNTuple page", start, payload.len() as u64, cause)
+        let stored = match &mut compression.zlib {
+            Some(encoder) => encoder.encode_rntuple(payload, start, output.sink.cancellation())?,
+            None => payload,
+        };
+        let offset = wire::page(output, stored, size).map_err(|cause| {
+            Error::io(
+                "writing RNTuple page",
+                start,
+                (stored.len() + PAGE_CHECKSUM) as u64,
+                cause,
+            )
         })?;
         self.pages.as_mut_slice()[self.page_count] = PageLocation {
             elements: elements as u32,
+            stored_bytes: stored.len() as u32,
             offset,
         };
         self.pending_elements = 0;
@@ -1559,13 +1630,14 @@ fn prepare_columns<'t>(
             let limit = limit
                 .filter(|&size| size <= i32::MAX as usize)
                 .ok_or_else(bad)?;
-            let bytes = crate::rntuple::native::packed_bytes(encoding.bits(), limit as u64)
-                + PAGE_CHECKSUM as u64;
+            let bytes = crate::rntuple::native::packed_bytes(encoding.bits(), limit as u64);
             let width = match encoding {
                 Encoding::Native(native) => native.primitive.width(),
                 _ => 1,
             };
-            if bytes > wire::MAX_BLOB as u64 || elements_per_entry.checked_mul(width).is_none() {
+            if bytes + PAGE_CHECKSUM as u64 > wire::MAX_BLOB as u64
+                || elements_per_entry.checked_mul(width).is_none()
+            {
                 return Err(bad());
             }
             *slots.next().unwrap() = Some(ColumnOutput {

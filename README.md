@@ -196,8 +196,11 @@ later appends. Finishing the writer completes the linked datasets before the
 owner's footer. See the [pinned ROOT attribute readback](tests/fixtures/rntuple_attribute_write/README.md).
 
 Consuming `finish()` writes the footer, anchor, and file directory, then
-returns the supplied destination with its completion receipt. Pages are raw
-and include checksums. See the [pinned ROOT readback](tests/fixtures/rntuple_write/README.md).
+returns the supplied destination with its completion receipt. Pages carry
+checksums and default to raw storage. With the `zlib` feature, choose
+`RNTupleWriteOptions::with_compression(WriteCompression::Zlib { level: 4 })`
+to compress pages with raw fallback. See the
+[pinned ROOT readback](tests/fixtures/rntuple_write/README.md).
 
 ```rust
 use froot::{RNTupleWriteOptions, RNTupleWriter};
@@ -477,7 +480,10 @@ other value types and nested-directory TTree opening remain subsequent work.
 This is not the complete TTree release milestone.
 
 The default `zlib`, `lz4`, `zstd`, and `lzma` features read compressed key
-payloads, `StreamerInfo`, and baskets. ROOT `ZL` blocks finish a zlib stream with
+payloads, `StreamerInfo`, TTree baskets, and RNTuple pages and envelopes.
+RNTuple metadata associations and present page checksums are verified before
+publishing selected values. See the [RNTuple codec corpus](tests/fixtures/rntuple_codecs/README.md).
+ROOT `ZL` blocks finish a zlib stream with
 Adler-32 integrity. ROOT `L4` blocks verify the stored big-endian XXH64 over the
 compressed bytes before raw-block decoding. ROOT `ZS` blocks verify a Zstandard
 frame and its checksum when present. ROOT `XZ` blocks validate an XZ stream

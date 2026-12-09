@@ -1,7 +1,7 @@
 use super::{
     ColumnOutput, DatasetOutput, Encoder, Encoding, ExtentBudget, FieldValues, Output,
-    PAGE_CHECKSUM, PageLocation, RNTupleInput, RNTupleVariantTag, RNTupleWriteField, encodings,
-    invalid, wire,
+    PAGE_CHECKSUM, PageCompression, PageLocation, RNTupleInput, RNTupleVariantTag,
+    RNTupleWriteField, encodings, invalid, wire,
 };
 use crate::{
     Error, ErrorKind, FieldHandle, FieldType, MemoryBudget, PrimitiveSlice, RecordField, Schema,
@@ -491,6 +491,7 @@ impl DatasetOutput {
     pub(super) fn append_composite<'a, W: Write + Seek>(
         &mut self,
         output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
         inputs: impl Iterator<Item = RNTupleInput<'a>> + Clone,
         count: usize,
     ) -> Result<(), Error> {
@@ -506,12 +507,12 @@ impl DatasetOutput {
                 columns
                     .next()
                     .expect("bound input column")
-                    .append_composite(output, values)
+                    .append_composite(output, compression, values)
             })?;
             consumed += take;
             self.entries += take as u64;
             if open + take == self.cluster_entries {
-                self.seal_cluster(output)?;
+                self.seal_cluster(output, compression)?;
             }
         }
         Ok(())
@@ -607,7 +608,8 @@ impl DatasetOutput {
 impl ColumnOutput {
     fn append_composite<W: Write + Seek>(
         &mut self,
-        output: &mut Encoder<'_, W>,
+        output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
         values: InputColumn<'_>,
     ) -> Result<(), Error> {
         match values {
@@ -623,12 +625,12 @@ impl ColumnOutput {
                         values.range(0..count),
                     );
                     values = values.range(count..values.len());
-                    self.count_composite(output, count)?;
+                    self.count_composite(output, compression, count)?;
                 }
             }
             InputColumn::Index(offsets) => {
                 for pair in offsets.windows(2) {
-                    self.append_index(output, pair[1] - pair[0])?;
+                    self.append_index(output, compression, pair[1] - pair[0])?;
                 }
             }
             InputColumn::Switch(switches) => {
@@ -650,17 +652,17 @@ impl ColumnOutput {
                     let bytes = self.pending.as_mut_slice();
                     bytes[from..from + 8].copy_from_slice(&index.to_le_bytes());
                     bytes[from + 8..from + 12].copy_from_slice(&tag.to_le_bytes());
-                    self.count_composite(output, 1)?;
+                    self.count_composite(output, compression, 1)?;
                 }
             }
             InputColumn::StringIndex(values) => {
                 for value in values {
-                    self.append_index(output, value.len())?;
+                    self.append_index(output, compression, value.len())?;
                 }
             }
             InputColumn::Char(values) => {
                 for value in values {
-                    self.append_bytes(output, value)?;
+                    self.append_bytes(output, compression, value)?;
                 }
             }
         }
@@ -669,24 +671,26 @@ impl ColumnOutput {
 
     fn append_index<W: Write + Seek>(
         &mut self,
-        output: &mut Encoder<'_, W>,
+        output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
         added: usize,
     ) -> Result<(), Error> {
         self.index_end += added as u64;
         let from = self.pending_elements * 8;
         self.pending.as_mut_slice()[from..from + 8].copy_from_slice(&self.index_end.to_le_bytes());
-        self.count_composite(output, 1)
+        self.count_composite(output, compression, 1)
     }
 
     fn count_composite<W: Write + Seek>(
         &mut self,
-        output: &mut Encoder<'_, W>,
+        output: &mut Encoder<'_, Output<W>>,
+        compression: &mut PageCompression,
         count: usize,
     ) -> Result<(), Error> {
         self.pending_elements += count;
         self.cluster_elements += count as u64;
         if self.pending_elements == self.limit {
-            self.seal(output)?;
+            self.seal(output, compression)?;
         }
         Ok(())
     }

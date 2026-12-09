@@ -69,6 +69,20 @@ impl ZlibOutput {
             self.parallel,
         )
     }
+
+    pub(super) fn encode_rntuple<'a>(
+        &'a mut self,
+        input: &'a [u8],
+        offset: u64,
+        token: Option<&CancellationToken>,
+    ) -> Result<&'a [u8], Error> {
+        let target = output_span(&mut self.buffer, input.len(), offset)?;
+        let stored = self.codec.encode_rntuple(input, target, offset, token)?;
+        Ok(match stored {
+            Some(length) => &target[..length],
+            None => input,
+        })
+    }
 }
 
 pub(super) struct BufferGrowth {
@@ -85,17 +99,7 @@ fn encode<'a>(
     parallel: Option<ParallelOptions>,
 ) -> Result<&'a [u8], Error> {
     let parallel = parallel.map(|options| (options, buffer.budget().clone()));
-    let target = buffer
-        .as_mut_slice()
-        .get_mut(..input.len())
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::Configuration,
-                "zlib output exceeded its admitted capacity",
-                offset,
-                input.len() as u64,
-            )
-        })?;
+    let target = output_span(buffer, input.len(), offset)?;
     let result = match parallel {
         Some((options, budget)) => {
             codec.encode_parallel(input, target, offset, token, &budget, options)?
@@ -105,6 +109,17 @@ fn encode<'a>(
     Ok(match result {
         Some(length) => &target[..length],
         None => input,
+    })
+}
+
+fn output_span(buffer: &mut BudgetBuffer, length: usize, offset: u64) -> Result<&mut [u8], Error> {
+    buffer.as_mut_slice().get_mut(..length).ok_or_else(|| {
+        Error::new(
+            ErrorKind::Configuration,
+            "zlib output exceeded its admitted capacity",
+            offset,
+            length as u64,
+        )
     })
 }
 

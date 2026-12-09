@@ -516,9 +516,8 @@ impl Page {
                 return Err(self.malformed("RNTuple sealed page checksum mismatch"));
             }
         }
-        crate::compression::expand(
+        crate::compression::expand_rntuple(
             stored,
-            0,
             decoded,
             &budget,
             location.offset,

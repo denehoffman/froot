@@ -48,7 +48,13 @@ impl RNTupleEnvelopeExtent {
         let budget = file.memory_budget();
         let mut bytes = budget.allocate_at(stored, "RNTuple envelope", self.offset)?;
         file.read_at(self.offset, bytes.as_mut_slice(), "RNTuple envelope")?;
-        crate::compression::expand(bytes, 0, decoded, &budget, self.offset, file.cancellation())
+        crate::compression::expand_rntuple(
+            bytes,
+            decoded,
+            &budget,
+            self.offset,
+            file.cancellation(),
+        )
     }
 
     pub(super) fn error(self, kind: ErrorKind, reason: &'static str) -> Error {

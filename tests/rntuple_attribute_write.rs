@@ -44,6 +44,53 @@ fn append_calibration(
     )
 }
 
+#[cfg(feature = "zlib")]
+#[test]
+fn shares_page_compression_with_a_linked_attribute_set() {
+    use froot::WriteCompression;
+
+    let budget = 2 * 1024 * 1024;
+    let options = RNTupleWriteOptions::new(budget, 64, 128)
+        .unwrap()
+        .with_compression(WriteCompression::Zlib { level: 4 });
+    let mut writer =
+        RNTupleWriter::new(Cursor::new(Vec::new()), b"events", b"event", options).unwrap();
+    writer
+        .create_attribute_set(b"labels", &[RNTupleWriteField::Bytes(b"label")])
+        .unwrap();
+    writer.append(&[7; 64]).unwrap();
+    let label = [b'x'; 1137];
+    writer
+        .append_attribute(b"labels", 0, 64, &[RNTupleInput::Bytes(&[&label])])
+        .unwrap();
+    let account = writer.memory_budget();
+    account
+        .set_limit(account.snapshot().retained_bytes)
+        .unwrap();
+    let bytes = writer.finish().unwrap().destination.into_inner();
+
+    let file = RootFile::from_source(
+        MemorySource::new(bytes),
+        ReadOptions::with_budget(budget).unwrap(),
+    )
+    .unwrap();
+    let keys = file.key_catalog();
+    let owner = file
+        .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    let set = owner.open_attribute_set("labels").unwrap().unwrap();
+    let batch = set
+        .reader(0..1, 1, 4096)
+        .unwrap()
+        .try_next_batch()
+        .unwrap()
+        .unwrap();
+    let records = batch.records();
+    let field = records.field_named(b"label").unwrap().unwrap();
+    assert_eq!(batch.range(0).unwrap(), 0..64);
+    assert_eq!(records.row(0).unwrap().bytes(&field).unwrap(), label);
+}
+
 #[test]
 fn writes_original_explicit_ranges_through_the_owner() {
     let mut writer = RNTupleWriter::new(

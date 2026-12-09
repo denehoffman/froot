@@ -70,7 +70,7 @@ pub enum Durability {
     Published,
 }
 
-/// Physical compression preference for newly emitted ROOT keys and baskets.
+/// Physical compression preference for ROOT keys, TTree baskets, or RNTuple pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteCompression {
     Raw,
