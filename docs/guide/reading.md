@@ -1,0 +1,173 @@
+# Reading ROOT files
+
+## Find datasets and objects
+
+Start with `RootFile::open(path, ReadOptions::default())` for a local file.
+The examples in this chapter use files from the checkout's fixture corpus.
+Key inspection exposes names, titles, classes, cycles, and record sizes.
+It can discover unknown classes without loading their payloads. Directory
+views support explicit nested navigation and literal-name lookup. Latest
+lookup selects the highest stored cycle for a name. Exact lookup returns
+`None` if that cycle is missing. `/` and `;` are literal name bytes.
+
+```rust
+use froot::{ReadOptions, RootFile};
+use froot::io::MemorySource;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/root_keys/keys.root"));
+let file = RootFile::from_source(
+    MemorySource::new(bytes.as_slice()),
+    ReadOptions::with_budget(16_384)?,
+)?;
+for key in file.keys() {
+    let key = key?;
+    println!("{};{} ({})", String::from_utf8_lossy(key.name()),
+        key.cycle(), String::from_utf8_lossy(key.class_name()));
+}
+# Ok(())
+# }
+```
+
+```rust
+use froot::{ReadOptions, RootFile};
+use froot::io::MemorySource;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/root_keys/directories.root"));
+let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(32_768)?)?;
+let root = file.root_directory();
+let literal = root.key_latest(b"literal/slash;7")?.unwrap();
+assert_eq!(literal.cycle(), 1);
+let key = root.key_exact(b"nested", 1)?.unwrap();
+let nested = root.open_directory(&key)?;
+assert_eq!(nested.key_latest(b"same")?.unwrap().title(), b"nested value");
+# Ok(())
+# }
+```
+
+## Read a TTree field
+
+An ordinary scalar TTree projection prepares one checked field handle and
+returns retained event batches. It admits Boolean, signed and unsigned 8-,
+16-, 32- and 64-bit integers, and ordinary `f32` and `f64` leaves. It reads
+actual ROOT metadata and complete baskets in Rust. Batch boundaries may cross
+basket boundaries. Fixed arrays retain all dimensions, including singleton axes.
+A fixed multi-leaf branch is a record whose members can also be selected
+individually. A branch with one differently named leaf retains that name
+as a record member. Counted primitive branches follow their stored counter
+references. A projection includes the selected arrays and exposes the counter
+when the caller selects it explicitly.
+
+```rust
+use froot::{ReadOptions, RootFile};
+use froot::io::MemorySource;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ttree_i32/events.root"));
+let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(32_768)?)?;
+let keys = file.key_catalog();
+let tree = file.open_tree(&keys.key_latest(b"events")?.unwrap())?;
+let field = tree.schema().field_named(b"value.I")?.unwrap(); // Exact stored bytes.
+let plan = tree.prepare(&field)?;
+let mut reader = plan.reader(0..tree.entries(), 6, 24)?; // Entry range, row cap, byte target.
+for result in reader.batches() {
+    let batch = result?;
+    let values = batch.column(&field)?.as_i32()?;
+    for (row, value) in values.iter().enumerate() {
+        println!("{}: {value}", batch.entry_at(row)?);
+    }
+}
+# Ok(())
+# }
+```
+
+The example uses the stored TTree name `events` and the literal field name
+`value.I`. For your own file, open it with
+`RootFile::open(path, ReadOptions::default())` and use its stored names.
+See [sources and memory budgets](../reference/resources.md) for other
+source adapters and working-memory controls.
+
+## Select multiple fields or members
+
+`TTree::prepare_projection(&[field_a, field_b])` prepares multiple fields in
+caller order. Use the projection's schema to find output handles and its
+`explain()` iterator to inspect each field's physical branches. The same
+`EventBatch` exposes all selected columns and original entry coordinates.
+`prepare_mapping` can bind a typed view to any projected field. Per-field
+source handles and class evidence are available through `source_field_for`
+and `source_class_for` on the batch.
+
+`TTree::prepare_members` selects paths relative to one top-level field. Pass
+one stored name per path segment. An embedded record and its member are two
+segments, even when the physical branch name contains dots.
+
+```rust,ignore
+let p4 = tree.schema().field_named(b"p4")?.unwrap();
+let plan = tree.prepare_members(&p4, &[&[b"fP", b"fX"], &[b"TObject", b"fUniqueID"]])?;
+```
+
+Bind dynamic handles and typed mappings against `plan.field()`. The projected
+schema preserves bases, fixed dimensions, collection offsets, and sparse slot
+validity. `plan.explain().branches()` lists the physical branches and any count
+dependencies. `plan.explain().decodes_enclosing_object` indicates when decoding
+includes the whole object. Use `tree.combine_prepared([plan, other_plan])` to
+read several prepared selections together and bind against the combined schema.
+
+The projection completes each branch in turn and keeps compact output while
+reading the next. Split collections stage only the member bytes for the
+requested entries, so their count and member baskets can be released in turn.
+`reader_with_cache` optionally retains recently used whole baskets within a
+caller-specified byte target and the same file-owner budget. Reused storage
+stays charged. Under pressure the reader releases the optional cache before
+reducing the interval. Results are published only after every selected field
+has been checked for the same entries.
+
+Preparation resolves one exact field and validates its required index/layout.
+`explain()` describes the physical branch, basket count/index capacity, and
+complete-basket requirement. A schema may discover fields without a delivered
+logical interpretation (`shape() == None`); selecting those fields returns
+`Unsupported`. Fixed-array siblings in the admitted branch profile do not
+prevent a scalar projection. Unselected and foreign handles fail
+explicitly. Reopening a tree creates a distinct checked schema identity.
+
+Batches expose exact typed native slices and checked row views over the same
+storage, their original entry range, and their retained source schema identity.
+They own compact decoded output and perform no later I/O. Clones share one
+charge; batches survive reader/file destruction. They do not retain whole
+basket buffers. Empty trees yield no batches; the final batch can be partial.
+
+`metadata_classes()` on schemas and field handles retains the validated source
+metadata class names/versions and any encountered checksum. It records storage
+evidence separately from logical `Shape`: a scalar i32 does not become a
+TLeafI object value. Unavailable checksums stay `None`; version-zero checksum
+frames retain both their serialized version and checksum. These charged
+descriptors remain inspectable after the file and tree are dropped.
+
+## Read an RNTuple
+
+Open the key with `open_rntuple`, then prepare a field and read batches.
+RNTuple fields can include native records, sequences, strings, and choices.
+
+```rust
+use froot::{ReadOptions, RootFile, io::MemorySource};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rntuple_discovery/mixed-raw.root"));
+let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(32_768)?)?;
+let keys = file.key_catalog();
+let ntuple = file.open_rntuple(&keys.key_latest(b"events")?.unwrap())?;
+assert_eq!(ntuple.entries(), 2);
+assert_eq!(ntuple.fields().next().unwrap().name, "event");
+assert_eq!(ntuple.physical_columns()[0].bits_on_storage, 32);
+let field = ntuple.schema().field_named(b"event")?.unwrap();
+let mut reader = ntuple.prepare(&field)?.reader(0..ntuple.entries(), 32, 128)?;
+let batch = reader.try_next_batch()?.unwrap();
+assert_eq!(batch.column(&field)?.as_i32()?, &[42, 99]);
+# Ok(())
+# }
+```
+
+The [RNTuple reference](../reference/rntuple.md) covers nested projections,
+linked attributes, and streamed classes. The [mapping reference](../reference/mappings.md)
+shows how to borrow typed views over a batch.
