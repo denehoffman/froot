@@ -4,7 +4,9 @@ use super::{
     native::packed_bytes,
     wire::{self, Wire},
 };
-use crate::{BudgetBuffer, Error, ErrorKind, RootFile, io::ByteSource, resources::BudgetArray};
+use crate::{
+    BudgetBuffer, Error, ErrorKind, MemoryBudget, RootFile, io::ByteSource, resources::BudgetArray,
+};
 use std::{num::NonZeroU32, ops::Range};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -342,10 +344,11 @@ pub(super) struct Page {
     pub(super) first: u64,
     pub(super) end: u64,
     pub(super) type_code: u16,
+    bits: u16,
     location: Option<PageLocation>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct PageLocation {
     offset: u64,
     stored: NonZeroU32,
@@ -368,6 +371,7 @@ impl Page {
             first: elements.start,
             end: elements.end,
             type_code,
+            bits: 0,
             location: None,
         }
     }
@@ -414,13 +418,25 @@ impl Page {
         let (Some(left), Some(right)) = (self.location, other.location) else {
             return Ok(());
         };
-        if left.offset < right.byte_end()
-            && right.offset < left.byte_end()
-            && (left.offset != right.offset || left.byte_end() != right.byte_end())
-        {
-            return Err(other.malformed("partially overlapping RNTuple page locators"));
+        if left.offset < right.byte_end() && right.offset < left.byte_end() {
+            if left.offset != right.offset || left.byte_end() != right.byte_end() {
+                return Err(other.malformed("partially overlapping RNTuple page locators"));
+            }
+            if !self.shares_storage(other) {
+                return Err(other.malformed("incompatible RNTuple page locators share an extent"));
+            }
         }
         Ok(())
+    }
+
+    pub(super) fn shares_storage(self, other: Self) -> bool {
+        self.location.is_some()
+            && self.location == other.location
+            && self.packed_len() == other.packed_len()
+    }
+
+    fn packed_len(self) -> u64 {
+        packed_bytes(self.bits, self.end - self.first)
     }
 
     fn parse<S: ByteSource>(
@@ -478,20 +494,17 @@ impl Page {
             first,
             end,
             type_code: column.type_code,
+            bits: column.bits_on_storage,
             location: Some(location),
         })
     }
 
-    pub(super) fn read<S: ByteSource>(
-        self,
-        file: &RootFile<S>,
-        bits: u16,
-    ) -> Result<BudgetBuffer, Error> {
+    pub(super) fn read<S: ByteSource>(self, file: &RootFile<S>) -> Result<BudgetBuffer, Error> {
         let budget = file.memory_budget();
         let Some(location) = self.location else {
             return budget.allocate_buffer(0);
         };
-        let decoded = usize::try_from(packed_bytes(bits, self.end - self.first)).map_err(|_| {
+        let decoded = usize::try_from(self.packed_len()).map_err(|_| {
             Error::new(
                 ErrorKind::ResourceLimit,
                 "decoded RNTuple page size",
@@ -523,5 +536,86 @@ impl Page {
             location.offset,
             file.cancellation(),
         )
+    }
+}
+
+/// One reusable packed page for the current read, charged to the file owner.
+/// Logical column encodings and element positions are applied by each caller.
+#[derive(Default)]
+pub(super) struct PageBuffer(Option<(Page, BudgetBuffer)>);
+
+impl PageBuffer {
+    pub(super) fn is_loaded(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(super) fn read<S: ByteSource>(
+        &mut self,
+        file: &RootFile<S>,
+        page: Page,
+    ) -> Result<&[u8], Error> {
+        if page.is_zero() {
+            return Ok(&[]);
+        }
+        if !self
+            .0
+            .as_ref()
+            .is_some_and(|(saved, _)| saved.shares_storage(page))
+        {
+            self.0 = None;
+            self.0 = Some((page, page.read(file)?));
+        }
+        Ok(self.0.as_ref().unwrap().1.as_slice())
+    }
+}
+
+/// Keep locator metadata for the selected columns of a composite projection.
+#[derive(Default)]
+pub(super) struct PageRanges {
+    small: [Page; 4],
+    extra: Option<BudgetArray<Page>>,
+    len: usize,
+}
+
+impl PageRanges {
+    pub(super) fn observe(&mut self, page: Page, budget: &MemoryBudget) -> Result<(), Error> {
+        let Some(location) = page.location else {
+            return Ok(());
+        };
+        let slots = self
+            .extra
+            .as_ref()
+            .map_or(&self.small[..], BudgetArray::as_slice);
+        if slots[..self.len]
+            .last()
+            .is_some_and(|last| last.shares_storage(page))
+        {
+            return Ok(());
+        }
+        if self.len == slots.len() {
+            let mut replacement = BudgetArray::filled(
+                budget,
+                slots.len().saturating_mul(2),
+                Page::default(),
+                location.offset,
+            )?;
+            replacement.as_mut_slice()[..self.len].copy_from_slice(slots);
+            self.extra = Some(replacement);
+        }
+        let slots = self
+            .extra
+            .as_mut()
+            .map_or(&mut self.small[..], BudgetArray::as_mut_slice);
+        slots[self.len] = page;
+        self.len += 1;
+        Ok(())
+    }
+
+    pub(super) fn validate(&mut self) -> Result<(), Error> {
+        let slots = self
+            .extra
+            .as_mut()
+            .map_or(&mut self.small[..], BudgetArray::as_mut_slice);
+        Page::validate_extents(&mut slots[..self.len])
     }
 }

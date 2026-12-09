@@ -3,7 +3,7 @@ use super::{
     attributes::AttributeRead,
     columns::belongs_to,
     composites::{self, ColumnTail},
-    pages::{Page, PageList},
+    pages::{Page, PageBuffer, PageList},
     projection::MemberProjection,
     read_schema::{FixedSelection, Selection},
     strings::{self, PageTails},
@@ -352,6 +352,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         }
         let charge = EventBatch::reserve_control(&budget)?;
         let mut values = PrimitiveColumn::new(&budget, fixed.native.primitive, element_count)?;
+        let mut packed = PageBuffer::default();
         for &page in pages {
             if page.is_zero() {
                 continue;
@@ -361,16 +362,17 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                 .expect("bound active scalar encoding");
             let first = elements.start.max(page.first);
             let last = elements.end.min(page.end);
-            let decoded = page.read(file, native.bits)?;
+            let decoded = packed.read(file, page)?;
             let from = (first - page.first) as usize;
             let to = (last - page.first) as usize;
             native.unpack(
-                decoded.as_slice(),
+                decoded,
                 from..to,
                 &mut values,
                 (first - elements.start) as usize,
             );
         }
+        drop(packed);
         file.check_cancelled("publishing RNTuple batch", self.ntuple.key_offset)?;
         Ok((
             EventBatch::new(self.field.clone(), self.next, values, charge),

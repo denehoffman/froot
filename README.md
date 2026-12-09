@@ -74,6 +74,10 @@ and SplitIndex64. Split indexes reconstruct their offsets within each page.
 Strings pair the index with a Char column. Variants use the 96-bit Switch
 column. Select a field from `schema()` and read into the same
 retained `EventBatch` used for TTree. Use `prepare_mapping()` for a typed view.
+Supported top-level fields remain readable when an unsupported encoding blocks
+another field and its dependent aliases. Compatible shared page locators can
+reuse one accounted packed page during decoding. See the
+[shared locator fixtures](tests/fixtures/rntuple_shared/README.md).
 
 `RNTuple::prepare_members` selects literal paths within an admitted native
 top-level field. Read and bind mappings using `plan.field()`. The projected

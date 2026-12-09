@@ -2,7 +2,7 @@ use super::{
     CHAR_COLUMN, RNTuple, RNTupleEnvelopeExtent, RNTuplePhysicalColumn, SWITCH_COLUMN,
     attributes::AttributeRead,
     index::IndexEncoding,
-    pages::{Cluster, ColumnPages, Page, PageList},
+    pages::{Cluster, ColumnPages, Page, PageBuffer, PageList, PageRanges},
     projection::MemberProjection,
     read_schema::{FixedSelection, Selection},
 };
@@ -16,7 +16,10 @@ use crate::{
         choice::{CaseSlot, ChoiceStorage},
     },
 };
-use std::{cell::Cell, ops::Range};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct ColumnTail {
@@ -41,53 +44,108 @@ pub(super) fn decode<S: ByteSource>(
     let file = ntuple.file;
     let budget = file.memory_budget();
     let before = budget.snapshot().retained_bytes;
-    let charge = EventBatch::reserve_control(&budget)?;
     let output = members.map_or(field, |members| &members.layout.field);
-    let Segment {
-        mut end,
-        mut storage,
-        mut tails,
-    } = read_segment(
-        ntuple,
-        output,
-        entries.clone(),
-        previous,
-        attributes,
-        members,
-    )?;
-    if members.is_some() && end < entries.end {
-        let max_parts = (entries.end - entries.start) as usize;
-        let mut parts = BudgetArray::empty_slots(&budget, max_parts.min(4))?;
-        parts.as_mut_slice()[0] = Some(storage);
-        let mut count = 1;
-        while end < entries.end {
-            let next = read_segment(
+    let attempt = |reuse: bool| {
+        let mut pages = RefCell::new(PageReads {
+            ranges: PageRanges::default(),
+            packed: reuse.then(PageBuffer::default),
+        });
+        let result = (|| -> Result<_, Error> {
+            if let Some(previous) = previous {
+                for page in previous
+                    .as_slice()
+                    .iter()
+                    .flatten()
+                    .filter_map(|tail| tail.page)
+                {
+                    pages.get_mut().ranges.observe(page, &budget)?;
+                }
+            }
+            let charge = EventBatch::reserve_control(&budget)?;
+            let Segment {
+                mut end,
+                mut storage,
+                mut tails,
+            } = read_segment(
                 ntuple,
                 output,
-                end..entries.end,
-                Some(&tails),
+                entries.clone(),
+                previous,
                 attributes,
                 members,
+                &pages,
             )?;
-            end = next.end;
-            tails = next.tails;
-            if count == parts.as_slice().len() {
-                let mut expanded =
-                    BudgetArray::empty_slots(&budget, count.saturating_mul(2).min(max_parts))?;
-                for (new, old) in expanded.as_mut_slice().iter_mut().zip(parts.as_mut_slice()) {
-                    *new = old.take();
+            if members.is_some() && end < entries.end {
+                let max_parts = (entries.end - entries.start) as usize;
+                let mut parts = BudgetArray::empty_slots(&budget, max_parts.min(4))?;
+                parts.as_mut_slice()[0] = Some(storage);
+                let mut count = 1;
+                while end < entries.end {
+                    let next = read_segment(
+                        ntuple,
+                        output,
+                        end..entries.end,
+                        Some(&tails),
+                        attributes,
+                        members,
+                        &pages,
+                    )?;
+                    end = next.end;
+                    tails = next.tails;
+                    if count == parts.as_slice().len() {
+                        let mut expanded = BudgetArray::empty_slots(
+                            &budget,
+                            count.saturating_mul(2).min(max_parts),
+                        )?;
+                        for (new, old) in
+                            expanded.as_mut_slice().iter_mut().zip(parts.as_mut_slice())
+                        {
+                            *new = old.take();
+                        }
+                        parts = expanded;
+                    }
+                    parts.as_mut_slice()[count] = Some(next.storage);
+                    count += 1;
                 }
-                parts = expanded;
+                pages.get_mut().packed = None;
+                let mut refs = BudgetArray::filled(&budget, count, None, ntuple.key_offset)?;
+                for (reference, part) in refs.as_mut_slice().iter_mut().zip(parts.as_slice()) {
+                    *reference = part.as_ref();
+                }
+                storage = RecordStorage::concatenate(output.schema(), refs.as_slice())?;
             }
-            parts.as_mut_slice()[count] = Some(next.storage);
-            count += 1;
-        }
-        let mut refs = BudgetArray::filled(&budget, count, None, ntuple.key_offset)?;
-        for (reference, part) in refs.as_mut_slice().iter_mut().zip(parts.as_slice()) {
-            *reference = part.as_ref();
-        }
-        storage = RecordStorage::concatenate(output.schema(), refs.as_slice())?;
-    }
+            pages.get_mut().ranges.validate()?;
+            Ok((
+                Segment {
+                    end,
+                    storage,
+                    tails,
+                },
+                charge,
+            ))
+        })();
+        (
+            result,
+            pages
+                .into_inner()
+                .packed
+                .is_some_and(|page| page.is_loaded()),
+        )
+    };
+    // An optional retained page may have competed with a later required
+    // allocation. Retry the same batch with streamed, temporary page buffers.
+    let (first, retained_page) = attempt(true);
+    let (
+        Segment {
+            end,
+            storage,
+            tails,
+        },
+        charge,
+    ) = match first {
+        Err(error) if retained_page && error.kind == ErrorKind::ResourceLimit => attempt(false).0,
+        result => result,
+    }?;
     let rows = (end - entries.start) as usize;
     if rows > 1 && budget.snapshot().retained_bytes - before > byte_target as u64 {
         return Err(Error::new(
@@ -112,6 +170,11 @@ pub(super) fn decode<S: ByteSource>(
     ))
 }
 
+struct PageReads {
+    ranges: PageRanges,
+    packed: Option<PageBuffer>,
+}
+
 struct Segment {
     end: u64,
     storage: RecordStorage,
@@ -125,6 +188,7 @@ fn read_segment<S: ByteSource>(
     previous: Option<&ColumnTails>,
     attributes: Option<AttributeRead>,
     members: Option<&MemberProjection>,
+    pages: &RefCell<PageReads>,
 ) -> Result<Segment, Error> {
     let group = ntuple.groups_for(entries.clone()).next().ok_or_else(|| {
         Error::new(
@@ -182,6 +246,7 @@ fn read_segment<S: ByteSource>(
             tails: &mut tails,
             schema,
             members,
+            pages,
         };
         if let Some(read) = attributes {
             input.read_field(read.start, &domain, &mut storage)?;
@@ -217,6 +282,7 @@ struct ReadCluster<'a, 'r, 'w, S> {
     tails: &'r mut ColumnTails,
     schema: &'r Schema,
     members: Option<&'r MemberProjection>,
+    pages: &'r RefCell<PageReads>,
 }
 
 impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
@@ -592,10 +658,10 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
         }
         domain.base.set(Some(base / scale));
         let pages = column.pages.as_slice();
-        for &page in [pages.first(), pages.last()].into_iter().flatten() {
-            if let Some(previous) = previous.and_then(|tail| tail.page) {
-                previous.check_overlap(page)?;
-            }
+        let budget = self.ntuple.file.memory_budget();
+        let ranges = &mut self.pages.borrow_mut().ranges;
+        for &page in pages {
+            ranges.observe(page, &budget)?;
         }
         self.tails.as_mut_slice()[lane] = Some(ColumnTail {
             cluster,
@@ -625,8 +691,7 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             )
         })?;
         let total = if let Some(&page) = column.pages.as_slice().last() {
-            let bytes = page.read(file, physical.bits_on_storage)?;
-            encoding.page(page, bytes.as_slice()).terminal()?
+            self.with_page(page, |bytes| encoding.page(page, bytes).terminal())?
         } else {
             0
         };
@@ -694,10 +759,23 @@ impl<S: ByteSource> ReadCluster<'_, '_, '_, S> {
             if start >= end {
                 break;
             }
-            let bytes = page.read(self.ntuple.file, column.column.bits_on_storage)?;
-            visit(page, bytes.as_slice(), start..end)?;
+            self.with_page(page, |bytes| visit(page, bytes, start..end))?;
         }
         Ok(())
+    }
+
+    fn with_page<T>(
+        &self,
+        page: Page,
+        use_bytes: impl FnOnce(&[u8]) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let file = self.ntuple.file;
+        let mut pages = self.pages.borrow_mut();
+        if let Some(packed) = &mut pages.packed {
+            use_bytes(packed.read(file, page)?)
+        } else {
+            use_bytes(page.read(file)?.as_slice())
+        }
     }
 }
 

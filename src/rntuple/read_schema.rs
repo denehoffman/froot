@@ -8,8 +8,8 @@ use super::{
     strings, variant_child_name,
 };
 use crate::{
-    DecoderRegistry, Error, ErrorKind, PreparedDecoder, PrimitiveType, ReadContext, Reservation,
-    Schema, Shape, decoder::clones, io::ByteSource, resources::BudgetArray,
+    DecoderRegistry, Error, ErrorKind, MemoryBudget, PreparedDecoder, PrimitiveType, ReadContext,
+    Reservation, Schema, Shape, decoder::clones, io::ByteSource, resources::BudgetArray,
 };
 use std::ops::Range;
 
@@ -369,6 +369,7 @@ impl ReadSchema {
                 depth,
             };
         }
+        isolate_projection_dependencies(stored, bound.as_mut_slice(), &budget, offset)?;
         let bound = bound.as_slice();
         let mut fields = BudgetArray::filled(&budget, count, LogicalField::default(), offset)?;
         let mut scopes = BudgetArray::filled(&budget, count + 1, (0usize, 0usize), offset)?;
@@ -492,6 +493,57 @@ impl ReadSchema {
             .iter()
             .any(|field| field.selection.is_some())
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct ProjectionLinks {
+    root: usize,
+    first_dependent: Option<usize>,
+    next_dependent: Option<usize>,
+    next_rejected_root: Option<usize>,
+}
+
+fn isolate_projection_dependencies(
+    fields: &[Field],
+    bound: &mut [BoundField],
+    budget: &MemoryBudget,
+    offset: u64,
+) -> Result<(), Error> {
+    if fields.iter().all(|field| field.projection.is_none()) {
+        return Ok(());
+    }
+    let mut links = BudgetArray::filled(budget, fields.len(), ProjectionLinks::default(), offset)?;
+    let links = links.as_mut_slice();
+    let mut rejected = None;
+    for (index, field) in fields.iter().enumerate() {
+        let root = field
+            .parent
+            .map_or(index, |parent| links[parent.index() as usize].root);
+        links[index].root = root;
+        if let Some(source) = field.projection {
+            let source_root = links[source.index() as usize].root;
+            if source_root != root {
+                links[index].next_dependent = links[source_root].first_dependent.replace(index);
+            }
+        }
+        if root == index && bound[root].selection.is_none() {
+            links[root].next_rejected_root = rejected.replace(root);
+        }
+    }
+    // An unsupported top-level field invalidates every projection that uses
+    // one of its members, even if the projected member has a known encoding.
+    while let Some(root) = rejected {
+        rejected = links[root].next_rejected_root;
+        let mut dependent = links[root].first_dependent;
+        while let Some(index) = dependent {
+            let owner = links[index].root;
+            if bound[owner].selection.take().is_some() {
+                links[owner].next_rejected_root = rejected.replace(owner);
+            }
+            dependent = links[index].next_dependent;
+        }
+    }
+    Ok(())
 }
 
 fn prepare_decoders<S: ByteSource>(

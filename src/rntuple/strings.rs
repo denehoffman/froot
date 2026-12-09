@@ -1,7 +1,7 @@
 use super::{
     BYTE_COLUMN, CHAR_COLUMN, PageSource, RNTuple, RNTupleEnvelopeExtent, groups_for,
     index::IndexEncoding,
-    pages::{Cluster, Page, PageList},
+    pages::{Cluster, Page, PageBuffer, PageList},
     read_schema::ByteColumns,
 };
 use crate::{
@@ -287,7 +287,6 @@ impl ByteBatch {
                 "RNTuple string index range differs from cluster entries",
             ));
         }
-        let bits = index.column.bits_on_storage;
         let encoding = IndexEncoding::from_code(index.column.type_code).ok_or_else(|| {
             extent.error(
                 ErrorKind::Unsupported,
@@ -299,7 +298,7 @@ impl ByteBatch {
             .last()
             .ok_or_else(|| bad("missing RNTuple string offsets"))?;
         tails.check(terminal_page)?;
-        let terminal = terminal_page.read(file, bits)?;
+        let terminal = terminal_page.read(file)?;
         let total = encoding
             .page(terminal_page, terminal.as_slice())
             .terminal()?;
@@ -333,7 +332,7 @@ impl ByteBatch {
             let wire = if page.first == terminal_page.first {
                 terminal.as_ref().unwrap().as_slice()
             } else {
-                loaded = page.read(file, bits)?;
+                loaded = page.read(file)?;
                 loaded.as_slice()
             };
             let span = start_index.max(page.first)..entries.end.min(page.end);
@@ -391,6 +390,7 @@ impl ByteBatch {
         self.data.resize(used)?;
         let pages = data.pages.as_slice();
         if !selected.is_empty() {
+            let mut packed = PageBuffer::default();
             let first_page = pages.partition_point(|page| page.end <= selected.start);
             for &page in &pages[first_page..] {
                 let start = page.first.max(selected.start);
@@ -399,11 +399,11 @@ impl ByteBatch {
                     break;
                 }
                 tails.check(page)?;
-                let wire = page.read(file, data.column.bits_on_storage)?;
+                let wire = packed.read(file, page)?;
                 let output = batch_start + (start - selected.start) as usize
                     ..batch_start + (end - selected.start) as usize;
                 self.data.as_mut_slice()[output].copy_from_slice(
-                    &wire.as_slice()[(start - page.first) as usize..(end - page.first) as usize],
+                    &wire[(start - page.first) as usize..(end - page.first) as usize],
                 );
                 tails.bytes = Some(page);
             }
