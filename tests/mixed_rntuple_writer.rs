@@ -109,19 +109,34 @@ fn metadata_and_streamed_output(compression: WriteCompression, profile: &str) {
         let input = input.unwrap();
         let record = input.column(&position).unwrap().as_record().unwrap();
         let start = 2 * index as i32;
-        writer
-            .append_rntuple(
-                &dataset,
-                &[
-                    i32_input(&[10 + start, 11 + start]),
-                    RNTupleInput::Streamed(record),
-                ],
-            )
-            .unwrap();
+        let values = [10 + start, 11 + start];
+        let columns = [i32_input(&values), RNTupleInput::Streamed(record)];
+        if index == 1 {
+            let before = budget.snapshot();
+            budget.set_limit(before.retained_bytes).unwrap();
+            let error = writer.append_rntuple(&dataset, &columns).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::ResourceLimit);
+            assert_eq!(error.progress().unwrap().accepted_entries, 4);
+            assert_eq!(writer.rntuple_entries(&dataset).unwrap(), 2);
+            assert_eq!(writer.state(), WriterState::Open);
+            assert_eq!(budget.snapshot().retained_bytes, before.retained_bytes);
+            budget.set_limit(before.limit_bytes).unwrap();
+        }
+        writer.append_rntuple(&dataset, &columns).unwrap();
         writer
             .append_scalars(&tree, PrimitiveSlice::I32(&[6 + index as i32]))
             .unwrap();
     }
+    let before = budget.snapshot();
+    budget.set_limit(before.retained_bytes).unwrap();
+    let error = writer
+        .append_rntuple_attribute(&dataset, b"quality", 1, 2, &[i32_input(&[42])])
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceLimit);
+    assert_eq!(error.progress().unwrap().accepted_entries, 7);
+    assert_eq!(writer.state(), WriterState::Open);
+    assert_eq!(budget.snapshot().retained_bytes, before.retained_bytes);
+    budget.set_limit(before.limit_bytes).unwrap();
     writer
         .append_rntuple_attribute(&dataset, b"quality", 1, 2, &[i32_input(&[42])])
         .unwrap();
@@ -161,25 +176,61 @@ fn metadata_and_streamed_output(compression: WriteCompression, profile: &str) {
     let dataset = directory
         .open_rntuple(&directory.key_latest(b"modern").unwrap().unwrap())
         .unwrap();
-    let set = dataset.open_attribute_set("quality").unwrap().unwrap();
-    let batch = set
-        .reader(0..1, 1, 4096)
+    let value = tree.schema().field_named(b"value").unwrap().unwrap();
+    let legacy = tree.prepare(&value).unwrap();
+    let tree_batch = legacy
+        .reader(0..3, 3, 4096)
         .unwrap()
         .try_next_batch()
         .unwrap()
         .unwrap();
+    let id = dataset.schema().field_named(b"id").unwrap().unwrap();
+    let native = dataset.prepare(&id).unwrap();
+    let mut ids = native.reader(2..3, 1, 4096).unwrap();
+    let position = dataset.schema().field_named(b"position").unwrap().unwrap();
+    let plan = dataset.prepare(&position).unwrap();
+    let mut positions = plan.reader(2..3, 1, 4096).unwrap();
+    let set = dataset.open_attribute_set("quality").unwrap().unwrap();
+    let mut attributes = set.reader(0..1, 1, 4096).unwrap();
+    let budget = file.memory_budget();
+    let before = budget.snapshot();
+    budget.set_limit(before.retained_bytes).unwrap();
+    for error in [
+        ids.try_next_batch().err().unwrap(),
+        positions.try_next_batch().err().unwrap(),
+        attributes.try_next_batch().err().unwrap(),
+    ] {
+        assert_eq!(error.kind, ErrorKind::ResourceLimit);
+        assert_eq!(
+            error.read_context.unwrap().accounting.retained_bytes,
+            before.retained_bytes
+        );
+    }
+    assert_eq!(
+        (
+            ids.next_entry(),
+            positions.next_entry(),
+            attributes.next_entry()
+        ),
+        (2, 2, 0)
+    );
+    assert_eq!(file.accounting().retained_bytes, before.retained_bytes);
+    budget.set_limit(before.limit_bytes).unwrap();
+
+    assert_eq!(
+        tree_batch.column(&value).unwrap().as_i32().unwrap(),
+        [5, 6, 7]
+    );
+    let native_batch = ids.try_next_batch().unwrap().unwrap();
+    assert_eq!(native_batch.entry_range(), 2..3);
+    assert_eq!(native_batch.column(&id).unwrap().as_i32().unwrap(), [12]);
+    let batch = attributes.try_next_batch().unwrap().unwrap();
     assert_eq!(batch.range(0).unwrap(), 1..3);
     let records = batch.records();
     let code = records.field_named(b"code").unwrap().unwrap();
     assert_eq!(records.row(0).unwrap().i32(&code).unwrap(), 42);
-    let position = dataset.schema().field_named(b"position").unwrap().unwrap();
-    let plan = dataset.prepare(&position).unwrap();
-    let batch = plan
-        .reader(2..3, 1, 4096)
-        .unwrap()
-        .try_next_batch()
-        .unwrap()
-        .unwrap();
+    let batch = positions.try_next_batch().unwrap().unwrap();
+    assert_eq!(batch.entry_range(), 2..3);
     let position = batch.row(0).unwrap().record(&position).unwrap();
     let x = position.field_named(b"fX").unwrap().unwrap();
     assert_eq!(position.scalar(&x).unwrap(), ScalarValue::F64(-2.5));
@@ -194,6 +245,84 @@ fn writes_raw_mixed_metadata_and_streamed_columns() {
 #[test]
 fn writes_zlib_mixed_metadata_and_streamed_columns() {
     metadata_and_streamed_output(WriteCompression::Zlib { level: 4 }, "zlib");
+}
+
+#[test]
+fn dropping_a_tree_batch_allows_an_oversized_rntuple_value_under_the_same_limit() {
+    let options = WriteOptions::new(1_000_000, 2048).unwrap();
+    let mut writer = MultiFileWriter::new(Cursor::new(Vec::new()), options).unwrap();
+    let root = writer.root();
+    let tree = writer
+        .add_scalar_tree(&root, b"legacy", b"value", PrimitiveType::I32)
+        .unwrap();
+    let ntuple = writer
+        .add_rntuple(
+            &root,
+            b"modern",
+            RNTupleWriteTarget {
+                fields: &[RNTupleWriteField::Bytes(b"value")],
+                page_entries: 16,
+                cluster_entries: 32,
+                registry: None,
+            },
+        )
+        .unwrap();
+    let tree_entries = 12_288;
+    writer
+        .append_scalars(&tree, PrimitiveSlice::I32(&vec![37; tree_entries]))
+        .unwrap();
+    let value = vec![b'x'; 1536];
+    writer
+        .append_rntuple(&ntuple, &[RNTupleInput::Bytes(&[&value])])
+        .unwrap();
+    let output = writer.finish().unwrap().destination.into_inner();
+
+    let options = ReadOptions::with_budget(1_000_000).unwrap();
+    let file = RootFile::from_source(MemorySource::new(output), options).unwrap();
+    let keys = file.key_catalog();
+    let tree = file
+        .open_tree(&keys.key_latest(b"legacy").unwrap().unwrap())
+        .unwrap();
+    let tree_field = tree.schema().field_named(b"value").unwrap().unwrap();
+    let tree_plan = tree.prepare(&tree_field).unwrap();
+    let ntuple = file
+        .open_rntuple(&keys.key_latest(b"modern").unwrap().unwrap())
+        .unwrap();
+    let ntuple_field = ntuple.schema().field_named(b"value").unwrap().unwrap();
+    let ntuple_plan = ntuple.prepare(&ntuple_field).unwrap();
+    let mut reader = ntuple_plan.reader(0..1, 1, 32).unwrap();
+    let legacy = tree_plan
+        .reader(0..tree_entries as u64, tree_entries, tree_entries * 4)
+        .unwrap()
+        .try_next_batch()
+        .unwrap()
+        .unwrap();
+    assert_eq!(legacy.entry_range(), 0..tree_entries as u64);
+    let budget = file.memory_budget();
+    let limit = budget.snapshot().retained_bytes;
+    budget.set_limit(limit).unwrap();
+    assert_eq!(
+        reader.try_next_batch().err().unwrap().kind,
+        ErrorKind::ResourceLimit
+    );
+    assert_eq!(reader.next_entry(), 0);
+    assert_eq!(budget.snapshot().retained_bytes, limit);
+    assert_eq!(legacy.column(&tree_field).unwrap().as_i32().unwrap()[0], 37);
+    drop(legacy);
+
+    let batch = reader.try_next_batch().unwrap().unwrap();
+    assert_eq!(batch.entry_range(), 0..1);
+    assert_eq!(
+        batch
+            .column(&ntuple_field)
+            .unwrap()
+            .as_bytes()
+            .unwrap()
+            .row(0)
+            .unwrap(),
+        value
+    );
+    assert_eq!(budget.snapshot().limit_bytes, limit);
 }
 
 #[test]

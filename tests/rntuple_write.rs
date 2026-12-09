@@ -250,21 +250,33 @@ fn group_index_pressure_is_recoverable_and_finish_uses_preallocated_storage() {
     )
     .unwrap();
     let budget = writer.memory_budget();
-    let initial = writer.accounting();
-    budget.set_limit(initial.retained_bytes).unwrap();
+    writer.append(&[1, 2]).unwrap();
+    let first_group = writer.accounting().retained_bytes;
+    writer.append(&[3, 4]).unwrap();
+    let before = writer.accounting();
+    let group_bytes = before.retained_bytes - first_group;
+    assert!(group_bytes > 0);
+
+    // Even with enough room for the net growth, the existing index and its
+    // replacement must both fit until the old groups have been copied.
+    budget
+        .set_limit(before.retained_bytes + 2 * group_bytes)
+        .unwrap();
     let writes = sink.0.write_calls.get();
-    let error = writer.append(&[1, 2, 3, 4, 5]).unwrap_err();
+    let error = writer.append(&[5]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::ResourceLimit);
     assert_eq!(writer.state(), WriterState::Open);
-    assert_eq!(writer.entries(), 0);
+    assert_eq!(writer.entries(), 4);
     assert_eq!(sink.0.write_calls.get(), writes);
-    assert_eq!(writer.accounting().retained_bytes, initial.retained_bytes);
-    budget.set_limit(initial.limit_bytes).unwrap();
-    writer.append(&[1, 2, 3, 4, 5]).unwrap();
-    assert!(sink.0.write_calls.get() > writes);
-    budget
-        .set_limit(writer.accounting().retained_bytes)
-        .unwrap();
+    assert_eq!(writer.accounting().retained_bytes, before.retained_bytes);
+
+    budget.set_limit(before.limit_bytes).unwrap();
+    writer.append(&[5]).unwrap();
+    let after = writer.accounting();
+    assert!(after.peak_bytes > before.peak_bytes);
+    assert!(after.peak_bytes > after.retained_bytes);
+    assert!(after.peak_bytes <= after.limit_bytes);
+    budget.set_limit(after.retained_bytes).unwrap();
     let finished = writer.finish().unwrap();
     assert_eq!(finished.entries, 5);
     assert_eq!(inspect_entries(sink.0.bytes.borrow().get_ref().clone()), 5);

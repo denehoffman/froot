@@ -71,6 +71,74 @@ fn cancellation_during_a_read_keeps_the_previous_batch_and_next_entry() {
 }
 
 #[test]
+fn cancellation_during_an_rntuple_attribute_read_releases_reader_work() {
+    let cancellation = CancellationToken::new();
+    let source = CancelOnRead {
+        source: MemorySource::new(include_bytes!("fixtures/rntuple_attributes/producer.root")),
+        cancellation: cancellation.clone(),
+        armed: Cell::new(false),
+        calls: Cell::new(0),
+    };
+    let file = RootFile::from_source(
+        source,
+        ReadOptions::with_budget(196_608)
+            .unwrap()
+            .with_cancellation(cancellation),
+    )
+    .unwrap();
+    let keys = file.key_catalog();
+    let key = keys.key_latest(b"events").unwrap().unwrap();
+    let ntuple = file.open_rntuple(&key).unwrap();
+    let set = ntuple.open_attribute_set("monitor").unwrap().unwrap();
+    let mut reader = set.reader(0..2, 1, 4096).unwrap();
+    let previous = reader.try_next_batch().unwrap().unwrap();
+    let retained = file.accounting().retained_bytes;
+    let calls = file.source().calls.get();
+    file.source().armed.set(true);
+
+    let error = reader.try_next_batch().err().unwrap();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert_eq!(error.read_context.unwrap().entries, Some(1..2));
+    assert_eq!(reader.next_entry(), 1);
+    assert!(reader.try_next_batch().unwrap().is_none());
+    assert_eq!(file.source().calls.get(), calls + 1);
+    assert!(file.accounting().retained_bytes < retained);
+    assert_eq!(previous.range(0).unwrap(), 0..0);
+    let records = previous.records();
+    let code = records.field_named(b"code").unwrap().unwrap();
+    assert_eq!(records.row(0).unwrap().i32(&code).unwrap(), 100);
+}
+
+#[test]
+fn cancellation_takes_precedence_over_rntuple_batch_pressure() {
+    let cancellation = CancellationToken::new();
+    let file = RootFile::from_source(
+        MemorySource::new(include_bytes!("fixtures/rntuple_strings/producer.root")),
+        ReadOptions::with_budget(64_000)
+            .unwrap()
+            .with_cancellation(cancellation.clone()),
+    )
+    .unwrap();
+    let keys = file.key_catalog();
+    let ntuple = file
+        .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    let field = ntuple.schema().field_named(b"value").unwrap().unwrap();
+    let mut reader = ntuple.prepare(&field).unwrap().reader(3..5, 1, 32).unwrap();
+    let previous = reader.try_next_batch().unwrap().unwrap();
+    let budget = file.memory_budget();
+    budget.set_limit(file.accounting().retained_bytes).unwrap();
+    cancellation.cancel();
+
+    let error = reader.try_next_batch().err().unwrap();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert_eq!(error.read_context.unwrap().entries, Some(4..5));
+    assert_eq!(reader.next_entry(), 4);
+    assert!(reader.try_next_batch().unwrap().is_none());
+    assert_eq!(previous.entry_range(), 3..4);
+}
+
+#[test]
 fn cancellation_discards_the_projection_cache_but_keeps_retained_batches() {
     let cancellation = CancellationToken::new();
     let file = RootFile::from_source(

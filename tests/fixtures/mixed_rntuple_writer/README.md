@@ -7,9 +7,14 @@ attribute range. The attribute anchor is reachable from the owner footer and
 absent from both directory key lists. A separate file checks a TTree and an
 RNTuple with the same literal name in different key cycles.
 
-The Rust tests exercise owner-budget pressure and retry, aggregate entry
-receipts, and common path publication. The [sparse mixed-width workload](../ttree_large/README.md)
-checks the same writer beyond 4 GiB. The [pinned discovery corpus](../rntuple_discovery/README.md)
+The Rust tests exercise native, streamed, and linked-attribute reads and writes
+under the same owner budget. Releasing a retained TTree batch lets an oversized
+RNTuple value be retried under the same limit. The writer tests cover old and
+replacement cluster indexes sharing the budget during growth, then finish with
+only the storage already reserved. The path tests check that a linked attribute
+set is readable after publication and that a cancelled finish leaves the target
+absent. The [sparse mixed-width workload](../ttree_large/README.md) checks the
+same writer beyond 4 GiB. The [pinned discovery corpus](../rntuple_discovery/README.md)
 includes a ROOT-produced file containing both dataset types and a named object.
 
 ```sh

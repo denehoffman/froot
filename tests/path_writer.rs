@@ -110,8 +110,24 @@ fn mixed_path_publication_requires_a_successful_common_finish() {
                 ))],
             )
             .unwrap();
+        writer
+            .create_rntuple_attribute_set(&rntuple, b"quality", &fields)
+            .unwrap();
+        writer
+            .append_rntuple_attribute(
+                &rntuple,
+                b"quality",
+                0,
+                2,
+                &[RNTupleInput::Native(FieldValues::Scalar(
+                    PrimitiveSlice::I32(&[42]),
+                ))],
+            )
+            .unwrap();
         writer.flush().unwrap();
         assert!(!path.exists());
+        let budget = writer.memory_budget();
+        budget.set_limit(budget.snapshot().retained_bytes).unwrap();
         if cancel {
             token.cancel();
             let error = writer.finish().err().unwrap();
@@ -124,12 +140,22 @@ fn mixed_path_publication_requires_a_successful_common_finish() {
             assert_eq!(read_values(&path), [3, 5]);
             let file = RootFile::open(path, ReadOptions::with_budget(200_000).unwrap()).unwrap();
             let keys = file.key_catalog();
-            assert_eq!(
-                file.open_rntuple(&keys.key_latest(b"modern").unwrap().unwrap())
-                    .unwrap()
-                    .entries(),
-                2
-            );
+            let ntuple = file
+                .open_rntuple(&keys.key_latest(b"modern").unwrap().unwrap())
+                .unwrap();
+            assert_eq!(ntuple.entries(), 2);
+            assert!(keys.key_latest(b"quality").unwrap().is_none());
+            let set = ntuple.open_attribute_set("quality").unwrap().unwrap();
+            let batch = set
+                .reader(0..1, 1, 4096)
+                .unwrap()
+                .try_next_batch()
+                .unwrap()
+                .unwrap();
+            assert_eq!(batch.range(0).unwrap(), 0..2);
+            let records = batch.records();
+            let value = records.field_named(b"value").unwrap().unwrap();
+            assert_eq!(records.row(0).unwrap().i32(&value).unwrap(), 42);
         }
     }
 }

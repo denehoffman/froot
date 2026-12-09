@@ -251,6 +251,9 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             }
             Err(mut error) => {
                 self.failed = error.kind != ErrorKind::ResourceLimit;
+                if self.failed {
+                    self.composite_tails = None;
+                }
                 error.read_context = Some(ReadContext {
                     dataset_key_offset: self.ntuple.key_offset,
                     field_index: Some(self.field.index),
@@ -263,6 +266,9 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
     }
 
     fn decode(&self, count: usize) -> Result<(EventBatch, Progress), Error> {
+        self.ntuple
+            .file
+            .check_cancelled("decoding RNTuple batch", self.ntuple.key_offset)?;
         let entries = self.next..self.next + count as u64;
         if self.attribute_read.is_some() {
             return self.decode_composite(entries);
