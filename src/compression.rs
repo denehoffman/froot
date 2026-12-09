@@ -233,28 +233,29 @@ pub(crate) fn expand(
     origin: u64,
     token: Option<&CancellationToken>,
 ) -> Result<BudgetBuffer, Error> {
-    expand_unit(stored, prefix, logical_body, budget, origin, token, false)
+    let expanded = expand_unit(&stored, prefix, logical_body, budget, origin, token, false)?;
+    Ok(expanded.unwrap_or(stored))
 }
 
 pub(crate) fn expand_rntuple(
-    stored: BudgetBuffer,
+    stored: &BudgetBuffer,
     logical_body: usize,
     budget: &MemoryBudget,
     origin: u64,
     token: Option<&CancellationToken>,
-) -> Result<BudgetBuffer, Error> {
+) -> Result<Option<BudgetBuffer>, Error> {
     expand_unit(stored, 0, logical_body, budget, origin, token, true)
 }
 
 fn expand_unit(
-    stored: BudgetBuffer,
+    stored: &BudgetBuffer,
     prefix: usize,
     logical_body: usize,
     budget: &MemoryBudget,
     origin: u64,
     token: Option<&CancellationToken>,
     require_shrinking_blocks: bool,
-) -> Result<BudgetBuffer, Error> {
+) -> Result<Option<BudgetBuffer>, Error> {
     cancellation::check(token, "opening ROOT record", origin)?;
     let bad = |reason| Error::new(ErrorKind::Malformed, reason, origin, stored.len() as u64);
     let input = stored
@@ -262,7 +263,7 @@ fn expand_unit(
         .get(prefix..)
         .ok_or_else(|| bad("ROOT record prefix exceeds extent"))?;
     if input.len() == logical_body {
-        return Ok(stored);
+        return Ok(None);
     }
     if input.is_empty() || input.len() > logical_body {
         return Err(bad("inconsistent ROOT record stored and logical extents"));
@@ -310,7 +311,7 @@ fn expand_unit(
     decoded.as_mut_slice()[..prefix].copy_from_slice(&stored.as_slice()[..prefix]);
     decode(blocks, &mut decoded.as_mut_slice()[prefix..], budget, token)?;
     cancellation::check(token, "completing ROOT decompression", origin)?;
-    Ok(decoded)
+    Ok(Some(decoded))
 }
 
 fn decode(
@@ -542,10 +543,10 @@ impl ZlibEncoder {
         output: &mut [u8],
         offset: u64,
         token: Option<&CancellationToken>,
-        _budget: &MemoryBudget,
-        _options: ParallelOptions,
+        _limits: (&MemoryBudget, ParallelOptions),
+        require_shrinking_blocks: bool,
     ) -> Result<Option<usize>, Error> {
-        self.encode(input, output, offset, token)
+        self.encode_unit(input, output, offset, token, require_shrinking_blocks)
     }
 }
 

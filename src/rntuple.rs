@@ -7,6 +7,7 @@ mod index;
 mod layout;
 pub(crate) mod native;
 mod pages;
+mod parallel;
 mod projection;
 mod read;
 mod read_schema;
@@ -227,6 +228,7 @@ struct PageSource<'a, S> {
     groups: &'a [RNTupleClusterGroup],
     metadata_extents: &'a [RNTupleEnvelopeExtent],
     key_offset: u64,
+    fetch: Option<&'a parallel::PageFetch<S>>,
 }
 
 fn groups_for(
@@ -353,6 +355,7 @@ impl<S: ByteSource> RNTuple<'_, S> {
             groups: self.groups.as_slice(),
             metadata_extents: self.metadata_extents.as_slice(),
             key_offset: self.key_offset,
+            fetch: None,
         }
     }
 }
@@ -416,6 +419,7 @@ fn open_dataset<'a, S: ByteSource>(
         groups: groups.groups.as_slice(),
         metadata_extents: groups.metadata_extents.as_slice(),
         key_offset: origin.key_offset,
+        fetch: None,
     };
     let read_schema = ReadSchema::build(&pages, streamer_info, entries, registry, attribute_user)?;
     file.check_cancelled("completing RNTuple discovery", origin.key_offset)?;

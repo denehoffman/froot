@@ -21,9 +21,10 @@ impl ZlibEncoder {
         output: &mut [u8],
         offset: u64,
         token: Option<&CancellationToken>,
-        budget: &MemoryBudget,
-        options: ParallelOptions,
+        limits: (&MemoryBudget, ParallelOptions),
+        require_shrinking_blocks: bool,
     ) -> Result<Option<usize>, Error> {
+        let (budget, options) = limits;
         let worker_bytes = size_of::<Option<BlockWorker>>()
             + parallel::HANDLE_BYTES
             + ZLIB_WORKSPACE
@@ -33,7 +34,7 @@ impl ZlibEncoder {
             .min(input.len().div_ceil(ZLIB_BLOCK))
             .min(options.available(budget) / worker_bytes);
         if count < 2 {
-            return self.encode(input, output, offset, token);
+            return self.encode_unit(input, output, offset, token, require_shrinking_blocks);
         }
         cancellation::check(token, "preparing zlib compression workers", offset)?;
         let mut workers = BudgetArray::empty_slots(budget, count)?;
@@ -64,11 +65,13 @@ impl ZlibEncoder {
                 });
             parallel::run(budget, jobs, token, offset)?;
             cancellation::check(token, "assembling ROOT zlib blocks", offset)?;
-            for worker in active.iter().flatten() {
+            for (worker, chunk) in active.iter().flatten().zip(wave.chunks(ZLIB_BLOCK)) {
                 let Some(written) = worker.written else {
                     return Ok(None);
                 };
-                if used.saturating_add(written) >= smaller_than {
+                if (require_shrinking_blocks && written >= chunk.len())
+                    || used.saturating_add(written) >= smaller_than
+                {
                     return Ok(None);
                 }
                 output[used..used + written].copy_from_slice(&worker.output.as_slice()[..written]);

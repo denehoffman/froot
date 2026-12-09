@@ -67,6 +67,7 @@ impl ZlibOutput {
             offset,
             token,
             self.parallel,
+            false,
         )
     }
 
@@ -76,12 +77,15 @@ impl ZlibOutput {
         offset: u64,
         token: Option<&CancellationToken>,
     ) -> Result<&'a [u8], Error> {
-        let target = output_span(&mut self.buffer, input.len(), offset)?;
-        let stored = self.codec.encode_rntuple(input, target, offset, token)?;
-        Ok(match stored {
-            Some(length) => &target[..length],
-            None => input,
-        })
+        encode(
+            &mut self.codec,
+            &mut self.buffer,
+            input,
+            offset,
+            token,
+            self.parallel,
+            true,
+        )
     }
 }
 
@@ -97,13 +101,20 @@ fn encode<'a>(
     offset: u64,
     token: Option<&CancellationToken>,
     parallel: Option<ParallelOptions>,
+    require_shrinking_blocks: bool,
 ) -> Result<&'a [u8], Error> {
     let parallel = parallel.map(|options| (options, buffer.budget().clone()));
     let target = output_span(buffer, input.len(), offset)?;
     let result = match parallel {
-        Some((options, budget)) => {
-            codec.encode_parallel(input, target, offset, token, &budget, options)?
-        }
+        Some((options, budget)) => codec.encode_parallel(
+            input,
+            target,
+            offset,
+            token,
+            (&budget, options),
+            require_shrinking_blocks,
+        )?,
+        None if require_shrinking_blocks => codec.encode_rntuple(input, target, offset, token)?,
         None => codec.encode(input, target, offset, token)?,
     };
     Ok(match result {
@@ -332,6 +343,7 @@ impl KeyRecord<'_> {
                 offset,
                 destination.sink.cancellation(),
                 compression.parallel,
+                false,
             )?;
             let size = PayloadSize {
                 decoded: self.decoded,

@@ -3,14 +3,16 @@ use super::{
     attributes::AttributeRead,
     columns::belongs_to,
     composites::{self, ColumnTail},
-    pages::{Page, PageBuffer, PageList},
+    pages::{Page, PageList},
+    parallel::{OrderedPages, PageFetch},
     projection::MemberProjection,
     read_schema::{FixedSelection, Selection},
     strings::{self, PageTails},
 };
 use crate::{
-    Error, ErrorKind, EventBatch, FieldHandle, MemoryBudget, ReadContext, Reservation,
-    batch::fit_batch, io::ByteSource, primitive::PrimitiveColumn, resources::BudgetArray,
+    Error, ErrorKind, EventBatch, FieldHandle, MemoryBudget, ParallelOptions, ReadContext,
+    Reservation, batch::fit_batch, io::ByteSource, primitive::PrimitiveColumn,
+    resources::BudgetArray,
 };
 use std::{ops::Range, rc::Rc};
 
@@ -190,10 +192,49 @@ impl<'r, 'a, S: ByteSource> RNTuplePreparedRead<'r, 'a, S> {
             previous_pages: PageTails::default(),
             composite_tails: None,
             attribute_read: None,
+            fetch: None,
             byte_target,
             failed: false,
             _charge: charge,
         })
+    }
+}
+
+impl<'r, 'a, S: ByteSource + Send + Sync> RNTuplePreparedRead<'r, 'a, S> {
+    /// Fetch selected pages for native fixed, byte, or ROOT-streamed fields.
+    /// The source must support shared worker reads. Codec plans, expansion and
+    /// ordered publication stay on the calling thread.
+    ///
+    /// ```compile_fail
+    /// use froot::{ParallelOptions, RNTuplePreparedRead, io::MemorySource};
+    /// use std::rc::Rc;
+    ///
+    /// fn read(plan: &RNTuplePreparedRead<'_, '_, MemorySource<Rc<[u8]>>>) {
+    ///     let options = ParallelOptions::new(2, 4096).unwrap();
+    ///     let _reader = plan.parallel_reader(0..4, 4, 128, options);
+    /// }
+    /// ```
+    pub fn parallel_reader(
+        &self,
+        range: Range<u64>,
+        event_cap: usize,
+        byte_target: usize,
+        options: ParallelOptions,
+    ) -> Result<RNTupleBatchReader<'r, 'a, S>, Error> {
+        if !matches!(
+            self.selection,
+            Selection::Fixed(_) | Selection::Bytes(_) | Selection::Streamed(..)
+        ) {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "parallel fetch requires a native fixed, byte or streamed RNTuple field",
+                self.ntuple.key_offset,
+                0,
+            ));
+        }
+        let mut reader = self.reader(range, event_cap, byte_target)?;
+        reader.fetch = Some(PageFetch::new(options));
+        Ok(reader)
     }
 }
 
@@ -209,6 +250,7 @@ pub struct RNTupleBatchReader<'r, 'a, S> {
     previous_pages: PageTails,
     composite_tails: Option<BudgetArray<Option<ColumnTail>>>,
     pub(super) attribute_read: Option<AttributeRead>,
+    fetch: Option<PageFetch<S>>,
     byte_target: usize,
     failed: bool,
     _charge: Reservation,
@@ -273,12 +315,14 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         if self.attribute_read.is_some() {
             return self.decode_composite(entries);
         }
+        let mut source = self.ntuple.page_source();
+        source.fetch = self.fetch.as_ref();
         match self.selection {
             Selection::Fixed(fixed) => self
                 .decode_fixed(count, entries, fixed)
                 .map(|(batch, tails)| (batch, Progress::Leaf(tails))),
             Selection::Bytes(columns) => strings::decode(
-                self.ntuple,
+                &source,
                 &self.field,
                 entries,
                 self.byte_target,
@@ -287,7 +331,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             )
             .map(|(batch, tails)| (batch, Progress::Leaf(tails))),
             Selection::Streamed(columns, index) => strings::decode_streamed(
-                self.ntuple,
+                &source,
                 &self.field,
                 entries,
                 self.byte_target,
@@ -358,8 +402,8 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         }
         let charge = EventBatch::reserve_control(&budget)?;
         let mut values = PrimitiveColumn::new(&budget, fixed.native.primitive, element_count)?;
-        let mut packed = PageBuffer::default();
-        for &page in pages {
+        let mut packed = OrderedPages::new(file, self.fetch.as_ref());
+        for (index, &page) in pages.iter().enumerate() {
             if page.is_zero() {
                 continue;
             }
@@ -368,7 +412,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                 .expect("bound active scalar encoding");
             let first = elements.start.max(page.first);
             let last = elements.end.min(page.end);
-            let decoded = packed.read(file, page)?;
+            let decoded = packed.read(&pages[index..])?;
             let from = (first - page.first) as usize;
             let to = (last - page.first) as usize;
             native.unpack(

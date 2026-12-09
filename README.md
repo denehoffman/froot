@@ -1136,7 +1136,7 @@ releases pending output storage. Terminal abort or finish reports
 with the bytes it received. If cancellation arrives during a successful path
 publication, the error reports the published file and preserves it.
 
-## Bounded parallel TTree work
+## Bounded parallel reads and compression
 
 Reads and writes use a single worker by default. For an ordinary primitive
 branch, use `PreparedRead::parallel_reader` with `ParallelOptions`. The
@@ -1144,13 +1144,20 @@ source must implement `Send + Sync`. Workers fetch complete baskets into
 independent buffers, and the caller thread validates, decodes, and publishes
 batches in entry order. Use `reader` for projections and custom decoder plans.
 
-For zlib output, set `WriteOptions::with_parallel_compression` with the same
-worker and byte limits. Workers compress independently framed blocks. Record
+For native scalar, fixed-array, byte string, and ROOT-streamed RNTuple fields,
+use `RNTuplePreparedRead::parallel_reader`. A `Send + Sync` source supplies
+page bytes to bounded workers, which verify the stored checksums. Page
+decompression, custom class decoding, and ordered batch publication stay on
+the caller thread. Composite projections and linked attributes use `reader`.
+
+For zlib output, set `WriteOptions::with_parallel_compression` for TTree and
+coordinated files, or `RNTupleWriteOptions::with_parallel_compression` for a
+standalone RNTuple. Workers compress independently framed blocks. Record
 encoding, cursor writes, and file finalization stay on the caller thread, so
 sequential encoders and destinations remain usable.
 
 Both routes admit worker storage through the file's memory budget before
-launch. The worker count caps each group of in-flight blocks or baskets. The
+launch. The worker count caps each group of in-flight blocks, baskets, or pages. The
 byte limit also covers completed results waiting to be consumed. Optional
 parallel work gives way to sequential execution under memory pressure. A
 cancelled or failed group releases unpublished work after its running calls

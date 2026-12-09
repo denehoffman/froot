@@ -1,7 +1,8 @@
 use super::{
-    BYTE_COLUMN, CHAR_COLUMN, PageSource, RNTuple, RNTupleEnvelopeExtent, groups_for,
+    BYTE_COLUMN, CHAR_COLUMN, PageSource, RNTupleEnvelopeExtent, groups_for,
     index::IndexEncoding,
-    pages::{Cluster, Page, PageBuffer, PageList},
+    pages::{Cluster, Page, PageList},
+    parallel::OrderedPages,
     read_schema::ByteColumns,
 };
 use crate::{
@@ -36,16 +37,16 @@ impl PageTails {
 }
 
 pub(super) fn decode<S: ByteSource>(
-    ntuple: &RNTuple<'_, S>,
+    source: &PageSource<'_, S>,
     field: &FieldHandle,
     entries: Range<u64>,
     byte_target: usize,
     columns: ByteColumns,
     tails: PageTails,
 ) -> Result<(EventBatch, PageTails), Error> {
-    let charge = EventBatch::reserve_control(&ntuple.file.memory_budget())?;
+    let charge = EventBatch::reserve_control(&source.file.memory_budget())?;
     let (batch, tails) = read_batch(
-        &ntuple.page_source(),
+        source,
         entries,
         byte_target,
         columns,
@@ -53,9 +54,9 @@ pub(super) fn decode<S: ByteSource>(
         tails,
         |_| Ok(()),
     )?;
-    ntuple
+    source
         .file
-        .check_cancelled("publishing RNTuple byte strings", ntuple.key_offset)?;
+        .check_cancelled("publishing RNTuple byte strings", source.key_offset)?;
     Ok((
         EventBatch::bytes(
             field.clone(),
@@ -69,7 +70,7 @@ pub(super) fn decode<S: ByteSource>(
 }
 
 pub(super) fn decode_streamed<S: ByteSource>(
-    ntuple: &RNTuple<'_, S>,
+    source: &PageSource<'_, S>,
     field: &FieldHandle,
     entries: Range<u64>,
     byte_target: usize,
@@ -77,12 +78,12 @@ pub(super) fn decode_streamed<S: ByteSource>(
     decoder: &PreparedDecoder,
     tails: PageTails,
 ) -> Result<(EventBatch, PageTails), Error> {
-    let budget = ntuple.file.memory_budget();
+    let budget = source.file.memory_budget();
     let charge = EventBatch::reserve_control(&budget)?;
     let rows = (entries.end - entries.start) as usize;
     let mut storage = RecordStorage::new_field(&budget, field.schema(), field.index, rows)?;
     let (_, tails) = read_batch(
-        &ntuple.page_source(),
+        source,
         entries.clone(),
         byte_target,
         columns,
@@ -90,7 +91,7 @@ pub(super) fn decode_streamed<S: ByteSource>(
         tails,
         |chunk| {
             for (local, bounds) in chunk.offsets.windows(2).enumerate() {
-                ntuple
+                source
                     .file
                     .check_cancelled("decoding RNTuple streamed field", chunk.extent.offset)?;
                 let row = chunk.first_row + local;
@@ -101,13 +102,13 @@ pub(super) fn decode_streamed<S: ByteSource>(
                     .run(
                         &mut wire,
                         &mut output.record(field.name())?,
-                        Some(ntuple.key_offset),
+                        Some(source.key_offset),
                     )
                     .and_then(|()| wire.finish())
                     .map_err(|error| {
                         decoder.annotate(
                             chunk.attribute(bounds[0]..bounds[1], error),
-                            Some(ntuple.key_offset),
+                            Some(source.key_offset),
                             "RNTuple streamed field",
                         )
                     })?;
@@ -116,9 +117,9 @@ pub(super) fn decode_streamed<S: ByteSource>(
         },
     )?;
     crate::value::validate(&mut storage)?;
-    ntuple
+    source
         .file
-        .check_cancelled("publishing RNTuple streamed field", ntuple.key_offset)?;
+        .check_cancelled("publishing RNTuple streamed field", source.key_offset)?;
     Ok((
         EventBatch::records(
             field.clone(),
@@ -390,22 +391,32 @@ impl ByteBatch {
         self.data.resize(used)?;
         let pages = data.pages.as_slice();
         if !selected.is_empty() {
-            let mut packed = PageBuffer::default();
             let first_page = pages.partition_point(|page| page.end <= selected.start);
-            for &page in &pages[first_page..] {
+            let end_page = pages.partition_point(|page| page.first < selected.end);
+            let selected_pages = &pages[first_page..end_page];
+            // Admit only the prefix that agrees with the incoming tails. A
+            // checksum or I/O error in that prefix still takes precedence.
+            let conflict = selected_pages
+                .iter()
+                .enumerate()
+                .find_map(|(index, &page)| tails.check(page).err().map(|error| (index, error)));
+            let admitted = &selected_pages[..conflict
+                .as_ref()
+                .map_or(selected_pages.len(), |(index, _)| *index)];
+            let mut packed = OrderedPages::new(file, source.fetch);
+            for (index, &page) in admitted.iter().enumerate() {
                 let start = page.first.max(selected.start);
                 let end = page.end.min(selected.end);
-                if start >= end {
-                    break;
-                }
-                tails.check(page)?;
-                let wire = packed.read(file, page)?;
+                let wire = packed.read(&admitted[index..])?;
                 let output = batch_start + (start - selected.start) as usize
                     ..batch_start + (end - selected.start) as usize;
                 self.data.as_mut_slice()[output].copy_from_slice(
                     &wire[(start - page.first) as usize..(end - page.first) as usize],
                 );
                 tails.bytes = Some(page);
+            }
+            if let Some((_, error)) = conflict {
+                return Err(error);
             }
         }
         tails.index = Some(last_index);

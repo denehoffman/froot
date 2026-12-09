@@ -14,9 +14,9 @@ use super::{
 };
 use crate::{
     Accounting, BudgetBuffer, CancellationToken, EncodeTarget, EncoderRegistry, Error, ErrorKind,
-    FieldValues, MemoryBudget, MetadataClass, PrimitiveSlice, PrimitiveType, RNTupleColumnId,
-    RNTupleFieldId, RNTuplePhysicalColumn, RNTupleStreamedClass, ReadOptions, RecordColumns,
-    Reservation, Schema, Shape,
+    FieldValues, MemoryBudget, MetadataClass, ParallelOptions, PrimitiveSlice, PrimitiveType,
+    RNTupleColumnId, RNTupleFieldId, RNTuplePhysicalColumn, RNTupleStreamedClass, ReadOptions,
+    RecordColumns, Reservation, Schema, Shape,
     resources::BudgetArray,
     rntuple::{CHAR_COLUMN, INDEX64_COLUMN, SWITCH_COLUMN, native::Native},
 };
@@ -40,6 +40,7 @@ pub struct RNTupleWriteOptions {
     page_entries: usize,
     cluster_entries: usize,
     compression: WriteCompression,
+    parallel_compression: Option<ParallelOptions>,
     durability: Durability,
     cancellation: Option<CancellationToken>,
 }
@@ -55,6 +56,7 @@ impl RNTupleWriteOptions {
             page_entries,
             cluster_entries,
             compression: WriteCompression::Raw,
+            parallel_compression: None,
             durability: Durability::Flushed,
             cancellation: None,
         })
@@ -66,6 +68,13 @@ impl RNTupleWriteOptions {
     /// Header, footer, and page-list envelopes are written raw.
     pub fn with_compression(mut self, compression: WriteCompression) -> Self {
         self.compression = compression;
+        self
+    }
+
+    /// Compress independently framed zlib page blocks with bounded workers.
+    /// Packing values and writing the destination stay on the caller thread.
+    pub fn with_parallel_compression(mut self, options: ParallelOptions) -> Self {
+        self.parallel_compression = Some(options);
         self
     }
 
@@ -523,7 +532,11 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             check_supplied_durability(options.durability, sync.is_some())?;
             check_empty(&mut destination)?;
             let budget = crate::capacity::resolve(options.memory)?;
-            let mut zlib = super::open_compression(&budget, options.compression, None)?;
+            let mut zlib = super::open_compression(
+                &budget,
+                options.compression,
+                options.parallel_compression,
+            )?;
             let prepared = Self::prepare_dataset(
                 name,
                 fields.clone(),

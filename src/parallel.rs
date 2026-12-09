@@ -3,7 +3,7 @@ use crate::{
 };
 use std::thread::{self, ScopedJoinHandle};
 
-/// Limits optional TTree work to one in-flight unit per worker and a separate
+/// Limits optional work to one in-flight unit per worker and a separate
 /// byte limit. Every unit is also admitted against the file owner's budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParallelOptions {
@@ -53,14 +53,14 @@ where
         let mut workers = BudgetArray::empty_slots(budget, jobs.len())?;
         let mut launch_error = None;
         for (slot, job) in workers.as_mut_slice().iter_mut().zip(jobs) {
-            if let Err(error) = cancellation::check(token, "launching TTree worker", offset) {
+            if let Err(error) = cancellation::check(token, "launching ROOT worker", offset) {
                 launch_error = Some(error);
                 break;
             }
             match thread::Builder::new().spawn_scoped(scope, job) {
                 Ok(worker) => *slot = Some(worker),
                 Err(cause) => {
-                    launch_error = Some(Error::io("launching TTree worker", offset, 0, cause));
+                    launch_error = Some(Error::io("launching ROOT worker", offset, 0, cause));
                     break;
                 }
             }
@@ -70,7 +70,7 @@ where
             let result = worker.join().unwrap_or_else(|_| {
                 Err(Error::new(
                     ErrorKind::Configuration,
-                    "TTree worker panicked",
+                    "ROOT worker panicked",
                     offset,
                     0,
                 ))

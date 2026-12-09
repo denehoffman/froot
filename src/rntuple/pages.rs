@@ -501,38 +501,67 @@ impl Page {
 
     pub(super) fn read<S: ByteSource>(self, file: &RootFile<S>) -> Result<BudgetBuffer, Error> {
         let budget = file.memory_budget();
-        let Some(location) = self.location else {
+        let Some((offset, size)) = self.stored_extent() else {
             return budget.allocate_buffer(0);
         };
-        let decoded = usize::try_from(self.packed_len()).map_err(|_| {
+        let decoded = self.decoded_size()?;
+        let mut stored = budget.allocate_at(size, "RNTuple page", offset)?;
+        self.read_stored(stored.as_mut_slice(), |offset, buffer, context| {
+            file.read_at(offset, buffer, context)
+        })?;
+        let expanded = self.expand(file, &stored, decoded)?;
+        Ok(expanded.unwrap_or(stored))
+    }
+
+    pub(super) fn stored_extent(self) -> Option<(u64, usize)> {
+        self.location
+            .map(|location| (location.offset, location.stored.get() as usize))
+    }
+
+    pub(super) fn read_stored(
+        self,
+        stored: &mut [u8],
+        mut read: impl FnMut(u64, &mut [u8], &'static str) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let location = self.location.expect("stored RNTuple page");
+        read(location.offset, stored, "RNTuple page")?;
+        if location.checksummed {
+            let mut checksum = [0; 8];
+            read(
+                location.offset + u64::from(location.stored.get()),
+                &mut checksum,
+                "RNTuple page checksum",
+            )?;
+            if xxh3_64(stored) != u64::from_le_bytes(checksum) {
+                return Err(self.malformed("RNTuple sealed page checksum mismatch"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn decoded_size(self) -> Result<usize, Error> {
+        let location = self.location.expect("stored RNTuple page");
+        usize::try_from(self.packed_len()).map_err(|_| {
             Error::new(
                 ErrorKind::ResourceLimit,
                 "decoded RNTuple page size",
                 location.offset,
                 location.sealed_bytes(),
             )
-        })?;
-        let mut stored = budget.allocate_at(
-            location.stored.get() as usize,
-            "RNTuple page",
-            location.offset,
-        )?;
-        file.read_at(location.offset, stored.as_mut_slice(), "RNTuple page")?;
-        if location.checksummed {
-            let mut checksum = [0; 8];
-            file.read_at(
-                location.offset + u64::from(location.stored.get()),
-                &mut checksum,
-                "RNTuple page checksum",
-            )?;
-            if xxh3_64(stored.as_slice()) != u64::from_le_bytes(checksum) {
-                return Err(self.malformed("RNTuple sealed page checksum mismatch"));
-            }
-        }
+        })
+    }
+
+    pub(super) fn expand<S: ByteSource>(
+        self,
+        file: &RootFile<S>,
+        stored: &BudgetBuffer,
+        decoded: usize,
+    ) -> Result<Option<BudgetBuffer>, Error> {
+        let location = self.location.expect("stored RNTuple page");
         crate::compression::expand_rntuple(
             stored,
             decoded,
-            &budget,
+            &file.memory_budget(),
             location.offset,
             file.cancellation(),
         )
@@ -554,6 +583,14 @@ impl PageBuffer {
         file: &RootFile<S>,
         page: Page,
     ) -> Result<&[u8], Error> {
+        self.read_with(page, || page.read(file))
+    }
+
+    pub(super) fn read_with(
+        &mut self,
+        page: Page,
+        load: impl FnOnce() -> Result<BudgetBuffer, Error>,
+    ) -> Result<&[u8], Error> {
         if page.is_zero() {
             return Ok(&[]);
         }
@@ -563,7 +600,7 @@ impl PageBuffer {
             .is_some_and(|(saved, _)| saved.shares_storage(page))
         {
             self.0 = None;
-            self.0 = Some((page, page.read(file)?));
+            self.0 = Some((page, load()?));
         }
         Ok(self.0.as_ref().unwrap().1.as_slice())
     }

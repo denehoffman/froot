@@ -1,9 +1,13 @@
 use froot::{
-    ErrorKind, FieldValues, PrimitiveSlice, PrimitiveType, RNTupleFieldTarget, RNTupleInput,
-    RNTupleWriteField, RNTupleWriteOptions, RNTupleWriter, ReadOptions, RootFile, Shape,
-    io::MemorySource,
+    ErrorKind, FieldValues, ParallelOptions, PrimitiveSlice, PrimitiveType, RNTupleFieldTarget,
+    RNTupleInput, RNTupleWriteField, RNTupleWriteOptions, RNTupleWriter, ReadOptions, RootFile,
+    Shape,
+    io::{ByteSource, MemorySource},
 };
-use std::io::Cursor;
+use std::{
+    io::{self, Cursor},
+    sync::atomic::{AtomicBool, Ordering},
+};
 use xxhash_rust::xxh3::xxh3_64;
 
 const PRODUCER: &[u8] = include_bytes!("fixtures/rntuple_strings/producer.root");
@@ -187,6 +191,78 @@ fn rejects_nonmonotonic_offsets_even_with_a_valid_page_checksum() {
         batch.column(&independent).unwrap().as_i32().unwrap(),
         [1, 2]
     );
+}
+
+#[test]
+fn parallel_byte_reads_reject_conflicting_lookahead_before_fetching_it() {
+    // ROOT's page inventory puts cluster 0's final byte page at 812 (one data
+    // byte plus checksum) and cluster 2's second byte page at 1813.
+    const CONFLICT: u64 = 813;
+    const REDIRECTED: u64 = 1813;
+    struct Trace {
+        source: MemorySource<Vec<u8>>,
+        read_conflict: AtomicBool,
+    }
+    impl ByteSource for Trace {
+        fn len(&self) -> u64 {
+            self.source.len()
+        }
+
+        fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            if offset == CONFLICT {
+                self.read_conflict.store(true, Ordering::Relaxed);
+            }
+            self.source.read_exact_at(offset, buffer)
+        }
+    }
+    let file = open(PRODUCER);
+    let keys = file.key_catalog();
+    let ntuple = file
+        .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    let mut bytes = PRODUCER.to_vec();
+    let mut rewritten = 0;
+    for group in ntuple.cluster_groups() {
+        let extent = group.page_list;
+        assert_eq!(extent.stored_bytes, extent.decoded_bytes);
+        let start = extent.offset as usize;
+        let end = start + extent.stored_bytes as usize;
+        let (body, checksum) = bytes[start..end].split_at_mut(extent.stored_bytes as usize - 8);
+        if let Some(at) = body
+            .windows(8)
+            .position(|bytes| bytes == REDIRECTED.to_le_bytes())
+        {
+            body[at..at + 8].copy_from_slice(&CONFLICT.to_le_bytes());
+            checksum.copy_from_slice(&xxh3_64(body).to_le_bytes());
+            rewritten += 1;
+        }
+    }
+    assert_eq!(rewritten, 1);
+
+    let source = Trace {
+        source: MemorySource::new(bytes),
+        read_conflict: AtomicBool::default(),
+    };
+    let file = RootFile::from_source(source, ReadOptions::with_budget(64_000).unwrap()).unwrap();
+    let keys = file.key_catalog();
+    let ntuple = file
+        .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    let field = ntuple.schema().field_named(b"value").unwrap().unwrap();
+    let options = ParallelOptions::new(4, 8192).unwrap();
+    let mut reader = ntuple
+        .prepare(&field)
+        .unwrap()
+        .parallel_reader(4..15, 6, 1024, options)
+        .unwrap();
+    let first = reader.try_next_batch().unwrap().unwrap();
+    assert_eq!(first.entry_range(), 4..10);
+    file.source().read_conflict.store(false, Ordering::Relaxed);
+    let error = reader.try_next_batch().err().unwrap();
+    assert!(!file.source().read_conflict.load(Ordering::Relaxed));
+    assert_eq!(error.kind, ErrorKind::Malformed);
+    assert_eq!(error.context, "partially overlapping RNTuple page locators");
+    assert_eq!(reader.next_entry(), 10);
 }
 
 #[test]

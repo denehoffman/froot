@@ -161,6 +161,9 @@ impl<S: ByteSource> RootFile<S> {
     pub fn source(&self) -> &S {
         &self.source.source
     }
+    pub(crate) fn checked_source(&self) -> &ReadSource<S> {
+        &self.source
+    }
     pub(crate) fn check_cancelled(&self, context: &'static str, offset: u64) -> Result<(), Error> {
         self.source.check(context, offset)
     }
@@ -372,7 +375,7 @@ impl<S: ByteSource> RootFile<S> {
     }
 }
 
-struct ReadSource<S> {
+pub(crate) struct ReadSource<S> {
     source: S,
     cancellation: Option<CancellationToken>,
 }
@@ -702,7 +705,7 @@ impl KeyCatalog {
     }
 }
 
-fn read(
+pub(crate) fn read(
     source: &impl ByteSource,
     offset: u64,
     dst: &mut [u8],

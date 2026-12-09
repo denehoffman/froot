@@ -53,13 +53,54 @@ fn writes_checksummed_zlib_pages_with_raw_fallback() {
 #[cfg(feature = "zlib")]
 #[test]
 fn writes_zlib_pages_with_multiple_shrinking_blocks() {
-    let options = RNTupleWriteOptions::new(2 * 1024 * 1024, 32_767, 65_535)
-        .unwrap()
-        .with_compression(WriteCompression::Zlib { level: 4 });
-    let mut writer =
-        RNTupleWriter::new(Cursor::new(Vec::new()), b"events", b"value", options).unwrap();
-    writer.append(&vec![17; 32_767 + 16_384]).unwrap();
-    let bytes = writer.finish().unwrap().destination.into_inner();
+    let values = vec![17; 32_767 + 16_384];
+    let write = |parallel, budget| {
+        let options = RNTupleWriteOptions::new(budget, 32_767, 65_535)
+            .unwrap()
+            .with_compression(WriteCompression::Zlib { level: 4 });
+        let options = if parallel {
+            options.with_parallel_compression(froot::ParallelOptions::new(2, 3_000_000).unwrap())
+        } else {
+            options
+        };
+        let sink = Sink::default();
+        let mut writer = RNTupleWriter::new(sink.clone(), b"events", b"value", options).unwrap();
+        writer.append(&values).unwrap();
+        let accounting = writer.memory_budget();
+        writer.finish().unwrap();
+        let bytes = sink.0.bytes.borrow().get_ref().clone();
+        (bytes, accounting.snapshot().peak_bytes)
+    };
+    let budget = 8 * 1024 * 1024;
+    let (serial, serial_peak) = write(false, budget);
+    let (bytes, parallel_peak) = write(true, budget);
+    let (tight, tight_peak) = write(true, 2 * 1024 * 1024);
+    assert!(parallel_peak > serial_peak);
+    assert!(parallel_peak <= budget);
+    assert_eq!(tight_peak, serial_peak);
+    for output in [&serial, &bytes, &tight] {
+        let file = RootFile::from_source(
+            MemorySource::new(output),
+            ReadOptions::with_budget(2 * 1024 * 1024).unwrap(),
+        )
+        .unwrap();
+        let keys = file.key_catalog();
+        let ntuple = file
+            .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+            .unwrap();
+        let field = ntuple.schema().field_named(b"value").unwrap().unwrap();
+        let entries = 0..values.len() as u64;
+        let batch = ntuple
+            .prepare(&field)
+            .unwrap()
+            .reader(entries.clone(), values.len(), values.len() * 4)
+            .unwrap()
+            .try_next_batch()
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.entry_range(), entries);
+        assert_eq!(batch.column(&field).unwrap().as_i32().unwrap(), values);
+    }
     if let Some(directory) = std::env::var_os("FROOT_RNTUPLE_WRITE_OUTPUT") {
         std::fs::write(
             std::path::Path::new(&directory).join("zlib-multiblock.root"),
@@ -85,6 +126,25 @@ fn writes_zlib_pages_with_multiple_shrinking_blocks() {
         .unwrap()
         .unwrap();
     assert_eq!(batch.column(&field).unwrap().as_i32().unwrap(), &[17; 4]);
+
+    // The serial peak includes workspace for the first compressed page. An
+    // optional fetch of the next raw page must yield before reducing the batch.
+    let account = file.memory_budget();
+    let serial_read_peak = account.snapshot().peak_bytes;
+    drop(batch);
+    account.set_limit(serial_read_peak).unwrap();
+    let mut reader = prepared
+        .parallel_reader(
+            32_766..32_770,
+            4,
+            16,
+            froot::ParallelOptions::new(2, 2 * 1024 * 1024).unwrap(),
+        )
+        .unwrap();
+    let batch = reader.try_next_batch().unwrap().unwrap();
+    assert_eq!(batch.entry_range(), 32_766..32_770);
+    assert_eq!(batch.column(&field).unwrap().as_i32().unwrap(), &[17; 4]);
+    assert_eq!(account.snapshot().peak_bytes, serial_read_peak);
 }
 
 #[test]
@@ -148,6 +208,17 @@ struct Sink(Rc<SinkState>);
 
 #[test]
 fn rejects_unavailable_or_unaffordable_zlib_before_writing() {
+    let parallel = froot::ParallelOptions::new(2, 3_000_000).unwrap();
+    let sink = Sink::default();
+    let options = RNTupleWriteOptions::new(64_000, 256, 300)
+        .unwrap()
+        .with_parallel_compression(parallel);
+    let error = RNTupleWriter::new(sink.clone(), b"events", b"value", options)
+        .err()
+        .unwrap();
+    assert_eq!(error.error.kind, ErrorKind::Unsupported);
+    assert_eq!(error.progress.stage, WriteStage::Untouched);
+    assert_eq!(sink.0.write_calls.get(), 0);
     for (level, expected) in [
         (0, ErrorKind::InvalidRequest),
         (10, ErrorKind::InvalidRequest),

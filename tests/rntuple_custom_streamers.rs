@@ -3,8 +3,14 @@ mod external;
 
 use external::{Codec, NAME, register_decoder};
 use froot::{
-    DecoderRegistry, ErrorKind, ReadOptions, RecordView, RegistrationPolicy, RootFile, Shape,
-    io::MemorySource,
+    DecoderRegistry, ErrorKind, ParallelOptions, ReadOptions, RecordView, RegistrationPolicy,
+    RootFile, Shape,
+    io::{ByteSource, MemorySource},
+};
+use std::{
+    io,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
 };
 
 const PRODUCERS: [&[u8]; 2] = [
@@ -57,9 +63,34 @@ fn check_record(record: RecordView<'_>, row: u64) {
 
 #[test]
 fn binds_only_the_registered_version_and_reads_the_producer_class_body() {
+    struct WorkerTrace<'a> {
+        source: MemorySource<&'a [u8]>,
+        caller: thread::ThreadId,
+        worker_read: AtomicBool,
+    }
+    impl ByteSource for WorkerTrace<'_> {
+        fn len(&self) -> u64 {
+            self.source.len()
+        }
+
+        fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            if thread::current().id() != self.caller {
+                self.worker_read.store(true, Ordering::Relaxed);
+            }
+            self.source.read_exact_at(offset, output)
+        }
+    }
     for (i, bytes) in PRODUCERS.into_iter().enumerate() {
         let version = i as u16 + 1;
-        let file = open(bytes);
+        let file = RootFile::from_source(
+            WorkerTrace {
+                source: MemorySource::new(bytes),
+                caller: thread::current().id(),
+                worker_read: AtomicBool::default(),
+            },
+            ReadOptions::with_budget(BUDGET).unwrap(),
+        )
+        .unwrap();
         let keys = file.key_catalog();
         let key = keys.key_latest(b"events").unwrap().unwrap();
         let mut registry = DecoderRegistry::standard();
@@ -115,7 +146,9 @@ fn binds_only_the_registered_version_and_reads_the_producer_class_body() {
         let field = source.schema().field_named(b"record").unwrap().unwrap();
         assert_eq!(field.shape(), Some(Shape::Record));
         let plan = source.prepare(&field).unwrap();
-        let mut reader = plan.reader(1..7, 4, 4096).unwrap();
+        let mut reader = plan
+            .parallel_reader(1..7, 4, 4096, ParallelOptions::new(2, 4096).unwrap())
+            .unwrap();
         let mut expected = 1..7;
         for batch in reader.batches() {
             let batch = batch.unwrap();
@@ -145,6 +178,7 @@ fn binds_only_the_registered_version_and_reads_the_producer_class_body() {
         assert!(expected.is_empty());
         assert_eq!(selected.calls.get(), 6);
         assert_eq!(replacement.calls.get(), 0);
+        assert!(file.source().worker_read.load(Ordering::Relaxed));
     }
 }
 

@@ -1,8 +1,16 @@
 use froot::{
-    ErrorKind, PrimitiveType, RNTupleEnvelopeExtent, ReadOptions, RootFile, Shape,
+    CancellationToken, ErrorKind, ParallelOptions, PrimitiveType, RNTupleEnvelopeExtent,
+    ReadOptions, RootFile, Shape,
     io::{ByteSource, MemorySource},
 };
-use std::{cell::RefCell, io, ops::Range};
+use std::{
+    cell::RefCell,
+    io,
+    ops::Range,
+    sync::{Condvar, Mutex},
+    thread,
+    time::Duration,
+};
 use xxhash_rust::xxh3::xxh3_64;
 
 const CHECKSUMMED: &[u8] = include_bytes!("fixtures/rntuple_i32/checksummed.root");
@@ -90,6 +98,194 @@ fn reads_signed_i32_through_shared_batches_across_pages_clusters_and_groups() {
             let values = batch.column(&field).unwrap().as_i32().unwrap();
             assert!(values.iter().copied().eq(batch.entry_range().map(expected)));
         }
+    }
+}
+
+struct GatedPages {
+    offsets: [u64; 2],
+    caller: thread::ThreadId,
+    trace: Mutex<FetchTrace>,
+    ready: Condvar,
+    reorder: bool,
+    fail: bool,
+    cancel: Option<CancellationToken>,
+}
+
+#[derive(Default)]
+struct FetchTrace {
+    first_started: bool,
+    completed: Vec<u64>,
+}
+
+impl GatedPages {
+    fn new(first_page: usize) -> Self {
+        let offsets = observed_pages(CHECKSUMMED_PAGES)
+            .filter(|page| page.column == 0)
+            .skip(first_page)
+            .map(|page| page.offset);
+        let mut offsets = offsets.take(2);
+        Self {
+            offsets: [offsets.next().unwrap(), offsets.next().unwrap()],
+            caller: thread::current().id(),
+            trace: Mutex::default(),
+            ready: Condvar::new(),
+            reorder: true,
+            fail: false,
+            cancel: None,
+        }
+    }
+}
+
+impl ByteSource for GatedPages {
+    fn len(&self) -> u64 {
+        CHECKSUMMED.len() as u64
+    }
+
+    fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let source = MemorySource::new(CHECKSUMMED);
+        if !self.offsets.contains(&offset) {
+            return source.read_exact_at(offset, buffer);
+        }
+
+        assert_eq!(thread::current().id() != self.caller, self.reorder);
+        let mut trace = self.trace.lock().unwrap();
+        let first = offset == self.offsets[0];
+        if self.reorder {
+            if first {
+                trace.first_started = true;
+                self.ready.notify_all();
+            }
+            let (guard, timeout) = self
+                .ready
+                .wait_timeout_while(trace, Duration::from_secs(3), |trace| {
+                    if first {
+                        trace.completed.is_empty()
+                    } else {
+                        !trace.first_started
+                    }
+                })
+                .unwrap();
+            assert!(
+                !timeout.timed_out(),
+                "the other page did not run concurrently"
+            );
+            trace = guard;
+        }
+        source.read_exact_at(offset, buffer)?;
+        trace.completed.push(offset);
+        self.ready.notify_all();
+        if !first && let Some(token) = &self.cancel {
+            token.cancel();
+        }
+        if self.fail {
+            if !first {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            buffer[0] ^= 1;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_small_worker_or_byte_limit_uses_sequential_page_reads() {
+    for options in [
+        ParallelOptions::new(1, 8192).unwrap(),
+        ParallelOptions::new(8, 1).unwrap(),
+    ] {
+        let mut source = GatedPages::new(0);
+        source.reorder = false;
+        let file = open(source);
+        let keys = file.key_catalog();
+        let ntuple = file
+            .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+            .unwrap();
+        let field = ntuple.schema().field_named(b"event").unwrap().unwrap();
+        let mut reader = ntuple
+            .prepare(&field)
+            .unwrap()
+            .parallel_reader(0..37, 37, 148, options)
+            .unwrap();
+        let batch = reader.try_next_batch().unwrap().unwrap();
+        assert_eq!(batch.entry_range(), 0..37);
+        assert_eq!(
+            file.source().trace.lock().unwrap().completed,
+            file.source().offsets
+        );
+    }
+}
+
+#[test]
+fn parallel_pages_publish_in_order_after_out_of_order_reads() {
+    let file = open(GatedPages::new(0));
+    let keys = file.key_catalog();
+    let ntuple = file
+        .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+        .unwrap();
+    let field = ntuple.schema().field_named(b"event").unwrap().unwrap();
+    let plan = ntuple.prepare(&field).unwrap();
+    let options = ParallelOptions::new(2, 8192).unwrap();
+    let mut reader = plan.parallel_reader(0..37, 37, 148, options).unwrap();
+    let batch = reader.try_next_batch().unwrap().unwrap();
+    assert_eq!(batch.entry_range(), 0..37);
+    assert!(
+        batch
+            .column(&field)
+            .unwrap()
+            .as_i32()
+            .unwrap()
+            .iter()
+            .copied()
+            .eq((0..37).map(expected))
+    );
+    let [first, second] = file.source().offsets;
+    assert_eq!(
+        file.source().trace.lock().unwrap().completed,
+        [second, first]
+    );
+}
+
+#[test]
+fn failed_or_cancelled_page_waves_release_unpublished_work() {
+    for cancel in [false, true] {
+        let token = CancellationToken::new();
+        let mut source = GatedPages::new(1);
+        source.fail = !cancel;
+        source.cancel = cancel.then(|| token.clone());
+        let options = ReadOptions::with_budget(64_000)
+            .unwrap()
+            .with_cancellation(token);
+        let file = RootFile::from_source(source, options).unwrap();
+        let keys = file.key_catalog();
+        let ntuple = file
+            .open_rntuple(&keys.key_latest(b"events").unwrap().unwrap())
+            .unwrap();
+        let field = ntuple.schema().field_named(b"event").unwrap().unwrap();
+        let plan = ntuple.prepare(&field).unwrap();
+        let options = ParallelOptions::new(2, 8192).unwrap();
+        let mut reader = plan.parallel_reader(0..64, 32, 128, options).unwrap();
+        let previous = reader.try_next_batch().unwrap().unwrap();
+        let retained = file.accounting().retained_bytes;
+        let [first, second] = file.source().offsets;
+        let error = reader.try_next_batch().err().unwrap();
+        if cancel {
+            assert_eq!(error.kind, ErrorKind::Cancelled);
+        } else {
+            assert_eq!(error.kind, ErrorKind::Malformed);
+            assert_eq!(error.offset, first);
+        }
+        assert_eq!(error.read_context.unwrap().entries, Some(32..64));
+        assert_eq!(
+            file.source().trace.lock().unwrap().completed,
+            [second, first]
+        );
+        assert_eq!(reader.next_entry(), 32);
+        assert!(reader.try_next_batch().unwrap().is_none());
+        assert_eq!(file.accounting().retained_bytes, retained);
+        assert_eq!(
+            previous.column(&field).unwrap().as_i32().unwrap()[0],
+            i32::MIN
+        );
     }
 }
 
@@ -222,7 +418,7 @@ fn reads_a_large_cluster_under_a_limit_smaller_than_its_column_and_retries_press
     let mut reader = ntuple
         .prepare(&field)
         .unwrap()
-        .reader(117..260, 64, 224)
+        .parallel_reader(117..260, 64, 224, ParallelOptions::new(3, 8192).unwrap())
         .unwrap();
     let budget = file.memory_budget();
     let cluster_bytes: u64 = observed_pages(CHECKSUMMED_PAGES)

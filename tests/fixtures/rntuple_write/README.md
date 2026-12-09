@@ -8,8 +8,10 @@ completed `TFile`, checks its single `ROOT::RNTuple` key and native
 empty dataset and nine signed values, including both extrema. The incremental
 case has two cluster groups and four checksummed pages, including two short
 pages. The zlib case has one compressed 256-entry page and a four-entry raw
-fallback. A larger case exercises multiple zlib blocks in one page and a
-raw fallback when a final short block cannot shrink. The corresponding
+fallback. The larger case uses two compression workers and exercises multiple
+zlib blocks in one page and raw fallback when a final short block cannot shrink.
+The Rust test checks the values after parallel compression, serial compression,
+and fallback under a tight owner budget. The corresponding
 ROOT-produced inputs are the [native i32 page fixtures](../rntuple_i32/README.md)
 and the [codec corpus](../rntuple_codecs/README.md).
 
