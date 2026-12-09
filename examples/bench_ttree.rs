@@ -6,7 +6,7 @@ use froot::{
     RootFile, Shape, WriteCompression, WriteOptions,
 };
 use std::error::Error;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::hint::black_box;
 use std::io;
 use std::path::Path;
@@ -21,7 +21,20 @@ mod custom;
 
 const BUDGET: u64 = 64 * 1024 * 1024;
 const IN_FLIGHT: usize = 4 * 1024 * 1024;
+const DECODED_BYTES: usize = 4 * 1024 * 1024;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+#[derive(Clone, Copy)]
+struct ReadBatch {
+    events: usize,
+    decoded_bytes: usize,
+}
+
+struct WriteMetrics {
+    peak: u64,
+    finalization_ns: u128,
+    sync_and_close_ns: u128,
+}
 
 struct Workload<'a> {
     family: &'a str,
@@ -299,7 +312,7 @@ fn read(
     workload: Workload<'_>,
     mode: &str,
     passes: u64,
-    batch: usize,
+    batch: ReadBatch,
     threads: usize,
 ) -> Result<()> {
     let Workload {
@@ -345,12 +358,12 @@ fn read(
                 let mut reader = if threads > 1 {
                     plan.parallel_reader(
                         0..size,
-                        batch,
-                        IN_FLIGHT,
+                        batch.events,
+                        batch.decoded_bytes,
                         ParallelOptions::new(threads, IN_FLIGHT)?,
                     )?
                 } else {
-                    plan.reader(0..size, batch, IN_FLIGHT)?
+                    plan.reader(0..size, batch.events, batch.decoded_bytes)?
                 };
                 for batch in reader.batches() {
                     let batch = batch?;
@@ -377,7 +390,7 @@ fn read(
                 .collect::<Result<Vec<_>>>()?;
             let plan = tree.prepare_projection(&selected)?;
             for pass in 0..passes {
-                let mut reader = plan.reader(0..size, batch, IN_FLIGHT)?;
+                let mut reader = plan.reader(0..size, batch.events, batch.decoded_bytes)?;
                 for batch in reader.batches() {
                     selected_arrays(&batch?, plan.schema(), mode, pass * (size + 1), &mut result)?;
                 }
@@ -412,7 +425,7 @@ fn read(
             tree.prepare_with_registry(&root, &registry)?
         };
         for pass in 0..passes {
-            let mut reader = plan.reader(0..size, batch, IN_FLIGHT)?;
+            let mut reader = plan.reader(0..size, batch.events, batch.decoded_bytes)?;
             for batch in reader.batches() {
                 let batch = batch?;
                 let sequences = if sequence {
@@ -448,7 +461,7 @@ fn print(
     start: Instant,
     result: &Reduction,
     file: &RootFile<MeasuredSource>,
-    destination_peak: Option<u64>,
+    write: Option<WriteMetrics>,
 ) {
     let elapsed = start.elapsed().as_nanos();
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -460,9 +473,15 @@ fn print(
         })
         .unwrap_or("null");
     let peak = file.accounting().peak_bytes;
-    let destination_peak = destination_peak.map_or_else(|| "null".into(), |peak| peak.to_string());
+    let writer_metrics = match write {
+        Some(write) => format!(
+            "\"destination_accounted_peak\":{},\"finalization_ns\":{},\"sync_and_close_ns\":{}",
+            write.peak, write.finalization_ns, write.sync_and_close_ns
+        ),
+        None => "\"destination_accounted_peak\":null,\"finalization_ns\":null,\"sync_and_close_ns\":null".into(),
+    };
     println!(
-        "{{\"elapsed_ns\":{elapsed},\"rows\":{},\"words\":{},\"logical_bytes\":{},\"digest\":{},\"rss_kib\":{rss},\"accounted_peak\":{peak},\"destination_accounted_peak\":{destination_peak},\"source_requests\":{},\"source_fetched_bytes\":{}}}",
+        "{{\"elapsed_ns\":{elapsed},\"rows\":{},\"words\":{},\"logical_bytes\":{},\"digest\":{},\"rss_kib\":{rss},\"accounted_peak\":{peak},{writer_metrics},\"source_requests\":{},\"source_fetched_bytes\":{}}}",
         result.rows,
         result.words,
         result.bytes,
@@ -472,14 +491,38 @@ fn print(
     );
 }
 
-fn write(workload: Workload<'_>, output: &Path, codec: &str, batch: usize) -> Result<()> {
+fn finish_file(
+    budget: &froot::MemoryBudget,
+    finish: impl FnOnce() -> Result<File>,
+) -> Result<WriteMetrics> {
+    let finalization = Instant::now();
+    let destination = finish()?;
+    let finalization_ns = finalization.elapsed().as_nanos();
+    let sync = Instant::now();
+    destination.sync_all()?;
+    drop(destination);
+    let sync_and_close_ns = sync.elapsed().as_nanos();
+    Ok(WriteMetrics {
+        peak: budget.snapshot().peak_bytes,
+        finalization_ns,
+        sync_and_close_ns,
+    })
+}
+
+fn write(
+    workload: Workload<'_>,
+    output: &Path,
+    codec: &str,
+    basket_entries: usize,
+    input_batch: ReadBatch,
+) -> Result<()> {
     let Workload {
         family,
         source,
         tree: name,
         branch,
     } = workload;
-    let options = WriteOptions::new(BUDGET, batch)?.with_compression(match codec {
+    let options = WriteOptions::new(BUDGET, basket_entries)?.with_compression(match codec {
         "raw" => WriteCompression::Raw,
         "zlib" => WriteCompression::Zlib { level: 4 },
         _ => return Err("unknown output compression".into()),
@@ -500,9 +543,9 @@ fn write(workload: Workload<'_>, output: &Path, codec: &str, batch: usize) -> Re
             writer.copy_object(&dir, &key, value, Default::default(), &encoders)?;
             Ok(())
         })?;
-        let done = writer.finish().map_err(|f| f.error)?;
-        done.destination.sync_all()?;
-        drop(done.destination);
+        let metrics = finish_file(&budget, || {
+            Ok(writer.finish().map_err(|f| f.error)?.destination)
+        })?;
         print(
             start,
             &Reduction {
@@ -510,13 +553,13 @@ fn write(workload: Workload<'_>, output: &Path, codec: &str, batch: usize) -> Re
                 ..Reduction::default()
             },
             &file,
-            Some(budget.snapshot().peak_bytes),
+            Some(metrics),
         );
         return Ok(());
     }
     let keys = file.key_catalog();
     let tree = file.open_tree(&keys.key_latest(name)?.ok_or("missing source tree")?)?;
-    let peak = if family == "jagged" || family == "mixed" {
+    let metrics = if family == "jagged" || family == "mixed" {
         let fields =
             [b"n".as_slice(), b"ids", b"flags"].map(|name| tree.schema().field_named(name));
         let [count, ids, flags] = fields;
@@ -531,7 +574,7 @@ fn write(workload: Workload<'_>, output: &Path, codec: &str, batch: usize) -> Re
             name,
             primitive: PrimitiveType::I32,
             inner_dimensions: &[],
-            basket_entries: batch,
+            basket_entries,
         });
         let mut writer = CountedTreeWriter::new(destination, name, b"n", &branches, options)
             .map_err(|f| f.error)?;
@@ -540,7 +583,11 @@ fn write(workload: Workload<'_>, output: &Path, codec: &str, batch: usize) -> Re
             writer.copy_user_info(Some(&snapshot), &EncoderRegistry::standard())?;
         }
         let budget = writer.memory_budget();
-        let mut reader = plan.reader(0..tree.entries(), batch, IN_FLIGHT)?;
+        let mut reader = plan.reader(
+            0..tree.entries(),
+            input_batch.events,
+            input_batch.decoded_bytes,
+        )?;
         for batch in reader.batches() {
             let batch = batch?;
             let n = batch.column(&count)?.as_i32()?;
@@ -548,10 +595,9 @@ fn write(workload: Workload<'_>, output: &Path, codec: &str, batch: usize) -> Re
             let flag = batch.column(&flags)?.as_primitive_sequence()?;
             writer.append(n, &[CountedValues::from(id), CountedValues::from(flag)])?;
         }
-        let done = writer.finish().map_err(|f| f.error)?;
-        done.destination.sync_all()?;
-        drop(done.destination);
-        budget.snapshot().peak_bytes
+        finish_file(&budget, || {
+            Ok(writer.finish().map_err(|f| f.error)?.destination)
+        })?
     } else {
         let field = tree
             .schema()
@@ -591,7 +637,11 @@ fn write(workload: Workload<'_>, output: &Path, codec: &str, batch: usize) -> Re
             FileWriter::new_record_tree(destination, name, branch, target, &encoders, options)
                 .map_err(|f| f.error)?;
         let budget = writer.memory_budget();
-        let mut reader = plan.reader(0..tree.entries(), batch, IN_FLIGHT)?;
+        let mut reader = plan.reader(
+            0..tree.entries(),
+            input_batch.events,
+            input_batch.decoded_bytes,
+        )?;
         for batch in reader.batches() {
             let batch = batch?;
             let records = if family == "vectors" {
@@ -601,10 +651,9 @@ fn write(workload: Workload<'_>, output: &Path, codec: &str, batch: usize) -> Re
             };
             writer.append_records(records)?;
         }
-        let done = writer.finish().map_err(|f| f.error)?;
-        done.destination.sync_all()?;
-        drop(done.destination);
-        budget.snapshot().peak_bytes
+        finish_file(&budget, || {
+            Ok(writer.finish().map_err(|f| f.error)?.destination)
+        })?
     };
     print(
         start,
@@ -613,7 +662,7 @@ fn write(workload: Workload<'_>, output: &Path, codec: &str, batch: usize) -> Re
             ..Reduction::default()
         },
         &file,
-        Some(peak),
+        Some(metrics),
     );
     Ok(())
 }
@@ -630,15 +679,32 @@ fn main() -> Result<()> {
         branch: branch.as_bytes(),
     };
     match (operation.as_str(), rest) {
-        ("read", [mode, passes, batch, threads]) => read(
-            workload,
-            mode,
-            passes.parse()?,
-            batch.parse()?,
-            threads.parse()?,
-        ),
-        ("write", [output, codec, batch]) => {
-            write(workload, Path::new(output), codec, batch.parse()?)
+        ("read", [mode, passes, events, threads, extra @ ..]) => {
+            let decoded_bytes = match extra {
+                [] => DECODED_BYTES,
+                [decoded_bytes] => decoded_bytes.parse()?,
+                _ => return Err("expected an optional decoded byte target".into()),
+            };
+            let batch = ReadBatch {
+                events: events.parse()?,
+                decoded_bytes,
+            };
+            read(workload, mode, passes.parse()?, batch, threads.parse()?)
+        }
+        ("write", [output, codec, basket, extra @ ..]) => {
+            let basket = basket.parse()?;
+            let input_batch = match extra {
+                [] => ReadBatch {
+                    events: basket,
+                    decoded_bytes: DECODED_BYTES,
+                },
+                [events, decoded_bytes] => ReadBatch {
+                    events: events.parse()?,
+                    decoded_bytes: decoded_bytes.parse()?,
+                },
+                _ => return Err("expected optional input batch event and byte targets".into()),
+            };
+            write(workload, Path::new(output), codec, basket, input_batch)
         }
         _ => Err("invalid workload command".into()),
     }
