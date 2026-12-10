@@ -97,6 +97,43 @@ fn reads_uproot_tree_with_reserved_directory_capacity() {
 
 #[cfg(feature = "zlib")]
 #[test]
+fn reads_a_native_62404_tree_and_weighted_histogram() {
+    let file = open(include_bytes!("fixtures/ttree_legacy/native624.root"));
+    assert_eq!(file.version(), 62_404);
+    let tree = file.tree("events").unwrap();
+    assert_eq!(tree.entries(), 7);
+    let selection = tree
+        .select(["EventNumber", "NumBeam", "Beam__PID", "Weight"])
+        .unwrap();
+    let pid = selection
+        .schema()
+        .field_named(b"Beam__PID")
+        .unwrap()
+        .unwrap();
+    for (index, row) in selection.rows().unwrap().enumerate() {
+        let row = row.unwrap();
+        let count = index % 4;
+        assert_eq!(
+            row.get::<u64>("EventNumber").unwrap(),
+            (1 << 63) + index as u64
+        );
+        assert_eq!(row.get::<u32>("NumBeam").unwrap(), count as u32);
+        assert_eq!(row.get::<f64>("Weight").unwrap(), index as f64 - 2.5);
+        let values = row.view().primitive_sequence(&pid).unwrap();
+        let start = 10 * index as i32;
+        let expected: Vec<_> = (start..start + count as i32).collect();
+        assert_eq!(values.values(), PrimitiveSlice::I32(&expected));
+    }
+
+    let histogram = file.object::<froot::Th1D>("polarization").unwrap();
+    assert_eq!(histogram.edges(), [-2., 0., 3., 7.]);
+    assert_eq!(histogram.with_flow_bins(), [0.5, 1., 2., 3., 4.]);
+    assert_eq!(histogram.sumw2(), Some([0.25, 1., 4., 9., 16.].as_slice()));
+    assert_eq!(histogram.entries(), 5.);
+}
+
+#[cfg(feature = "zlib")]
+#[test]
 fn reads_historical_amptools_counted_arrays_and_weights() {
     let file = open(include_bytes!("fixtures/ttree_legacy/amptools.root"));
     assert_eq!(file.version(), 63_006);

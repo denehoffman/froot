@@ -139,7 +139,7 @@ static T_ARRAY: Class = Class::new(
 
 pub(in crate::writer) const DECLARATIONS: [&Class; 6] =
     [&TH1D, &TH1, &T_AXIS, &T_ATT_AXIS, &T_ARRAY_D, &T_ARRAY];
-pub(in crate::writer) const QUALIFIED_CLASSES: [&Class; 3] = [&TH1D, &TH1, &T_AXIS];
+pub(in crate::writer) const QUALIFIED_BASE_CLASSES: [&Class; 2] = [&TH1, &T_AXIS];
 
 pub(in crate::writer) fn qualified(source: &SourceClass, class: &Class) -> bool {
     let members = source.members();
@@ -152,7 +152,10 @@ pub(in crate::writer) fn qualified(source: &SourceClass, class: &Class) -> bool 
                 && member.type_code == expected.type_code
                 && member.array_len == expected.array_len
                 && member.array_dim == expected.array_dim
-                && member.base_version.map(u32::from) == expected.base_version
+                && (member.base_version.map(u32::from) == expected.base_version
+                    || (class.name == b"TH1"
+                        && member.name == b"TAttMarker"
+                        && member.base_version == Some(2)))
                 && member.base_checksum == expected.base_version.map(|_| expected.max_index[1])
                 && member.counter
                     == expected.counter.as_ref().map(|counter| SourceCounter {

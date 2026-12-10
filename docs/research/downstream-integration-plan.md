@@ -42,6 +42,9 @@ checks. Calibration remains deferred.
   codecs alongside oxyroot.
 
 Production backend switches still need workflow-level parity and a release
-profile. The open cases include ROOT 6.24.04 production TTrees, the original
-polarization histograms, full object-branch skimming, and the distribution
-and platform requirements above.
+profile. The bounded ernest follow-up read 133 branches of an original
+wide-offset 6.24.04 Analysis Tree and verified a projected skim in C++ ROOT.
+It also round-tripped all 17 original polarization histograms from 6.16.00
+and 6.26.06 files. Broader production workflow parity, full object-branch
+skimming, and release distribution remain open.
+[Project status](../../STATUS.md)

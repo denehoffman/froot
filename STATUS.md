@@ -68,14 +68,23 @@ The reader also accepts the historical `TStreamerInfo` v9 framing used by
 that file. C++ ROOT matched the lengths, order, and exact coordinates of 82
 vectors from the two measured charged-particle object branches in eight entries.
 
-1. **Read the remaining original event files.** Qualify ROOT 6.32.20 data and
-   Monte Carlo projections with independent readback. Then qualify the 6.24.04
-   files used by the other sampled data periods.
+The follow-up on ernest opened an original wide-offset ROOT 6.24.04 s18
+data file and read all 133 branches across eight entries. ROOT confirmed
+the selected scalar types, exact event IDs, and counted PID values after
+froot wrote a projected skim. The separate narrow fixture was made using
+CERN ROOT 6.24.04. [Historical TTree fixtures](tests/fixtures/ttree_legacy/README.md)
+
+ROOT independently reopened all 17 histograms across the four original
+polarization files after froot rewrote them. Edges, bin contents and errors,
+flow bins, and entry counts matched. The input class profiles were
+`TH1D` v2 and v3, with `TH1` v8 and `TAttMarker` v2. All original inputs
+and sample outputs stayed on ernest.
+
+1. **Qualify broader historical production coverage.** Compare the full
+   downstream Analysis and Thrown Tree workflows across data and Monte
+   Carlo samples and multiple run periods.
 2. **Skim the complete GlueX TTree.** Qualify the production object branches
    and check that the full skim preserves branch names, types, and values.
-3. **Read and round-trip the polarization histograms.** Qualify the observed
-   `TH1D` dictionary and the 6.16.00 and 6.26.06 containers. Compare axes, bin
-   contents and errors, and underflow and overflow against C++ ROOT.
 
 Full C++ ROOT compatibility is broader than the GlueX workflow. The
 qualified scope covers selected class versions and storage layouts on

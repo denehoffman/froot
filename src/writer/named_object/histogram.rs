@@ -2,7 +2,10 @@ use super::{BoundObject, NamedObject, codec};
 use crate::io::ByteSource;
 use crate::resources::BudgetArray;
 use crate::wire::Wire;
-use crate::writer::{encode::Encoder, metadata::histogram::QUALIFIED_CLASSES};
+use crate::writer::{
+    encode::Encoder,
+    metadata::histogram::{self, QUALIFIED_BASE_CLASSES, TH1D},
+};
 use crate::{Directory, EncoderRegistry, Error, ErrorKind, KeyDescriptor, MemoryBudget};
 use std::io::{self, Seek, Write};
 
@@ -442,13 +445,25 @@ impl Th1D {
         (!values.is_empty()).then_some(values)
     }
 
-    fn parse(wire: &mut Wire<'_>, budget: &MemoryBudget) -> Result<Self, Error> {
-        let mut object = wire.frame(3)?;
+    fn parse(
+        wire: &mut Wire<'_>,
+        budget: &MemoryBudget,
+        versions: [bool; 2],
+    ) -> Result<Self, Error> {
+        let (version, mut object) = wire.frame_any()?;
+        if !(version == 2 && versions[0] || version == 3 && versions[1]) {
+            return Err(object.unsupported("unqualified TH1D frame version"));
+        }
         let mut base = object.frame(8)?;
         let named = Name::read(&mut base, budget)?;
         let line = read_frame(&mut base, 2)?;
         let fill = read_frame(&mut base, 2)?;
-        let marker = read_frame(&mut base, 3)?;
+        let (marker_version, mut marker_frame) = base.frame_any()?;
+        if !matches!(marker_version, 2 | 3) {
+            return Err(marker_frame.unsupported("TAttMarker version in TH1D"));
+        }
+        let marker = marker_frame.take(8)?.try_into().unwrap();
+        marker_frame.finish()?;
         let cells = base.count()?;
         let x_bins = cells
             .checked_sub(2)
@@ -610,15 +625,26 @@ impl codec::Codec for Th1D {
         key: &KeyDescriptor<'_>,
     ) -> Result<Self, Error> {
         let (catalog, budget) = directory.named_object_context()?;
-        for class in QUALIFIED_CLASSES {
+        let dictionary_error = || {
+            Error::new(
+                ErrorKind::Unsupported,
+                "unqualified TH1D class dictionary",
+                key.offset(),
+                0,
+            )
+        };
+        let versions = [2, 3].map(|version| {
+            catalog
+                .resolve(b"TH1D", Some(version))
+                .is_ok_and(|source| histogram::qualified(&source, &TH1D))
+        });
+        if !versions.into_iter().any(|qualified| qualified) {
+            return Err(dictionary_error());
+        }
+        for class in QUALIFIED_BASE_CLASSES {
             let source = catalog.resolve(class.name, Some(class.version as u16))?;
-            if !crate::writer::metadata::histogram::qualified(&source, class) {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "unqualified TH1D class dictionary",
-                    key.offset(),
-                    0,
-                ));
+            if !histogram::qualified(&source, class) {
+                return Err(dictionary_error());
             }
         }
         drop(catalog);
@@ -628,7 +654,7 @@ impl codec::Codec for Th1D {
             key.offset() + u64::from(key.key_bytes()),
         )
         .in_compressed_unit(key.compressed_extent());
-        let histogram = Self::parse(&mut wire, &budget)?;
+        let histogram = Self::parse(&mut wire, &budget, versions)?;
         wire.finish()?;
         Ok(histogram)
     }

@@ -51,18 +51,19 @@ impl<S: ByteSource> RootFile<S> {
             return Err(wire.bad("ROOT magic"));
         }
         let version = wire.u32()?;
-        let wide = match version {
-            62_400 | 63_002 | 63_006 | 63_220 | 64_000 | 64_004 => false,
-            1_062_400 | 1_063_002 | 1_063_006 | 1_063_220 | 1_064_000 | 1_064_004 => true,
-            _ => {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "unsupported ROOT file version",
-                    4,
-                    4,
-                ));
-            }
-        };
+        let wide = version >= 1_000_000;
+        let release = if wide { version - 1_000_000 } else { version };
+        if !matches!(
+            release,
+            61_600 | 62_400 | 62_404 | 62_606 | 63_002 | 63_006 | 63_220 | 64_000 | 64_004
+        ) {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "unsupported ROOT file version",
+                4,
+                4,
+            ));
+        }
         let begin = u64::from(wire.u32()?);
         let end = wire.position_value(wide)?;
         wire.position_value(wide)?; // free-list seek
