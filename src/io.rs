@@ -92,7 +92,10 @@ impl<T: AsRef<[u8]>> ByteSource for MemorySource<T> {
 /// the stable-input contract; detectable truncation returns `UnexpectedEof`.
 #[derive(Debug)]
 pub struct FileSource {
+    #[cfg(unix)]
     file: File,
+    #[cfg(not(unix))]
+    file: Mutex<File>,
     len: u64,
 }
 
@@ -110,22 +113,29 @@ impl FileSource {
             ));
         }
         Ok(Self {
+            #[cfg(unix)]
             file,
+            #[cfg(not(unix))]
+            file: Mutex::new(file),
             len: metadata.len(),
         })
     }
 }
 
-#[cfg(unix)]
 impl ByteSource for FileSource {
     fn len(&self) -> u64 {
         self.len
     }
 
     fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> io::Result<()> {
-        use std::os::unix::fs::FileExt;
-        check_range(self.len, offset, dst.len())?;
-        fill_exact(offset, dst, |at, out| self.file.read_at(out, at))
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            check_range(self.len, offset, dst.len())?;
+            fill_exact(offset, dst, |at, out| self.file.read_at(out, at))
+        }
+        #[cfg(not(unix))]
+        read_cursor_exact_at(&self.file, self.len, offset, dst)
     }
 }
 
@@ -211,20 +221,28 @@ impl<R: io::Read + io::Seek> ByteSource for CursorSource<R> {
     }
 
     fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> io::Result<()> {
-        check_range(self.len, offset, dst.len())?;
-        if dst.is_empty() {
-            return Ok(());
-        }
-        let mut reader = self
-            .reader
-            .lock()
-            .map_err(|_| io::Error::other("source cursor lock poisoned"))?;
-        if seek_retry(&mut *reader, io::SeekFrom::Start(offset))? != offset {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "source sought to an incorrect offset",
-            ));
-        }
-        fill_exact(offset, dst, |_, out| reader.read(out))
+        read_cursor_exact_at(&self.reader, self.len, offset, dst)
     }
+}
+
+fn read_cursor_exact_at(
+    reader: &Mutex<impl io::Read + io::Seek>,
+    len: u64,
+    offset: u64,
+    dst: &mut [u8],
+) -> io::Result<()> {
+    check_range(len, offset, dst.len())?;
+    if dst.is_empty() {
+        return Ok(());
+    }
+    let mut reader = reader
+        .lock()
+        .map_err(|_| io::Error::other("source cursor lock poisoned"))?;
+    if seek_retry(&mut *reader, io::SeekFrom::Start(offset))? != offset {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "source sought to an incorrect offset",
+        ));
+    }
+    fill_exact(offset, dst, |_, out| reader.read(out))
 }

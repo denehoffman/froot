@@ -1,4 +1,5 @@
-use crate::{Error, ErrorKind, MemoryBudget, ReadOptions};
+use crate::ErrorKind;
+use crate::{Error, MemoryBudget, ReadOptions};
 
 pub(crate) const AUTOMATIC_CEILING: u64 = 8_000_000_000;
 
@@ -15,20 +16,27 @@ pub(crate) fn configuration(reason: &'static str) -> Error {
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "macos", windows))]
+mod native;
 
 pub(crate) fn resolve(options: ReadOptions) -> Result<MemoryBudget, Error> {
     #[cfg(target_os = "linux")]
     {
         linux::resolve_with(options, &linux::NativeSystem)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(target_os = "macos", windows))]
     {
-        if let Some(bytes) = options.budget_bytes() {
-            MemoryBudget::new(bytes)
-        } else {
-            Err(configuration(
-                "capacity detection is currently implemented for Linux",
-            ))
-        }
+        native::resolve(options)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        options.budget_bytes().map_or_else(
+            || {
+                Err(configuration(
+                    "capacity detection is unavailable on this platform",
+                ))
+            },
+            MemoryBudget::new,
+        )
     }
 }

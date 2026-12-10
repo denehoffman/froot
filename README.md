@@ -18,7 +18,8 @@ Add froot as a Cargo dependency from a checkout.
 froot = { path = "../froot" }
 ```
 
-Rust 1.88 or later is required. The verified platform is x86-64 GNU/Linux.
+Rust 1.88 or later is required. Local file I/O supports Linux, macOS, and
+Windows. The release qualification corpus was run on x86-64 GNU/Linux.
 The default features enable all four supported read codecs. The bundled
 Zstandard and XZ builds need a native C toolchain.
 [Git dependencies, codec features, and source packaging](docs/book/guide/README.md#installation)

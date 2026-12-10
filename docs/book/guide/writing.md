@@ -306,9 +306,11 @@ assert!(finished.progress.directory_synced());
 # }
 ```
 
-Path publication is qualified on Linux with procfs and an existing, readable
-and writable directory on a local filesystem that supports the selected atomic
-operation. The default uses a hard link and explicit replacement uses a rename.
+Path publication uses an existing, readable and writable directory on a
+filesystem that supports the selected atomic operation. The default uses a
+hard link and explicit replacement uses a rename. Linux anchors sibling
+operations through procfs. macOS and Windows use the resolved parent path
+and verify that it still identifies the opened directory before publishing.
 Other writers may compete for the final target. Keep the resolved parent and
 the private staging entry in place while the writer is open.
 [Linux link(2)](https://man7.org/linux/man-pages/man2/link.2.html),
@@ -322,7 +324,9 @@ The default `Durability::Flushed` completes and flushes the file. With
 `Durability::FileSync`, `finish` also synchronizes the staged file before
 publishing it. `Durability::Published` additionally synchronizes the parent
 directory after publication and staging cleanup. The writer probes the
-requested operations before writing ROOT data. The guarantees depend on the
+requested operations before writing ROOT data. Windows supports file
+synchronization and reports directory synchronization as unsupported.
+The guarantees depend on the
 filesystem and storage backing those operations. [Linux fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html).
 
 `PathWriteError::progress` reports file synchronization, publication, and

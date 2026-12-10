@@ -1,0 +1,23 @@
+name: Portable tests
+
+on:
+  pull_request:
+  push:
+    branches: [development, main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select stable Rust
+        run: rustup default stable
+      - name: Test the default codec profile
+        run: cargo test --locked
+      - name: Test the uncompressed profile
+        run: cargo test --locked --no-default-features

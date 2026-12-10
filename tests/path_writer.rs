@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(unix, windows))]
 
 use froot::{
     CancellationToken, DatasetHandle, Durability, ErrorKind, FieldValues, MultiFileWriter,
@@ -964,6 +964,7 @@ fn insufficient_path_workspace_leaves_the_directory_untouched() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn durable_finish_syncs_the_file_and_containing_directory() {
     let directory = TestDirectory::new();
     let target = directory.0.join("events.root");
@@ -979,6 +980,20 @@ fn durable_finish_syncs_the_file_and_containing_directory() {
     assert!(receipt.progress.directory_synced());
     assert_eq!(receipt.entries(&tree).unwrap(), 3);
     assert_eq!(read_values(&target), [2, 3, 5]);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn unsupported_directory_sync_leaves_an_existing_file_untouched() {
+    let directory = TestDirectory::new();
+    let target = directory.0.join("events.root");
+    fs::write(&target, b"previous").unwrap();
+    let result = PathWriter::create(&target, options().with_durability(Durability::Published));
+    let error = result.err().unwrap();
+    assert_eq!(error.error.kind, ErrorKind::Unsupported);
+    assert!(!error.progress.path_published());
+    assert_eq!(fs::read(&target).unwrap(), b"previous");
     assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
 }
 
@@ -1198,7 +1213,11 @@ fn root_readback_outputs_are_published_by_both_policies() {
         (
             "replacement.root",
             ReplacePolicy::ReplaceExisting,
-            Durability::Published,
+            if cfg!(target_os = "linux") {
+                Durability::Published
+            } else {
+                Durability::FileSync
+            },
             VALUES,
         ),
     ] {

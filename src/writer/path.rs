@@ -143,7 +143,7 @@ pub struct PathAborted {
     pub staging_path: Option<PathBuf>,
 }
 
-/// Writes to an exclusively created sibling staging file on Linux. Explicit
+/// Writes to an exclusively created sibling staging file. Explicit
 /// finish finalizes the file before publishing it at the target pathname.
 pub struct PathWriter {
     writer: MultiFileWriter<StagingFile>,
@@ -470,10 +470,10 @@ impl PathWriter {
         };
         cancellation::check(write.cancellation.as_ref(), "opening path destination", 0)
             .map_err(untouched)?;
-        if !cfg!(target_os = "linux") {
+        if !cfg!(any(unix, windows)) {
             return Err(untouched(Error::codec(
                 ErrorKind::Unsupported,
-                "atomic path output requires Linux",
+                "atomic path output requires a Unix or Windows filesystem",
             )));
         }
         let durability = std::mem::take(&mut write.durability);

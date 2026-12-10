@@ -151,3 +151,20 @@ fn retained_child_catalog_survives_reader_drop_and_limit_reduction() {
     drop(catalog);
     assert!(budget.snapshot().retained_bytes < before);
 }
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn automatic_open_records_host_capacity_without_linux_cgroup_fields() {
+    use froot::{BudgetBasis, ReadOptions, RootFile, io::MemorySource};
+
+    let bytes = include_bytes!("fixtures/ttree_i32/events.root");
+    let file = RootFile::from_source(MemorySource::new(bytes), ReadOptions::default()).unwrap();
+    let BudgetBasis::Automatic(basis) = file.budget_basis() else {
+        panic!("expected platform capacity");
+    };
+    assert!(basis.physical_bytes > 0);
+    assert_eq!(basis.usable_capacity_bytes, basis.physical_bytes);
+    assert!(basis.cgroup_kind.is_none());
+    assert!(basis.container_ceiling_bytes.is_none());
+    assert_eq!(basis.checked_controls, 0);
+    assert!(file.accounting().limit_bytes <= 8_000_000_000);
+}

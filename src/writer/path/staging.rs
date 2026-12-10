@@ -4,7 +4,7 @@ use crate::{
 };
 use std::{
     ffi::{OsStr, OsString},
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     rc::Rc,
@@ -12,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const LINUX_PATH_MAX: usize = 4096;
+const PATH_WORKSPACE_LIMIT: usize = if cfg!(windows) { 3 * 32_768 } else { 4096 };
 
 #[derive(Clone)]
 pub(super) struct StagingFile(Rc<File>);
@@ -66,7 +66,7 @@ impl Staging {
     ) -> Result<Self, Error> {
         let filename = literal_filename(path)
             .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, "invalid output filename"))?;
-        if path.as_os_str().len() >= LINUX_PATH_MAX {
+        if path.as_os_str().len() >= PATH_WORKSPACE_LIMIT {
             return Err(Error::codec(
                 ErrorKind::InvalidRequest,
                 "output path is too long",
@@ -78,7 +78,7 @@ impl Staging {
             (size_of::<Self>()
                 + size_of::<File>()
                 + 2 * size_of::<usize>()
-                + 4 * LINUX_PATH_MAX
+                + 4 * PATH_WORKSPACE_LIMIT
                 + 256) as u64,
             "path publication workspace",
             0,
@@ -93,36 +93,27 @@ impl Staging {
         let mut target = PathBuf::with_capacity(parent.as_os_str().len() + 1 + filename.len());
         target.push(&parent);
         target.push(filename);
-        if target.as_os_str().len() >= LINUX_PATH_MAX {
+        if target.as_os_str().len() >= PATH_WORKSPACE_LIMIT {
             return Err(Error::codec(
                 ErrorKind::InvalidRequest,
                 "resolved output path is too long",
             ));
         }
-        // The trailing dot makes the kernel resolve the parent as a directory.
         cancellation::check(cancellation.as_ref(), "opening output directory", 0)?;
-        let directory = File::open(parent.join("."))
-            .map_err(|cause| path_io("opening output directory", cause))?;
+        let directory =
+            open_directory(&parent).map_err(|cause| path_io("opening output directory", cause))?;
+        let anchor = directory_anchor(&directory, &parent);
         drop(parent);
-        cancellation::check(cancellation.as_ref(), "identifying output directory", 0)?;
-        let metadata = directory
-            .metadata()
-            .map_err(|cause| path_io("identifying output directory", cause))?;
-        let anchor = directory_anchor(&directory);
-        cancellation::check(
-            cancellation.as_ref(),
-            "anchoring output directory through procfs",
-            0,
-        )?;
-        let anchored = fs::metadata(&anchor).map_err(|cause| {
-            let mut error = path_io("anchoring output directory through procfs", cause);
+        cancellation::check(cancellation.as_ref(), "anchoring output directory", 0)?;
+        let anchored = same_file_at(&directory, &anchor, true).map_err(|cause| {
+            let mut error = path_io("anchoring output directory", cause);
             error.kind = ErrorKind::Unsupported;
             error
         })?;
-        if !same_inode(&metadata, &anchored) {
+        if !anchored {
             return Err(Error::codec(
                 ErrorKind::Unsupported,
-                "output directory descriptor is unavailable through procfs",
+                "output directory anchor does not identify the opened directory",
             ));
         }
         for _ in 0..128 {
@@ -171,12 +162,11 @@ impl Staging {
 
     pub(super) fn staging_path(&self) -> Option<PathBuf> {
         self.owned.then(|| {
-            fs::read_link(&self.anchor)
-                .map(|mut directory| {
-                    directory.push(&self.name);
-                    directory
-                })
-                .unwrap_or_else(|_| self.target.with_file_name(&self.name))
+            #[cfg(target_os = "linux")]
+            if let Ok(directory) = fs::read_link(&self.anchor) {
+                return directory.join(&self.name);
+            }
+            self.target.with_file_name(&self.name)
         })
     }
 
@@ -189,7 +179,7 @@ impl Staging {
         }
         if durability == Durability::Published {
             self.check_cancelled("checking output directory synchronization support")?;
-            self.directory.sync_all().map_err(|cause| {
+            sync_directory(&self.directory).map_err(|cause| {
                 sync_probe_error("checking output directory synchronization support", cause)
             })?;
         }
@@ -223,7 +213,7 @@ impl Staging {
         if let Some(error) = self.faults.directory_sync.take() {
             return Err(error);
         }
-        self.directory.sync_all()
+        sync_directory(&self.directory)
     }
 
     pub(super) fn publish(&mut self, policy: ReplacePolicy) -> io::Result<()> {
@@ -233,10 +223,9 @@ impl Staging {
             return Err(error);
         }
 
-        let expected = self.directory.metadata()?;
         let parent = self.target.parent().expect("absolute output path");
         cancellation::check_io(self.cancellation.as_ref())?;
-        if !same_inode(&expected, &fs::metadata(parent)?) {
+        if !same_file_at(&self.directory, parent, true)? {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "output directory changed before publication",
@@ -287,15 +276,15 @@ impl Staging {
             return Ok(None);
         }
         let name = self.anchor.join(&self.name);
-        let found = match fs::symlink_metadata(&name) {
-            Ok(metadata) => metadata,
+        let owned = match same_file_at(&self.file.0, &name, false) {
+            Ok(owned) => owned,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 self.owned = false;
                 return Ok(None);
             }
             Err(error) => return Err(error),
         };
-        if !same_inode(&self.file.0.metadata()?, &found) {
+        if !owned {
             self.owned = false;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -324,7 +313,10 @@ impl Staging {
 
 fn sync_probe_error(context: &'static str, cause: io::Error) -> Error {
     // Linux fsync reports EINVAL on descriptors whose filesystem cannot sync.
-    let unsupported = cause.kind() == io::ErrorKind::InvalidInput;
+    let unsupported = matches!(
+        cause.kind(),
+        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+    );
     let mut error = path_io(context, cause);
     if unsupported {
         error.kind = ErrorKind::Unsupported;
@@ -350,51 +342,81 @@ fn staging_name() -> OsString {
     format!(".froot-stage-{}-{time}-{sequence}", std::process::id()).into()
 }
 
-#[cfg(target_os = "linux")]
 fn literal_filename(path: &Path) -> Option<&OsStr> {
-    use std::os::unix::ffi::OsStrExt;
-    let bytes = path.as_os_str().as_bytes();
+    let bytes = path.as_os_str().as_encoded_bytes();
     if bytes.contains(&0) {
         return None;
     }
-    let name = bytes.rsplit(|&byte| byte == b'/').next()?;
+    let name = bytes
+        .rsplit(|&byte| byte == b'/' || (cfg!(windows) && byte == b'\\'))
+        .next()?;
     if matches!(name, b"" | b"." | b"..") {
         return None;
     }
-    Some(OsStr::from_bytes(name))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn literal_filename(path: &Path) -> Option<&OsStr> {
-    path.file_name()
+    let filename = path.file_name()?;
+    if cfg!(windows)
+        && (filename.as_encoded_bytes().contains(&b':') || matches!(name.last(), Some(b'.' | b' ')))
+    {
+        return None;
+    }
+    Some(filename)
 }
 
 #[cfg(target_os = "linux")]
-fn directory_anchor(directory: &File) -> PathBuf {
+fn directory_anchor(directory: &File, _: &Path) -> PathBuf {
     use std::os::fd::AsRawFd;
     PathBuf::from("/proc/self/fd").join(directory.as_raw_fd().to_string())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn directory_anchor(_: &File) -> PathBuf {
-    unreachable!("Linux guard in PathWriter::create")
+fn directory_anchor(_: &File, parent: &Path) -> PathBuf {
+    parent.to_path_buf()
 }
 
-#[cfg(target_os = "linux")]
-fn same_inode(left: &Metadata, right: &Metadata) -> bool {
+#[cfg(unix)]
+fn same_file_at(file: &File, path: &Path, follow: bool) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
-    left.dev() == right.dev() && left.ino() == right.ino()
+    let left = file.metadata()?;
+    let right = if follow {
+        fs::metadata(path)?
+    } else {
+        fs::symlink_metadata(path)?
+    };
+    Ok(left.dev() == right.dev() && left.ino() == right.ino())
 }
 
-#[cfg(not(target_os = "linux"))]
-fn same_inode(_: &Metadata, _: &Metadata) -> bool {
-    unreachable!("Linux guard in PathWriter::create")
+#[cfg(not(windows))]
+fn open_directory(path: &Path) -> io::Result<File> {
+    File::open(path.join("."))
+}
+
+#[cfg(unix)]
+fn sync_directory(directory: &File) -> io::Result<()> {
+    directory.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_: &File) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "directory synchronization is unavailable on this platform",
+    ))
+}
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{open_directory, same_file_at};
+
+#[cfg(not(any(unix, windows)))]
+fn same_file_at(_: &File, _: &Path, _: bool) -> io::Result<bool> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 fn create_private(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);

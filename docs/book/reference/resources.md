@@ -30,9 +30,10 @@ resource retry. I/O/corruption/allocation errors terminate that reader. No faile
 batch is published. Read errors preserve source causes/ranges and include a
 `read_context` with dataset key, field index, attempted entries and accounting.
 
-`ReadOptions::default()` samples an automatic finite Linux budget when the file
-opens: `min(8_000_000_000, floor(4 * capacity / 5))`, where capacity is usable
-physical RAM capped by detectable applicable cgroup ceilings and ancestors.
+`ReadOptions::default()` chooses a finite budget when the file opens.
+The limit is `min(8_000_000_000, floor(4 * capacity / 5))`. macOS and
+Windows query physical RAM. Linux caps physical RAM by detectable
+applicable cgroup ceilings and ancestors.
 It uses total capacity, rather than current available/free memory, and records
 the sampled numbers/controller kind in `budget_basis()`. Missing or unreliable
 capacity information produces `Configuration` with an explicit-limit remedy.
