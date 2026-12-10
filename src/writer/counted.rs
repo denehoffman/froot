@@ -15,6 +15,8 @@ use std::cell::Cell;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::rc::Rc;
 
+pub(super) mod skim;
+
 const BASKET_CAPACITY: &str = "counted basket exceeds ROOT record width";
 
 /// A primitive branch whose outer sequence length comes from the shared
@@ -52,7 +54,8 @@ struct Branch {
     leaf_title_len: usize,
     primitive: PrimitiveType,
     elements: usize,
-    counted: bool,
+    counter: Option<usize>,
+    maximum: Option<u32>,
     target: usize,
     pending: BudgetBuffer,
     used: usize,
@@ -68,10 +71,11 @@ impl Branch {
         budget: &MemoryBudget,
         name: &[u8],
         primitive: PrimitiveType,
-        counter: Option<(&[u8], &[usize])>,
+        counter: Option<(&[u8], usize)>,
+        dimensions: &[usize],
         target: usize,
     ) -> Result<Self, Error> {
-        let (reference, dimensions) = counter.unwrap_or((&[], &[]));
+        let reference = counter.map_or(&[][..], |(name, _)| name);
         let elements =
             crate::schema::array_elements(dimensions.iter().copied()).ok_or_else(overflow)?;
         if elements
@@ -98,14 +102,14 @@ impl Branch {
         let raw = title.as_mut_slice();
         raw[..name.len()].copy_from_slice(name);
         raw[length..].copy_from_slice(&[b'/', primitive.leaf().code]);
+        let mut output = &mut raw[name.len()..length];
         if counter.is_some() {
-            let mut output = &mut raw[name.len()..length];
             output.write_all(b"[").expect("measured counter title");
             output.write_all(reference).expect("measured counter title");
             output.write_all(b"]").expect("measured counter title");
-            for extent in dimensions {
-                write!(output, "[{extent}]").expect("measured fixed dimensions");
-            }
+        }
+        for extent in dimensions {
+            write!(output, "[{extent}]").expect("measured fixed dimensions");
         }
         Ok(Self {
             title,
@@ -113,7 +117,8 @@ impl Branch {
             leaf_title_len: length,
             primitive,
             elements,
-            counted: counter.is_some(),
+            counter: counter.map(|(_, index)| index),
+            maximum: None,
             target,
             pending: budget.allocate_buffer(0)?,
             offsets: BudgetArray::filled(budget, 0, 0, 0)?,
@@ -186,7 +191,7 @@ impl Branch {
             rows = 0;
         }
         for &count in counts {
-            let length = if self.counted {
+            let length = if self.counter.is_some() {
                 stride.checked_mul(count as usize).ok_or_else(overflow)?
             } else {
                 stride
@@ -205,7 +210,7 @@ impl Branch {
         if rows != 0 {
             max_body = max_body.max(self.body_bytes(used, rows)?);
         }
-        if self.counted {
+        if self.counter.is_some() {
             payload_bytes = payload_bytes
                 .checked_add(4 * pending_rows as u64)
                 .and_then(|bytes| bytes.checked_add(8 * future as u64))
@@ -213,7 +218,7 @@ impl Branch {
         }
         Ok(PendingSize {
             body: max_body,
-            offsets: if self.counted {
+            offsets: if self.counter.is_some() {
                 pending_rows.min(target)
             } else {
                 0
@@ -225,7 +230,11 @@ impl Branch {
     }
 
     fn body_bytes(&self, data: usize, rows: usize) -> Result<usize, Error> {
-        let table = if self.counted { (rows + 2) * 4 } else { 0 };
+        let table = if self.counter.is_some() {
+            (rows + 2) * 4
+        } else {
+            0
+        };
         data.checked_add(table)
             .filter(|&size| size <= i32::MAX as usize)
             .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, BASKET_CAPACITY))
@@ -297,7 +306,10 @@ impl Branch {
         if self.rows == 0 {
             return Ok(());
         }
-        let offsets = self.counted.then(|| &self.offsets.as_slice()[..self.rows]);
+        let offsets = self
+            .counter
+            .is_some()
+            .then(|| &self.offsets.as_slice()[..self.rows]);
         let names = Names {
             tree,
             field: &self.title.as_slice()[..self.name_len],
@@ -335,6 +347,7 @@ struct Growth {
     offsets: Option<BudgetArray<u32>>,
 }
 
+#[derive(Clone, Copy)]
 struct PendingSize {
     body: usize,
     offsets: usize,
@@ -355,7 +368,6 @@ pub(super) struct TreeMetadata<'a> {
     branches: &'a [Option<Branch>],
     entries: u64,
     settings: u32,
-    maximum: u32,
     user_info: Option<&'a Snapshot>,
 }
 
@@ -371,18 +383,16 @@ impl TreeMetadata<'_> {
             });
         let tree = output.tree_header(self.tree, self.entries, stored, decoded)?;
         let branches = output.array(self.branches.len())?;
-        let mut counter = 0;
         for branch in self.branches.iter().flatten() {
-            let reference = if branch.counted {
-                CounterReference {
-                    tag: counter,
-                    maximum: None,
-                }
-            } else {
-                CounterReference {
-                    tag: 0,
-                    maximum: Some(self.maximum),
-                }
+            let reference = CounterReference {
+                tag: branch.counter.map_or(0, |index| {
+                    self.branches[index]
+                        .as_ref()
+                        .expect("declared counter")
+                        .alias
+                        .get()
+                }),
+                maximum: branch.maximum,
             };
             let at = output.tree_branch(
                 &branch.names(self.tree, self.settings),
@@ -393,9 +403,6 @@ impl TreeMetadata<'_> {
             )?;
             let tag = (at - output.base + 2) as u32;
             branch.alias.set(tag);
-            if !branch.counted {
-                counter = tag;
-            }
         }
         output.end_frame(branches)?;
         let leaves = output.array(self.branches.len())?;
@@ -435,7 +442,6 @@ pub struct CountedTreeWriter<W> {
     empty_tree_bytes: usize,
     extent: u64,
     entries: u64,
-    maximum: u32,
     stage: WriteStage,
     failure: Option<WriteError>,
     _charge: Reservation,
@@ -498,13 +504,16 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 &budget,
                 arrays.len().checked_add(1).ok_or_else(overflow)?,
             )?;
-            branches.as_mut_slice()[0] = Some(Branch::new(
+            let mut counter_branch = Branch::new(
                 &budget,
                 counter,
                 PrimitiveType::I32,
                 None,
+                &[],
                 options.basket_entries,
-            )?);
+            )?;
+            counter_branch.maximum = Some(0);
+            branches.as_mut_slice()[0] = Some(counter_branch);
             let mut classes = PrimitiveType::I32.leaf().class.mask();
             for (branch, slot) in arrays.iter().zip(&mut branches.as_mut_slice()[1..]) {
                 classes |= branch.primitive.leaf().class.mask();
@@ -512,7 +521,8 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                     &budget,
                     branch.name,
                     branch.primitive,
-                    Some((counter, branch.inner_dimensions)),
+                    Some((counter, 0)),
+                    branch.inner_dimensions,
                     branch.basket_entries,
                 )?);
             }
@@ -555,7 +565,6 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 branches: branches.as_slice(),
                 entries: 0,
                 settings,
-                maximum: 0,
                 user_info: None,
             }
             .size()?;
@@ -646,7 +655,6 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             empty_tree_bytes,
             extent: encode::PREFIX_END,
             entries: 0,
-            maximum: 0,
             stage: WriteStage::Incomplete,
             failure: None,
             _charge: charge,
@@ -724,7 +732,11 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         if columns.len() + 1 != self.branches.as_slice().len() {
             return Err(bad("missing or extra counted branch columns"));
         }
-        let maximum = counts.iter().try_fold(self.maximum, |maximum, &count| {
+        let previous = self.branches.as_slice()[0]
+            .as_ref()
+            .and_then(|branch| branch.maximum)
+            .expect("declared counter");
+        let maximum = counts.iter().try_fold(previous, |maximum, &count| {
             u32::try_from(count)
                 .map(|count| maximum.max(count))
                 .map_err(|_| bad("negative writer count"))
@@ -1006,7 +1018,10 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             self.flush_baskets(Some(target))
                 .map_err(|error| self.fail(error))?;
         }
-        self.maximum = maximum;
+        self.branches.as_mut_slice()[0]
+            .as_mut()
+            .expect("counter")
+            .maximum = Some(maximum);
         self.check_cancelled("completing counted tree append")
     }
 
@@ -1066,7 +1081,6 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             branches: self.branches.as_slice(),
             entries: self.entries,
             settings: self.settings,
-            maximum: self.maximum,
             user_info: self.user_info.as_ref(),
         };
         let key = KeyRecord {

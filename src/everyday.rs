@@ -90,6 +90,17 @@ impl ScanRow {
     fn scalar<T: Scalar>(&self, field: &FieldHandle) -> Result<T, Error> {
         Ok(T::column(self.batch.column(field)?)?[self.index])
     }
+
+    pub(crate) fn scalar_slice(
+        &self,
+        field: &FieldHandle,
+    ) -> Result<crate::PrimitiveSlice<'_>, Error> {
+        Ok(self
+            .batch
+            .column(field)?
+            .as_primitive()?
+            .range(self.index..self.index + 1))
+    }
 }
 
 /// A fallible iterator over the rows in a dataset scan.

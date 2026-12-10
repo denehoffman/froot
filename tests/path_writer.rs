@@ -73,6 +73,216 @@ fn read_values(path: &Path) -> Vec<i32> {
 }
 
 #[test]
+fn schema_tree_skim_keeps_only_accepted_rows_and_all_selected_branch_shapes() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("skim.root");
+    let input = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ttree_projection/events.root"
+    ))
+    .unwrap();
+    let tree = input.tree("events").unwrap();
+    let projection = tree.select(["x", "y"]).unwrap();
+    let mut rows = projection.rows().unwrap();
+    let first = rows.next().unwrap().unwrap();
+    let accepted = rows.nth(512).unwrap().unwrap();
+    let mut output = froot::create(&path).unwrap();
+    let mut skim = output.create_tree("events", first.schema()).unwrap();
+    skim.append(&accepted).unwrap();
+    skim.append(&first).unwrap();
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+
+    let reopened = froot::open(&path).unwrap();
+    let tree = reopened.tree("events").unwrap();
+    assert_eq!(tree.schema().len(), 2);
+    let rows = tree.rows().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get::<i32>("x").unwrap(), 1529);
+    assert_eq!(rows[0].get::<f64>("y").unwrap(), 513.25);
+    assert_eq!(rows[1].get::<i32>("x").unwrap(), -10);
+    assert_eq!(rows[1].get::<f64>("y").unwrap(), 0.25);
+}
+
+fn keep_skim_for_root(path: &Path) {
+    if let Some(directory) = std::env::var_os("FROOT_SKIM_OUTPUT") {
+        fs::copy(
+            path,
+            PathBuf::from(directory).join(path.file_name().unwrap()),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn schema_tree_skims_preserve_counted_arrays_and_reject_incomplete_rows() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("counted-skim.root");
+    let empty = directory.0.join("counted-empty.root");
+    let input = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ttree_counted/events.root"
+    ))
+    .unwrap();
+    let source = input.tree("events").unwrap();
+    let incomplete = source
+        .select(["n"])
+        .unwrap()
+        .rows()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    let mut skim = output.create_tree("events", source.schema()).unwrap();
+    assert_eq!(
+        skim.append(&incomplete).unwrap_err().kind,
+        ErrorKind::InvalidRequest
+    );
+    for row in source.rows().unwrap() {
+        let row = row.unwrap();
+        if [0, 2, 5, 8].contains(&row.entry()) {
+            skim.append(&row).unwrap();
+        }
+    }
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+    let reopened = froot::open(&path).unwrap();
+    let tree = reopened.tree("events").unwrap();
+    let rows = tree.rows().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(rows.len(), 4);
+    let pairs = rows[0].schema().field_named(b"pairs").unwrap().unwrap();
+    for (row, expected) in rows.iter().zip([0, 6, 7, 0]) {
+        assert_eq!(row.get::<i32>("n").unwrap(), expected);
+        assert_eq!(
+            row.view().primitive_sequence(&pairs).unwrap().len(),
+            expected as usize
+        );
+    }
+    assert_eq!(
+        rows[1]
+            .view()
+            .primitive_sequence(&pairs)
+            .unwrap()
+            .values()
+            .get(3),
+        Some(froot::ScalarValue::F32(-2.25))
+    );
+    let mut output = froot::create(&empty).unwrap();
+    output.create_tree("events", source.schema()).unwrap();
+    output.finish().unwrap();
+    keep_skim_for_root(&empty);
+    let reopened = froot::open(&empty).unwrap();
+    assert_eq!(reopened.tree("events").unwrap().rows().unwrap().count(), 0);
+
+    let mut collision = froot::create(&path).unwrap();
+    collision.create_tree("events", source.schema()).unwrap();
+    assert!(collision.finish().is_err());
+    assert_eq!(
+        froot::open(&path)
+            .unwrap()
+            .tree("events")
+            .unwrap()
+            .entries(),
+        4
+    );
+}
+
+#[test]
+fn unsupported_tree_branch_names_are_reported_without_publication() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("unsupported.root");
+    let input = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ttree_projection/events.root"
+    ))
+    .unwrap();
+    let source = input.tree("events").unwrap();
+    let mut output = froot::create(&path).unwrap();
+    let error = output.create_tree("events", source.schema()).err().unwrap();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert_eq!(error.field_name(), Some(b"p4".as_slice()));
+    drop(output);
+    assert!(!path.exists());
+}
+
+#[test]
+fn tree_skim_keeps_fixed_branch_dimensions() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("fixed-skim.root");
+    let input = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ttree_i32/mixed.root"
+    ))
+    .unwrap();
+    let source = input.tree("events").unwrap();
+    let row = source.rows().unwrap().next().unwrap().unwrap();
+    let original = row.schema().field_named(b"fixed").unwrap().unwrap();
+    let mut output = froot::create(&path).unwrap();
+    output
+        .create_tree("events", source.schema())
+        .unwrap()
+        .append(&row)
+        .unwrap();
+    output.finish().unwrap();
+    let file = froot::open(&path).unwrap();
+    let recovered = file
+        .tree("events")
+        .unwrap()
+        .rows()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let fixed = recovered.schema().field_named(b"fixed").unwrap().unwrap();
+    assert_eq!(
+        recovered.view().fixed_array(&fixed).unwrap().dimensions(),
+        original.dimensions().unwrap()
+    );
+    assert_eq!(
+        recovered.view().fixed_array(&fixed).unwrap().values(),
+        row.view().fixed_array(&original).unwrap().values()
+    );
+}
+
+#[test]
+fn tree_skim_preserves_literal_branch_names() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("literal-skim.root");
+    let name = b"detector/readout:energy;2";
+    let mut source = froot::FileWriter::new_scalar_tree(
+        std::io::Cursor::new(Vec::new()),
+        b"events",
+        name,
+        PrimitiveType::I32,
+        options(),
+    )
+    .unwrap();
+    source.append(&[123]).unwrap();
+    let bytes = source.finish().unwrap().destination.into_inner();
+    let input =
+        RootFile::from_source(froot::io::MemorySource::new(bytes), ReadOptions::default()).unwrap();
+    let tree = input.tree("events").unwrap();
+    let mut output = froot::create(&path).unwrap();
+    let mut skim = output.create_tree("events", tree.schema()).unwrap();
+    skim.append(&tree.rows().unwrap().next().unwrap().unwrap())
+        .unwrap();
+    output.finish().unwrap();
+    let file = froot::open(&path).unwrap();
+    assert_eq!(
+        file.tree("events")
+            .unwrap()
+            .branch::<i32>(name)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap(),
+        123
+    );
+}
+
+#[test]
 fn mixed_path_publication_requires_a_successful_common_finish() {
     let directory = TestDirectory::new();
     let fields = [RNTupleWriteField::Native(RNTupleFieldTarget {

@@ -246,7 +246,7 @@ impl<S: ByteSource> RootFile<S> {
         tree.finish()?;
         outer.finish()?;
         counted::qualify(&mut branches, count, bytes.as_slice());
-        let schema = if branches.as_slice().iter().any(|branch| {
+        let mut schema = if branches.as_slice().iter().any(|branch| {
             branch.element.is_some()
                 || branch.fixed.is_some()
                 || branch.counted.is_some()
@@ -271,6 +271,12 @@ impl<S: ByteSource> RootFile<S> {
                 }),
             )?
         };
+        schema.set_tree_counters(
+            &budget,
+            branches.as_slice()[..count]
+                .iter()
+                .map(|branch| branch.counted.and_then(|leaf| leaf.counter_index)),
+        )?;
         Ok(TTree {
             file: self,
             metadata: Rc::new(Metadata {

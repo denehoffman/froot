@@ -152,7 +152,71 @@ pub struct PathWriter {
     durability: Durability,
 }
 
+/// Stage a new ROOT file with automatic memory limits and default no-clobber
+/// publication. Call [`PathWriter::finish`] to publish it.
+pub fn create(path: impl AsRef<Path>) -> Result<PathWriter, PathWriteError> {
+    PathWriter::create(
+        path,
+        WriteOptions::automatic(1024).expect("valid default basket target"),
+    )
+}
+
+/// A declared TTree receiving selected rows. The file writer owns publication.
+pub struct TreeSkim<'a> {
+    writer: &'a mut PathWriter,
+    dataset: DatasetHandle,
+}
+
+impl TreeSkim<'_> {
+    /// Append one complete row. Its stored names, types and shapes must match.
+    pub fn append(&mut self, row: &crate::ScanRow) -> Result<(), WriteError> {
+        self.writer.writer.append_tree_row(&self.dataset, row)
+    }
+}
+
 impl PathWriter {
+    /// Declare a TTree from the complete schema of a readable source.
+    ///
+    /// Append accepted rows with [`TreeSkim::append`]. Scalar branches, fixed
+    /// primitive arrays, and primitive arrays with stored i32 counters can
+    /// use this writer. Finish the file after the last accepted row.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let input = froot::open("run.root")?;
+    /// let source = input.tree("events")?;
+    /// let mut output = froot::create("skim.root")?;
+    /// let mut skim = output.create_tree("events", source.schema())?;
+    /// for row in source.rows()? {
+    ///     let row = row?;
+    ///     if row.get::<f64>("energy")? > 10.0 {
+    ///         skim.append(&row)?;
+    ///     }
+    /// }
+    /// output.finish()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn create_tree(
+        &mut self,
+        name: impl AsRef<[u8]>,
+        schema: &Schema,
+    ) -> Result<TreeSkim<'_>, WriteError> {
+        self.create_tree_in(&self.root(), name.as_ref(), schema)
+    }
+
+    pub(crate) fn create_tree_in(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        schema: &Schema,
+    ) -> Result<TreeSkim<'_>, WriteError> {
+        let dataset = self.writer.add_schema_tree(directory, name, schema)?;
+        Ok(TreeSkim {
+            writer: self,
+            dataset,
+        })
+    }
     pub fn create(
         path: impl AsRef<Path>,
         options: impl Into<PathWriteOptions>,

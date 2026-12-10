@@ -24,3 +24,15 @@ direnv exec . python3 tests/fixtures/path_writer/verify.py --generate
 `--check` regenerates the output with Rust and checks the manifest without
 ROOT. `--generate` updates the manifest after the pinned ROOT oracle passes.
 The Linux Rust suite also runs filesystem race and error injection tests.
+
+## Verify schema-based TTree skims
+
+Run the path-writer tests with `FROOT_SKIM_OUTPUT` set to a scratch directory
+to retain the populated and empty skims. Then run the independent readback
+with the ROOT executable from the pinned environment.
+
+```sh
+skim_dir=$(mktemp -d)
+FROOT_SKIM_OUTPUT="$skim_dir" cargo test --locked --test path_writer
+root -l -b -q "tests/fixtures/path_writer/verify_skim.C(\"$skim_dir\")"
+```

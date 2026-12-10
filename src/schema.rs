@@ -125,6 +125,7 @@ struct SchemaData {
     dataset_classes: Span,
     records: BudgetArray<RecordNode>,
     dimensions: BudgetArray<usize>,
+    tree_counters: Option<BudgetArray<Option<usize>>>,
     _charge: Reservation,
 }
 
@@ -267,6 +268,7 @@ impl Schema {
                 dataset_classes: dataset_class_span,
                 records: nodes,
                 dimensions: dimensions.values,
+                tree_counters: None,
                 _charge: charge,
             }),
         })
@@ -446,6 +448,7 @@ impl Schema {
                 fields: descriptors,
                 records,
                 dimensions: dimensions.values,
+                tree_counters: None,
                 dataset_name_len: name.len(),
                 classes: BudgetArray::filled(budget, 0, ClassEvidence::default(), 0)?,
                 dataset_classes: Span::default(),
@@ -650,6 +653,7 @@ impl Schema {
                 fields,
                 records,
                 dimensions: dimensions.values,
+                tree_counters: None,
                 dataset_name_len: name.len(),
                 dataset_classes,
                 _charge: charge,
@@ -893,6 +897,66 @@ impl Schema {
     }
     pub fn dataset_name(&self) -> &[u8] {
         &self.data.names.as_slice()[..self.data.dataset_name_len]
+    }
+
+    pub(crate) fn set_tree_counters(
+        &mut self,
+        budget: &MemoryBudget,
+        counts: impl ExactSizeIterator<Item = Option<usize>> + Clone,
+    ) -> Result<(), Error> {
+        if counts.clone().any(|counter| counter.is_some()) {
+            let mut stored = BudgetArray::filled(budget, counts.len(), None, 0)?;
+            for (slot, counter) in stored.as_mut_slice().iter_mut().zip(counts) {
+                *slot = counter;
+            }
+            Rc::get_mut(&mut self.data)
+                .expect("unpublished tree schema")
+                .tree_counters = Some(stored);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn tree_counter(&self, field: usize) -> Option<usize> {
+        self.data
+            .tree_counters
+            .as_ref()?
+            .as_slice()
+            .get(field)
+            .copied()
+            .flatten()
+    }
+
+    pub(crate) fn copy_tree_leaves(
+        &self,
+        budget: &MemoryBudget,
+        name: &[u8],
+    ) -> Result<Self, Error> {
+        let source = &self.data;
+        let mut schema = Self::build_graph(
+            budget,
+            name,
+            &[],
+            source.fields.as_slice()[..self.len()]
+                .iter()
+                .enumerate()
+                .map(|(index, field)| {
+                    debug_assert!(field.child.is_none());
+                    (
+                        &source.names.as_slice()[field.start..field.start + field.len],
+                        field.shape,
+                        source.class_evidence(field.classes),
+                        None,
+                        self.dimensions_at(index).iter().copied(),
+                        field.primitive_element,
+                    )
+                }),
+            std::iter::once((0, self.len())),
+        )?;
+        schema.set_tree_counters(
+            budget,
+            (0..self.len()).map(|index| self.tree_counter(index)),
+        )?;
+        Ok(schema)
     }
     pub fn metadata_classes(&self) -> impl ExactSizeIterator<Item = MetadataClass<'_>> {
         self.data.class_evidence(self.data.dataset_classes)

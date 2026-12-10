@@ -60,11 +60,6 @@ impl<'a> Names<'a> {
             .map(|profile| (profile.evidence(), 0))
             .or_else(|| crate::StringEncoding::named(name).map(|kind| (kind.evidence(), u32::MAX)))
     }
-    fn row_width(&self) -> usize {
-        self.fixed
-            .map_or(self.scalar.width(), |target| target.width)
-    }
-
     fn leaf_count(&self) -> usize {
         self.fixed.map_or(1, super::fixed::Target::len)
     }
@@ -418,6 +413,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         &mut self,
         names: &Names<'_>,
         data: &[u8],
+        rows: usize,
         offsets: Option<&[u32]>,
     ) -> io::Result<BasketIndex> {
         let start = self.pos;
@@ -426,7 +422,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.basket_header(
             names,
             BasketLayout {
-                rows: offsets.map_or(data.len() / names.row_width(), <[u32]>::len),
+                rows,
                 data_bytes: data.len(),
                 has_offsets: offsets.is_some(),
                 body: PayloadSize::raw(body),
@@ -468,7 +464,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         let entry_size = if layout.has_offsets {
             layout.rows + 1
         } else {
-            names.row_width()
+            layout.data_bytes / layout.rows
         };
         self.u32(entry_size as u32)?;
         self.u32(layout.rows as u32)?;

@@ -101,3 +101,35 @@ for batch in selected.batches()? {
 Use `ntuple.rows()` to iterate over all fields, or `selected.rows()` to
 read only the projection. The same `row.get::<T>(name)` and `row.entry()`
 methods work with both dataset formats.
+
+## Keep selected TTree entries
+
+Pass the input schema to the output file to declare a tree. A normal Rust
+loop can apply several cuts, calculate derived values, and track counts
+before appending an accepted row. Append order determines the entry order
+in the output file.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let input = froot::open("run.root")?;
+let source = input.tree("events")?;
+let mut output = froot::create("skim.root")?;
+let mut skim = output.create_tree("events", source.schema())?;
+for row in source.rows()? {
+    let row = row?;
+    if row.get::<f64>("energy")? > 10.0 {
+        skim.append(&row)?;
+    }
+}
+output.finish()?;
+# Ok(())
+# }
+```
+
+A skim supports primitive scalars, fixed-size primitive arrays, and
+counted primitive arrays with their stored counters. An unsupported
+branch produces a setup error with the branch name. An incomplete row
+cannot fill a declared tree. You can finish a file with zero accepted
+rows and reopen the tree with its declared branches. The default file
+writer protects an existing destination, and publication happens in
+`output.finish()`.

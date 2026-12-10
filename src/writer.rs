@@ -18,7 +18,7 @@ mod output;
 mod path;
 pub use path::{
     PathAborted, PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter,
-    ReplacePolicy,
+    ReplacePolicy, TreeSkim, create,
 };
 mod physics_metadata;
 mod rntuple;
@@ -295,6 +295,7 @@ pub struct FileWriter<W> {
     record: Option<RecordTarget>,
     fixed: Option<fixed::Target>,
     cstring: Option<strings::CStringTarget>,
+    skim: Option<counted::skim::Target>,
     user_info: Option<user_info::Snapshot>,
     index: BudgetArray<BasketIndex>,
     baskets: usize,
@@ -328,6 +329,7 @@ enum TargetRequest<'a> {
     Record(RecordRequest<'a>),
     Fixed(&'a [FixedLeaf<'a>]),
     CString(usize),
+    Skim(&'a crate::Schema),
 }
 impl TargetRequest<'_> {
     fn key_class(&self) -> &[u8] {
@@ -536,7 +538,7 @@ impl<W: Write + Seek> FileWriter<W> {
             ));
         }
         let (record, fixed) = match request {
-            TargetRequest::Record(request) => {
+            TargetRequest::Record(ref request) => {
                 let encoder = request.registry.prepare(request.target, &budget)?;
                 let declarations = encoder.extra_declarations()?;
                 (
@@ -552,7 +554,15 @@ impl<W: Write + Seek> FileWriter<W> {
                 None,
                 Some(fixed::Target::new(&budget, tree, field, leaves)?),
             ),
-            TargetRequest::Scalar(_) | TargetRequest::CString(_) => (None, None),
+            TargetRequest::Scalar(_) | TargetRequest::CString(_) | TargetRequest::Skim(_) => {
+                (None, None)
+            }
+        };
+        let skim = match request {
+            TargetRequest::Skim(schema) => {
+                Some(counted::skim::Target::new(&budget, tree, schema, config)?)
+            }
+            _ => None,
         };
         let profile = fixed.as_ref().map_or(
             metadata::Profile::Scalar(scalar.leaf().class),
@@ -602,7 +612,9 @@ impl<W: Write + Seek> FileWriter<W> {
         let pending = budget.allocate_buffer(0)?;
         let index = BudgetArray::filled(&budget, 0, BasketIndex::default(), 0)?;
         let offsets = BudgetArray::filled(&budget, 0, 0u32, 0)?;
-        let schema = if let Some(schema) = fixed_schema {
+        let schema = if let TargetRequest::Skim(schema) = request {
+            schema.copy_tree_leaves(&budget, tree)?
+        } else if let Some(schema) = fixed_schema {
             schema
         } else if let Some(record) = &record {
             if record.standalone {
@@ -673,6 +685,7 @@ impl<W: Write + Seek> FileWriter<W> {
             record,
             fixed,
             cstring,
+            skim,
             user_info: None,
             index,
             baskets: 0,
@@ -690,6 +703,13 @@ impl<W: Write + Seek> FileWriter<W> {
     // Validate fixed leaf-list metadata before bootstrap, even for an empty raw tree.
     // Zlib output also reserves its known initial finish buffers here.
     fn admit_initial_output(&mut self) -> Result<(), Error> {
+        if let Some(target) = &self.skim {
+            return target.admit_empty(
+                &self.budget,
+                self.tree.as_slice(),
+                self.compression.as_mut(),
+            );
+        }
         let fixed_tree_size = self
             .fixed
             .as_ref()
@@ -1335,6 +1355,9 @@ impl<W: Write + Seek> FileWriter<W> {
     }
 
     fn flush_and_release_basket(&mut self) -> Result<(), WriteError> {
+        if self.skim.is_some() {
+            return self.flush_skim(true);
+        }
         self.flush_basket()?;
         if !self.record.as_ref().is_some_and(|record| record.standalone) {
             self.release_payload();
@@ -1356,6 +1379,9 @@ impl<W: Write + Seek> FileWriter<W> {
         self.check_cancelled("completing destination flush")
     }
     fn metadata_profile(&self) -> metadata::Profile {
+        if let Some(target) = &self.skim {
+            return metadata::Profile::Fixed(target.classes);
+        }
         if self.cstring.is_some() {
             return metadata::Profile::CString;
         }
@@ -1390,6 +1416,9 @@ impl<W: Write + Seek> FileWriter<W> {
     }
 
     fn remaining_output(&self) -> Result<u64, Error> {
+        if let Some(target) = &self.skim {
+            return target.remaining_output(self.tree.as_slice());
+        }
         let names = self.names();
         let header = encode::key_bytes(self.key_class(), names.tree, b"", true);
         if let Some(record) = self.record.as_ref().filter(|record| record.standalone) {
@@ -1427,6 +1456,13 @@ impl<W: Write + Seek> FileWriter<W> {
     }
 
     fn final_key(&self) -> Result<KeyRecord<'_>, Error> {
+        if let Some(target) = &self.skim {
+            return target.final_key(
+                self.tree.as_slice(),
+                self.entries,
+                self.compression_settings,
+            );
+        }
         let names = self.names();
         let index = &self.index.as_slice()[..self.baskets];
         let class = self.key_class();

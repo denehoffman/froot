@@ -44,6 +44,7 @@ struct ErrorDetails {
     object: Option<crate::ObjectContext>,
     encode: Option<crate::EncodeErrorContext>,
     element_index: Option<usize>,
+    field_name: Option<Box<[u8]>>,
 }
 
 impl Error {
@@ -87,6 +88,7 @@ impl Error {
                 object: None,
                 encode: None,
                 element_index: None,
+                field_name: None,
             })),
         }
     }
@@ -110,6 +112,15 @@ impl Error {
         self.details
             .as_ref()
             .and_then(|details| details.encode.as_ref())
+    }
+    /// Literal field or branch name when the error identifies one.
+    pub fn field_name(&self) -> Option<&[u8]> {
+        self.details.as_ref()?.field_name.as_deref()
+    }
+    pub(crate) fn with_field_name(mut self, name: &[u8]) -> Self {
+        self.details.get_or_insert_with(Default::default).field_name =
+            Some(name[..name.len().min(1024)].into());
+        self
     }
     pub(crate) fn encode_context_mut(&mut self) -> Option<&mut crate::EncodeErrorContext> {
         self.details
@@ -145,6 +156,7 @@ impl Error {
     pub(crate) fn diagnostic_bytes(&self) -> u64 {
         self.details.as_ref().map_or(0, |details| {
             size_of::<ErrorDetails>() as u64
+                + details.field_name.as_ref().map_or(0, |name| name.len()) as u64
                 + u64::from(details.cause.is_some())
                     * (size_of::<io::Error>() + 2 * size_of::<usize>()) as u64
         })
@@ -192,6 +204,9 @@ impl fmt::Display for Error {
         }
         if let Some(index) = self.element_index() {
             write!(f, " [sequence element {index}]")?;
+        }
+        if let Some(name) = self.field_name() {
+            write!(f, " [field {:?}]", String::from_utf8_lossy(name))?;
         }
         if let Some(context) = self.encode_context() {
             write!(

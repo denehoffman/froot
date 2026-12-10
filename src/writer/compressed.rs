@@ -157,7 +157,7 @@ pub(super) fn write_basket<W: Write + Seek>(
     let error = |cause, bytes| Error::io("writing TTree basket", start, bytes as u64, cause);
     let Some(compression) = compression else {
         return output
-            .basket_profile(names, &payload[..used], offsets)
+            .basket_profile(names, &payload[..used], rows, offsets)
             .map_err(|cause| error(cause, used));
     };
 

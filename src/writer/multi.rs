@@ -413,6 +413,40 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         self.add_tree(directory, name, branch, TreeWriteTarget::Scalar(scalar))
     }
 
+    pub(super) fn add_schema_tree(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        schema: &Schema,
+    ) -> Result<DatasetHandle, WriteError> {
+        let first = schema.field_at(0).ok_or_else(|| {
+            self.with_progress(
+                Error::codec(
+                    ErrorKind::Unsupported,
+                    "tree schema has no writable branches",
+                )
+                .into(),
+            )
+        })?;
+        self.add_target(
+            directory,
+            name,
+            first.name(),
+            TargetRequest::Skim(schema),
+            KeyCycle::default(),
+        )
+        .map(DatasetHandle)
+        .map_err(|error| self.with_progress(error))
+    }
+
+    pub(super) fn append_tree_row(
+        &mut self,
+        dataset: &DatasetHandle,
+        row: &crate::ScanRow,
+    ) -> Result<(), WriteError> {
+        self.access(&dataset.0, true, |target| target.append_skim_row(row))
+    }
+
     pub fn add_tree(
         &mut self,
         directory: &DirectoryHandle,
