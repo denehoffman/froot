@@ -10,7 +10,7 @@ use std::ops::Range;
 pub(super) struct CounterLeaf {
     pub position: usize,
     pub name: split::Span,
-    pub maximum: i32,
+    pub maximum: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -66,8 +66,7 @@ pub(super) fn qualify(branches: &mut split::Inventory, count: usize, raw: &[u8])
             source.readable
                 && source.element.is_none()
                 && source.counter.is_some_and(|counter| {
-                    counter.maximum >= 0
-                        && counter.position == leaf.counter_position
+                    counter.position == leaf.counter_position
                         && counter.name.name(raw) == leaf.counter_name.name(raw)
                 })
         });
@@ -104,7 +103,9 @@ pub(super) fn decode<S: ByteSource>(
         cache,
         |basket, entry, range| {
             let bytes = &basket.raw.as_slice()[range.clone()];
-            let count = i32::from_be_bytes(bytes.try_into().expect("validated counter width"));
+            // A signed counter has a nonnegative stored maximum. Negative
+            // signed values decode above that maximum as unsigned words.
+            let count = u32::from_be_bytes(bytes.try_into().expect("validated counter width"));
             let next = usize::try_from(count)
                 .ok()
                 .filter(|&count| count <= maximum as usize)

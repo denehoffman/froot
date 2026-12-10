@@ -580,14 +580,17 @@ fn parse_branch(
                 && n == 1
                 && scalar
                 && is_range == 1
-                && primitive == Some(PrimitiveType::I32)
+                && matches!(primitive, Some(PrimitiveType::I32 | PrimitiveType::U32))
             {
                 leaf.u32()?; // Stored minimum.
-                counter = Some(counted::CounterLeaf {
-                    position,
-                    name: split::Span::of(leaf_name, body.bytes),
-                    maximum: leaf.u32()? as i32,
-                });
+                let maximum = leaf.u32()?;
+                if primitive == Some(PrimitiveType::U32) || maximum <= i32::MAX as u32 {
+                    counter = Some(counted::CounterLeaf {
+                        position,
+                        name: split::Span::of(leaf_name, body.bytes),
+                        maximum,
+                    });
+                }
             } else {
                 leaf.take(2 * leaf_class.expect("ordinary scalar leaf").width())?;
             }

@@ -116,6 +116,11 @@ pub struct TreeSelection<'a, S> {
 }
 
 impl<'a, S: ByteSource> TreeSelection<'a, S> {
+    /// The selected branch schema in caller order.
+    pub fn schema(&self) -> &crate::Schema {
+        self.projection.schema()
+    }
+
     /// Scan selected branches together in original entry order.
     pub fn batches(&self) -> Result<TreeBatches<'a, S>, Error> {
         let target = BATCH_BYTES.max(self.projection.schema().row_bytes()?);

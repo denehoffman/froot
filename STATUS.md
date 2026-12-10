@@ -60,13 +60,15 @@ ROOT 6.40.00, laddu/oxyroot 6.30.02, and AmpTools 6.30.06. On the local
 ROOT 6.32.20 GlueX run 31057 file it discovered 22,079 entries and read early
 scalar data. [Historical TTree fixtures](tests/fixtures/ttree_legacy/README.md)
 
+The unsigned `NumBeam` counter and its `Beam__PID` array now round-trip in a
+projected skim. C++ ROOT verified both branches across eight entries read
+directly from the local GlueX file. [Counted TTree fixtures](tests/fixtures/ttree_counted/README.md)
+
 1. **Read the remaining original event files.** Qualify ROOT 6.32.20 data and
    Monte Carlo projections with independent readback. Then qualify the 6.24.04
    files used by the other sampled data periods.
-2. **Skim the complete GlueX TTree.** Reproduce `Beam__PID[NumBeam]` in a
-   small fixture, identify why this counted layout fails, and verify readback
-   for accepted rows. Then qualify the object branches and check that the full
-   skim preserves branch names, types, and values.
+2. **Skim the complete GlueX TTree.** Qualify the production object branches
+   and check that the full skim preserves branch names, types, and values.
 3. **Read and round-trip the polarization histograms.** Qualify the observed
    `TH1D` dictionary and the 6.16.00 and 6.26.06 containers. Compare axes, bin
    contents and errors, and underflow and overflow against C++ ROOT.

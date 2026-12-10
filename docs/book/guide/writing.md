@@ -29,7 +29,9 @@ output.finish()?;
 ```
 
 A skim supports primitive scalars, fixed-size primitive arrays, and
-counted primitive arrays with their stored counters. An unsupported
+counted primitive arrays with stored `i32` or `u32` counters. For a projected
+skim, use the selection's schema and include each counter before the branches
+that depend on it. An unsupported
 branch produces a setup error with the branch name. An incomplete row
 cannot fill a declared tree. You can finish a file with zero accepted
 rows and reopen the tree with its declared branches. The default file

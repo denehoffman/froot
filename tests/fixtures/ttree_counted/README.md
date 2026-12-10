@@ -21,3 +21,14 @@ direnv exec . python3 tests/fixtures/ttree_counted/verify.py --verify
 
 Use `--generate` to replace the producer fixture and manifest or
 `--record-layout` to refresh verification against the committed file.
+
+## Unsigned counter
+
+`unsigned.root` was produced by ROOT 6.40.04 with
+`make_unsigned_counted.C`. It stores `NumBeam` as `UInt_t` and
+`Beam__PID` as an `Int_t` array counted by that leaf. The five
+rows have counts 0, 1, 2, 3, and 0. The path writer regression
+skims three of them and C++ ROOT checks their types, count-leaf
+identity, and values.
+
+SHA-256 `940a1a7099c098eb91ac865219b202d299ae76d29b30f05b8e938e0bec80cb1b`.

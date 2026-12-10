@@ -130,11 +130,28 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         let charge = budget.reserve(
             (std::mem::size_of::<Projection<'_, S>>() + 2 * std::mem::size_of::<usize>()) as u64,
         )?;
-        let schema = Schema::projection(
+        let mut schema = Schema::projection(
             &budget,
             self.name(),
             &tree_classes(self.metadata.marker_version, self.metadata.io_version),
             layouts.as_slice().iter().flatten().map(PreparedRead::field),
+        )?;
+        let fields = layouts.as_slice();
+        schema.set_tree_counters(
+            &budget,
+            fields.iter().map(|plan| {
+                let source = plan.as_ref()?.source_field();
+                let counter = self.schema().tree_counter(source.index)?;
+                fields.iter().position(|candidate| {
+                    candidate.as_ref().is_some_and(|candidate| {
+                        candidate.source_field().index == counter
+                            && matches!(
+                                candidate.field().shape(),
+                                Some(Shape::Primitive(PrimitiveType::I32 | PrimitiveType::U32))
+                            )
+                    })
+                })
+            }),
         )?;
         self.file
             .check_cancelled("preparing TTree projection", self.metadata.key_offset)?;

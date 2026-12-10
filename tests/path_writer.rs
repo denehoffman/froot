@@ -645,6 +645,41 @@ fn schema_tree_skims_preserve_counted_arrays_and_reject_incomplete_rows() {
 }
 
 #[test]
+fn schema_tree_skim_preserves_unsigned_counters() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("unsigned-skim.root");
+    let source = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ttree_counted/unsigned.root"
+    ))
+    .unwrap();
+    let source = source.tree("events").unwrap();
+    let source = source.select(["NumBeam", "Beam__PID"]).unwrap();
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    let mut skim = output.create_tree("events", source.schema()).unwrap();
+    for row in source.rows().unwrap() {
+        let row = row.unwrap();
+        if [0, 2, 3].contains(&row.entry()) {
+            skim.append(&row).unwrap();
+        }
+    }
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+    let output = froot::open(&path).unwrap();
+    let tree = output.tree("events").unwrap();
+    let rows = tree.rows().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, expected) in rows.iter().zip([&[][..], &[20, 21], &[30, 31, 32]]) {
+        let pid = row.schema().field_named(b"Beam__PID").unwrap().unwrap();
+        assert_eq!(row.get::<u32>("NumBeam").unwrap(), expected.len() as u32);
+        assert_eq!(
+            row.view().primitive_sequence(&pid).unwrap().values(),
+            PrimitiveSlice::I32(expected)
+        );
+    }
+}
+
+#[test]
 fn unsupported_tree_branch_names_are_reported_without_publication() {
     let directory = TestDirectory::new();
     let path = directory.0.join("unsupported.root");

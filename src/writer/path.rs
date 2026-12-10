@@ -335,7 +335,7 @@ impl PathWriter {
     /// Declare a TTree from the complete schema of a readable source.
     ///
     /// Append accepted rows with [`TreeSkim::append`]. Scalar branches, fixed
-    /// primitive arrays, and primitive arrays with stored i32 counters can
+    /// primitive arrays, and primitive arrays with stored i32 or u32 counters can
     /// use this writer. Finish the file after the last accepted row.
     ///
     /// ```no_run

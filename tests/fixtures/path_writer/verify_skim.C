@@ -45,6 +45,23 @@ void verify_skim(const char *directory) {
         }
     }
     {
+        TFile file((prefix + "unsigned-skim.root").c_str());
+        auto *tree = file.Get<TTree>("events");
+        assert(tree && tree->GetEntries() == 3);
+        auto *count = tree->GetLeaf("NumBeam");
+        auto *pids = tree->GetLeaf("Beam__PID");
+        assert(count && pids && pids->GetLeafCount() == count);
+        assert(std::string(count->GetTypeName()) == "UInt_t");
+        assert(std::string(pids->GetTypeName()) == "Int_t");
+        for (int row = 0; row < 3; ++row) {
+            const int expected[] = {0, 2, 3};
+            assert(tree->GetEntry(row) > 0);
+            assert(count->GetValue() == expected[row] && pids->GetLen() == expected[row]);
+            for (int i = 0; i < expected[row]; ++i)
+                assert(pids->GetValue(i) == 10 * expected[row] + i);
+        }
+    }
+    {
         TFile file((prefix + "scalar-columns.root").c_str());
         auto *empty = file.Get<TTree>("empty");
         auto *table = file.Get<TTree>("analysis/events");

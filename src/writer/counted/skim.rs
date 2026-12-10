@@ -44,7 +44,12 @@ impl Target {
                         .tree_counter(field.index)
                         .filter(|&i| i < field.index)
                         .and_then(|index| schema.field_at(index))
-                        .filter(|field| field.shape() == Some(Shape::Primitive(PrimitiveType::I32)))
+                        .filter(|field| {
+                            matches!(
+                                field.shape(),
+                                Some(Shape::Primitive(PrimitiveType::I32 | PrimitiveType::U32))
+                            )
+                        })
                         .ok_or_else(unsupported)?;
                     let kind = field.sequence_primitive().ok_or_else(unsupported)?;
                     (
@@ -465,13 +470,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 Some(Shape::Primitive(_)) => {
                     let scalar = view.scalar(&source)?;
                     let count = if branch.maximum.is_some() {
-                        let crate::ScalarValue::I32(count) = scalar else {
-                            return Err(incompatible(field.name()));
-                        };
-                        if count < 0 {
-                            return Err(incompatible(field.name()));
-                        }
-                        count
+                        counter_value(scalar).ok_or_else(|| incompatible(field.name()))?
                     } else {
                         0
                     };
@@ -484,7 +483,8 @@ impl<W: Write + Seek> FileWriter<W> {
                         .field_at(branch.counter.expect("qualified counter"))
                         .expect("declared counter");
                     let counter = named_counter(row.schema(), &counter)?;
-                    let count = view.i32(&counter)?;
+                    let count = counter_value(view.scalar(&counter)?)
+                        .ok_or_else(|| incompatible(counter.name()))?;
                     let array = view.primitive_sequence(&source)?;
                     if usize::try_from(count).ok() != Some(array.len()) {
                         return Err(incompatible(field.name()));
@@ -527,6 +527,14 @@ impl<W: Write + Seek> FileWriter<W> {
             });
         self.extent = output.pos;
         result.map_err(|error| self.failed(error))
+    }
+}
+
+fn counter_value(value: crate::ScalarValue) -> Option<i32> {
+    match value {
+        crate::ScalarValue::I32(count) if count >= 0 => Some(count),
+        crate::ScalarValue::U32(count) => i32::try_from(count).ok(),
+        _ => None,
     }
 }
 
