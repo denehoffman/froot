@@ -35,6 +35,7 @@ struct Branch {
     capacity: usize,
     readable: bool,
     leaf_classes: u16,
+    io_version: u16,
     primitive: Option<PrimitiveType>,
     object: bool,
     class_start: usize,
@@ -63,21 +64,25 @@ const fn metadata_class(name: &'static [u8], version: u16) -> crate::MetadataCla
         checksum: None,
     }
 }
-const IO_CLASS: crate::MetadataClass<'static> = crate::MetadataClass {
-    name: b"ROOT::TIOFeatures",
-    version: 0,
-    checksum: Some(0x1aa12f10),
-};
-const TREE_CLASSES: [crate::MetadataClass<'static>; 8] = [
-    metadata_class(b"TTree", 20),
-    metadata_class(b"TNamed", 1),
-    metadata_class(b"TObject", 1),
-    metadata_class(b"TAttLine", 2),
-    metadata_class(b"TAttFill", 2),
-    metadata_class(b"TAttMarker", 3),
-    IO_CLASS,
-    metadata_class(b"TObjArray", 3),
-];
+fn io_class(version: u16) -> crate::MetadataClass<'static> {
+    crate::MetadataClass {
+        name: b"ROOT::TIOFeatures",
+        version,
+        checksum: (version == 0).then_some(0x1aa12f10),
+    }
+}
+fn tree_classes(marker_version: u16, io_version: u16) -> [crate::MetadataClass<'static>; 8] {
+    [
+        metadata_class(b"TTree", 20),
+        metadata_class(b"TNamed", 1),
+        metadata_class(b"TObject", 1),
+        metadata_class(b"TAttLine", 2),
+        metadata_class(b"TAttFill", 2),
+        metadata_class(b"TAttMarker", marker_version),
+        io_class(io_version),
+        metadata_class(b"TObjArray", 3),
+    ]
+}
 impl Branch {
     fn metadata_classes(self) -> impl Iterator<Item = crate::MetadataClass<'static>> + Clone {
         [
@@ -85,7 +90,7 @@ impl Branch {
             metadata_class(b"TNamed", 1),
             metadata_class(b"TObject", 1),
             metadata_class(b"TAttFill", 2),
-            IO_CLASS,
+            io_class(self.io_version),
             metadata_class(b"TObjArray", 3),
         ]
         .into_iter()
@@ -117,6 +122,8 @@ struct Metadata {
     branches: split::Inventory,
     schema: Schema,
     entries: u64,
+    marker_version: u16,
+    io_version: u16,
     tree_name_start: usize,
     tree_name_len: usize,
     key_offset: u64,
@@ -188,7 +195,10 @@ impl<S: ByteSource> RootFile<S> {
         let mut fill = tree.frame(2)?;
         fill.take(4)?;
         fill.finish()?;
-        let mut marker = tree.frame(3)?;
+        let (marker_version, mut marker) = tree.frame_any()?;
+        if !matches!(marker_version, 2 | 3) {
+            return Err(marker.unsupported("TAttMarker version in TTree"));
+        }
         marker.take(8)?;
         marker.finish()?;
         let entries = tree.entries()?;
@@ -197,7 +207,8 @@ impl<S: ByteSource> RootFile<S> {
         tree.take(6 * 8)?;
         tree.numeric_array(clusters, 8)?;
         tree.numeric_array(clusters, 8)?;
-        if !tree.io_features()? {
+        let (io_version, features) = tree.io_features()?;
+        if !features {
             return Err(tree.unsupported("TTree I/O feature bits"));
         }
         let (mut branch_array, count) = tree.array()?;
@@ -229,7 +240,17 @@ impl<S: ByteSource> RootFile<S> {
         if tree.u32()? != 0 || tree.u32()? != 0 || tree.u32()? != 0 {
             return Err(tree.unsupported("tree aliases or entry index"));
         }
-        if tree.u32()? != 0 || tree.u32()? != 0 {
+        // Positional reads do not consult the optional TTreeIndex. Its object
+        // frame still has to be valid before advancing to the next member.
+        match tree.pointer(&mut map)? {
+            Pointer::Null
+            | Pointer::Object {
+                class: b"TTreeIndex",
+                ..
+            } => {}
+            _ => return Err(tree.unsupported("TTree index class")),
+        }
+        if tree.u32()? != 0 {
             return Err(tree.unsupported("tree auxiliary object"));
         }
         let user_info_at = tree.at;
@@ -253,12 +274,19 @@ impl<S: ByteSource> RootFile<S> {
                 || branch.cstring.is_some()
         }) {
             split::qualify(&mut branches, count, bytes.as_slice())?;
-            split::schema(&budget, name, bytes.as_slice(), &branches, count)?
+            split::schema(
+                &budget,
+                name,
+                bytes.as_slice(),
+                &branches,
+                count,
+                &tree_classes(marker_version, io_version),
+            )?
         } else {
             Schema::build(
                 &budget,
                 name,
-                &TREE_CLASSES,
+                &tree_classes(marker_version, io_version),
                 branches.as_slice().iter().take(count).map(|branch| {
                     (
                         branch.physical_name(bytes.as_slice()),
@@ -284,6 +312,8 @@ impl<S: ByteSource> RootFile<S> {
                 branches,
                 schema,
                 entries,
+                marker_version,
+                io_version,
                 tree_name_start,
                 tree_name_len,
                 key_offset: key.offset(),
@@ -378,7 +408,7 @@ fn parse_branch(
     let offset_len = b.count()?;
     let baskets = b.count()?;
     let entry_number = b.entries()?;
-    let features = b.io_features()?;
+    let (io_version, features) = b.io_features()?;
     let offset = b.u32()?;
     let capacity = b.count()?;
     let split = b.u32()?;
@@ -642,6 +672,7 @@ fn parse_branch(
         baskets,
         capacity,
         leaf_classes,
+        io_version,
         primitive,
         object,
         class_start,
@@ -814,8 +845,11 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             if text.is_some() && decoder.schema().single_bytes().is_some() {
                 (
                     None,
-                    self.schema()
-                        .leaf_selection(&budget, field, &TREE_CLASSES)?,
+                    self.schema().leaf_selection(
+                        &budget,
+                        field,
+                        &tree_classes(self.metadata.marker_version, self.metadata.io_version),
+                    )?,
                 )
             } else if let Some(primitive) = vector.and_then(crate::vector::VectorClass::primitive)
                 && decoder
@@ -828,8 +862,11 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             {
                 (
                     None,
-                    self.schema()
-                        .leaf_selection(&budget, field, &TREE_CLASSES)?,
+                    self.schema().leaf_selection(
+                        &budget,
+                        field,
+                        &tree_classes(self.metadata.marker_version, self.metadata.io_version),
+                    )?,
                 )
             } else if matches!(vector, Some(crate::vector::VectorClass::Lorentz))
                 && decoder.schema().single_record_sequence().is_some()
@@ -839,7 +876,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                     decoder.schema().name_codec_field(
                         &budget,
                         self.name(),
-                        &TREE_CLASSES,
+                        &tree_classes(self.metadata.marker_version, self.metadata.io_version),
                         field.name(),
                     )?,
                 )
@@ -857,8 +894,11 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         } else if branch.fixed.is_some() || branch.counted.is_some() || branch.cstring.is_some() {
             (
                 None,
-                self.schema()
-                    .leaf_selection(&budget, field, &TREE_CLASSES)?,
+                self.schema().leaf_selection(
+                    &budget,
+                    field,
+                    &tree_classes(self.metadata.marker_version, self.metadata.io_version),
+                )?,
             )
         } else {
             (None, field.clone())

@@ -577,12 +577,13 @@ pub(super) fn schema(
     bytes: &[u8],
     inventory: &Inventory,
     roots: usize,
+    tree_classes: &[MetadataClass<'static>],
 ) -> Result<Schema, Error> {
     let branches = inventory.as_slice();
     Schema::build_graph(
         budget,
         name,
-        &TREE_CLASSES,
+        tree_classes,
         branches.iter().enumerate().map(|(index, branch)| {
             let vector = branch.element.and_then(|element| element.vector);
             let text = branch.element.and_then(|element| element.text);

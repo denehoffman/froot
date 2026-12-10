@@ -11,8 +11,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<RootFile<FileSource>, Error> {
     RootFile::open(path, ReadOptions::default())
 }
 
-/// An opened file owner for finalized ROOT 6.40.04 files with narrow or wide
-/// positions. Directory navigation and lookup are explicit.
+/// An opened file owner for supported finalized ROOT files with narrow or
+/// wide positions. Directory navigation and lookup are explicit.
 pub struct RootFile<S> {
     source: ReadSource<S>,
     version: u32,
@@ -52,12 +52,12 @@ impl<S: ByteSource> RootFile<S> {
         }
         let version = wire.u32()?;
         let wide = match version {
-            64_004 => false,
-            1_064_004 => true,
+            63_002 | 63_006 | 63_220 | 64_000 | 64_004 => false,
+            1_063_002 | 1_063_006 | 1_063_220 | 1_064_000 | 1_064_004 => true,
             _ => {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
-                    "file version (requires ROOT 6.40.04)",
+                    "unsupported ROOT file version",
                     4,
                     4,
                 ));

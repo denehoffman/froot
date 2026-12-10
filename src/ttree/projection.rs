@@ -133,7 +133,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         let schema = Schema::projection(
             &budget,
             self.name(),
-            &TREE_CLASSES,
+            &tree_classes(self.metadata.marker_version, self.metadata.io_version),
             layouts.as_slice().iter().flatten().map(PreparedRead::field),
         )?;
         self.file

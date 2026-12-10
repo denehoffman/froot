@@ -156,14 +156,18 @@ impl<'a> Wire<'a> {
         inner.finish()?;
         Ok(name)
     }
-    pub fn io_features(&mut self) -> Result<bool, Error> {
-        let mut inner = self.frame(0)?;
-        if inner.u32()? != 0x1aa12f10 {
-            return Err(inner.unsupported("TIOFeatures checksum"));
-        }
+    pub fn io_features(&mut self) -> Result<(u16, bool), Error> {
+        let (version, mut inner) = self.frame_any()?;
+        match version {
+            0 if inner.u32()? == 0x1aa12f10 => {}
+            0 => return Err(inner.unsupported("TIOFeatures checksum")),
+            1 => {}
+            _ => return Err(inner.unsupported("TIOFeatures version")),
+        };
+        // oxyroot 0.1.25 stores the zero feature byte without a checksum.
         let supported = inner.u8()? == 0;
         inner.finish()?;
-        Ok(supported)
+        Ok((version, supported))
     }
     pub fn array(&mut self) -> Result<(Self, usize), Error> {
         let mut inner = self.frame(3)?;
@@ -208,18 +212,24 @@ impl<'a> Wire<'a> {
         let mut body = self.counted(count)?;
         let class_position = body.at;
         let tag = body.u32()?;
+        if tag & 0x8000_0000 == 0 {
+            // Some writers include a byte count around a reference tag.
+            let position = map
+                .position(tag, 2)
+                .ok_or_else(|| body.bad("invalid counted object reference tag"))?;
+            body.finish()?;
+            return Ok(Pointer::Reference(position));
+        }
         let class = if tag == u32::MAX {
             map.marks.as_mut_slice()[class_position] |= 1;
             body.cstring()?
-        } else if tag & 0x80000000 != 0 {
+        } else {
             let at = map
                 .position(tag & 0x7fffffff, 1)
                 .ok_or_else(|| body.bad("invalid class reference tag"))?;
             let mut name = Wire::new(body.bytes, self.origin);
             name.at = at + 4;
             name.cstring()?
-        } else {
-            return Err(body.bad("invalid class tag"));
         };
         map.marks.as_mut_slice()[start] |= 2;
         Ok(Pointer::Object { class, body })

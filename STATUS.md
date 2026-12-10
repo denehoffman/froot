@@ -44,19 +44,25 @@ after the check.
 | Full event schema | froot discovered all 150 branches in a 6.40.04 clone containing zero entries. Preparing a row scan stopped at `Beam__PID`, an `Int_t` array counted by `NumBeam`. The original schema also contains 22 `TClonesArray` branches and one `TLorentzVector` branch whose round trips were untested in this check. |
 | Rewritten polarization histogram | ROOT 6.40.04 rewrote `hPol0` into a fresh file. froot rejected the `TH1D` class dictionary during read, before a write or bin comparison could run. |
 
-The current container reader admits the ROOT 6.40.04 file version. Rewriting
-these controls isolated two additional gaps at that version. The six-branch
-result verifies the scalar skim workflow, and the 150-branch result verifies
-schema discovery up to row-scan preparation. [File header version check](src/container.rs#L55)
+At the checked revision, the container reader admitted the ROOT 6.40.04 file
+version. Rewriting these controls isolated two additional gaps at that version.
+The six-branch result verifies the scalar skim workflow, and the 150-branch
+result verifies schema discovery up to row-scan preparation.
+[File header version check](src/container.rs#L55)
 
 ## Remaining work
 
 The [downstream integration plan](docs/research/downstream-integration-plan.md)
 combines these findings with the laddu and gluex-rs investigations.
 
-1. **Read the original event files.** Qualify ROOT 6.32.20 first with small
-   C++ ROOT comparison fixtures for the actual data and Monte Carlo layouts.
-   Then qualify the 6.24.04 files used by the other sampled data periods.
+Since the ernest check, the reader has opened original flat-tree files from
+ROOT 6.40.00, laddu/oxyroot 6.30.02, and AmpTools 6.30.06. On the local
+ROOT 6.32.20 GlueX run 31057 file it discovered 22,079 entries and read early
+scalar data. [Historical TTree fixtures](tests/fixtures/ttree_legacy/README.md)
+
+1. **Read the remaining original event files.** Qualify ROOT 6.32.20 data and
+   Monte Carlo projections with independent readback. Then qualify the 6.24.04
+   files used by the other sampled data periods.
 2. **Skim the complete GlueX TTree.** Reproduce `Beam__PID[NumBeam]` in a
    small fixture, identify why this counted layout fails, and verify readback
    for accepted rows. Then qualify the object branches and check that the full
