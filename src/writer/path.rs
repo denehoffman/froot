@@ -3,8 +3,9 @@ mod staging;
 use super::{
     DatasetHandle, DirectoryHandle, Durability, KeyCopyOptions, KeyCycle, LeafValues,
     MultiFileWriter, MultiFinished, ObjectHandle, RNTupleHandle, RNTupleInput, RNTupleWriteField,
-    RNTupleWriteTarget, TreeWriteTarget, UserInfoBuilder, WriteError, WriteOptions, WriteProgress,
-    WriteStage, WriterInput, WriterInputMapping, WriterState,
+    RNTupleWriteTarget, TreeBranchTarget, TreeBranchValues, TreeWriteTarget, UserInfoBuilder,
+    WriteError, WriteOptions, WriteProgress, WriteStage, WriterInput, WriterInputMapping,
+    WriterState,
 };
 use crate::{
     Accounting, EncodeTarget, EncoderRegistry, Error, ErrorKind, KeyDescriptor, LoadedObject,
@@ -224,6 +225,16 @@ impl<'a> WritableDirectory<'a> {
             .create_scalar_tree_in(&self.directory, name.as_ref(), branches)
     }
 
+    /// Declare scalar and counted branches in this directory.
+    pub fn create_tree_from_branches(
+        self,
+        name: impl AsRef<[u8]>,
+        branches: &[(impl AsRef<[u8]>, TreeBranchTarget<'_>)],
+    ) -> Result<TreeSkim<'a>, WriteError> {
+        self.writer
+            .create_tree_from_branches_in(&self.directory, name.as_ref(), branches)
+    }
+
     /// Declare an RNTuple in this directory from the source schema.
     pub fn create_rntuple(
         self,
@@ -265,6 +276,16 @@ impl TreeSkim<'_> {
         self.writer
             .writer
             .append_scalar_columns(&self.dataset, columns)
+    }
+
+    /// Append aligned scalar and counted columns in branch declaration order.
+    pub fn append_branch_columns(
+        &mut self,
+        columns: &[TreeBranchValues<'_>],
+    ) -> Result<(), WriteError> {
+        self.writer
+            .writer
+            .append_branch_columns(&self.dataset, columns)
     }
 }
 
@@ -396,6 +417,30 @@ impl PathWriter {
         let dataset = self
             .writer
             .add_scalar_columns_tree(directory, name, branches)?;
+        Ok(TreeSkim {
+            writer: self,
+            dataset,
+        })
+    }
+
+    /// Declare scalar and counted branches, with each counter preceding its dependents.
+    pub fn create_tree_from_branches(
+        &mut self,
+        name: impl AsRef<[u8]>,
+        branches: &[(impl AsRef<[u8]>, TreeBranchTarget<'_>)],
+    ) -> Result<TreeSkim<'_>, WriteError> {
+        self.create_tree_from_branches_in(&self.root(), name.as_ref(), branches)
+    }
+
+    fn create_tree_from_branches_in(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branches: &[(impl AsRef<[u8]>, TreeBranchTarget<'_>)],
+    ) -> Result<TreeSkim<'_>, WriteError> {
+        let dataset = self
+            .writer
+            .add_tree_from_branches(directory, name, branches)?;
         Ok(TreeSkim {
             writer: self,
             dataset,

@@ -38,6 +38,31 @@ pub struct CountedValues<'a> {
     pub values: PrimitiveSlice<'a>,
 }
 
+/// The stored layout of one branch in a TTree declared from scratch.
+#[derive(Clone, Copy, Debug)]
+pub enum TreeBranchTarget<'a> {
+    Scalar(PrimitiveType),
+    Counted {
+        /// Declaration index of the preceding i32 or u32 scalar counter.
+        counter: usize,
+        primitive: PrimitiveType,
+        inner_dimensions: &'a [usize],
+    },
+}
+
+/// Borrowed batch values for one declared branch.
+#[derive(Clone, Copy, Debug)]
+pub enum TreeBranchValues<'a> {
+    Scalar(PrimitiveSlice<'a>),
+    Counted(CountedValues<'a>),
+}
+
+impl<'a> From<PrimitiveSlice<'a>> for TreeBranchValues<'a> {
+    fn from(values: PrimitiveSlice<'a>) -> Self {
+        Self::Scalar(values)
+    }
+}
+
 impl<'a> From<crate::PrimitiveSequenceColumns<'a>> for CountedValues<'a> {
     fn from(column: crate::PrimitiveSequenceColumns<'a>) -> Self {
         Self {

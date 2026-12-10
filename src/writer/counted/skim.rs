@@ -1,4 +1,4 @@
-use super::{BASKET_CAPACITY, Branch, Growth, TreeMetadata, overflow};
+use super::{BASKET_CAPACITY, Branch, Growth, TreeBranchValues, TreeMetadata, overflow};
 use crate::resources::BudgetArray;
 use crate::writer::compressed::{BufferGrowth, KeyBody, KeyRecord, ZlibOutput, metadata_stage};
 use crate::writer::encode::{self, Encoder};
@@ -117,7 +117,7 @@ impl Target {
 
     pub(in crate::writer) fn remaining_output(&self, tree: &[u8]) -> Result<u64, Error> {
         Ok(self
-            .measure(tree, usize::MAX, 0, |_| 0, |_, _, _| Ok(()))?
+            .measure(tree, usize::MAX, 0, |_, _| 0, |_, _, _| Ok(()))?
             .extent)
     }
 
@@ -128,7 +128,7 @@ impl Target {
         compression: Option<&mut ZlibOutput>,
     ) -> Result<(), Error> {
         if let Some(compression) = compression {
-            let extent = self.measure(tree, usize::MAX, 0, |_| 0, |_, _, _| Ok(()))?;
+            let extent = self.measure(tree, usize::MAX, 0, |_, _| 0, |_, _, _| Ok(()))?;
             compression.apply(compression.reserve(budget, extent.largest, extent.metadata, 0)?);
         }
         Ok(())
@@ -161,7 +161,7 @@ impl Target {
         tree: &[u8],
         limit: usize,
         rows: usize,
-        count: impl Fn(usize) -> i32,
+        count: impl Fn(usize, usize) -> i32,
         mut reserve: impl FnMut(usize, &Branch, super::PendingSize) -> Result<(), Error>,
     ) -> Result<Extent, Error> {
         let tree_key = encode::key_bytes(b"TTree", tree, b"", true);
@@ -169,7 +169,7 @@ impl Target {
         let mut baskets = 0u64;
         let mut largest = 0;
         for (index, branch) in self.branches.as_slice().iter().flatten().enumerate() {
-            let needed = branch.pending_size(std::iter::repeat_n(count(index), rows), limit)?;
+            let needed = branch.pending_size((0..rows).map(|row| count(index, row)), limit)?;
             let header = encode::basket_key_bytes(&branch.names(tree, 0));
             if needed
                 .body
@@ -208,7 +208,7 @@ impl Target {
         &mut self,
         output: OutputContext<'_>,
         rows: usize,
-        count: impl Fn(usize) -> i32,
+        count: impl Fn(usize, usize) -> i32,
         limit: usize,
     ) -> Result<(), Error> {
         let OutputContext {
@@ -308,7 +308,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let inputs = self
             .skim_inputs(row)
             .map_err(|error| self.preflight_error(error))?;
-        let limit = self.admit_rows(1, |index| {
+        let limit = self.admit_rows(1, |index, _| {
             inputs.as_slice()[index]
                 .as_ref()
                 .expect("validated row")
@@ -326,61 +326,112 @@ impl<W: Write + Seek> FileWriter<W> {
         Ok(())
     }
 
-    pub(in crate::writer) fn append_scalar_columns(
+    pub(in crate::writer) fn append_branch_columns<'v>(
         &mut self,
-        columns: &[PrimitiveSlice<'_>],
+        len: usize,
+        column: impl Fn(usize) -> TreeBranchValues<'v>,
     ) -> Result<(), WriteError> {
         self.check_open()?;
-        let rows = columns.first().map_or(0, |column| column.len());
-        if self.skim.is_none() || columns.len() != self.schema.len() {
+        if self.skim.is_none() || len == 0 || len != self.schema.len() {
             return Err(self.preflight_error(Error::codec(
                 ErrorKind::InvalidRequest,
-                "scalar columns do not match the declared tree",
+                "columns do not match the declared tree",
             )));
         }
-        for (field, column) in self.schema.fields().zip(columns) {
-            if field.shape() != Some(Shape::Primitive(column.kind())) || column.len() != rows {
-                return Err(self.preflight_error(
-                    Error::codec(
-                        ErrorKind::InvalidRequest,
-                        "TTree column has wrong length or primitive type",
-                    )
-                    .with_field_name(field.name()),
-                ));
-            }
+        let rows = self.validate_columns(&column)?;
+        if (rows as u64) > i64::MAX as u64 - self.entries {
+            return Err(self.preflight_error(overflow()));
         }
         if rows == 0 {
             return Ok(());
         }
-        if (rows as u64) > i64::MAX as u64 - self.entries {
-            return Err(self.preflight_error(overflow()));
-        }
-        let limit = self.admit_rows(rows, |_| 0)?;
+        let limit = self.admit_rows(rows, |index, row| match column(index) {
+            TreeBranchValues::Scalar(_) => 0,
+            TreeBranchValues::Counted(input) => {
+                (input.offsets[row + 1] - input.offsets[row]) as i32
+            }
+        })?;
         let mut copied = 0;
         while copied < rows {
             let pending = self.pending_tree_rows();
             if pending >= limit {
                 self.flush_skim(false)?;
             }
-            self.check_cancelled("accepting TTree scalar columns")?;
+            self.check_cancelled("accepting TTree branch columns")?;
             let take = (limit - self.pending_tree_rows()).min(rows - copied);
-            let tree = self.skim.as_mut().expect("declared scalar columns");
-            for (branch, column) in tree
+            let tree = self.skim.as_mut().expect("declared branch columns");
+            for (index, branch) in tree
                 .branches
                 .as_mut_slice()
                 .iter_mut()
                 .flatten()
-                .zip(columns)
+                .enumerate()
             {
-                for index in copied..copied + take {
-                    branch.append(column.get(index).expect("validated column input"));
-                }
-                branch.rows += take;
+                append_column(branch, column(index), copied..copied + take);
             }
             copied += take;
             self.entries += take as u64;
         }
         Ok(())
+    }
+
+    fn validate_columns<'v>(
+        &self,
+        column: &impl Fn(usize) -> TreeBranchValues<'v>,
+    ) -> Result<usize, WriteError> {
+        let rows = match column(0) {
+            TreeBranchValues::Scalar(values) => values.len(),
+            TreeBranchValues::Counted(_) => {
+                return Err(self.preflight_error(Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "first TTree column must be scalar",
+                )));
+            }
+        };
+        let branches = self
+            .skim
+            .as_ref()
+            .expect("declared tree")
+            .branches
+            .as_slice();
+        for (index, field) in self.schema.fields().enumerate() {
+            let valid = match column(index) {
+                TreeBranchValues::Scalar(values) => {
+                    field.shape() == Some(Shape::Primitive(values.kind())) && values.len() == rows
+                }
+                TreeBranchValues::Counted(input) => {
+                    let branch = branches[index].as_ref().expect("declared branch");
+                    branch.counter.is_some_and(|counter| {
+                        let TreeBranchValues::Scalar(counts) = column(counter) else {
+                            return false;
+                        };
+                        input.offsets.len().checked_sub(1) == Some(rows)
+                            && input.offsets.first() == Some(&0)
+                            && field.inner_dimensions() == Some(input.inner_dimensions)
+                            && input.values.kind() == branch.primitive
+                            && input.offsets[rows].checked_mul(branch.elements)
+                                == Some(input.values.len())
+                            && input.offsets.windows(2).enumerate().all(|(row, offsets)| {
+                                let expected = counts
+                                    .get(row)
+                                    .and_then(counter_value)
+                                    .map(|value| value as usize);
+                                expected.is_some() && offsets[1].checked_sub(offsets[0]) == expected
+                            })
+                    })
+                }
+            };
+            if !valid {
+                return Err(self.preflight_error(
+                    Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "TTree column does not match its declaration or counter",
+                    )
+                    .with_field_name(field.name()),
+                ));
+            }
+        }
+        Ok(rows)
     }
 
     fn pending_tree_rows(&self) -> usize {
@@ -397,7 +448,7 @@ impl<W: Write + Seek> FileWriter<W> {
     fn admit_rows(
         &mut self,
         rows: usize,
-        count: impl Fn(usize) -> i32,
+        count: impl Fn(usize, usize) -> i32,
     ) -> Result<usize, WriteError> {
         let mut limit = self.target;
         loop {
@@ -527,6 +578,33 @@ impl<W: Write + Seek> FileWriter<W> {
             });
         self.extent = output.pos;
         result.map_err(|error| self.failed(error))
+    }
+}
+
+fn append_column(branch: &mut Branch, column: TreeBranchValues<'_>, rows: std::ops::Range<usize>) {
+    match column {
+        TreeBranchValues::Scalar(values) => {
+            for row in rows {
+                let value = values.get(row).expect("validated scalar column");
+                if let Some(maximum) = &mut branch.maximum {
+                    *maximum =
+                        (*maximum).max(counter_value(value).expect("validated counter") as u32);
+                }
+                branch.append(value);
+                branch.rows += 1;
+            }
+        }
+        TreeBranchValues::Counted(input) => {
+            for row in rows {
+                branch.offsets.as_mut_slice()[branch.rows] = branch.used as u32;
+                let start = input.offsets[row] * branch.elements;
+                let end = input.offsets[row + 1] * branch.elements;
+                for index in start..end {
+                    branch.append(input.values.get(index).expect("validated counted column"));
+                }
+                branch.rows += 1;
+            }
+        }
     }
 }
 

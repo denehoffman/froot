@@ -62,6 +62,13 @@ output.finish()?;
 # }
 ```
 
+Use `create_tree_from_branches` when the tree also has counted arrays. Declare
+the counter branch first and pass its zero-based declaration index in
+`TreeBranchTarget::Counted`. Several arrays can share a counter. Append a
+`TreeBranchValues::Scalar` or `TreeBranchValues::Counted` for each branch
+with `append_branch_columns`. Counted offsets index logical elements, and
+the consecutive offset differences must match the stored counter column.
+
 ## Keep selected RNTuple entries
 
 Use `input.rntuple(name)` and `output.create_rntuple(name, source.schema())`

@@ -86,9 +86,10 @@ pub use writer::{
     PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter,
     RNTupleFieldTarget, RNTupleHandle, RNTupleInput, RNTupleSkim, RNTupleVariantTag,
     RNTupleWriteField, RNTupleWriteOptions, RNTupleWriteTarget, RNTupleWriter, ReplacePolicy,
-    TreeSkim, TreeWriteTarget, UserInfoBuilder, UserInfoProperties, UserInfoTarget,
-    WritableDirectory, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
-    WriteStage, WriterInput, WriterInputMapping, WriterState, create,
+    TreeBranchTarget, TreeBranchValues, TreeSkim, TreeWriteTarget, UserInfoBuilder,
+    UserInfoProperties, UserInfoTarget, WritableDirectory, WriteCompression, WriteError,
+    WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterInput, WriterInputMapping,
+    WriterState, create,
 };
 pub use writer::{TObjString, Th1D};
 

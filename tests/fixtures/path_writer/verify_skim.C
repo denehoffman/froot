@@ -45,6 +45,31 @@ void verify_skim(const char *directory) {
         }
     }
     {
+        TFile file((prefix + "amptools-columns.root").c_str());
+        auto *tree = file.Get<TTree>("kin");
+        assert(tree && tree->GetEntries() == 4);
+        auto *count = tree->GetLeaf("NumFinalState");
+        assert(count && std::string(count->GetTypeName()) == "Int_t");
+        for (auto name : {"E_FinalState", "Px_FinalState", "Py_FinalState", "Pz_FinalState"}) {
+            auto *leaf = tree->GetLeaf(name);
+            assert(leaf && leaf->GetLeafCount() == count);
+            assert(std::string(leaf->GetTypeName()) == "Float_t");
+        }
+        for (auto name : {"E_Beam", "Px_Beam", "Py_Beam", "Pz_Beam", "Weight"}) {
+            auto *leaf = tree->GetLeaf(name);
+            assert(leaf && !leaf->GetLeafCount() && std::string(leaf->GetTypeName()) == "Float_t");
+        }
+        for (int row = 0; row < 4; ++row) {
+            assert(tree->GetEntry(row) > 0 && count->GetValue() == 2);
+            assert(tree->GetLeaf("E_Beam")->GetValue() == 8 + row % 2);
+            assert(tree->GetLeaf("Weight")->GetValue() == (row % 2 ? 1.25 : -0.5));
+            auto *energy = tree->GetLeaf("E_FinalState");
+            assert(energy->GetLen() == 2);
+            assert(energy->GetValue(0) == 3 + 2 * (row % 2));
+            assert(energy->GetValue(1) == 4 + 2 * (row % 2));
+        }
+    }
+    {
         TFile file((prefix + "unsigned-skim.root").c_str());
         auto *tree = file.Get<TTree>("events");
         assert(tree && tree->GetEntries() == 3);

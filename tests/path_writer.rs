@@ -571,6 +571,94 @@ fn scalar_columns_create_independent_branches_and_validate_whole_batches() {
 }
 
 #[test]
+fn declares_and_writes_amptools_columns_from_scratch() {
+    use PrimitiveSlice::{F32, I32};
+    use froot::{CountedValues, TreeBranchTarget, TreeBranchValues};
+    let directory = TestDirectory::new();
+    let path = directory.0.join("amptools-columns.root");
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    let float = TreeBranchTarget::Scalar(PrimitiveType::F32);
+    let particles = TreeBranchTarget::Counted {
+        primitive: PrimitiveType::F32,
+        counter: 0,
+        inner_dimensions: &[],
+    };
+    let mut kin = output
+        .create_tree_from_branches(
+            "kin",
+            &[
+                (
+                    "NumFinalState",
+                    TreeBranchTarget::Scalar(PrimitiveType::I32),
+                ),
+                ("E_Beam", float),
+                ("Px_Beam", float),
+                ("Py_Beam", float),
+                ("Pz_Beam", float),
+                ("Weight", float),
+                ("E_FinalState", particles),
+                ("Px_FinalState", particles),
+                ("Py_FinalState", particles),
+                ("Pz_FinalState", particles),
+            ],
+        )
+        .unwrap();
+    let counted = |offsets, values| {
+        TreeBranchValues::Counted(CountedValues {
+            offsets,
+            inner_dimensions: &[],
+            values: F32(values),
+        })
+    };
+    let powers = [3.0, 4.0, 5.0, 6.0];
+    let momenta = [1.0, -1.0, 2.0, -2.0];
+    let zero = F32(&[0.0, 0.0]).into();
+    let input = |offsets| {
+        [
+            I32(&[2, 2]).into(),
+            F32(&[8.0, 9.0]).into(),
+            zero,
+            zero,
+            F32(&[8.0, 9.0]).into(),
+            F32(&[-0.5, 1.25]).into(),
+            counted(offsets, &powers),
+            counted(&[0, 2, 4], &momenta),
+            counted(&[0, 2, 4], &momenta),
+            counted(&[0, 2, 4], &momenta),
+        ]
+    };
+    assert_eq!(
+        kin.append_branch_columns(&input(&[0, 1, 4]))
+            .unwrap_err()
+            .field_name(),
+        Some(b"E_FinalState".as_slice())
+    );
+    for _ in 0..2 {
+        kin.append_branch_columns(&input(&[0, 2, 4])).unwrap();
+    }
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+    let file = froot::open(&path).unwrap();
+    let tree = file.tree("kin").unwrap();
+    let rows = tree.rows().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(rows.len(), 4);
+    let field = rows[0]
+        .schema()
+        .field_named(b"E_FinalState")
+        .unwrap()
+        .unwrap();
+    for (index, row) in rows.iter().enumerate() {
+        let index = index % 2;
+        assert_eq!(row.get::<i32>("NumFinalState").unwrap(), 2);
+        assert_eq!(row.get::<f32>("Weight").unwrap(), [-0.5, 1.25][index]);
+        assert_eq!(
+            row.view().primitive_sequence(&field).unwrap().values(),
+            F32(&powers[2 * index..2 * index + 2])
+        );
+    }
+}
+
+#[test]
 fn schema_tree_skims_preserve_counted_arrays_and_reject_incomplete_rows() {
     let directory = TestDirectory::new();
     let path = directory.0.join("counted-skim.root");

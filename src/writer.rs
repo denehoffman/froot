@@ -2,7 +2,9 @@ mod builtin_metadata;
 mod clones_metadata;
 mod compressed;
 mod counted;
-pub use counted::{CountedBranch, CountedTreeWriter, CountedValues};
+pub use counted::{
+    CountedBranch, CountedTreeWriter, CountedValues, TreeBranchTarget, TreeBranchValues,
+};
 mod encode;
 mod fixed;
 pub use fixed::{FixedLeaf, LeafValues};

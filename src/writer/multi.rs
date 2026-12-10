@@ -6,8 +6,9 @@ pub use ntuples::RNTupleHandle;
 use super::user_info::SnapshotInput;
 use super::{
     Aborted, Durability, FileWriter, FixedLeaf, KeyBody, KeyRecord, RecordRequest, TargetRequest,
-    UserInfoBuilder, WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage,
-    WriterConfig, WriterInput, WriterInputMapping, WriterState, ZlibOutput, check_empty,
+    TreeBranchTarget, TreeBranchValues, UserInfoBuilder, WriteError, WriteFailure, WriteOptions,
+    WriteProgress, WriteStage, WriterConfig, WriterInput, WriterInputMapping, WriterState,
+    ZlibOutput, check_empty,
     encode::{self, DirectoryHeader, Encoder, KeyLocation, PayloadSize},
     metadata, open_compression,
     output::Output,
@@ -472,6 +473,53 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         self.add_schema_tree(directory, name, &schema)
     }
 
+    /// Declare independent scalar and counted branches in declaration order.
+    pub fn add_tree_from_branches(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branches: &[(impl AsRef<[u8]>, TreeBranchTarget<'_>)],
+    ) -> Result<DatasetHandle, WriteError> {
+        self.check_open()?;
+        let mut schema = Schema::build_graph(
+            &self.budget,
+            name,
+            &[],
+            branches.iter().map(|(name, target)| {
+                let (shape, dimensions, primitive) = match *target {
+                    TreeBranchTarget::Scalar(kind) => {
+                        (crate::Shape::Primitive(kind), &[][..], None)
+                    }
+                    TreeBranchTarget::Counted {
+                        primitive,
+                        inner_dimensions,
+                        ..
+                    } => (crate::Shape::Sequence, inner_dimensions, Some(primitive)),
+                };
+                (
+                    name.as_ref(),
+                    Some(shape),
+                    std::iter::empty(),
+                    None,
+                    dimensions.iter().copied(),
+                    primitive,
+                )
+            }),
+            std::iter::once((0, branches.len())),
+        )
+        .map_err(|error| self.with_progress(error.into()))?;
+        schema
+            .set_tree_counters(
+                &self.budget,
+                branches.iter().map(|(_, branch)| match *branch {
+                    TreeBranchTarget::Scalar(_) => None,
+                    TreeBranchTarget::Counted { counter, .. } => Some(counter),
+                }),
+            )
+            .map_err(|error| self.with_progress(error.into()))?;
+        self.add_schema_tree(directory, name, &schema)
+    }
+
     pub(super) fn add_schema_tree(
         &mut self,
         directory: &DirectoryHandle,
@@ -604,7 +652,21 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         columns: &[PrimitiveSlice<'_>],
     ) -> Result<(), WriteError> {
         self.access(&dataset.0, true, |target| {
-            target.append_scalar_columns(columns)
+            target.append_branch_columns(columns.len(), |index| columns[index].into())
+        })
+    }
+
+    /// Append borrowed scalar and counted columns in declaration order.
+    ///
+    /// Offsets, stored counters, lengths and primitive types are checked
+    /// for the whole batch before any rows are accepted.
+    pub fn append_branch_columns(
+        &mut self,
+        dataset: &DatasetHandle,
+        columns: &[TreeBranchValues<'_>],
+    ) -> Result<(), WriteError> {
+        self.access(&dataset.0, true, |target| {
+            target.append_branch_columns(columns.len(), |index| columns[index])
         })
     }
 
