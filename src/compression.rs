@@ -19,6 +19,18 @@ const LZ4_CHECKSUM_BYTES: usize = 8;
 const ZSTD: &[u8; 3] = b"ZS\x01";
 const XZ: &[u8; 3] = b"XZ\x00";
 
+const CODEC_WORKSPACE_ARCH: bool = cfg!(all(
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
+const NATIVE_CODEC_TARGET: bool = CODEC_WORKSPACE_ARCH
+    && cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ));
+
 /// Decompressed fields have no exact on-disk position within this unit.
 #[derive(Clone, Copy)]
 pub(crate) struct StoredExtent {
@@ -45,7 +57,7 @@ pub(crate) fn require_zlib(offset: u64) -> Result<(), Error> {
     ));
 
     #[cfg(feature = "zlib")]
-    if cfg!(all(target_arch = "x86_64", target_pointer_width = "64"))
+    if CODEC_WORKSPACE_ARCH
         && std::mem::size_of::<miniz_oxide::inflate::stream::InflateState>() <= 256 * 1024
         && std::mem::size_of::<miniz_oxide::deflate::core::CompressorOxide>() <= 128 * 1024
     {
@@ -194,12 +206,7 @@ fn require_lz4(offset: u64) -> Result<(), Error> {
 fn require_zstd(offset: u64) -> Result<(), Error> {
     let reason = if !cfg!(feature = "zstd") {
         "ROOT Zstandard feature is disabled"
-    } else if !cfg!(all(
-        target_arch = "x86_64",
-        target_pointer_width = "64",
-        target_os = "linux",
-        target_env = "gnu"
-    )) {
+    } else if !NATIVE_CODEC_TARGET {
         "ROOT Zstandard workspace profile is unqualified on this target"
     } else {
         return Ok(());
@@ -210,12 +217,7 @@ fn require_zstd(offset: u64) -> Result<(), Error> {
 fn require_xz(offset: u64) -> Result<(), Error> {
     let reason = if !cfg!(feature = "lzma") {
         "ROOT XZ feature is disabled"
-    } else if !cfg!(all(
-        target_arch = "x86_64",
-        target_pointer_width = "64",
-        target_os = "linux",
-        target_env = "gnu"
-    )) {
+    } else if !NATIVE_CODEC_TARGET {
         "ROOT XZ workspace profile is unqualified on this target"
     } else {
         return Ok(());

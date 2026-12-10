@@ -95,10 +95,11 @@ and produces the declared length. Basket entries and offset tables are
 interpreted after the entire unit is validated. Structure errors in decoded
 data identify the stored key or basket. Each reader codec can be enabled on its
 own. With `--no-default-features`, raw records work and required compressed
-units report `Unsupported`. The qualified zlib workspace profile uses x86-64
-with 64-bit pointers. Zstandard and XZ use statically linked, bundled Zstandard
-1.5.7 and liblzma from XZ Utils 5.8.4 on x86-64 GNU/Linux. Building either native
-codec requires a C compiler. Their allocation callbacks charge workspace to
+units report `Unsupported`. The zlib workspace checks cover little-endian
+64-bit x86 and Arm. Zstandard and XZ use statically linked Zstandard 1.5.7
+and liblzma from XZ Utils 5.8.4 on those architectures under Linux, macOS,
+and Windows. Building either native codec requires a C compiler. Their
+allocation callbacks charge workspace to
 the same file owner as the stored and decoded buffers. Writer compression
 supports raw and zlib output.
 

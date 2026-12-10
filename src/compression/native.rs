@@ -61,8 +61,8 @@ impl Allocator {
     }
 }
 
-// The qualified x86-64 GNU allocator profile provides malloc alignment.
-// The stored header's padded size keeps the returned payload equally aligned.
+// The supported 64-bit native ABIs need at most 16-byte malloc alignment.
+// The header's padded size keeps the returned payload equally aligned.
 #[repr(C, align(16))]
 struct Allocation {
     layout: Layout,
