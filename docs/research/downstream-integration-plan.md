@@ -1,0 +1,20 @@
+# froot integration plan for laddu and gluex-rs
+
+Use froot as the Rust ROOT I/O layer beneath laddu and gluex-rs. Keep CERN ROOT
+as an independent fixture producer and readback tool. The runtime must continue
+to work without a CERN ROOT installation. [froot status](../../STATUS.md) ·
+[laddu migration findings](laddu-migration-suggestions.md) ·
+[GlueX backend requirements](gluex-backend-requirements.md)
+
+| Stage | Work and acceptance |
+| --- | --- |
+| Historical flat-tree reader | Open original native ROOT 6.40.00, laddu/oxyroot 6.30.02, and AmpTools 6.30.06 specimens. Check exact types, counted-array boundaries, and late projected reads. Then qualify 6.32.20 and 6.24-era GlueX and uproot containers against the production layouts. Admit wire versions independently and keep the 6.40.04 corpus passing. |
+| Independent scalar output | Declare a TTree from an ordered set of named scalar branches and append caller-owned typed slices. Use the same API for laddu event output and scalar FSRoot `nt` trees. Verify schema, exact integer IDs, signed weights, and multiple appends in C++ ROOT. Include empty output and failed publication cases. |
+| Mixed counted output | Extend declarations with counted branches and a shared count leaf. Verify AmpTools `kin` output, including the beam scalars and signed weights, with ROOT, uproot, and the Hall D reader. Keep GlueX naming and polarization conventions in the adapter. |
+| Native GlueX input | Qualify unsigned counters such as `NumBeam`, the production object and split branch layouts, and UserInfo maps. Compare projected analysis and thrown events against uproot, including shared-object indices and empty collections. Qualify the historical polarization histograms against ROOT bin and error readback. |
+| Downstream pilots | Start with a laddu projected reader and a scalar FSRoot round trip. Keep the thread-confined froot handle in an owning worker and send owned batches over bounded channels. Test ordering, exact scalar types, errors, early drop, and finalization through the public downstream entry points. |
+| Release adoption | Resolve XZ codec coexistence, licensing and package distribution, supported wheel targets, and destination replacement and abort behavior. Decide which legacy readers must be able to consume new output and qualify that contract. Compare performance and retain the existing backend until parity is established for its supported workflows. |
+
+The first two stages can land independently in froot. The native Analysis
+and Thrown Tree migration depends on the production branch and UserInfo
+checks. Calibration remains deferred.
