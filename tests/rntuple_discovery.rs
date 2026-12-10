@@ -64,6 +64,7 @@ fn rntuple_everyday_scalar_fields_can_be_iterated_or_read_as_slices() {
 }
 
 #[test]
+#[cfg(feature = "zstd")]
 fn everyday_rntuple_scans_report_entries_even_without_fields() {
     let bytes = include_bytes!("fixtures/rntuple_discovery/empty-schema.root");
     let file = open(bytes, 100_000);
