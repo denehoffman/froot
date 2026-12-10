@@ -79,6 +79,17 @@ impl<'a> ChoiceColumns<'a> {
         self.schema.fields_for(self.node)
     }
 
+    pub(crate) fn case_column(&self, case: usize) -> Result<Option<Column<'a>>, Error> {
+        let field = self
+            .alternatives()
+            .nth(case)
+            .ok_or_else(|| invalid("unknown choice case"))?;
+        self.values.cases.as_slice()[case]
+            .as_ref()
+            .map(|storage| Column::from_record(self.schema, storage, &field, self.offset))
+            .transpose()
+    }
+
     pub fn row(&self, row: usize) -> Result<ChoiceValue<'a>, Error> {
         let slot = self
             .values

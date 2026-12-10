@@ -73,6 +73,225 @@ fn read_values(path: &Path) -> Vec<i32> {
 }
 
 #[test]
+fn schema_rntuple_skim_preserves_native_fields_and_append_order() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("rntuple-skim.root");
+    let file = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/rntuple_discovery/mixed-raw.root"
+    ))
+    .unwrap();
+    let source = file.rntuple("events").unwrap();
+    let rows = source
+        .rows()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let mut output = froot::create(&path).unwrap();
+    let mut skim = output.create_rntuple("events", source.schema()).unwrap();
+    let incomplete = source
+        .select(["event"])
+        .unwrap()
+        .rows()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        skim.append(&incomplete).unwrap_err().kind,
+        ErrorKind::InvalidRequest
+    );
+    skim.append(&rows[1]).unwrap();
+    skim.append(&rows[0]).unwrap();
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+    let file = froot::open(&path).unwrap();
+    let ntuple = file.rntuple("events").unwrap();
+    let rows = ntuple
+        .rows()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows[0].get::<i32>("event").unwrap(), 99);
+    assert_eq!(rows[1].get::<i32>("event").unwrap(), 42);
+    let hits = rows[1].schema().field_named(b"hits").unwrap().unwrap();
+    assert_eq!(
+        rows[1].view().primitive_sequence(&hits).unwrap().values(),
+        PrimitiveSlice::I32(&[1, 2, 3])
+    );
+}
+
+fn skim_rntuple_fixture(path: &Path, relative_input: &str, entries: &[u64]) {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(relative_input);
+    let input = froot::open(input).unwrap();
+    let source = input.rntuple("events").unwrap();
+    let mut output = froot::create(path).unwrap();
+    let mut skim = output.create_rntuple("events", source.schema()).unwrap();
+    for row in source.rows().unwrap() {
+        let row = row.unwrap();
+        if entries.contains(&row.entry()) {
+            skim.append(&row).unwrap();
+        }
+    }
+    output.finish().unwrap();
+    keep_skim_for_root(path);
+}
+
+#[test]
+fn schema_rntuple_skims_handle_nested_sequences_choices_and_empty_output() {
+    let directory = TestDirectory::new();
+    let nested_path = directory.0.join("nested-skim.root");
+    skim_rntuple_fixture(
+        &nested_path,
+        "rntuple_composites/producer.root",
+        &[2, 6, 12, 13],
+    );
+    let file = froot::open(&nested_path).unwrap();
+    let ntuple = file.rntuple("events").unwrap();
+    let rows = ntuple
+        .rows()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+    let record = rows[0].record("pair").unwrap();
+    let first = record.field_named(b"_0").unwrap().unwrap();
+    assert_eq!(record.i32(&first).unwrap(), -500);
+    let nested = ntuple
+        .select(["nested"])
+        .unwrap()
+        .batches()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let sequences = nested
+        .field_column("nested")
+        .unwrap()
+        .as_sequence()
+        .unwrap();
+    assert_eq!(sequences.row(0).unwrap().len(), 2);
+    assert!(sequences.row(1).unwrap().is_empty());
+
+    let choices_path = directory.0.join("choices-skim.root");
+    skim_rntuple_fixture(
+        &choices_path,
+        "rntuple_choices/producer.root",
+        &[1, 2, 6, 8, 13],
+    );
+    let file = froot::open(&choices_path).unwrap();
+    let ntuple = file.rntuple("events").unwrap();
+    let rows = ntuple
+        .rows()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 5);
+    let optional = rows[0].schema().field_named(b"maybe").unwrap().unwrap();
+    let variant = rows[0].schema().field_named(b"choice").unwrap().unwrap();
+    let froot::ChoiceValue::Present { index, column, .. } =
+        rows[0].view().choice(&optional).unwrap()
+    else {
+        panic!("expected present optional");
+    };
+    assert_eq!(column.as_i32().unwrap()[index], -38);
+    assert!(matches!(
+        rows[2].view().choice(&optional).unwrap(),
+        froot::ChoiceValue::Absent
+    ));
+    let froot::ChoiceValue::Present {
+        alternative: 1,
+        index,
+        column,
+    } = rows[0].view().choice(&variant).unwrap()
+    else {
+        panic!("expected real variant");
+    };
+    assert_eq!(column.as_f64().unwrap()[index].to_bits(), 1 << 63);
+
+    let empty_path = directory.0.join("rntuple-empty.root");
+    skim_rntuple_fixture(&empty_path, "rntuple_choices/producer.root", &[]);
+    let file = froot::open(&empty_path).unwrap();
+    let ntuple = file.rntuple("events").unwrap();
+    assert_eq!(ntuple.schema().len(), 2);
+    assert_eq!(ntuple.rows().unwrap().count(), 0);
+}
+
+#[test]
+fn schema_rntuple_skim_preserves_native_string_bytes() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("strings-skim.root");
+    skim_rntuple_fixture(&path, "rntuple_strings/producer.root", &[2, 3]);
+    let file = froot::open(&path).unwrap();
+    let ntuple = file.rntuple("events").unwrap();
+    let rows = ntuple
+        .rows()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let value = rows[0].schema().field_named(b"value").unwrap().unwrap();
+    assert_eq!(rows[0].view().bytes(&value).unwrap(), b"x\0y");
+    assert_eq!(
+        rows[1].view().bytes(&value).unwrap(),
+        &[0xff, 0, 0x80, b'z']
+    );
+}
+
+#[test]
+fn rntuple_skim_preserves_an_untyped_record_with_positional_member_names() {
+    use froot::{RNTupleWriteOptions, RNTupleWriter, io::MemorySource};
+    let members = [b"_0", b"_1"].map(|name| {
+        RNTupleWriteField::Native(RNTupleFieldTarget {
+            name,
+            primitive: PrimitiveType::I32,
+            dimensions: &[],
+        })
+    });
+    let fields = [RNTupleWriteField::Record {
+        name: b"group",
+        fields: &members,
+    }];
+    let mut writer = RNTupleWriter::new_fields(
+        std::io::Cursor::new(Vec::new()),
+        b"events",
+        &fields,
+        RNTupleWriteOptions::new(1_000_000, 2, 4).unwrap(),
+    )
+    .unwrap();
+    let values = [1, 2].each_ref().map(|value| {
+        RNTupleInput::Native(FieldValues::Scalar(PrimitiveSlice::I32(
+            std::slice::from_ref(value),
+        )))
+    });
+    writer
+        .append_columns(&[RNTupleInput::Record(&values)])
+        .unwrap();
+    let bytes = writer.finish().unwrap().destination.into_inner();
+    let file = RootFile::from_source(MemorySource::new(bytes), ReadOptions::default()).unwrap();
+    let source = file.rntuple("events").unwrap();
+    let directory = TestDirectory::new();
+    let path = directory.0.join("record-skim.root");
+    let mut output = froot::create(&path).unwrap();
+    let mut skim = output.create_rntuple("events", source.schema()).unwrap();
+    skim.append(&source.rows().unwrap().next().unwrap().unwrap())
+        .unwrap();
+    output.finish().unwrap();
+    let file = froot::open(&path).unwrap();
+    let ntuple = file.rntuple("events").unwrap();
+    assert_eq!(ntuple.fields().next().unwrap().type_name, "");
+    let row = ntuple.rows().unwrap().next().unwrap().unwrap();
+    let group = row.record("group").unwrap();
+    assert_eq!(
+        group
+            .i32(&group.field_named(b"_1").unwrap().unwrap())
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
 fn schema_tree_skim_keeps_only_accepted_rows_and_all_selected_branch_shapes() {
     let directory = TestDirectory::new();
     let path = directory.0.join("skim.root");

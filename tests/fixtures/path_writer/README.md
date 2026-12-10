@@ -35,4 +35,5 @@ with the ROOT executable from the pinned environment.
 skim_dir=$(mktemp -d)
 FROOT_SKIM_OUTPUT="$skim_dir" cargo test --locked --test path_writer
 root -l -b -q "tests/fixtures/path_writer/verify_skim.C(\"$skim_dir\")"
+root -l -b -q "tests/fixtures/path_writer/verify_rntuple_skim.C(\"$skim_dir\")"
 ```

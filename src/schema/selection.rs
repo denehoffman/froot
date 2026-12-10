@@ -178,6 +178,7 @@ fn selected_schema(
     let data = Rc::get_mut(&mut result.data).expect("new projected schema");
     for (new, &old) in data.fields.as_mut_slice().iter_mut().zip(fields) {
         new.direct_element = source.data.fields.as_slice()[old].direct_element;
+        new.rntuple_record = source.data.fields.as_slice()[old].rntuple_record;
     }
     for (old, index) in records.iter().zip(nodes.as_slice().iter().copied()) {
         if let Some(index) = index {

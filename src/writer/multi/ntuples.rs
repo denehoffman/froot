@@ -24,6 +24,42 @@ impl<W> MultiFinished<W> {
 }
 
 impl<W: Write + Seek> MultiFileWriter<W> {
+    pub(in crate::writer) fn add_schema_rntuple(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        schema: &Schema,
+    ) -> Result<RNTupleHandle, WriteError> {
+        use crate::writer::rntuple::skim;
+        self.check_open()?;
+        let scratch = skim::Scratch::new(self.budget.clone());
+        let fields =
+            skim::targets(&scratch, schema).map_err(|error| self.with_progress(error.into()))?;
+        self.add_rntuple(
+            directory,
+            name,
+            RNTupleWriteTarget {
+                fields,
+                page_entries: 512,
+                cluster_entries: 1024,
+                registry: None,
+            },
+        )
+    }
+
+    pub(in crate::writer) fn append_rntuple_row(
+        &mut self,
+        dataset: &RNTupleHandle,
+        row: &crate::ScanRow,
+    ) -> Result<(), WriteError> {
+        use crate::writer::rntuple::skim;
+        self.check_open()?;
+        let scratch = skim::Scratch::new(self.budget.clone());
+        let input = skim::row_inputs(&scratch, self.rntuple_schema(dataset)?, row)
+            .map_err(|error| self.with_progress(error.into()))?;
+        self.append_rntuple(dataset, input)
+    }
+
     /// Declare a new RNTuple in the file's key namespace.
     pub fn add_rntuple(
         &mut self,

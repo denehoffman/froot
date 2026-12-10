@@ -1,6 +1,7 @@
 //! Fixed-schema RNTuple output in an ordinary ROOT file.
 mod attributes;
 mod composites;
+pub(super) mod skim;
 mod streamed;
 mod wire;
 

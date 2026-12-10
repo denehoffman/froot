@@ -133,3 +133,30 @@ cannot fill a declared tree. You can finish a file with zero accepted
 rows and reopen the tree with its declared branches. The default file
 writer protects an existing destination, and publication happens in
 `output.finish()`.
+
+## Keep selected RNTuple entries
+
+Use `input.rntuple(name)` and `output.create_rntuple(name, source.schema())`
+with the same selection loop. The writer derives native fields, fixed
+arrays, records, collections, strings, optionals, and variants when their
+shapes have a supported writable layout.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let input = froot::open("run.root")?;
+let source = input.rntuple("hits")?;
+let mut output = froot::create("skim.root")?;
+let mut skim = output.create_rntuple("hits", source.schema())?;
+for row in source.rows()? {
+    let row = row?;
+    if row.get::<i32>("event")? > 10 {
+        skim.append(&row)?;
+    }
+}
+output.finish()?;
+# Ok(())
+# }
+```
+
+The declared schema covers main entries. Linked attributes have their own
+entry ranges and require explicit remapping for a filtered dataset.

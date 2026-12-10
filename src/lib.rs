@@ -85,10 +85,11 @@ pub use writer::{
     Durability, FileWriter, Finished, FixedLeaf, KeyCopyOptions, KeyCycle, LeafValues,
     MultiFileWriter, MultiFinished, NamedLeaf, ObjectHandle, PathAborted, PathFinished,
     PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter, RNTupleFieldTarget,
-    RNTupleHandle, RNTupleInput, RNTupleVariantTag, RNTupleWriteField, RNTupleWriteOptions,
-    RNTupleWriteTarget, RNTupleWriter, ReplacePolicy, TreeSkim, TreeWriteTarget, UserInfoBuilder,
-    UserInfoProperties, UserInfoTarget, WriteCompression, WriteError, WriteFailure, WriteOptions,
-    WriteProgress, WriteStage, WriterInput, WriterInputMapping, WriterState, create,
+    RNTupleHandle, RNTupleInput, RNTupleSkim, RNTupleVariantTag, RNTupleWriteField,
+    RNTupleWriteOptions, RNTupleWriteTarget, RNTupleWriter, ReplacePolicy, TreeSkim,
+    TreeWriteTarget, UserInfoBuilder, UserInfoProperties, UserInfoTarget, WriteCompression,
+    WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterInput,
+    WriterInputMapping, WriterState, create,
 };
 
 mod decoder;

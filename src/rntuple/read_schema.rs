@@ -459,13 +459,21 @@ impl ReadSchema {
             scopes.as_slice()[..nodes].iter().copied(),
         )?;
         for (i, field) in fields.as_slice()[..next].iter().enumerate() {
-            if matches!(field.selection, Some(Selection::Sequence(_))) {
-                let source = mapping[field.source].child.unwrap();
-                if !matches!(bound[source].selection, Some(Selection::Record(_))) {
-                    let first = scopes.as_slice()[field.child.unwrap()].0;
-                    let shape = schema.shape_at(first).expect("admitted sequence element");
-                    schema.set_direct_element(i, shape);
+            match field.selection {
+                Some(Selection::Record(_) | Selection::Streamed(..)) => {
+                    schema.set_rntuple_record(i, stored[field.source].type_name.bytes(bytes));
                 }
+                Some(Selection::Sequence(_)) => {
+                    let source = mapping[field.source].child.unwrap();
+                    if matches!(bound[source].selection, Some(Selection::Record(_))) {
+                        schema.set_rntuple_record(i, stored[source].type_name.bytes(bytes));
+                    } else {
+                        let first = scopes.as_slice()[field.child.unwrap()].0;
+                        let shape = schema.shape_at(first).expect("admitted sequence element");
+                        schema.set_direct_element(i, shape);
+                    }
+                }
+                _ => {}
             }
         }
         let schema = schema.attach_record_fields(

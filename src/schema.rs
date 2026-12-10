@@ -115,7 +115,16 @@ struct Field {
     dimensions: Span,
     primitive_element: Option<PrimitiveType>,
     direct_element: Option<Shape>,
+    rntuple_record: RNTupleRecord,
     child: Option<usize>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum RNTupleRecord {
+    #[default]
+    Untyped,
+    Pair,
+    Other,
 }
 struct SchemaData {
     names: BudgetBuffer,
@@ -237,6 +246,7 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
+                rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             },
             0,
@@ -252,6 +262,7 @@ impl Schema {
                 dimensions: dimensions.append(axes),
                 primitive_element,
                 direct_element: None,
+                rntuple_record: RNTupleRecord::Untyped,
                 child,
             };
         }
@@ -356,6 +367,7 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
+                rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             },
             0,
@@ -381,6 +393,7 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
+                rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             };
             name_at += field.name.len();
@@ -421,6 +434,7 @@ impl Schema {
                                 .append(source.dimensions(old.dimensions).iter().copied()),
                             primitive_element: old.primitive_element,
                             direct_element: old.direct_element,
+                            rntuple_record: old.rntuple_record,
                             child: old.child.map(|n| n + node_at),
                         };
                     }
@@ -601,6 +615,7 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
+                rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             },
             0,
@@ -623,6 +638,7 @@ impl Schema {
                         .append(source.dimensions(entry.dimensions).iter().copied()),
                     primitive_element: entry.primitive_element,
                     direct_element: entry.direct_element,
+                    rntuple_record: entry.rntuple_record,
                     child: entry.child.map(|node| node_at + node - 1),
                 }
             };
@@ -779,6 +795,7 @@ impl Schema {
         let data = Rc::get_mut(&mut merged.data).expect("new graph");
         for (output, (_, source, _)) in data.fields.as_mut_slice().iter_mut().zip(fields) {
             output.direct_element = source.direct_element;
+            output.rntuple_record = source.rntuple_record;
         }
         for (output, source) in data.records.as_mut_slice().iter_mut().zip(nodes) {
             output.optional = source.optional;
@@ -926,6 +943,20 @@ impl Schema {
             .flatten()
     }
 
+    pub(crate) fn set_rntuple_record(&mut self, index: usize, name: &[u8]) {
+        if !name.is_empty() {
+            Rc::get_mut(&mut self.data)
+                .expect("unpublished RNTuple schema")
+                .fields
+                .as_mut_slice()[index]
+                .rntuple_record = if name.starts_with(b"std::pair<") {
+                RNTupleRecord::Pair
+            } else {
+                RNTupleRecord::Other
+            };
+        }
+    }
+
     pub(crate) fn copy_tree_leaves(
         &self,
         budget: &MemoryBudget,
@@ -1008,6 +1039,9 @@ pub struct FieldHandle {
     pub(crate) index: usize,
 }
 impl FieldHandle {
+    pub(crate) fn rntuple_record(&self) -> RNTupleRecord {
+        self.schema.data.fields.as_slice()[self.index].rntuple_record
+    }
     pub(crate) fn in_schema(schema: &Schema, index: usize) -> Self {
         debug_assert!(index < schema.field_count());
         Self {

@@ -167,6 +167,19 @@ pub struct TreeSkim<'a> {
     dataset: DatasetHandle,
 }
 
+/// A declared RNTuple receiving selected rows. Publication belongs to the file.
+pub struct RNTupleSkim<'a> {
+    writer: &'a mut PathWriter,
+    dataset: RNTupleHandle,
+}
+
+impl RNTupleSkim<'_> {
+    /// Append one complete row with the declared field names and shapes.
+    pub fn append(&mut self, row: &crate::ScanRow) -> Result<(), WriteError> {
+        self.writer.writer.append_rntuple_row(&self.dataset, row)
+    }
+}
+
 impl TreeSkim<'_> {
     /// Append one complete row. Its stored names, types and shapes must match.
     pub fn append(&mut self, row: &crate::ScanRow) -> Result<(), WriteError> {
@@ -175,6 +188,45 @@ impl TreeSkim<'_> {
 }
 
 impl PathWriter {
+    /// Declare a new RNTuple from the main-entry schema of a readable source.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let input = froot::open("run.root")?;
+    /// let source = input.rntuple("hits")?;
+    /// let mut output = froot::create("skim.root")?;
+    /// let mut skim = output.create_rntuple("hits", source.schema())?;
+    /// for row in source.rows()? {
+    ///     let row = row?;
+    ///     if row.get::<i32>("event")? > 10 {
+    ///         skim.append(&row)?;
+    ///     }
+    /// }
+    /// output.finish()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn create_rntuple(
+        &mut self,
+        name: impl AsRef<[u8]>,
+        schema: &Schema,
+    ) -> Result<RNTupleSkim<'_>, WriteError> {
+        self.create_rntuple_in(&self.root(), name.as_ref(), schema)
+    }
+
+    pub(crate) fn create_rntuple_in(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        schema: &Schema,
+    ) -> Result<RNTupleSkim<'_>, WriteError> {
+        let dataset = self.writer.add_schema_rntuple(directory, name, schema)?;
+        Ok(RNTupleSkim {
+            writer: self,
+            dataset,
+        })
+    }
+
     /// Declare a TTree from the complete schema of a readable source.
     ///
     /// Append accepted rows with [`TreeSkim::append`]. Scalar branches, fixed

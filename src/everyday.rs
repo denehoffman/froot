@@ -101,6 +101,10 @@ impl ScanRow {
             .as_primitive()?
             .range(self.index..self.index + 1))
     }
+
+    pub(crate) fn column_at(&self, field: &FieldHandle) -> Result<(Column<'_>, usize), Error> {
+        Ok((self.batch.column(field)?, self.index))
+    }
 }
 
 /// A fallible iterator over the rows in a dataset scan.

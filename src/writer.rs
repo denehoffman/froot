@@ -18,7 +18,7 @@ mod output;
 mod path;
 pub use path::{
     PathAborted, PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter,
-    ReplacePolicy, TreeSkim, create,
+    RNTupleSkim, ReplacePolicy, TreeSkim, create,
 };
 mod physics_metadata;
 mod rntuple;
