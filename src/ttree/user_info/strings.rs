@@ -113,11 +113,15 @@ pub(super) fn read_map(
     budget: &MemoryBudget,
 ) -> Result<StringMap, Error> {
     let (version, mut frame) = body.frame_any()?;
-    if version != 3 {
-        return Err(frame.unsupported("UserInfo TMap version"));
-    }
-    frame.tobject()?;
-    let name = Span::of(frame.string()?, frame.bytes);
+    let name = match version {
+        1 => Span::default(),
+        2 => Span::of(frame.string()?, frame.bytes),
+        3 => {
+            frame.tobject()?;
+            Span::of(frame.string()?, frame.bytes)
+        }
+        _ => return Err(frame.unsupported("UserInfo TMap version")),
+    };
     let count = frame.count()?;
     if count > frame.remaining() / 8 {
         return Err(frame.bad("TMap pair count exceeds its frame"));
@@ -184,5 +188,52 @@ fn read_string(input: &mut Wire<'_>, map: &mut ObjectMap) -> Result<Option<Span>
             Ok(Some(span))
         }
         _ => Err(input.unsupported("UserInfo collection object class")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn historical_map_frames_preserve_pairs_with_and_without_a_stored_name() {
+        fn frame(version: u16, body: &[u8]) -> Vec<u8> {
+            let count = 0x4000_0000 | (2 + body.len() as u32);
+            [count.to_be_bytes().as_slice(), &version.to_be_bytes(), body].concat()
+        }
+
+        let key = frame(1, b"\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x03pid");
+        let mut pointer = Vec::from(b"\xff\xff\xff\xffTObjString\0");
+        pointer.extend_from_slice(&key);
+        let count = 0x4000_0000 | pointer.len() as u32;
+
+        let budget = MemoryBudget::new(4096).unwrap();
+        for (version, prefix, name) in [(1, &b""[..], &b""[..]), (2, b"\x03map", b"map")] {
+            let body = [
+                prefix,
+                &1u32.to_be_bytes(),
+                &count.to_be_bytes(),
+                &pointer,
+                &0u32.to_be_bytes(),
+            ]
+            .concat();
+            let data = frame(version, &body);
+            let mut references = ObjectMap {
+                marks: budget.allocate_buffer(data.len()).unwrap(),
+                base: 0,
+            };
+            let map = read_map(Wire::new(&data, 0), &mut references, &budget).unwrap();
+            let map = map.view(&data);
+            assert_eq!(map.name_bytes(), name);
+            let mut pairs = map.pairs();
+            assert_eq!(
+                pairs.next(),
+                Some(UserInfoStringPair {
+                    key: Some(b"pid"),
+                    value: None,
+                }),
+            );
+            assert_eq!(pairs.next(), None);
+        }
     }
 }
