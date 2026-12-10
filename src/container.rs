@@ -6,6 +6,11 @@ use std::{io, path::Path, rc::Rc};
 // Fixed byte arrays used while opening. Parsing uses borrowed metadata slices.
 const OPEN_BYTES: u64 = 64 + 60;
 
+/// Open a local ROOT file with automatic resource limits.
+pub fn open(path: impl AsRef<Path>) -> Result<RootFile<FileSource>, Error> {
+    RootFile::open(path, ReadOptions::default())
+}
+
 /// An opened file owner for finalized ROOT 6.40.04 files with narrow or wide
 /// positions. Directory navigation and lookup are explicit.
 pub struct RootFile<S> {
@@ -356,6 +361,11 @@ impl<S: ByteSource> RootFile<S> {
         }
     }
 
+    /// Open the latest cycle of a TTree by its literal stored name.
+    pub fn tree(&self, name: impl AsRef<[u8]>) -> Result<crate::TTree<'_, S>, Error> {
+        self.root_directory().tree(name)
+    }
+
     /// Inspect a finalized RNTuple key from the root directory of this file.
     pub fn open_rntuple(&self, key: &KeyDescriptor<'_>) -> Result<crate::RNTuple<'_, S>, Error> {
         crate::rntuple::open(self, self.root_offset, key, None)
@@ -444,6 +454,11 @@ impl<'a, S: ByteSource> Directory<'a, S> {
     /// Open a TTree key from this file and directory.
     pub fn open_tree(&self, key: &KeyDescriptor<'_>) -> Result<crate::TTree<'a, S>, Error> {
         self.file.open_tree_in(self.offset, key)
+    }
+
+    /// Open the latest cycle of a TTree by its literal stored name.
+    pub fn tree(&self, name: impl AsRef<[u8]>) -> Result<crate::TTree<'a, S>, Error> {
+        self.open_tree(&self.require_key(name.as_ref())?)
     }
 
     /// Inspect a finalized RNTuple key from this file and directory.
@@ -596,6 +611,18 @@ impl<'a, S: ByteSource> Directory<'a, S> {
     pub fn key_latest(&self, name: &[u8]) -> Result<Option<KeyDescriptor<'_>>, Error> {
         self.catalog.key_latest(name)
     }
+
+    pub(crate) fn require_key(&self, name: &[u8]) -> Result<KeyDescriptor<'_>, Error> {
+        self.key_latest(name)?.ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidRequest,
+                "stored key not found",
+                self.offset,
+                0,
+            )
+        })
+    }
+
     pub fn key_exact(&self, name: &[u8], cycle: i16) -> Result<Option<KeyDescriptor<'_>>, Error> {
         self.catalog.key_exact(name, cycle)
     }

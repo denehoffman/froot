@@ -378,6 +378,13 @@ fn disagreed_leaf_length_and_bad_payload_are_never_published() {
         ErrorKind::Unsupported
     );
     assert!(tree.prepare(&field(&tree, b"packet")).is_ok());
+    assert_eq!(tree.rows().err().unwrap().kind, ErrorKind::Unsupported);
+    let selection = tree.select(["packet"]).unwrap();
+    let first = selection.rows().unwrap().next().unwrap().unwrap();
+    let packet = first.record("packet").unwrap();
+    let energy = packet.field_named(b"energy").unwrap().unwrap();
+    assert_eq!(packet.f64(&energy).unwrap(), -3.);
+    assert!(first.get::<i32>("matrix").is_err());
 
     let mut corrupt = EVENTS.to_vec();
     let marker = b"\x07TBasket\x06single";

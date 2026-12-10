@@ -7,6 +7,8 @@ use cache::BasketCache;
 mod parallel;
 mod projection;
 pub use projection::{PreparedProjection, ProjectionBatches, ProjectionReader};
+mod everyday;
+pub use everyday::{TreeBatch, TreeBatches, TreeBranch, TreeSelection};
 mod split;
 mod strings;
 mod user_info;

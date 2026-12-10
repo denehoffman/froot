@@ -26,9 +26,6 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         registry: &crate::DecoderRegistry,
     ) -> Result<PreparedProjection<'a, S>, Error> {
         let invalid = |kind, reason| self.projection_error(kind, reason);
-        if fields.is_empty() {
-            return Err(invalid(ErrorKind::InvalidRequest, "empty TTree projection"));
-        }
         for (index, field) in fields.iter().enumerate() {
             if !self.schema().owns(field) {
                 return Err(invalid(
@@ -43,6 +40,18 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                 ));
             }
         }
+        self.prepare_projection_fields(fields.iter().cloned(), registry)
+    }
+
+    // The caller has resolved distinct fields from this tree's schema.
+    pub(super) fn prepare_projection_fields(
+        &self,
+        fields: impl ExactSizeIterator<Item = FieldHandle>,
+        registry: &crate::DecoderRegistry,
+    ) -> Result<PreparedProjection<'a, S>, Error> {
+        if fields.len() == 0 {
+            return Err(self.projection_error(ErrorKind::InvalidRequest, "empty TTree projection"));
+        }
         let budget = self.file.memory_budget();
         let mut layouts = BudgetArray::empty_slots(&budget, fields.len())?;
         let mut preparation = FieldPreparation {
@@ -50,7 +59,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             reserve_control: false,
         };
         for (slot, field) in layouts.as_mut_slice().iter_mut().zip(fields) {
-            *slot = Some(self.prepare_field(field, registry, &mut preparation)?);
+            *slot = Some(self.prepare_field(&field, registry, &mut preparation)?);
         }
         self.freeze_projection(layouts)
     }
@@ -102,7 +111,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         self.freeze_projection(layouts)
     }
 
-    fn projection_error(&self, kind: ErrorKind, reason: &'static str) -> Error {
+    pub(super) fn projection_error(&self, kind: ErrorKind, reason: &'static str) -> Error {
         let mut error = Error::new(kind, reason, self.metadata.key_offset, 0);
         error.read_context = Some(crate::ReadContext {
             dataset_key_offset: self.metadata.key_offset,

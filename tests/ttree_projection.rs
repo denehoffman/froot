@@ -4,6 +4,117 @@ use froot::{ReadOptions, RootFile};
 const EVENTS: &[u8] = include_bytes!("fixtures/ttree_projection/events.root");
 
 #[test]
+fn local_tree_opens_by_stored_name_and_rows_keep_their_values() {
+    let file = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ttree_projection/events.root"
+    ))
+    .unwrap();
+    let tree = file.tree("events").unwrap();
+    let mut rows = tree.rows().unwrap();
+    let first = rows.next().unwrap().unwrap();
+    let second = rows.next().unwrap().unwrap();
+
+    assert_eq!(second.entry(), 1);
+    assert_eq!(first.entry(), 0);
+    assert_eq!(first.get::<f64>("y").unwrap(), 0.25);
+    assert_eq!(first.get::<i32>(b"x").unwrap(), -10);
+    assert!(first.get::<f64>("x").is_err());
+}
+
+#[test]
+fn everyday_branches_support_values_and_aligned_batches() {
+    let file = RootFile::from_source(
+        MemorySource::new(EVENTS),
+        ReadOptions::with_budget(800_000).unwrap(),
+    )
+    .unwrap();
+    let tree = file.tree(b"events").unwrap();
+    let branch = tree.branch::<i32>("x").unwrap();
+    let mut values = branch.into_iter();
+    assert_eq!(values.next().unwrap().unwrap(), -10);
+    assert_eq!(values.nth(511).unwrap().unwrap(), 1526);
+    assert_eq!(values.last().unwrap().unwrap(), 6131);
+    assert!(tree.branch::<u32>("x").is_err());
+    assert!(tree.branch::<i32>("missing").is_err());
+
+    let mut entry = 0;
+    for batch in tree.branch::<f64>("y").unwrap().batches().unwrap() {
+        let batch = batch.unwrap();
+        assert_eq!(batch.entry_range().start, entry);
+        for value in batch.as_slice() {
+            assert_eq!(*value, entry as f64 + 0.25);
+            entry += 1;
+        }
+        assert_eq!(batch.entry_range().end, entry);
+    }
+    assert_eq!(entry, 2048);
+
+    entry = 0;
+    let selection = tree.select(["x", "y"]).unwrap();
+    for batch in selection.batches().unwrap() {
+        let batch = batch.unwrap();
+        assert_eq!(batch.entry_range().start, entry);
+        assert!(batch.branch::<f64>("unrelated").is_err());
+        for (&x, &y) in batch
+            .branch::<i32>("x")
+            .unwrap()
+            .iter()
+            .zip(batch.branch::<f64>("y").unwrap())
+        {
+            assert_eq!(x, 3 * entry as i32 - 10);
+            assert_eq!(y, entry as f64 + 0.25);
+            entry += 1;
+        }
+        assert_eq!(batch.entry_range().end, entry);
+    }
+    assert_eq!(entry, 2048);
+    assert!(tree.select(["x", "x"]).is_err());
+}
+
+#[test]
+fn everyday_batches_surface_a_basket_read_failure_once() {
+    let mut corrupt = EVENTS.to_vec();
+    // Last byte of the second y basket's self seek, qualified in the fixture manifest.
+    corrupt[152_584] ^= 1;
+    let file = RootFile::from_source(
+        MemorySource::new(corrupt.as_slice()),
+        ReadOptions::with_budget(800_000).unwrap(),
+    )
+    .unwrap();
+    let tree = file.tree("events").unwrap();
+    let mut batches = tree.branch::<f64>("y").unwrap().batches().unwrap();
+    let error = batches.next().unwrap().err().unwrap();
+    assert_eq!(error.kind, froot::ErrorKind::Malformed);
+    assert!(batches.next().is_none());
+}
+
+#[test]
+fn an_everyday_row_keeps_its_owner_charge_after_the_file_closes() {
+    let (budget, row) = {
+        let file = RootFile::from_source(
+            MemorySource::new(EVENTS),
+            ReadOptions::with_budget(800_000).unwrap(),
+        )
+        .unwrap();
+        let tree = file.tree("events").unwrap();
+        let row = tree
+            .select(["x"])
+            .unwrap()
+            .rows()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        (file.memory_budget(), row)
+    };
+    let retained = budget.snapshot().retained_bytes;
+    assert_eq!(row.get::<i32>("x").unwrap(), -10);
+    drop(row);
+    assert!(budget.snapshot().retained_bytes < retained);
+}
+
+#[test]
 fn a_projection_publishes_selected_columns_in_order_across_unequal_baskets() {
     let file = RootFile::from_source(
         MemorySource::new(EVENTS),

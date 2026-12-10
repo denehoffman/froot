@@ -63,6 +63,15 @@ fn read_real_i32_baskets_as_retained_batches_with_original_coordinates() {
     assert_eq!(tree.entries(), 19);
     assert_eq!(tree.schema().len(), 1);
     let field = tree.schema().field_named(b"value.I").unwrap().unwrap();
+    assert!(tree.branch::<i32>("value").is_err());
+    assert_eq!(
+        tree.branch::<i32>("value.I")
+            .unwrap()
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
+        VALUES
+    );
     assert_eq!(field.name(), b"value.I");
     let plan = tree.prepare(&field).unwrap();
     let mut reader = plan.reader(0..19, 6, 24).unwrap();

@@ -577,6 +577,7 @@ fn nested_directories_and_cycles_have_a_shared_namespace() {
         assert_eq!(newest.parent_offset(), nested.offset());
         assert_eq!(newest.class_name(), b"TTree");
         assert_eq!(newest.stored_cycle(), 8);
+        assert_eq!(nested.tree("events").unwrap().entries(), 3);
         assert_eq!(
             nested
                 .key_exact(b"events", 7)

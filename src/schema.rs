@@ -1112,6 +1112,7 @@ impl EvidenceArena {
 }
 
 /// Fields of one record node; handles remain scoped to the owning schema.
+#[derive(Clone)]
 pub struct Fields {
     schema: Schema,
     span: Span,

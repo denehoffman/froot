@@ -30,11 +30,15 @@ mod guide_examples {
 }
 
 mod batch;
+#[cfg(doctest)]
+#[doc = include_str!("../docs/book/guide/iteration.md")]
+mod iteration_examples {}
 mod cancellation;
 mod capacity;
 mod compression;
 mod container;
 mod error;
+mod everyday;
 pub mod io;
 mod mapping;
 mod parallel;
@@ -51,8 +55,9 @@ pub use batch::{
     PrimitiveSequenceView,
 };
 pub use cancellation::CancellationToken;
-pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile};
+pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile, open};
 pub use error::{Error, ErrorKind, ReadContext};
+pub use everyday::{Rows, Scalar, ScalarBatch, ScalarValues, ScanRow};
 pub use mapping::{EventMapping, PreparedMapping, TypedBatch, TypedRows};
 pub use parallel::ParallelOptions;
 pub use resources::{
@@ -71,8 +76,8 @@ pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
 pub use strings::StringEncoding;
 pub use ttree::{
     BatchReader, Batches, ObjectAvailability, PreparedProjection, PreparedRead, ProjectionBatches,
-    ProjectionReader, ReadBranch, ReadExplanation, TTree, UnavailableUserObject, UserInfo,
-    UserInfoEntry,
+    ProjectionReader, ReadBranch, ReadExplanation, TTree, TreeBatch, TreeBatches, TreeBranch,
+    TreeSelection, UnavailableUserObject, UserInfo, UserInfoEntry,
 };
 pub use writer::{
     Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
