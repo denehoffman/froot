@@ -16,7 +16,7 @@ pub use multi::{
     ObjectHandle, RNTupleHandle, TreeWriteTarget,
 };
 pub(crate) use named_object::decode as decode_named_object;
-pub use named_object::{NamedObject, TObjString};
+pub use named_object::{NamedObject, TObjString, Th1D};
 mod output;
 mod path;
 #[doc(hidden)]

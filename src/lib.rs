@@ -82,7 +82,6 @@ pub use ttree::{
 };
 #[doc(hidden)]
 pub use writer::PathObjectInput;
-pub use writer::TObjString;
 pub use writer::{
     Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
     Durability, FileWriter, Finished, FixedLeaf, KeyCopyOptions, KeyCycle, LeafValues,
@@ -94,6 +93,7 @@ pub use writer::{
     WritableDirectory, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
     WriteStage, WriterInput, WriterInputMapping, WriterState, create,
 };
+pub use writer::{TObjString, Th1D};
 
 mod decoder;
 mod encoder;

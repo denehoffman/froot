@@ -243,6 +243,7 @@ pub(super) struct BoundObject<'a> {
 }
 
 enum ObjectBody<'a> {
+    Histogram(&'a crate::Th1D),
     Standard {
         properties: UserInfoProperties,
         strings: [Option<&'a [u8]>; 2],
@@ -318,6 +319,13 @@ impl<'a> Target<'a> {
 }
 
 impl<'a> BoundObject<'a> {
+    pub(super) fn bind_histogram(histogram: &'a crate::Th1D) -> Self {
+        Self {
+            class: &metadata::histogram::TH1D,
+            body: ObjectBody::Histogram(histogram),
+        }
+    }
+
     pub(super) fn bind_string(
         value: &'a [u8],
         properties: UserInfoProperties,
@@ -445,6 +453,7 @@ impl<'a> BoundObject<'a> {
 
     pub(super) fn emit<W: Write + Seek>(&self, e: &mut Encoder<'_, W>) -> io::Result<()> {
         match &self.body {
+            ObjectBody::Histogram(histogram) => histogram.emit(e),
             ObjectBody::Standard {
                 properties,
                 strings,
@@ -472,6 +481,9 @@ impl<'a> BoundObject<'a> {
         visit: &mut impl FnMut(&'static metadata::Class) -> Result<(), Error>,
     ) -> Result<(), Error> {
         match &self.body {
+            ObjectBody::Histogram(_) => metadata::histogram::DECLARATIONS
+                .into_iter()
+                .try_for_each(visit),
             ObjectBody::Standard { .. } => visit(self.class),
             ObjectBody::Record { encoder, .. } => encoder.visit_streamer_declarations(visit),
         }

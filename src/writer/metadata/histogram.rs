@@ -1,0 +1,208 @@
+use super::{Class, Counter, Element};
+use crate::PrimitiveType::{Bool, F32, F64, I16, I32, U16};
+use crate::{SourceClass, SourceCounter};
+
+// Dictionary evidence from the ROOT 6.40.04 histogram fixture.
+pub(in crate::writer) static TH1D: Class = Class::new(
+    b"TH1D",
+    3,
+    0xf9b1569f,
+    &[
+        Element::base(b"TH1", b"1-Dim histogram base class", 8, 0x1c3740c4, 976),
+        Element::base(b"TArrayD", b"Array of doubles", 1, 0x7139ef34, 24),
+    ],
+);
+
+static TH1: Class = Class::new(
+    b"TH1",
+    8,
+    0x1c3740c4,
+    &[
+        NAMED,
+        Element::base(b"TAttLine", b"Line attributes", 2, 0x94074549, 16),
+        Element::base(b"TAttFill", b"Fill area attributes", 2, 0xffd92a92, 16),
+        Element::base(b"TAttMarker", b"Marker attributes", 3, 0x291d8bec, 16),
+        Element::scalar(
+            b"fNcells",
+            b"Number of bins(1D), cells (2D) +U/Overflows",
+            I32,
+        ),
+        Element::object(b"fXaxis", b"X axis descriptor", b"TAxis", 216),
+        Element::object(b"fYaxis", b"Y axis descriptor", b"TAxis", 216),
+        Element::object(b"fZaxis", b"Z axis descriptor", b"TAxis", 216),
+        Element::scalar(b"fBarOffset", b"(1000*offset) for bar charts or legos", I16),
+        Element::scalar(b"fBarWidth", b"(1000*width) for bar charts or legos", I16),
+        Element::scalar(b"fEntries", b"Number of entries", F64),
+        Element::scalar(b"fTsumw", b"Total Sum of weights", F64),
+        Element::scalar(b"fTsumw2", b"Total Sum of squares of weights", F64),
+        Element::scalar(b"fTsumwx", b"Total Sum of weight*X", F64),
+        Element::scalar(b"fTsumwx2", b"Total Sum of weight*X*X", F64),
+        Element::scalar(b"fMaximum", b"Maximum value for plotting", F64),
+        Element::scalar(b"fMinimum", b"Minimum value for plotting", F64),
+        Element::scalar(b"fNormFactor", b"Normalization factor", F64),
+        array(b"fContour", b"Array to display contour levels"),
+        array(b"fSumw2", b"Array of sum of squares of weights"),
+        Element::internal_string(b"fOption", b"Histogram options"),
+        Element::member(
+            b"TStreamerObjectPointer",
+            b"fFunctions",
+            b"->Pointer to list of functions (fits and user)",
+            b"TList*",
+            63,
+            8,
+        ),
+        count(b"fBufferSize", b"fBuffer size"),
+        pointer(
+            b"fBuffer",
+            b"[fBufferSize] entry buffer",
+            8,
+            b"fBufferSize",
+            b"TH1",
+        ),
+        enumeration(
+            b"fBinStatErrOpt",
+            b"Option for bin statistical errors",
+            b"TH1::EBinErrorOpt",
+        ),
+        enumeration(
+            b"fStatOverflows",
+            b"Per object flag to use under/overflows in statistics",
+            b"TH1::EStatOverflows",
+        ),
+    ],
+);
+
+static T_AXIS: Class = Class::new(
+    b"TAxis",
+    10,
+    0x5a496e70,
+    &[
+        NAMED,
+        Element::base(b"TAttAxis", b"Axis attributes", 4, 0x5c6fff3e, 48),
+        Element::scalar(b"fNbins", b"Number of bins", I32),
+        Element::scalar(b"fXmin", b"Low edge of first bin", F64),
+        Element::scalar(b"fXmax", b"Upper edge of last bin", F64),
+        array(b"fXbins", b"Bin edges array in X"),
+        Element::scalar(b"fFirst", b"First bin to display", I32),
+        Element::scalar(b"fLast", b"Last bin to display", I32),
+        Element::scalar(b"fBits2", b"Second bit status word", U16),
+        Element::scalar(
+            b"fTimeDisplay",
+            b"On/off displaying time values instead of numerics",
+            Bool,
+        ),
+        Element::internal_string(b"fTimeFormat", b"Date&time format, ex: 09/12/99 12:34:00"),
+        Element::internal_object_pointer(b"fLabels", b"List of labels", b"THashList*"),
+        Element::internal_object_pointer(b"fModLabs", b"List of modified labels", b"TList*"),
+    ],
+);
+
+static T_ATT_AXIS: Class = Class::new(
+    b"TAttAxis",
+    4,
+    0x5c6fff3e,
+    &[
+        Element::scalar(
+            b"fNdivisions",
+            b"Number of divisions(10000*n3 + 100*n2 + n1)",
+            I32,
+        ),
+        Element::scalar(b"fAxisColor", b"Color of the line axis", I16),
+        Element::scalar(b"fLabelColor", b"Color of labels", I16),
+        Element::scalar(b"fLabelFont", b"Font for labels", I16),
+        Element::scalar(b"fLabelOffset", b"Offset of labels", F32),
+        Element::scalar(b"fLabelSize", b"Size of labels", F32),
+        Element::scalar(b"fTickLength", b"Length of tick marks", F32),
+        Element::scalar(b"fTitleOffset", b"Offset of axis title", F32),
+        Element::scalar(b"fTitleSize", b"Size of axis title", F32),
+        Element::scalar(b"fTitleColor", b"Color of axis title", I16),
+        Element::scalar(b"fTitleFont", b"Font for axis title", I16),
+    ],
+);
+
+static T_ARRAY_D: Class = Class::new(
+    b"TArrayD",
+    1,
+    0x7139ef34,
+    &[
+        Element::base(b"TArray", b"Abstract array base class", 1, 0x7021b2, 16),
+        pointer(b"fArray", b"[fN] Array of fN doubles", 1, b"fN", b"TArray"),
+    ],
+);
+
+static T_ARRAY: Class = Class::new(
+    b"TArray",
+    1,
+    0x7021b2,
+    &[count(b"fN", b"Number of array elements")],
+);
+
+pub(in crate::writer) const DECLARATIONS: [&Class; 6] =
+    [&TH1D, &TH1, &T_AXIS, &T_ATT_AXIS, &T_ARRAY_D, &T_ARRAY];
+pub(in crate::writer) const QUALIFIED_CLASSES: [&Class; 3] = [&TH1D, &TH1, &T_AXIS];
+
+pub(in crate::writer) fn qualified(source: &SourceClass, class: &Class) -> bool {
+    let members = source.members();
+    source.checksum() == Some(class.checksum)
+        && members.len() == class.elements.len()
+        && members.zip(class.elements).all(|(member, expected)| {
+            member.name == expected.name
+                && member.streamer_kind == expected.kind
+                && member.type_name == expected.type_name
+                && member.type_code == expected.type_code
+                && member.array_len == expected.array_len
+                && member.array_dim == expected.array_dim
+                && member.base_version.map(u32::from) == expected.base_version
+                && member.base_checksum == expected.base_version.map(|_| expected.max_index[1])
+                && member.counter
+                    == expected.counter.as_ref().map(|counter| SourceCounter {
+                        version: counter.version,
+                        name: counter.name,
+                        class: counter.class,
+                    })
+        })
+}
+
+const NAMED: Element = {
+    let mut element = Element::base(
+        b"TNamed",
+        b"The basis for a named object (name, title)",
+        1,
+        0xdfb74a3c,
+        64,
+    );
+    element.type_code = 67;
+    element
+};
+
+const fn array(name: &'static [u8], title: &'static [u8]) -> Element {
+    Element::member(b"TStreamerObjectAny", name, title, b"TArrayD", 62, 24)
+}
+
+const fn enumeration(
+    name: &'static [u8],
+    title: &'static [u8],
+    type_name: &'static [u8],
+) -> Element {
+    Element::member(b"TStreamerBasicType", name, title, type_name, 3, 4)
+}
+
+const fn count(name: &'static [u8], title: &'static [u8]) -> Element {
+    Element::member(b"TStreamerBasicType", name, title, b"int", 6, 4)
+}
+
+const fn pointer(
+    name: &'static [u8],
+    title: &'static [u8],
+    version: u32,
+    count: &'static [u8],
+    class: &'static [u8],
+) -> Element {
+    let mut element = Element::member(b"TStreamerBasicPointer", name, title, b"double*", 48, 8);
+    element.counter = Some(Counter {
+        version,
+        name: count,
+        class,
+    });
+    element
+}

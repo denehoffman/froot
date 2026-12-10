@@ -465,7 +465,26 @@ impl<'a, S: ByteSource> Directory<'a, S> {
                 u64::from(key.key_bytes()),
             ));
         }
-        crate::writer::decode_named_object(self, key)
+        self.file
+            .check_cancelled("decoding named object", key.offset())?;
+        let value = crate::writer::decode_named_object(self, key)?;
+        self.file
+            .check_cancelled("publishing named object", key.offset())?;
+        Ok(value)
+    }
+
+    pub(crate) fn named_object_context(
+        &self,
+    ) -> Result<(crate::SourceCatalog, MemoryBudget), Error> {
+        Ok((self.file.source_catalog()?, self.file.memory_budget()))
+    }
+
+    pub(crate) fn named_object_payload(
+        &self,
+        key: &KeyDescriptor<'_>,
+        class: &[u8],
+    ) -> Result<BudgetBuffer, Error> {
+        self.file.payload_in(key, class, self.offset)
     }
 
     /// Prepare a standalone object stored in this directory.

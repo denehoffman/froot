@@ -4,6 +4,8 @@ use crate::{
     DecoderRegistry, Directory, EncoderRegistry, Error, ErrorKind, FieldHandle, KeyDescriptor,
     LoadedObject, MemoryBudget, UserInfoProperties,
 };
+mod histogram;
+pub use histogram::Th1D;
 
 /// A type supported by the everyday named-object reader and writer.
 #[allow(private_bounds)]

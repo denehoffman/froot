@@ -3,6 +3,7 @@ use super::{
     encode::{Counter as ByteCounter, Encoder},
 };
 use crate::{PrimitiveType, leaf::LeafClass};
+pub(super) mod histogram;
 use std::io::{self, Seek, Write};
 
 #[derive(PartialEq, Eq)]

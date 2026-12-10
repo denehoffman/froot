@@ -214,3 +214,41 @@ output.finish()?;
 
 The string keeps its exact stored bytes. The output key name can differ
 from both the original key name and the string contents.
+
+## Read and write a TH1D histogram
+
+Read a histogram with `object::<Th1D>(name)`, or construct one from
+strictly increasing bin edges and regular bin contents. Use
+`from_regular_bins(min, max, bins)` to declare uniform binning.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use froot::Th1D;
+
+let input = froot::open("run.root")?;
+let histogram = input.directory("plots")?.object::<Th1D>("pt")?;
+let selected = Th1D::from_bins([0.0, 1.0, 2.5], [3.0, 8.0])?
+    .with_name_title("selected", "Selected events")
+    .with_x_title("pT");
+
+let mut output = froot::create("histograms.root")?;
+let mut plots = output.create_directory("plots")?;
+plots.write_object("pt", &histogram)?;
+plots.write_object("selected", &selected)?;
+output.finish()?;
+# Ok(())
+# }
+```
+
+`bins()` returns the regular bins. `with_flow_bins()` includes underflow
+first and overflow last. `sumw2()` returns stored squared errors in that
+same order when ROOT wrote an explicit error array. Newly constructed
+values start with zero flow bins and can supply them with `with_flows`.
+Use `with_sumw2` to add a complete squared-error array.
+Construction from bin contents starts with zero entries and fill statistics.
+Reading and copying an existing histogram preserves its stored statistics.
+
+The supported ROOT layout includes regular and variable X binning,
+axis titles, and the original histogram statistics and drawing properties.
+Histograms with fill buffers, attached functions, or axis labels produce
+an unsupported-layout error.
