@@ -158,6 +158,13 @@ through the shared loaded-object API. Version-2 `TParameter` dictionaries for
 the exact scalar `fVal`, and the persisted `TObject` base. The source dictionary
 determines the logical width of `Long_t`.
 
+Use `entry.string_map()` for a version-3 `TMap` whose objects are strings and
+`entry.string_list()` for a nested version-5 `TList` of strings. Both views
+retain the collection name and serialized order. Map pairs expose byte
+slices for keys and values, and list entries also expose their link options.
+A null object is exposed as `None`. References to admitted string objects
+resolve to the same stored bytes. [ROOT TMap streamer](https://root.cern.ch/doc/v640/TMap_8cxx_source.html)
+
 `find_all_named()` yields matching links in stored order, including aliases.
 `find_unique_named()` returns an error for duplicate names. Both operations
 report incomplete lookup when a link's name is unknown. Use

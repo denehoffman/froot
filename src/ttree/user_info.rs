@@ -5,6 +5,12 @@ use crate::{
     SourceClass,
 };
 
+mod strings;
+use strings::StringCollection;
+pub use strings::{
+    UserInfoStringElement, UserInfoStringList, UserInfoStringMap, UserInfoStringPair,
+};
+
 pub(super) struct Location {
     pub at: usize,
     pub origin: u64,
@@ -44,6 +50,7 @@ struct Link {
 struct Target {
     position: usize,
     value: TargetValue,
+    strings: Option<StringCollection>,
 }
 
 enum TargetValue {
@@ -207,6 +214,12 @@ impl<'a> UserInfoEntry<'a> {
     /// Literal naming bytes from the target's admitted class semantics.
     /// A TObjString uses its string payload as its name.
     pub fn name_bytes(self) -> Option<&'a [u8]> {
+        if let Some(map) = self.string_map() {
+            return Some(map.name_bytes());
+        }
+        if let Some(list) = self.string_list() {
+            return Some(list.name_bytes());
+        }
         let ObjectAvailability::Available(object) = self.object() else {
             return None;
         };
@@ -216,15 +229,36 @@ impl<'a> UserInfoEntry<'a> {
         value.bytes(&field).ok()
     }
 
+    /// Return the stored TMap when its keys and values are strings or null links.
+    pub fn string_map(self) -> Option<UserInfoStringMap<'a>> {
+        match self.target().strings.as_ref()? {
+            StringCollection::Map(map) => Some(map.view(self.info.raw())),
+            StringCollection::List(_) => None,
+        }
+    }
+
+    /// Return a nested TList when its members are strings or null links.
+    pub fn string_list(self) -> Option<UserInfoStringList<'a>> {
+        match self.target().strings.as_ref()? {
+            StringCollection::List(list) => Some(list.view(self.info.raw())),
+            StringCollection::Map(_) => None,
+        }
+    }
+
+    fn target(self) -> &'a Target {
+        self.info.data.targets.as_slice()[self.link().target]
+            .as_ref()
+            .expect("validated UserInfo link")
+    }
+
     /// Check whether two links reference the same target in this snapshot.
     pub fn same_target(self, other: Self) -> bool {
         Rc::ptr_eq(&self.info.data, &other.info.data) && self.link().target == other.link().target
     }
 
+    /// Return the generic codec value. String collections have separate borrowed views.
     pub fn object(self) -> ObjectAvailability<'a> {
-        let target = self.info.data.targets.as_slice()[self.link().target]
-            .as_ref()
-            .expect("validated UserInfo link");
+        let target = self.target();
         match &target.value {
             TargetValue::Available(value) => ObjectAvailability::Available(value),
             TargetValue::Unavailable(descriptor) => {
@@ -389,10 +423,25 @@ impl<S: ByteSource> TTree<'_, S> {
                             list.unsupported("UserInfo reference outside its admitted targets")
                         })?,
                     Pointer::Object { class, body } => {
+                        let strings = match class {
+                            b"TMap" => strings::read_map(body.clone(), &mut map, &budget)
+                                .map(StringCollection::Map)
+                                .map(Some),
+                            b"TList" => strings::read_list(body.clone(), &mut map, &budget)
+                                .map(StringCollection::List)
+                                .map(Some),
+                            _ => Ok(None),
+                        };
+                        let strings = match strings {
+                            Ok(strings) => strings,
+                            Err(error) if error.kind == ErrorKind::Unsupported => None,
+                            Err(error) => return Err(error),
+                        };
                         let value = decode.decode(class, body)?;
                         targets.as_mut_slice()[unique] = Some(Target {
                             position: at,
                             value,
+                            strings,
                         });
                         unique += 1;
                         unique - 1

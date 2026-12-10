@@ -3,6 +3,11 @@
 `events.root` and `events-zlib.root` were written by ROOT 6.40.04 and contain
 four trees. Each tree contains two ordinary scalar events.
 
+`string-map.root` was written by ROOT 6.40.04 using `make_string_map.C`.
+It includes a `TMap` with shared and null values, a map with a non-string
+target, and a nested `TList` that references the same string with two link
+options. SHA-256 `a55461e235fd5559cb10f91f6fcf8b4cbf62218fff0ab6c623c644289b1dd1bd`.
+
 | Tree | Stored UserInfo |
 | --- | --- |
 | `absent` | Null `fUserInfo` pointer |

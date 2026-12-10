@@ -25,10 +25,23 @@ checks. Calibration remains deferred.
   fixtures. On the local 6.32.20 GlueX Analysis Tree, ROOT readback matched
   froot's eight-entry projected skim of `NumBeam` and `Beam__PID`. ROOT also
   matched 82 vectors across the two measured charged-particle branches after
-  froot gained support for the file's `TStreamerInfo` v9 framing.
+  froot gained support for the file's `TStreamerInfo` v9 framing. froot read
+  all 150 branches across the bounded eight-entry sample.
 - Scalar declarations and batch appends passed ROOT readback, including
   empty output, mixed float widths, and exact unsigned IDs.
 - The mixed declaration wrote a `kin` tree without a source file. ROOT and
   uproot verified the four dependent leaves share `NumFinalState`, and the
   Hall D reader recovered four events with the expected particle vectors and
   signed weights. [Writer guide](../book/guide/writing.md#write-a-ttree-from-scalar-columns)
+- froot recovered the native position-to-name and position-to-PID maps,
+  `MiscInfoMap` target center, and `ParticleNameList`. C++ ROOT independently
+  confirmed those metadata targets. [UserInfo reference](../book/reference/objects.md#read-ttree-userinfo)
+- A Rust-only laddu pilot sent two owned event batches from a worker through
+  a one-slot channel, stopped on early receiver drop, and wrote the exact
+  IDs and weights. The combined build enabled froot's zlib, LZ4, and Zstandard
+  codecs alongside oxyroot.
+
+Production backend switches still need workflow-level parity and a release
+profile. The open cases include ROOT 6.24.04 production TTrees, the original
+polarization histograms, full object-branch skimming, and the distribution
+and platform requirements above.

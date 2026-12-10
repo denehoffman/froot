@@ -22,7 +22,10 @@ use crate::{
     Reservation, RootFile, Schema, Shape,
 };
 use std::{ops::Range, rc::Rc};
-pub use user_info::{ObjectAvailability, UnavailableUserObject, UserInfo, UserInfoEntry};
+pub use user_info::{
+    ObjectAvailability, UnavailableUserObject, UserInfo, UserInfoEntry, UserInfoStringElement,
+    UserInfoStringList, UserInfoStringMap, UserInfoStringPair,
+};
 
 #[derive(Clone, Copy, Default)]
 struct Branch {

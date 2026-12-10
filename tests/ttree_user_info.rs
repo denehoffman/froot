@@ -38,6 +38,49 @@ fn load<S: ByteSource>(file: &RootFile<S>, name: &[u8]) -> Option<UserInfo> {
     tree.load_user_info().unwrap()
 }
 
+#[test]
+fn user_info_string_map_resolves_shared_values_and_null_links() {
+    let bytes = include_bytes!("fixtures/ttree_user_info/string-map.root");
+    let file =
+        RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::default()).unwrap();
+    let info = file
+        .tree("events")
+        .unwrap()
+        .load_user_info()
+        .unwrap()
+        .unwrap();
+    let entry = info.entry(0).unwrap();
+    assert_eq!(entry.name_bytes(), Some(b"PositionToPIDMap".as_slice()));
+    let strings = entry.string_map().unwrap();
+    assert_eq!(strings.pairs().len(), 3);
+    for pair in strings.pairs() {
+        match pair.key.unwrap() {
+            b"proton" | b"target" => assert_eq!(pair.value, Some(b"2212".as_slice())),
+            b"missing" => assert_eq!(pair.value, None),
+            _ => panic!("unknown key in string map fixture"),
+        }
+    }
+    let mixed = info.entry(1).unwrap();
+    assert!(mixed.string_map().is_none());
+    assert!(
+        matches!(mixed.object(), ObjectAvailability::Unavailable(value) if value.class_name() == b"TMap")
+    );
+    let names = info.entry(2).unwrap();
+    assert_eq!(names.name_bytes(), Some(b"ParticleNameList".as_slice()));
+    let names = names.string_list().unwrap();
+    let entries: Vec<_> = names
+        .entries()
+        .map(|entry| (entry.value.unwrap(), entry.option))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (b"2212".as_slice(), b"first".as_slice()),
+            (b"2212", b"again")
+        ]
+    );
+}
+
 fn available(info: &UserInfo, position: usize) -> &LoadedObject {
     let ObjectAvailability::Available(value) = info.entry(position).unwrap().object() else {
         panic!("missing loaded UserInfo target at {position}");
