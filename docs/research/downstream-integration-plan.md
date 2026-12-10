@@ -23,7 +23,9 @@ checks. Calibration remains deferred.
 
 - The reader opens the original 6.40.00, 6.30.02, 6.30.06 and uproot 6.24.00 regression
   fixtures. On the local 6.32.20 GlueX Analysis Tree, ROOT readback matched
-  froot's eight-entry projected skim of `NumBeam` and `Beam__PID`.
+  froot's eight-entry projected skim of `NumBeam` and `Beam__PID`. ROOT also
+  matched 82 vectors across the two measured charged-particle branches after
+  froot gained support for the file's `TStreamerInfo` v9 framing.
 - Scalar declarations and batch appends passed ROOT readback, including
   empty output, mixed float widths, and exact unsigned IDs.
 - The mixed declaration wrote a `kin` tree without a source file. ROOT and

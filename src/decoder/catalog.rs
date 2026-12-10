@@ -588,7 +588,10 @@ fn scan(
         if class != b"TStreamerInfo" {
             return Err(body.unsupported("StreamerInfo list element class"));
         }
-        let mut info = body.frame(10)?;
+        let (info_version, mut info) = body.frame_any()?;
+        if !matches!(info_version, 9 | 10) {
+            return Err(info.unsupported("TStreamerInfo record version"));
+        }
         let name = info.named()?;
         let checksum = info.u32()?;
         let version = info.u32()?;
@@ -715,4 +718,21 @@ fn scan(
     }
     list.finish()?;
     Ok((class_at, member_at, rule_at))
+}
+
+#[test]
+#[cfg(feature = "zlib")]
+fn reads_the_legacy_amptools_streamer_catalog() {
+    use crate::{ReadOptions, RootFile, io::MemorySource};
+
+    let file = RootFile::from_source(
+        MemorySource::new(
+            include_bytes!("../../tests/fixtures/ttree_legacy/amptools.root").as_slice(),
+        ),
+        ReadOptions::default(),
+    )
+    .unwrap();
+    let catalog = file.source_catalog().unwrap();
+    let tree = catalog.resolve(b"TTree", Some(20)).unwrap();
+    assert!(tree.members().any(|member| member.name == b"fBranches"));
 }

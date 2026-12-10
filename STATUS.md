@@ -64,6 +64,10 @@ The unsigned `NumBeam` counter and its `Beam__PID` array now round-trip in a
 projected skim. C++ ROOT verified both branches across eight entries read
 directly from the local GlueX file. [Counted TTree fixtures](tests/fixtures/ttree_counted/README.md)
 
+The reader also accepts the historical `TStreamerInfo` v9 framing used by
+that file. C++ ROOT matched the lengths, order, and exact coordinates of 82
+vectors from the two measured charged-particle object branches in eight entries.
+
 1. **Read the remaining original event files.** Qualify ROOT 6.32.20 data and
    Monte Carlo projections with independent readback. Then qualify the 6.24.04
    files used by the other sampled data periods.

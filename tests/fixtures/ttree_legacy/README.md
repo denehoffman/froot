@@ -20,7 +20,7 @@ The indexed fixture tests positional iteration in the presence of a
 `TTreeIndex`. The laddu fixture covers `TAttMarker` v2, zero-feature
 `TIOFeatures` v1, counted object references in the leaf inventory, and
 late reads of unsigned IDs above `2^63 - 1`. The AmpTools fixture covers
-legacy counted Float_t arrays and zlib-compressed metadata.
+legacy counted Float_t arrays and zlib-compressed `TStreamerInfo` v9 metadata.
 The uproot fixture has zero-filled space after the directory's last live key.
 The test exercises exact signed weights and unsigned IDs, and rejects a
 nonzero byte in that reserved space.
