@@ -22,6 +22,7 @@ use primitive_sequence::PrimitiveSequenceStorage;
 pub use primitive_sequence::{PrimitiveSequenceColumns, PrimitiveSequenceView};
 
 enum BatchValues {
+    Entries,
     Projection(crate::resources::BudgetArray<Option<EventBatch>>),
     Primitive(BatchScalar),
     Bytes {
@@ -38,8 +39,12 @@ enum BatchValues {
         discovery: FieldHandle,
     },
 }
+enum BatchSchema {
+    Selected(FieldHandle),
+    Entries(crate::Schema),
+}
 struct BatchData {
-    field: FieldHandle,
+    schema: BatchSchema,
     start: u64,
     values: BatchValues,
     rows: usize,
@@ -62,7 +67,7 @@ impl EventBatch {
             unreachable!("member selection requires structural storage")
         };
         storage.retain_members(field.schema(), sources)?;
-        data.field = field.clone();
+        data.schema = BatchSchema::Selected(field.clone());
         Ok(self)
     }
 
@@ -78,7 +83,7 @@ impl EventBatch {
         let elements = field.dimensions().map_or(1, |axes| axes.iter().product());
         Self {
             data: Rc::new(BatchData {
-                field,
+                schema: BatchSchema::Selected(field),
                 start,
                 rows: values.view().len() / elements,
                 values: BatchValues::Primitive(values),
@@ -98,7 +103,7 @@ impl EventBatch {
         let elements = field.schema().dimensions_at(field.index).iter().product();
         Self {
             data: Rc::new(BatchData {
-                field,
+                schema: BatchSchema::Selected(field),
                 start,
                 rows,
                 _charge: charge,
@@ -120,7 +125,7 @@ impl EventBatch {
         let rows = offsets.as_slice().len() - 1;
         Self {
             data: Rc::new(BatchData {
-                field,
+                schema: BatchSchema::Selected(field),
                 start,
                 values: BatchValues::Bytes { offsets, bytes },
                 rows,
@@ -136,11 +141,26 @@ impl EventBatch {
         self.len() == 0
     }
     /// The first field in selection order. Use the schema to inspect all fields.
+    ///
+    /// # Panics
+    ///
+    /// An entry-only batch has no field. Use [`first_field`](Self::first_field)
+    /// when the dataset may have an empty schema.
     pub fn field(&self) -> &FieldHandle {
-        &self.data.field
+        self.first_field().expect("batch has no fields")
+    }
+    /// The first field in selection order, if the batch has any fields.
+    pub fn first_field(&self) -> Option<&FieldHandle> {
+        match &self.data.schema {
+            BatchSchema::Selected(field) => Some(field),
+            BatchSchema::Entries(_) => None,
+        }
     }
     pub fn schema(&self) -> &crate::Schema {
-        self.data.field.schema()
+        match &self.data.schema {
+            BatchSchema::Selected(field) => field.schema(),
+            BatchSchema::Entries(schema) => schema,
+        }
     }
     pub fn entry_range(&self) -> Range<u64> {
         self.data.start..self.data.start + self.len() as u64
@@ -162,7 +182,10 @@ impl EventBatch {
                 columns.as_slice()[field.index].as_ref()
             }
             BatchValues::Projection(_) => None,
-            _ => self.field().same(field).then_some(self),
+            _ => self
+                .first_field()
+                .is_some_and(|first| first.same(field))
+                .then_some(self),
         };
         selected.ok_or_else(|| {
             Error::codec(
@@ -203,7 +226,7 @@ impl EventBatch {
                 };
                 Column::from_record_at(self.schema(), storage, field, selected_field, offset)
             }
-            BatchValues::Projection(_) => {
+            BatchValues::Projection(_) | BatchValues::Entries => {
                 unreachable!("projection selections store individual columns")
             }
         }
@@ -218,8 +241,8 @@ impl EventBatch {
         }
     }
     pub fn source_class(&self) -> Option<&crate::SourceClass> {
-        self.source_class_for(self.field())
-            .expect("first selected field")
+        self.first_field()
+            .and_then(|field| self.source_class_for(field).expect("first selected field"))
     }
     pub fn source_class_for(
         &self,
@@ -230,6 +253,7 @@ impl EventBatch {
             _ => None,
         })
     }
+    /// The source of the first field. Panics when the batch has no fields.
     pub fn source_field(&self) -> &FieldHandle {
         self.source_field_for(self.field())
             .expect("first selected field")
@@ -251,7 +275,7 @@ impl EventBatch {
     ) -> Self {
         Self {
             data: Rc::new(BatchData {
-                field,
+                schema: BatchSchema::Selected(field),
                 start,
                 rows,
                 values: BatchValues::Projection(columns),
@@ -259,6 +283,24 @@ impl EventBatch {
             }),
         }
     }
+    pub(crate) fn entry_only(
+        schema: crate::Schema,
+        start: u64,
+        rows: usize,
+        charge: Reservation,
+    ) -> Self {
+        debug_assert!(schema.is_empty());
+        Self {
+            data: Rc::new(BatchData {
+                schema: BatchSchema::Entries(schema),
+                start,
+                rows,
+                values: BatchValues::Entries,
+                _charge: charge,
+            }),
+        }
+    }
+
     pub(crate) fn records(
         field: FieldHandle,
         discovery: FieldHandle,
@@ -281,7 +323,7 @@ impl EventBatch {
     ) -> Self {
         Self {
             data: Rc::new(BatchData {
-                field,
+                schema: BatchSchema::Selected(field),
                 start,
                 rows,
                 values: BatchValues::Record {

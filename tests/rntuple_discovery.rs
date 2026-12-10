@@ -16,6 +16,76 @@ fn open<T: AsRef<[u8]>>(bytes: T, budget: u64) -> RootFile<MemorySource<T>> {
 }
 
 #[test]
+fn rntuple_everyday_scans_align_structural_and_scalar_fields() {
+    let file = open(RAW, 100_000);
+    let ntuple = file.rntuple("events").unwrap();
+    let selection = ntuple.select(["event", "hits", "pair"]).unwrap();
+    let mut rows = selection.rows().unwrap();
+    let first = rows.next().unwrap().unwrap();
+    let second = rows.next().unwrap().unwrap();
+    assert_eq!(first.entry(), 0);
+    assert_eq!(second.entry(), 1);
+    assert_eq!(second.get::<i32>("event").unwrap(), 99);
+    assert!(rows.next().is_none());
+    assert_eq!(first.get::<i32>("event").unwrap(), 42);
+    let pair = first.schema().field_named(b"pair").unwrap().unwrap();
+    assert_eq!(first.view().fixed_array(&pair).unwrap().values().len(), 2);
+    let hits = first.schema().field_named(b"hits").unwrap().unwrap();
+    assert_eq!(
+        first.view().primitive_sequence(&hits).unwrap().values(),
+        froot::PrimitiveSlice::I32(&[1, 2, 3])
+    );
+    let mut batches = selection.batches().unwrap();
+    let batch = batches.next().unwrap().unwrap();
+    assert_eq!(batch.entry_range(), 0..1);
+    assert_eq!(batch.field::<i32>("event").unwrap(), &[42]);
+    assert!(batch.field::<f32>("event").is_err());
+    assert_eq!(batches.next().unwrap().unwrap().entry_range(), 1..2);
+    assert!(batches.next().is_none());
+}
+
+#[test]
+fn rntuple_everyday_scalar_fields_can_be_iterated_or_read_as_slices() {
+    let file = open(RAW, 100_000);
+    let ntuple = file.rntuple(b"events").unwrap();
+    let field = ntuple.field::<i32>("event").unwrap();
+    assert_eq!(
+        field.batches().unwrap().next().unwrap().unwrap().as_slice(),
+        &[42, 99]
+    );
+    assert_eq!(
+        field.into_iter().collect::<Result<Vec<_>, _>>().unwrap(),
+        [42, 99]
+    );
+    assert!(ntuple.field::<i32>("hits").is_err());
+    assert!(ntuple.field::<i32>("missing").is_err());
+    assert!(ntuple.select(["event", "event"]).is_err());
+    assert_eq!(ntuple.rows().unwrap().count(), 2);
+}
+
+#[test]
+fn everyday_rntuple_scans_report_entries_even_without_fields() {
+    let bytes = include_bytes!("fixtures/rntuple_discovery/empty-schema.root");
+    let file = open(bytes, 100_000);
+    let ntuple = file.rntuple("events").unwrap();
+    let mut batches = ntuple.batches().unwrap();
+    let batch = batches.next().unwrap().unwrap();
+    assert_eq!(batch.entry_range(), 0..2);
+    assert!(batch.first_field().is_none());
+    assert!(batches.next().is_none());
+    let rows = ntuple
+        .rows()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.entry()).collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert!(rows[0].get::<i32>("missing").is_err());
+}
+
+#[test]
 fn discovers_native_fields_columns_and_entries_in_an_ordinary_root_file() {
     let file = open(RAW, 100_000);
     let keys = file.key_catalog();

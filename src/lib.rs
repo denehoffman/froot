@@ -67,9 +67,10 @@ pub use resources::{
 pub use rntuple::{
     RNTuple, RNTupleAliasColumn, RNTupleAttributeBatch, RNTupleAttributeMatch,
     RNTupleAttributeQuery, RNTupleAttributeReader, RNTupleAttributeRelation, RNTupleAttributeSet,
-    RNTupleAttributeSetDescriptor, RNTupleBatchReader, RNTupleCapabilities, RNTupleClusterGroup,
-    RNTupleColumnId, RNTupleEntryRange, RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId,
-    RNTupleFieldRole, RNTuplePhysicalColumn, RNTuplePreparedRead, RNTupleStreamedClass,
+    RNTupleAttributeSetDescriptor, RNTupleBatch, RNTupleBatchReader, RNTupleBatches,
+    RNTupleCapabilities, RNTupleClusterGroup, RNTupleColumnId, RNTupleEntryRange,
+    RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId, RNTupleFieldRole, RNTupleFieldScan,
+    RNTuplePhysicalColumn, RNTuplePreparedRead, RNTupleSelection, RNTupleStreamedClass,
     RNTupleVersion,
 };
 pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};

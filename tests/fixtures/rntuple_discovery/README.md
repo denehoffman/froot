@@ -9,6 +9,9 @@ and the empty RNTuple `empty` in the literal directory `hits.v1`.
 `compressed.root` uses zlib for the header and footer and exercises ROOT's split
 integer, index, and real column encodings.
 
+`empty-schema.root` contains two entries with no fields, produced by invoking
+`root -l -b -q empty_schema.C` with the same pinned ROOT release.
+
 The pinned oracle reopens both files with ROOT and checks the stored values and
 ordinary objects. `manifest.json` records the file hashes, anchor envelope extents,
 field hierarchy, physical column codes, widths, and cluster group ranges observed

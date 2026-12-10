@@ -6,6 +6,18 @@ pub(crate) struct MemberSelection {
 }
 
 impl MemberSelection {
+    pub(crate) fn whole(root: &FieldHandle, budget: &MemoryBudget) -> Result<Self, Error> {
+        let source = root.schema();
+        let mut retained = BudgetArray::filled(budget, source.field_count(), false, 0)?;
+        retain_subtree(source, root.index, retained.as_mut_slice(), 0)?;
+        let sources = retained_fields(budget, retained.as_slice())?;
+        let schema = selected_schema(source, sources.as_slice(), budget)?;
+        Ok(Self {
+            field: schema.field_at(0).expect("one projected root"),
+            sources,
+        })
+    }
+
     pub(crate) fn prepare(
         root: &FieldHandle,
         budget: &MemoryBudget,
@@ -40,21 +52,7 @@ impl MemberSelection {
             *terminal = field.index;
             retain_subtree(source, field.index, retained.as_mut_slice(), 0)?;
         }
-        let mut fields = BudgetArray::filled(
-            budget,
-            retained.as_slice().iter().filter(|&&keep| keep).count(),
-            0usize,
-            0,
-        )?;
-        for (target, source) in fields.as_mut_slice().iter_mut().zip(
-            retained
-                .as_slice()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &keep)| keep.then_some(i)),
-        ) {
-            *target = source;
-        }
+        let fields = retained_fields(budget, retained.as_slice())?;
         for &field in fields.as_slice() {
             if source.shape_at(field) == Some(Shape::Variant)
                 && source
@@ -80,6 +78,24 @@ impl MemberSelection {
             sources: fields,
         })
     }
+}
+
+fn retained_fields(budget: &MemoryBudget, retained: &[bool]) -> Result<BudgetArray<usize>, Error> {
+    let mut fields = BudgetArray::filled(
+        budget,
+        retained.iter().filter(|&&keep| keep).count(),
+        0usize,
+        0,
+    )?;
+    for (target, index) in fields.as_mut_slice().iter_mut().zip(
+        retained
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &keep)| keep.then_some(i)),
+    ) {
+        *target = index;
+    }
+    Ok(fields)
 }
 
 fn retain_subtree(

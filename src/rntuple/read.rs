@@ -281,33 +281,47 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             return Ok(None);
         }
         let (count, result) = fit_batch(self.next..self.end, self.cap, |count| self.decode(count));
-        let range = self.next..self.next + count as u64;
         match result {
             Ok((batch, progress)) => {
-                self.next = batch.entry_range().end;
-                match progress {
-                    Progress::Leaf(tails) => self.previous_pages = tails,
-                    Progress::Composite(tails) => self.composite_tails = Some(tails),
-                }
+                self.accept(batch.entry_range().end, progress);
                 Ok(Some(batch))
             }
-            Err(mut error) => {
+            Err(error) => {
                 self.failed = error.kind != ErrorKind::ResourceLimit;
                 if self.failed {
                     self.composite_tails = None;
                 }
-                error.read_context = Some(ReadContext {
-                    dataset_key_offset: self.ntuple.key_offset,
-                    field_index: Some(self.field.index),
-                    entries: Some(range),
-                    accounting: self.ntuple.file.accounting(),
-                });
-                Err(error)
+                Err(self.attribute(error, count))
             }
         }
     }
 
-    fn decode(&self, count: usize) -> Result<(EventBatch, Progress), Error> {
+    pub(super) fn attribute(&self, mut error: Error, count: usize) -> Error {
+        error.read_context = Some(ReadContext {
+            dataset_key_offset: self.ntuple.key_offset,
+            field_index: Some(self.field.index),
+            entries: Some(self.next..self.next + count as u64),
+            accounting: self.ntuple.file.accounting(),
+        });
+        error
+    }
+
+    pub(super) fn accept(&mut self, end: u64, progress: Progress) {
+        self.next = end;
+        match progress {
+            Progress::Leaf(tails) => self.previous_pages = tails,
+            Progress::Composite(tails) => self.composite_tails = Some(tails),
+        }
+    }
+
+    pub(super) fn cluster_bounded(&self) -> bool {
+        !matches!(
+            self.selection,
+            Selection::Fixed(_) | Selection::Bytes(_) | Selection::Streamed(..)
+        )
+    }
+
+    pub(super) fn decode(&self, count: usize) -> Result<(EventBatch, Progress), Error> {
         self.ntuple
             .file
             .check_cancelled("decoding RNTuple batch", self.ntuple.key_offset)?;
@@ -485,7 +499,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
     }
 }
 
-enum Progress {
+pub(super) enum Progress {
     Leaf(PageTails),
     Composite(BudgetArray<Option<ColumnTail>>),
 }

@@ -1,4 +1,6 @@
-# Iterate over a TTree
+# Iterate over a TTree or RNTuple
+
+## TTree branches
 
 Open a local ROOT file with `froot::open` and get a TTree by its stored
 name. Each row reports its original entry number. The exact Rust scalar type
@@ -65,3 +67,37 @@ Rows retain their decoded batch. Release each row and batch when you have
 finished with it to make its memory available for later reads. Use
 `RootFile::open(path, options)` or an explicit projection reader for control
 over owner limits, entry ranges, and batch targets.
+
+## RNTuple fields
+
+Open an RNTuple by name and select fields in the order you want to read
+them. A single scalar field can yield individual values or typed batches.
+Batch coordinates always refer to the original entries.
+
+```rust
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rntuple_discovery/mixed-raw.root");
+let file = froot::open(path)?;
+let ntuple = file.rntuple("events")?;
+for event in ntuple.field::<i32>("event")? {
+    println!("{}", event?);
+}
+for batch in ntuple.field::<i32>("event")?.batches()? {
+    println!("{:?}", batch?.as_slice());
+}
+let selected = ntuple.select(["event", "hits"])?;
+for batch in selected.batches()? {
+    let batch = batch?;
+    let event_ids = batch.field::<i32>("event")?;
+    let hits = batch.field_column("hits")?.as_primitive_sequence()?;
+    for (index, id) in event_ids.iter().enumerate() {
+        println!("{id}: {} hits", hits.row(index)?.len());
+    }
+}
+# Ok(())
+# }
+```
+
+Use `ntuple.rows()` to iterate over all fields, or `selected.rows()` to
+read only the projection. The same `row.get::<T>(name)` and `row.entry()`
+methods work with both dataset formats.

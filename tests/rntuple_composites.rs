@@ -13,6 +13,44 @@ fn reads_native_records_and_separate_nested_sequence_coordinates() {
     check_read(PRODUCER);
 }
 
+#[test]
+fn everyday_rntuple_batches_keep_nested_fields_aligned_across_clusters() {
+    let file = RootFile::from_source(
+        MemorySource::new(PRODUCER),
+        ReadOptions::with_budget(128_000).unwrap(),
+    )
+    .unwrap();
+    let ntuple = file.rntuple("events").unwrap();
+    let selected = ntuple.select(["pair", "nested", "flat"]).unwrap();
+    let mut ranges = Vec::new();
+    for batch in selected.batches().unwrap() {
+        let batch = batch.unwrap();
+        let pair = batch.field_column("pair").unwrap().as_record().unwrap();
+        let first = pair.field_named(b"_0").unwrap().unwrap();
+        let nested = batch.field_column("nested").unwrap().as_sequence().unwrap();
+        let flat = batch
+            .field_column("flat")
+            .unwrap()
+            .as_primitive_sequence()
+            .unwrap();
+        for (row, entry) in batch.entry_range().enumerate() {
+            assert_eq!(
+                pair.row(row).unwrap().i32(&first).unwrap(),
+                entry as i32 * 100 - 700
+            );
+            let expected_nested = if (5..10).contains(&entry) {
+                0
+            } else {
+                entry % 4
+            };
+            assert_eq!(nested.row(row).unwrap().len() as u64, expected_nested);
+            assert_eq!(flat.row(row).unwrap().len() as u64, entry % 3);
+        }
+        ranges.push(batch.entry_range());
+    }
+    assert_eq!(ranges, [0..5, 5..10, 10..15]);
+}
+
 fn check_read(source: &[u8]) {
     let file = RootFile::from_source(
         MemorySource::new(source),

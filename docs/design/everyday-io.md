@@ -155,7 +155,7 @@ Fixture evidence establishes the supported ROOT class version and layout.
 
 [Tracking issue](https://github.com/denehoffman/froot/issues/98)
 
-The shipped TTree interface has a [guide chapter](../book/guide/iteration.md).
+The TTree and RNTuple iteration APIs have a [guide chapter](../book/guide/iteration.md).
 
 1. [TTree row, branch, and batch iteration](https://github.com/denehoffman/froot/issues/99)
 2. [RNTuple row, field, and batch iteration](https://github.com/denehoffman/froot/issues/100)

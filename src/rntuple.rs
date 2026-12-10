@@ -3,6 +3,7 @@
 mod attributes;
 mod columns;
 mod composites;
+mod everyday;
 mod index;
 mod layout;
 pub(crate) mod native;
@@ -22,6 +23,7 @@ pub use attributes::{
     RNTupleAttributeRelation, RNTupleAttributeSet, RNTupleAttributeSetDescriptor,
     RNTupleEntryRange,
 };
+pub use everyday::{RNTupleBatch, RNTupleBatches, RNTupleFieldScan, RNTupleSelection};
 use layout::{Anchor, Header, cluster_groups};
 use pages::validate_page_list;
 pub use read::{RNTupleBatchReader, RNTuplePreparedRead};

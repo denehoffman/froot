@@ -366,6 +366,11 @@ impl<S: ByteSource> RootFile<S> {
         self.root_directory().tree(name)
     }
 
+    /// Open the latest cycle of an RNTuple by its literal stored name.
+    pub fn rntuple(&self, name: impl AsRef<[u8]>) -> Result<crate::RNTuple<'_, S>, Error> {
+        self.root_directory().rntuple(name)
+    }
+
     /// Inspect a finalized RNTuple key from the root directory of this file.
     pub fn open_rntuple(&self, key: &KeyDescriptor<'_>) -> Result<crate::RNTuple<'_, S>, Error> {
         crate::rntuple::open(self, self.root_offset, key, None)
@@ -459,6 +464,11 @@ impl<'a, S: ByteSource> Directory<'a, S> {
     /// Open the latest cycle of a TTree by its literal stored name.
     pub fn tree(&self, name: impl AsRef<[u8]>) -> Result<crate::TTree<'a, S>, Error> {
         self.open_tree(&self.require_key(name.as_ref())?)
+    }
+
+    /// Open the latest cycle of an RNTuple by its literal stored name.
+    pub fn rntuple(&self, name: impl AsRef<[u8]>) -> Result<crate::RNTuple<'a, S>, Error> {
+        self.open_rntuple(&self.require_key(name.as_ref())?)
     }
 
     /// Inspect a finalized RNTuple key from this file and directory.
