@@ -61,6 +61,40 @@ fn reads_laddu_sink_bytes_and_retains_actual_marker_version() {
     assert!(reader.try_next_batch().unwrap().is_none());
 }
 
+#[test]
+fn reads_uproot_tree_with_reserved_directory_capacity() {
+    let bytes = include_bytes!("fixtures/ttree_legacy/uproot-original.root");
+    let file = open(bytes);
+    assert_eq!(file.version(), 62_400);
+    let tree = file.tree("events").unwrap();
+    let values: Vec<_> = tree
+        .rows()
+        .unwrap()
+        .map(|row| {
+            let row = row.unwrap();
+            (
+                row.get::<u64>("event_id").unwrap(),
+                row.get::<f32>("Weight").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(values, [(1 << 63, -0.5), ((1 << 63) + 1, 1.25)]);
+
+    let mut malformed = bytes.to_vec();
+    let begin = u32::from_be_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let name_bytes = u32::from_be_bytes(bytes[28..32].try_into().unwrap()) as usize;
+    let directory = begin + name_bytes;
+    let index =
+        u32::from_be_bytes(bytes[directory + 26..directory + 30].try_into().unwrap()) as usize;
+    let len = u32::from_be_bytes(bytes[index..index + 4].try_into().unwrap()) as usize;
+    malformed[index + len - 1] = 1;
+    let error = RootFile::from_source(MemorySource::new(malformed), ReadOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, froot::ErrorKind::Malformed);
+    assert_eq!(error.context, "trailing key list bytes");
+}
+
 #[cfg(feature = "zlib")]
 #[test]
 fn reads_historical_amptools_counted_arrays_and_weights() {

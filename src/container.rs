@@ -52,8 +52,8 @@ impl<S: ByteSource> RootFile<S> {
         }
         let version = wire.u32()?;
         let wide = match version {
-            63_002 | 63_006 | 63_220 | 64_000 | 64_004 => false,
-            1_063_002 | 1_063_006 | 1_063_220 | 1_064_000 | 1_064_004 => true,
+            62_400 | 63_002 | 63_006 | 63_220 | 64_000 | 64_004 => false,
+            1_062_400 | 1_063_002 | 1_063_006 | 1_063_220 | 1_064_000 | 1_064_004 => true,
             _ => {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
@@ -146,7 +146,7 @@ impl<S: ByteSource> RootFile<S> {
             "root key list",
         )?;
         let (list_start, count) =
-            validate_key_list(key_data.as_slice(), list_offset, begin, begin, end, wide)?;
+            validate_key_list(key_data.as_slice(), list_offset, begin, begin, end, version)?;
         let catalog = KeyCatalog::new(key_data, list_start, list_offset, count, begin)?;
         source.check("opening ROOT source", begin)?;
         Ok(Self {
@@ -666,7 +666,7 @@ impl<'a, S: ByteSource> Directory<'a, S> {
                 key.offset,
                 self.file.root_offset,
                 self.file.end,
-                self.file.version >= 1_000_000,
+                self.file.version,
             )?
         };
         let catalog = KeyCatalog::new(bytes, start, list_offset, count, key.offset)?;
@@ -981,7 +981,7 @@ fn validate_key_list(
     parent: u64,
     begin: u64,
     end: u64,
-    wide_file: bool,
+    file_version: u32,
 ) -> Result<(usize, usize), Error> {
     let mut list = Wire::new(bytes, offset, "directory key list");
     let list_key = parse_key(&mut list)?;
@@ -1017,7 +1017,11 @@ fn validate_key_list(
         }
     }
     // ROOT reserves eight additional bytes for indexes written in large files.
-    if list.remaining() != 0 && !(wide_file && list.remaining() == 8) {
+    let root_padding = file_version >= 1_000_000 && list.remaining() == 8;
+    // uproot's 6.24.00 profile reserves zero-filled space for directory growth.
+    let uproot_padding = matches!(file_version, 62_400 | 1_062_400)
+        && bytes[list.position..].iter().all(|&byte| byte == 0);
+    if list.remaining() != 0 && !root_padding && !uproot_padding {
         return Err(list.bad("trailing key list bytes"));
     }
     Ok((start, count))

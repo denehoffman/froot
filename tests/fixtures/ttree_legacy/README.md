@@ -9,6 +9,7 @@ values used in the test.
 | `indexed.root` | CERN ROOT 6.40.00 running `root -l -b -q 'make_indexed.C("indexed.root")'` | 64000 | `5622484bf9dacb5a08c5c0315b3e5ebf9668caf260825717801595dd3b06face` |
 | `laddu.root` | laddu `d204a7a2` RootSink with oxyroot 0.1.25 and the data in [make_laddu.rs](make_laddu.rs) | 63002 | `537be5725c5e124a031dcfc2c10ab8b585aaeaad595a4c0c7f774133f3eda1a9` |
 | `amptools.root` | Existing `tests/fixtures/amptools_native_float_arrays.root` from gluex-rs `f91a000` | 63006 | `edbad8b6481873286426309c55fd3d737ac85e925a4d360d02d10a2d18a3e718` |
+| `uproot-original.root` | uproot 5.7.7 running [make_uproot.py](make_uproot.py) | 62400 | `96411f0171bb1b321261b060faffc3c72af83fa8215a64c84076a5b4458176d6` |
 
 To reproduce the laddu schema and values, run `make_laddu.rs` as the main
 binary of a Cargo package with a path dependency on `crates/laddu-data` in
@@ -20,3 +21,6 @@ The indexed fixture tests positional iteration in the presence of a
 `TIOFeatures` v1, counted object references in the leaf inventory, and
 late reads of unsigned IDs above `2^63 - 1`. The AmpTools fixture covers
 legacy counted Float_t arrays and zlib-compressed metadata.
+The uproot fixture has zero-filled space after the directory's last live key.
+The test exercises exact signed weights and unsigned IDs, and rejects a
+nonzero byte in that reserved space.
