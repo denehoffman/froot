@@ -24,3 +24,8 @@ legacy counted Float_t arrays and zlib-compressed `TStreamerInfo` v9 metadata.
 The uproot fixture has zero-filled space after the directory's last live key.
 The test exercises exact signed weights and unsigned IDs, and rejects a
 nonzero byte in that reserved space.
+
+`partial.root` was produced by CERN ROOT 6.40.04 with
+`make_partial.C`. It has a three-entry tree and an additional branch with
+one stored entry. Its SHA-256 is
+`0529b838fb7b4b2730fdcf0a9889c4d518ec956251e937073dba0c9f6170cd79`.

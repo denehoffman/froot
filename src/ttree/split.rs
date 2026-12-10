@@ -89,7 +89,7 @@ pub(super) struct Element {
     pub offset_table: bool,
     pub branch_offset: u32,
     pub layout_ok: bool,
-    class: Span,
+    pub(super) class: Span,
     parent: Span,
     clones_name: Span,
     position: usize,

@@ -22,6 +22,8 @@ use crate::{
     Reservation, RootFile, Schema, Shape,
 };
 use std::{ops::Range, rc::Rc};
+mod physical;
+pub use physical::BranchInfo;
 pub use user_info::{
     ObjectAvailability, UnavailableUserObject, UserInfo, UserInfoEntry, UserInfoStringElement,
     UserInfoStringList, UserInfoStringMap, UserInfoStringPair,
@@ -31,6 +33,10 @@ pub use user_info::{
 struct Branch {
     name_start: usize,
     name_len: usize,
+    title: split::Span,
+    physical_children: split::Span,
+    stored_entries: u64,
+    leaf_count: usize,
     basket_bytes: usize,
     basket_entries: usize,
     basket_seeks: usize,
@@ -401,7 +407,7 @@ fn parse_branch(
     let object = layout == BranchLayout::Object;
     let mut element = (layout == BranchLayout::Element).then(split::Element::default);
     let mut b = body.frame(13)?;
-    let name = b.named()?;
+    let (name, title) = b.named_with_title()?;
     let name_start = name.as_ptr() as usize - b.bytes.as_ptr() as usize;
     let mut fill = b.frame(2)?;
     fill.take(4)?;
@@ -419,11 +425,13 @@ fn parse_branch(
     let first = b.entries()?;
     b.take(16)?;
     let (mut children, child_count) = b.array()?;
+    let mut physical_children = split::Span::default();
     if let Some(element) = &mut element {
         if depth >= 64 && child_count != 0 {
             return Err(children.unsupported("split branch hierarchy too deep"));
         }
         element.children = branches.grow(child_count)?;
+        physical_children = element.children;
         for index in element.children.iter() {
             let child = parse_node(&mut children, map, entries, branches, depth + 1, index)?;
             branches.set(index, child);
@@ -619,10 +627,7 @@ fn parse_branch(
     let local = b.string()?.is_empty();
     b.finish()?;
     let coordinates = branch_entries == entries && first == 0;
-    if element.is_none() && (!coordinates || entry_number != entries) {
-        return Err(body.unsupported("branch entry coordinates"));
-    }
-    if baskets >= capacity || (element.is_none() && entries != 0 && baskets == 0) {
+    if baskets >= capacity || (element.is_none() && branch_entries != 0 && baskets == 0) {
         return Err(body.bad("missing terminal basket entry slot"));
     }
     if let Some(element) = &mut element {
@@ -636,6 +641,8 @@ fn parse_branch(
             && (entry_number == entries || (baskets == 0 && entry_number == 0));
     }
     let common = element.is_none()
+        && coordinates
+        && entry_number == entries
         && features
         && offset == 0
         && split == 0
@@ -672,6 +679,10 @@ fn parse_branch(
     Ok(Branch {
         name_start,
         name_len: name.len(),
+        title: split::Span::of(title, body.bytes),
+        physical_children,
+        stored_entries: branch_entries,
+        leaf_count: n,
         basket_bytes,
         basket_entries,
         basket_seeks,

@@ -149,12 +149,15 @@ impl<'a> Wire<'a> {
         Ok((unique_id, bits))
     }
     pub fn named(&mut self) -> Result<&'a [u8], Error> {
+        self.named_with_title().map(|(name, _)| name)
+    }
+    pub fn named_with_title(&mut self) -> Result<(&'a [u8], &'a [u8]), Error> {
         let mut inner = self.frame(1)?;
         inner.tobject()?;
         let name = inner.string()?;
-        inner.string()?;
+        let title = inner.string()?;
         inner.finish()?;
-        Ok(name)
+        Ok((name, title))
     }
     pub fn io_features(&mut self) -> Result<(u16, bool), Error> {
         let (version, mut inner) = self.frame_any()?;

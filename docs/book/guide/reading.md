@@ -62,6 +62,14 @@ assert_eq!(first_cycle.bins(), pt.bins());
 `TObjString` and `Th1D` are available as typed objects. The specialist
 reference covers class discovery and decoder registries. [Named object reference](../reference/objects.md)
 
+## Inspect physical TTree branches
+
+`tree.branches()` lists stored branches in file order, and each descriptor's
+`children()` follows the stored hierarchy. Descriptors provide the literal
+name and title, branch class, object class when present, and the branch's own
+entry count. This inventory also includes branches whose streams cannot be
+selected. Use `tree.schema()` to plan a logical projection.
+
 ## Set explicit TTree read options
 
 Use `RootFile::open(path, options)` to set an owner memory limit and a
