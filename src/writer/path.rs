@@ -161,6 +161,59 @@ pub fn create(path: impl AsRef<Path>) -> Result<PathWriter, PathWriteError> {
     )
 }
 
+/// An existing directory in an open path writer. Navigation and dataset
+/// creation transfer the borrow to the returned handle. Use
+/// [`reborrow`](Self::reborrow) to keep the original directory handle.
+pub struct WritableDirectory<'a> {
+    writer: &'a mut PathWriter,
+    directory: DirectoryHandle,
+}
+
+impl<'a> WritableDirectory<'a> {
+    /// Open an existing child directory by its literal stored name.
+    pub fn directory(mut self, name: impl AsRef<[u8]>) -> Result<Self, WriteError> {
+        self.directory = self
+            .writer
+            .writer
+            .find_directory(&self.directory, name.as_ref())?;
+        Ok(self)
+    }
+
+    /// Declare a new child directory in the open output file.
+    pub fn create_directory(mut self, name: impl AsRef<[u8]>) -> Result<Self, WriteError> {
+        self.directory = self.writer.add_directory(&self.directory, name.as_ref())?;
+        Ok(self)
+    }
+
+    /// Borrow this directory again for an operation that consumes its handle.
+    pub fn reborrow(&mut self) -> WritableDirectory<'_> {
+        WritableDirectory {
+            writer: self.writer,
+            directory: self.directory.clone(),
+        }
+    }
+
+    /// Declare a TTree in this directory from the source schema.
+    pub fn create_tree(
+        self,
+        name: impl AsRef<[u8]>,
+        schema: &Schema,
+    ) -> Result<TreeSkim<'a>, WriteError> {
+        self.writer
+            .create_tree_in(&self.directory, name.as_ref(), schema)
+    }
+
+    /// Declare an RNTuple in this directory from the source schema.
+    pub fn create_rntuple(
+        self,
+        name: impl AsRef<[u8]>,
+        schema: &Schema,
+    ) -> Result<RNTupleSkim<'a>, WriteError> {
+        self.writer
+            .create_rntuple_in(&self.directory, name.as_ref(), schema)
+    }
+}
+
 /// A declared TTree receiving selected rows. The file writer owns publication.
 pub struct TreeSkim<'a> {
     writer: &'a mut PathWriter,
@@ -188,6 +241,30 @@ impl TreeSkim<'_> {
 }
 
 impl PathWriter {
+    /// Select an existing child of the output root directory.
+    pub fn directory(
+        &mut self,
+        name: impl AsRef<[u8]>,
+    ) -> Result<WritableDirectory<'_>, WriteError> {
+        let directory = self.writer.find_directory(&self.root(), name.as_ref())?;
+        Ok(WritableDirectory {
+            writer: self,
+            directory,
+        })
+    }
+
+    /// Declare a new child of the output root directory.
+    pub fn create_directory(
+        &mut self,
+        name: impl AsRef<[u8]>,
+    ) -> Result<WritableDirectory<'_>, WriteError> {
+        let directory = self.add_directory(&self.root(), name.as_ref())?;
+        Ok(WritableDirectory {
+            writer: self,
+            directory,
+        })
+    }
+
     /// Declare a new RNTuple from the main-entry schema of a readable source.
     ///
     /// ```no_run

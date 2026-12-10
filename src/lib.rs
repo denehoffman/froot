@@ -87,9 +87,9 @@ pub use writer::{
     PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter, RNTupleFieldTarget,
     RNTupleHandle, RNTupleInput, RNTupleSkim, RNTupleVariantTag, RNTupleWriteField,
     RNTupleWriteOptions, RNTupleWriteTarget, RNTupleWriter, ReplacePolicy, TreeSkim,
-    TreeWriteTarget, UserInfoBuilder, UserInfoProperties, UserInfoTarget, WriteCompression,
-    WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterInput,
-    WriterInputMapping, WriterState, create,
+    TreeWriteTarget, UserInfoBuilder, UserInfoProperties, UserInfoTarget, WritableDirectory,
+    WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage,
+    WriterInput, WriterInputMapping, WriterState, create,
 };
 
 mod decoder;

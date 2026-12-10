@@ -361,6 +361,11 @@ impl<S: ByteSource> RootFile<S> {
         }
     }
 
+    /// Open an existing child of the root directory by its literal name.
+    pub fn directory(&self, name: impl AsRef<[u8]>) -> Result<Directory<'_, S>, Error> {
+        self.root_directory().directory(name)
+    }
+
     /// Open the latest cycle of a TTree by its literal stored name.
     pub fn tree(&self, name: impl AsRef<[u8]>) -> Result<crate::TTree<'_, S>, Error> {
         self.root_directory().tree(name)
@@ -483,6 +488,11 @@ impl<'a, S: ByteSource> Directory<'a, S> {
         registry: &crate::DecoderRegistry,
     ) -> Result<crate::RNTuple<'a, S>, Error> {
         crate::rntuple::open(self.file, self.offset, key, Some(registry))
+    }
+
+    /// Open an existing child directory by its literal name.
+    pub fn directory(&self, name: impl AsRef<[u8]>) -> Result<Directory<'a, S>, Error> {
+        self.open_directory(&self.require_key(name.as_ref())?)
     }
 
     /// Open only a supported directory key from this owner and this directory.

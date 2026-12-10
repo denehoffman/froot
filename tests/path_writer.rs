@@ -73,6 +73,62 @@ fn read_values(path: &Path) -> Vec<i32> {
 }
 
 #[test]
+fn everyday_directories_can_be_revisited_and_keep_dataset_names_scoped()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("directory-skim.root");
+    let tree_file = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ttree_i32/events.root"
+    ))
+    .unwrap();
+    let tree = tree_file.tree("events").unwrap();
+    let ntuple_file = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/rntuple_discovery/mixed-raw.root"
+    ))
+    .unwrap();
+    let ntuple = ntuple_file.rntuple("events").unwrap();
+    let mut output = froot::create(&path).unwrap();
+    output
+        .create_directory("analysis")?
+        .create_directory("runs")?;
+
+    let mut skim = output
+        .directory("analysis")?
+        .directory("runs")?
+        .create_tree("events", tree.schema())?;
+    skim.append(&tree.rows()?.next().unwrap()?)?;
+    let mut skim = output
+        .directory("analysis")?
+        .create_directory("hits")?
+        .create_rntuple("events", ntuple.schema())?;
+    skim.append(&ntuple.rows()?.next().unwrap()?)?;
+    output
+        .directory("analysis")?
+        .create_directory("literal/slash;7")?;
+    assert!(output.directory("missing").is_err());
+    assert!(output.create_directory("analysis").is_err());
+    assert!(
+        output
+            .directory("analysis")?
+            .directory("runs")?
+            .directory("events")
+            .is_err()
+    );
+    output.finish()?;
+    keep_skim_for_root(&path);
+
+    let input = froot::open(&path)?;
+    let analysis = input.directory("analysis")?;
+    assert_eq!(analysis.directory("runs")?.tree("events")?.entries(), 1);
+    assert_eq!(analysis.directory("hits")?.rntuple("events")?.entries(), 1);
+    assert_eq!(analysis.directory(b"literal/slash;7")?.keys().count(), 0);
+    assert!(analysis.directory("runs")?.directory("events").is_err());
+    Ok(())
+}
+
+#[test]
 fn schema_rntuple_skim_preserves_native_fields_and_append_order() {
     let directory = TestDirectory::new();
     let path = directory.0.join("rntuple-skim.root");

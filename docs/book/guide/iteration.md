@@ -160,3 +160,32 @@ output.finish()?;
 
 The declared schema covers main entries. Linked attributes have their own
 entry ranges and require explicit remapping for a filtered dataset.
+
+## Select a directory
+
+Use `directory(name)` to open an existing child. The handle has the same
+`keys()`, `tree(name)`, and `rntuple(name)` operations as the file root.
+Each name is literal, so navigate one level at a time.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let input = froot::open("run.root")?;
+let events = input.directory("analysis")?.directory("runs")?.tree("events")?;
+
+let mut output = froot::create("skim.root")?;
+output.create_directory("analysis")?.create_directory("runs")?;
+let mut skim = output.directory("analysis")?.directory("runs")?
+    .create_tree("events", events.schema())?;
+for row in events.rows()? {
+    skim.append(&row?)?;
+}
+output.finish()?;
+# Ok(())
+# }
+```
+
+On an open output file, `create_directory` declares a child and `directory`
+revisits one. A writable directory and any dataset writer borrowed from it
+use the same open file. When making several declarations through a named
+directory handle, use `handle.reborrow()` to keep the handle available for
+the next operation.

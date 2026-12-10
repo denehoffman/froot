@@ -351,6 +351,39 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             .map_err(|error| self.with_progress(error))
     }
 
+    pub(super) fn find_directory(
+        &mut self,
+        parent: &DirectoryHandle,
+        name: &[u8],
+    ) -> Result<DirectoryHandle, WriteError> {
+        self.check_open()?;
+        let parent = check_handle(&self.owner, &parent.0)
+            .map_err(|error| self.with_progress(error.into()))?;
+        let (position, key) = self.keys.as_slice()[..self.key_count]
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| slot.as_ref().map(|key| (index, key)))
+            .filter(|(_, key)| key.directory == parent && key.name.as_slice() == name)
+            .max_by_key(|(_, key)| key.cycle)
+            .ok_or_else(|| {
+                self.with_progress(
+                    Error::codec(ErrorKind::InvalidRequest, "output directory not found").into(),
+                )
+            })?;
+        if !matches!(key.target, KeyTarget::Directory) {
+            return Err(self.with_progress(
+                Error::new(
+                    ErrorKind::Unsupported,
+                    "output key is not a directory",
+                    key.seek,
+                    0,
+                )
+                .into(),
+            ));
+        }
+        Ok(DirectoryHandle(self.handle(position + 1)))
+    }
+
     fn add_directory_inner(
         &mut self,
         parent: &DirectoryHandle,
