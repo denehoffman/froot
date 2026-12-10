@@ -850,22 +850,28 @@ impl<W: Write + Seek> FileWriter<W> {
         other_output: u64,
         extent: u64,
     ) -> Result<Option<compressed::BufferGrowth>, Error> {
-        let pending = usize::from(self.pending_rows != 0);
-        let index = &self.index.as_slice()[..self.baskets + pending];
-        let tree_body = encode::tree_size(names, index, self.entries).map_err(|_| {
-            Error::codec(
-                ErrorKind::InvalidRequest,
-                "UserInfo exceeds TTree metadata framing",
-            )
-        })?;
         let tree_key = encode::key_bytes(b"TTree", names.tree, b"", false);
-        let output = self.remaining_output_for(names, tree_body, tree_key + 8)?;
+        let (tree_body, largest, output) = if let Some(skim) = &self.skim {
+            let measured = skim.output_extent(names.tree, names.user_info)?;
+            (measured.tree_body, measured.largest, measured.extent)
+        } else {
+            let pending = usize::from(self.pending_rows != 0);
+            let index = &self.index.as_slice()[..self.baskets + pending];
+            let tree_body = encode::tree_size(names, index, self.entries).map_err(|_| {
+                Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "UserInfo exceeds TTree metadata framing",
+                )
+            })?;
+            let output = self.remaining_output_for(names, tree_body, tree_key + 8)?;
+            (tree_body, tree_body, output)
+        };
         super::multi::check_extent(extent, other_output + output)?;
         compression
             .map(|compression| {
                 compression.reserve(
                     &self.budget,
-                    tree_body.max(info_body),
+                    largest.max(info_body),
                     compressed::metadata_stage(tree_key, tree_body, info_body),
                     extent,
                 )

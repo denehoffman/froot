@@ -3,7 +3,7 @@ use crate::resources::BudgetArray;
 use crate::writer::compressed::{BufferGrowth, KeyBody, KeyRecord, ZlibOutput, metadata_stage};
 use crate::writer::encode::{self, Encoder};
 use crate::writer::multi::check_extent;
-use crate::writer::{FileWriter, WriteError, WriterConfig};
+use crate::writer::{FileWriter, WriteError, WriterConfig, user_info::Snapshot};
 use crate::{
     Error, ErrorKind, FieldHandle, MemoryBudget, PrimitiveSlice, PrimitiveType, ScanRow, Schema,
     Shape,
@@ -115,10 +115,12 @@ impl Target {
         })
     }
 
-    pub(in crate::writer) fn remaining_output(&self, tree: &[u8]) -> Result<u64, Error> {
-        Ok(self
-            .measure(tree, usize::MAX, 0, |_, _| 0, |_, _, _| Ok(()))?
-            .extent)
+    pub(in crate::writer) fn output_extent(
+        &self,
+        tree: &[u8],
+        user_info: Option<&Snapshot>,
+    ) -> Result<Extent, Error> {
+        self.measure(tree, user_info, usize::MAX, 0, |_, _| 0, |_, _, _| Ok(()))
     }
 
     pub(in crate::writer) fn admit_empty(
@@ -128,8 +130,10 @@ impl Target {
         compression: Option<&mut ZlibOutput>,
     ) -> Result<(), Error> {
         if let Some(compression) = compression {
-            let extent = self.measure(tree, usize::MAX, 0, |_, _| 0, |_, _, _| Ok(()))?;
-            compression.apply(compression.reserve(budget, extent.largest, extent.metadata, 0)?);
+            let extent = self.output_extent(tree, None)?;
+            let tree_key = encode::key_bytes(b"TTree", tree, b"", true);
+            let metadata = metadata_stage(tree_key, extent.tree_body, 0);
+            compression.apply(compression.reserve(budget, extent.largest, metadata, 0)?);
         }
         Ok(())
     }
@@ -139,13 +143,14 @@ impl Target {
         tree: &'a [u8],
         entries: u64,
         settings: u32,
+        user_info: Option<&'a Snapshot>,
     ) -> Result<KeyRecord<'a>, Error> {
         let metadata = TreeMetadata {
             tree,
             branches: self.branches.as_slice(),
             entries,
             settings,
-            user_info: None,
+            user_info,
         };
         Ok(KeyRecord {
             class: b"TTree",
@@ -159,13 +164,17 @@ impl Target {
     fn measure(
         &self,
         tree: &[u8],
+        user_info: Option<&Snapshot>,
         limit: usize,
         rows: usize,
         count: impl Fn(usize, usize) -> i32,
         mut reserve: impl FnMut(usize, &Branch, super::PendingSize) -> Result<(), Error>,
     ) -> Result<Extent, Error> {
         let tree_key = encode::key_bytes(b"TTree", tree, b"", true);
-        let mut metadata = self.empty_metadata_bytes;
+        let mut metadata = self
+            .empty_metadata_bytes
+            .checked_add(user_info.map_or(0, Snapshot::added_tree_bytes))
+            .ok_or_else(overflow)?;
         let mut baskets = 0u64;
         let mut largest = 0;
         for (index, branch) in self.branches.as_slice().iter().flatten().enumerate() {
@@ -200,7 +209,7 @@ impl Target {
                 .checked_add((tree_key + metadata) as u64)
                 .ok_or_else(overflow)?,
             largest: largest.max(metadata),
-            metadata: metadata_stage(tree_key, metadata, 0),
+            tree_body: metadata,
         })
     }
 
@@ -217,10 +226,11 @@ impl Target {
             start,
             tail,
             compression,
+            user_info,
         } = output;
         let mut growth =
             BudgetArray::<Option<Growth>>::empty_slots(budget, self.branches.as_slice().len())?;
-        let extent = self.measure(tree, limit, rows, count, |index, branch, mut needed| {
+        let reserve = |index, branch: &Branch, mut needed: super::PendingSize| {
             let exact = needed.body;
             if needed.body > branch.pending.len() {
                 needed.body = exact
@@ -237,11 +247,14 @@ impl Target {
                 result => result?,
             });
             Ok(())
-        })?;
+        };
+        let extent = self.measure(tree, user_info, limit, rows, count, reserve)?;
         check_extent(start, extent.extent.checked_add(tail).ok_or_else(overflow)?)?;
+        let tree_key = encode::key_bytes(b"TTree", tree, b"", true);
+        let metadata = metadata_stage(tree_key, extent.tree_body, 0);
         let compression_growth: Option<BufferGrowth> = compression
             .as_ref()
-            .map(|encoder| encoder.reserve(budget, extent.largest, extent.metadata, start))
+            .map(|encoder| encoder.reserve(budget, extent.largest, metadata, start))
             .transpose()?;
         for (branch, growth) in self
             .branches
@@ -280,10 +293,10 @@ impl Target {
     }
 }
 
-struct Extent {
-    extent: u64,
-    largest: usize,
-    metadata: usize,
+pub(in crate::writer) struct Extent {
+    pub(in crate::writer) extent: u64,
+    pub(in crate::writer) largest: usize,
+    pub(in crate::writer) tree_body: usize,
 }
 
 struct OutputContext<'a> {
@@ -292,6 +305,7 @@ struct OutputContext<'a> {
     start: u64,
     tail: u64,
     compression: Option<&'a mut ZlibOutput>,
+    user_info: Option<&'a Snapshot>,
 }
 
 struct Input<'a> {
@@ -460,6 +474,7 @@ impl<W: Write + Seek> FileWriter<W> {
                     start: self.extent,
                     tail: self.coordinated_tail.unwrap_or(0),
                     compression: self.compression.as_mut(),
+                    user_info: self.user_info.as_ref(),
                 },
                 rows,
                 &count,

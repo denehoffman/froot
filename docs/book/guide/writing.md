@@ -38,6 +38,13 @@ rows and reopen the tree with its declared branches. The default file
 writer protects an existing destination, and publication happens in
 `output.finish()`.
 
+Use `skim.set_user_info(Some(&builder))` to attach metadata or
+`skim.copy_user_info(&info)` to copy a supported list returned by
+`source.load_user_info()`. The copy keeps link options and references shared
+within the list. ROOT 6.40.00 requires removing duplicate links in memory
+before destroying a tree with shared UserInfo targets.
+[UserInfo classes](../reference/objects.md#read-ttree-userinfo)
+
 ## Write a TTree from scalar columns
 
 Declare one branch per column and pass borrowed slices in declaration order.

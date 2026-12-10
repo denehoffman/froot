@@ -266,6 +266,18 @@ impl RNTupleSkim<'_> {
 }
 
 impl TreeSkim<'_> {
+    /// Set or replace the tree's UserInfo, or clear it with `None`.
+    pub fn set_user_info(&mut self, input: Option<&UserInfoBuilder<'_>>) -> Result<(), WriteError> {
+        self.writer.writer.set_user_info(&self.dataset, input)
+    }
+
+    /// Re-encode a supported UserInfo list with fresh ROOT references.
+    pub fn copy_user_info(&mut self, source: &UserInfo) -> Result<(), WriteError> {
+        self.writer
+            .writer
+            .copy_user_info(&self.dataset, Some(source), &EncoderRegistry::standard())
+    }
+
     /// Append one complete row. Its stored names, types and shapes must match.
     pub fn append(&mut self, row: &crate::ScanRow) -> Result<(), WriteError> {
         self.writer.writer.append_tree_row(&self.dataset, row)

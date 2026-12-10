@@ -1424,7 +1424,9 @@ impl<W: Write + Seek> FileWriter<W> {
 
     fn remaining_output(&self) -> Result<u64, Error> {
         if let Some(target) = &self.skim {
-            return target.remaining_output(self.tree.as_slice());
+            return Ok(target
+                .output_extent(self.tree.as_slice(), self.user_info.as_ref())?
+                .extent);
         }
         let names = self.names();
         let header = encode::key_bytes(self.key_class(), names.tree, b"", true);
@@ -1468,6 +1470,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 self.tree.as_slice(),
                 self.entries,
                 self.compression_settings,
+                self.user_info.as_ref(),
             );
         }
         let names = self.names();

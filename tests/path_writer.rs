@@ -483,6 +483,69 @@ fn schema_tree_skim_keeps_only_accepted_rows_and_all_selected_branch_shapes() {
     assert_eq!(rows[1].get::<f64>("y").unwrap(), 0.25);
 }
 
+#[test]
+fn schema_tree_skim_preserves_user_info_and_aliases_across_baskets() {
+    use froot::{UserInfoBuilder, WriteCompression};
+
+    let directory = TestDirectory::new();
+    let input = froot::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ttree_projection/events.root"
+    ))
+    .unwrap();
+    let source = input.tree("events").unwrap();
+    let projection = source.select(["x", "y"]).unwrap();
+    let payload = vec![b'x'; 96 * 1024];
+    let mut metadata = UserInfoBuilder::new(b"skim selection");
+    let text = metadata.add_string(&payload).unwrap();
+    metadata.push(&text, b"first").unwrap();
+    metadata.push(&text, b"alias").unwrap();
+    let profiles = [
+        ("skim-user-info.root", WriteCompression::Raw),
+        #[cfg(feature = "zlib")]
+        (
+            "skim-user-info-zlib.root",
+            WriteCompression::Zlib { level: 4 },
+        ),
+    ];
+    let mut prior = None;
+    for (name, compression) in profiles {
+        let path = directory.0.join(name);
+        let options = WriteOptions::new(3_000_000, 3)
+            .unwrap()
+            .with_compression(compression);
+        let mut output = PathWriter::create(&path, options).unwrap();
+        let mut skim = output.create_tree("events", projection.schema()).unwrap();
+        let mut rows = projection.rows().unwrap();
+        skim.append(&rows.next().unwrap().unwrap()).unwrap();
+        if let Some(info) = &prior {
+            skim.copy_user_info(info).unwrap();
+        } else {
+            skim.set_user_info(Some(&metadata)).unwrap();
+        }
+        for row in rows.take(6) {
+            skim.append(&row.unwrap()).unwrap();
+        }
+        output.finish().unwrap();
+        keep_skim_for_root(&path);
+
+        let reopened = froot::open(&path).unwrap();
+        let tree = reopened.tree("events").unwrap();
+        assert_eq!(tree.entries(), 7);
+        assert_eq!(tree.rows().unwrap().count(), 7);
+        let info = tree.load_user_info().unwrap().unwrap();
+        assert_eq!(info.name_bytes(), b"skim selection");
+        assert_eq!(info.len(), 2);
+        let first = info.entry(0).unwrap();
+        let alias = info.entry(1).unwrap();
+        assert!(first.same_target(alias));
+        assert_eq!(first.name_bytes(), Some(payload.as_slice()));
+        assert_eq!(first.option_bytes(), b"first");
+        assert_eq!(alias.option_bytes(), b"alias");
+        prior = Some(info);
+    }
+}
+
 fn keep_skim_for_root(path: &Path) {
     if let Some(directory) = std::env::var_os("FROOT_SKIM_OUTPUT") {
         fs::copy(
