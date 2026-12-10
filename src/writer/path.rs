@@ -214,6 +214,16 @@ impl<'a> WritableDirectory<'a> {
             .create_tree_in(&self.directory, name.as_ref(), schema)
     }
 
+    /// Declare a TTree with independent scalar branches in this directory.
+    pub fn create_scalar_tree(
+        self,
+        name: impl AsRef<[u8]>,
+        branches: &[(impl AsRef<[u8]>, PrimitiveType)],
+    ) -> Result<TreeSkim<'a>, WriteError> {
+        self.writer
+            .create_scalar_tree_in(&self.directory, name.as_ref(), branches)
+    }
+
     /// Declare an RNTuple in this directory from the source schema.
     pub fn create_rntuple(
         self,
@@ -225,7 +235,7 @@ impl<'a> WritableDirectory<'a> {
     }
 }
 
-/// A declared TTree receiving selected rows. The file writer owns publication.
+/// A declared TTree receiving rows or scalar columns. The file writer owns publication.
 pub struct TreeSkim<'a> {
     writer: &'a mut PathWriter,
     dataset: DatasetHandle,
@@ -248,6 +258,13 @@ impl TreeSkim<'_> {
     /// Append one complete row. Its stored names, types and shapes must match.
     pub fn append(&mut self, row: &crate::ScanRow) -> Result<(), WriteError> {
         self.writer.writer.append_tree_row(&self.dataset, row)
+    }
+
+    /// Append equally sized scalar slices in branch declaration order.
+    pub fn append_columns(&mut self, columns: &[PrimitiveSlice<'_>]) -> Result<(), WriteError> {
+        self.writer
+            .writer
+            .append_scalar_columns(&self.dataset, columns)
     }
 }
 
@@ -357,6 +374,33 @@ impl PathWriter {
             dataset,
         })
     }
+
+    /// Declare independent scalar branches for borrowed column batches.
+    ///
+    /// Entries follow the order of the supplied values. The declared
+    /// branches are present even when no entries are appended.
+    pub fn create_scalar_tree(
+        &mut self,
+        name: impl AsRef<[u8]>,
+        branches: &[(impl AsRef<[u8]>, PrimitiveType)],
+    ) -> Result<TreeSkim<'_>, WriteError> {
+        self.create_scalar_tree_in(&self.root(), name.as_ref(), branches)
+    }
+
+    fn create_scalar_tree_in(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branches: &[(impl AsRef<[u8]>, PrimitiveType)],
+    ) -> Result<TreeSkim<'_>, WriteError> {
+        let dataset = self
+            .writer
+            .add_scalar_columns_tree(directory, name, branches)?;
+        Ok(TreeSkim {
+            writer: self,
+            dataset,
+        })
+    }
     pub fn create(
         path: impl AsRef<Path>,
         options: impl Into<PathWriteOptions>,
@@ -451,6 +495,17 @@ impl PathWriter {
         scalar: PrimitiveType,
     ) -> Result<DatasetHandle, WriteError> {
         self.writer.add_scalar_tree(directory, name, branch, scalar)
+    }
+
+    /// Declare independent scalar branches and return their dataset handle.
+    pub fn add_scalar_columns_tree(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branches: &[(impl AsRef<[u8]>, PrimitiveType)],
+    ) -> Result<DatasetHandle, WriteError> {
+        self.writer
+            .add_scalar_columns_tree(directory, name, branches)
     }
 
     pub fn add_tree(
@@ -584,6 +639,15 @@ impl PathWriter {
         values: PrimitiveSlice<'_>,
     ) -> Result<(), WriteError> {
         self.writer.append_scalars(dataset, values)
+    }
+
+    /// Append aligned scalar columns in the tree's declaration order.
+    pub fn append_scalar_columns(
+        &mut self,
+        dataset: &DatasetHandle,
+        columns: &[PrimitiveSlice<'_>],
+    ) -> Result<(), WriteError> {
+        self.writer.append_scalar_columns(dataset, columns)
     }
 
     /// Set or replace a staged tree's UserInfo, or clear it with `None`.

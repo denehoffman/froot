@@ -494,6 +494,83 @@ fn keep_skim_for_root(path: &Path) {
 }
 
 #[test]
+fn scalar_columns_create_independent_branches_and_validate_whole_batches() {
+    use PrimitiveSlice::{F32, F64, U64};
+    let directory = TestDirectory::new();
+    let path = directory.0.join("scalar-columns.root");
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    let branches = [
+        ("event_id", PrimitiveType::U64),
+        ("energy", PrimitiveType::F32),
+        ("weight", PrimitiveType::F64),
+    ];
+    output.create_scalar_tree("empty", &branches).unwrap();
+    assert!(
+        output
+            .create_scalar_tree("duplicate", &[branches[0]; 2])
+            .is_err()
+    );
+    let mut tree = output
+        .create_directory("analysis")
+        .unwrap()
+        .create_scalar_tree("events", &branches)
+        .unwrap();
+    let id = 1_u64 << 63;
+    assert_eq!(
+        tree.append_columns(&[U64(&[id]), F32(&[1.0]), F64(&[])])
+            .unwrap_err()
+            .field_name(),
+        Some(b"weight".as_slice())
+    );
+    assert_eq!(
+        tree.append_columns(&[U64(&[id]), F64(&[1.0]), F64(&[-1.0])])
+            .unwrap_err()
+            .field_name(),
+        Some(b"energy".as_slice())
+    );
+    tree.append_columns(&[U64(&[id, id + 1]), F32(&[1.0, 2.0]), F64(&[-1.0, 2.0])])
+        .unwrap();
+    tree.append_columns(&[
+        U64(&[id + 2, id + 3, id + 4, id + 5]),
+        F32(&[3.0, 4.0, 5.0, 6.0]),
+        F64(&[-3.0, 4.0, -5.0, 6.0]),
+    ])
+    .unwrap();
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+
+    let reopened = froot::open(&path).unwrap();
+    let empty = reopened.tree("empty").unwrap();
+    assert_eq!(empty.entries(), 0);
+    assert_eq!(empty.schema().len(), 3);
+    let analysis = reopened.directory("analysis").unwrap();
+    let events = analysis.tree("events").unwrap();
+    assert_eq!(
+        events
+            .schema()
+            .fields()
+            .map(|field| field.name().to_owned())
+            .collect::<Vec<_>>(),
+        [b"event_id".as_slice(), b"energy", b"weight"]
+    );
+    let rows = events
+        .rows()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 6);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row.get::<u64>("event_id").unwrap(), id + index as u64);
+        assert_eq!(row.get::<f32>("energy").unwrap(), (index + 1) as f32);
+        let weight = (index + 1) as f64;
+        assert_eq!(
+            row.get::<f64>("weight").unwrap(),
+            if index % 2 == 0 { -weight } else { weight }
+        );
+    }
+}
+
+#[test]
 fn schema_tree_skims_preserve_counted_arrays_and_reject_incomplete_rows() {
     let directory = TestDirectory::new();
     let path = directory.0.join("counted-skim.root");

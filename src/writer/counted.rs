@@ -166,7 +166,11 @@ impl Branch {
         &self.index.as_slice()[..self.baskets]
     }
 
-    fn pending_size(&self, counts: &[i32], limit: usize) -> Result<PendingSize, Error> {
+    fn pending_size(
+        &self,
+        counts: impl ExactSizeIterator<Item = i32>,
+        limit: usize,
+    ) -> Result<PendingSize, Error> {
         let target = self.target.min(limit);
         let mut used = self.used;
         let mut rows = self.rows;
@@ -190,7 +194,7 @@ impl Branch {
             used = 0;
             rows = 0;
         }
-        for &count in counts {
+        for count in counts {
             let length = if self.counter.is_some() {
                 stride.checked_mul(count as usize).ok_or_else(overflow)?
             } else {
@@ -845,7 +849,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         let mut output_body = 0;
         let mut end = self.extent;
         for branch in self.branches.as_slice().iter().flatten() {
-            let needed = branch.pending_size(counts, limit)?;
+            let needed = branch.pending_size(counts.iter().copied(), limit)?;
             let header =
                 encode::basket_key_bytes(&branch.names(self.tree.as_slice(), self.settings));
             if needed

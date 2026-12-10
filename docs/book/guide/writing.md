@@ -36,6 +36,30 @@ rows and reopen the tree with its declared branches. The default file
 writer protects an existing destination, and publication happens in
 `output.finish()`.
 
+## Write a TTree from scalar columns
+
+Declare one branch per column and pass borrowed slices in declaration order.
+Each append checks the slice types and lengths before accepting entries.
+The declared branches are also present in empty output.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use froot::{PrimitiveSlice, PrimitiveType};
+
+let mut output = froot::create("events.root")?;
+let mut events = output.create_scalar_tree(
+    "events",
+    &[("event_id", PrimitiveType::U64), ("weight", PrimitiveType::F64)],
+)?;
+events.append_columns(&[
+    PrimitiveSlice::U64(&[42, 43]),
+    PrimitiveSlice::F64(&[1.0, -0.5]),
+])?;
+output.finish()?;
+# Ok(())
+# }
+```
+
 ## Keep selected RNTuple entries
 
 Use `input.rntuple(name)` and `output.create_rntuple(name, source.schema())`

@@ -44,4 +44,32 @@ void verify_skim(const char *directory) {
             }
         }
     }
+    {
+        TFile file((prefix + "scalar-columns.root").c_str());
+        auto *empty = file.Get<TTree>("empty");
+        auto *table = file.Get<TTree>("analysis/events");
+        assert(empty && empty->GetEntries() == 0 && table && table->GetEntries() == 6);
+        for (auto *tree : {empty, table}) {
+            auto *branches = tree->GetListOfBranches();
+            assert(branches->GetEntries() == 3);
+            assert(std::string(branches->At(0)->GetName()) == "event_id");
+            assert(std::string(branches->At(1)->GetName()) == "energy");
+            assert(std::string(branches->At(2)->GetName()) == "weight");
+            assert(std::string(tree->GetLeaf("event_id")->GetTypeName()) == "ULong64_t");
+            assert(std::string(tree->GetLeaf("energy")->GetTypeName()) == "Float_t");
+            assert(std::string(tree->GetLeaf("weight")->GetTypeName()) == "Double_t");
+        }
+        ULong64_t event_id;
+        Float_t energy;
+        Double_t weight;
+        assert(table->SetBranchAddress("event_id", &event_id) == 0);
+        assert(table->SetBranchAddress("energy", &energy) == 0);
+        assert(table->SetBranchAddress("weight", &weight) == 0);
+        for (int row = 0; row < 6; ++row) {
+            assert(table->GetEntry(row) > 0);
+            assert(event_id == (1ULL << 63) + row);
+            assert(energy == row + 1);
+            assert(weight == (row % 2 ? 1 : -1) * (row + 1));
+        }
+    }
 }

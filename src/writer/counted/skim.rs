@@ -112,7 +112,7 @@ impl Target {
 
     pub(in crate::writer) fn remaining_output(&self, tree: &[u8]) -> Result<u64, Error> {
         Ok(self
-            .measure(tree, usize::MAX, None, |_, _, _| Ok(()))?
+            .measure(tree, usize::MAX, 0, |_| 0, |_, _, _| Ok(()))?
             .extent)
     }
 
@@ -123,7 +123,7 @@ impl Target {
         compression: Option<&mut ZlibOutput>,
     ) -> Result<(), Error> {
         if let Some(compression) = compression {
-            let extent = self.measure(tree, usize::MAX, None, |_, _, _| Ok(()))?;
+            let extent = self.measure(tree, usize::MAX, 0, |_| 0, |_, _, _| Ok(()))?;
             compression.apply(compression.reserve(budget, extent.largest, extent.metadata, 0)?);
         }
         Ok(())
@@ -155,7 +155,8 @@ impl Target {
         &self,
         tree: &[u8],
         limit: usize,
-        inputs: Option<&[Option<Input<'_>>]>,
+        rows: usize,
+        count: impl Fn(usize) -> i32,
         mut reserve: impl FnMut(usize, &Branch, super::PendingSize) -> Result<(), Error>,
     ) -> Result<Extent, Error> {
         let tree_key = encode::key_bytes(b"TTree", tree, b"", true);
@@ -163,15 +164,7 @@ impl Target {
         let mut baskets = 0u64;
         let mut largest = 0;
         for (index, branch) in self.branches.as_slice().iter().flatten().enumerate() {
-            let count = [inputs.map_or(0, |inputs| {
-                inputs[index].as_ref().expect("validated row").count
-            })];
-            let counts = if inputs.is_some() {
-                &count[..]
-            } else {
-                &[][..]
-            };
-            let needed = branch.pending_size(counts, limit)?;
+            let needed = branch.pending_size(std::iter::repeat_n(count(index), rows), limit)?;
             let header = encode::basket_key_bytes(&branch.names(tree, 0));
             if needed
                 .body
@@ -209,7 +202,8 @@ impl Target {
     fn preflight(
         &mut self,
         output: OutputContext<'_>,
-        inputs: &[Option<Input<'_>>],
+        rows: usize,
+        count: impl Fn(usize) -> i32,
         limit: usize,
     ) -> Result<(), Error> {
         let OutputContext {
@@ -221,7 +215,7 @@ impl Target {
         } = output;
         let mut growth =
             BudgetArray::<Option<Growth>>::empty_slots(budget, self.branches.as_slice().len())?;
-        let extent = self.measure(tree, limit, Some(inputs), |index, branch, mut needed| {
+        let extent = self.measure(tree, limit, rows, count, |index, branch, mut needed| {
             let exact = needed.body;
             if needed.body > branch.pending.len() {
                 needed.body = exact
@@ -309,6 +303,97 @@ impl<W: Write + Seek> FileWriter<W> {
         let inputs = self
             .skim_inputs(row)
             .map_err(|error| self.preflight_error(error))?;
+        let limit = self.admit_rows(1, |index| {
+            inputs.as_slice()[index]
+                .as_ref()
+                .expect("validated row")
+                .count
+        })?;
+        if self.pending_tree_rows() >= limit {
+            self.flush_skim(false)?;
+        }
+        self.check_cancelled("accepting TTree skim row")?;
+        self.skim
+            .as_mut()
+            .expect("declared skim")
+            .append(inputs.as_slice());
+        self.entries += 1;
+        Ok(())
+    }
+
+    pub(in crate::writer) fn append_scalar_columns(
+        &mut self,
+        columns: &[PrimitiveSlice<'_>],
+    ) -> Result<(), WriteError> {
+        self.check_open()?;
+        let rows = columns.first().map_or(0, |column| column.len());
+        if self.skim.is_none() || columns.len() != self.schema.len() {
+            return Err(self.preflight_error(Error::codec(
+                ErrorKind::InvalidRequest,
+                "scalar columns do not match the declared tree",
+            )));
+        }
+        for (field, column) in self.schema.fields().zip(columns) {
+            if field.shape() != Some(Shape::Primitive(column.kind())) || column.len() != rows {
+                return Err(self.preflight_error(
+                    Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "TTree column has wrong length or primitive type",
+                    )
+                    .with_field_name(field.name()),
+                ));
+            }
+        }
+        if rows == 0 {
+            return Ok(());
+        }
+        if (rows as u64) > i64::MAX as u64 - self.entries {
+            return Err(self.preflight_error(overflow()));
+        }
+        let limit = self.admit_rows(rows, |_| 0)?;
+        let mut copied = 0;
+        while copied < rows {
+            let pending = self.pending_tree_rows();
+            if pending >= limit {
+                self.flush_skim(false)?;
+            }
+            self.check_cancelled("accepting TTree scalar columns")?;
+            let take = (limit - self.pending_tree_rows()).min(rows - copied);
+            let tree = self.skim.as_mut().expect("declared scalar columns");
+            for (branch, column) in tree
+                .branches
+                .as_mut_slice()
+                .iter_mut()
+                .flatten()
+                .zip(columns)
+            {
+                for index in copied..copied + take {
+                    branch.append(column.get(index).expect("validated column input"));
+                }
+                branch.rows += take;
+            }
+            copied += take;
+            self.entries += take as u64;
+        }
+        Ok(())
+    }
+
+    fn pending_tree_rows(&self) -> usize {
+        self.skim
+            .as_ref()
+            .expect("declared tree")
+            .branches
+            .as_slice()[0]
+            .as_ref()
+            .expect("first branch")
+            .rows
+    }
+
+    fn admit_rows(
+        &mut self,
+        rows: usize,
+        count: impl Fn(usize) -> i32,
+    ) -> Result<usize, WriteError> {
         let mut limit = self.target;
         loop {
             let target = self.skim.as_mut().expect("declared skim");
@@ -320,11 +405,12 @@ impl<W: Write + Seek> FileWriter<W> {
                     tail: self.coordinated_tail.unwrap_or(0),
                     compression: self.compression.as_mut(),
                 },
-                inputs.as_slice(),
+                rows,
+                &count,
                 limit,
             );
             match result {
-                Ok(()) => break,
+                Ok(()) => return Ok(limit),
                 Err(error)
                     if limit > 1
                         && (error.kind == ErrorKind::ResourceLimit
@@ -334,31 +420,11 @@ impl<W: Write + Seek> FileWriter<W> {
                         .as_ref()
                         .expect("first branch")
                         .rows;
-                    limit = (limit.min(pending + 1) / 2).max(1);
+                    limit = (limit.min(pending.saturating_add(rows)) / 2).max(1);
                 }
                 Err(error) => return Err(self.preflight_error(error)),
             }
         }
-        let ready = self
-            .skim
-            .as_ref()
-            .expect("declared skim")
-            .branches
-            .as_slice()[0]
-            .as_ref()
-            .expect("first branch")
-            .rows
-            >= limit;
-        if ready {
-            self.flush_skim(false)?;
-        }
-        self.check_cancelled("accepting TTree skim row")?;
-        self.skim
-            .as_mut()
-            .expect("declared skim")
-            .append(inputs.as_slice());
-        self.entries += 1;
-        Ok(())
     }
 
     fn skim_inputs<'r>(&self, row: &'r ScanRow) -> Result<BudgetArray<Option<Input<'r>>>, Error> {

@@ -446,6 +446,32 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         self.add_tree(directory, name, branch, TreeWriteTarget::Scalar(scalar))
     }
 
+    /// Declare a tree with an independent scalar branch for each named column.
+    ///
+    /// Call [`Self::append_scalar_columns`] with slices in declaration order.
+    pub fn add_scalar_columns_tree(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        branches: &[(impl AsRef<[u8]>, PrimitiveType)],
+    ) -> Result<DatasetHandle, WriteError> {
+        self.check_open()?;
+        let schema = Schema::build(
+            &self.budget,
+            name,
+            &[],
+            branches.iter().map(|(name, kind)| {
+                (
+                    name.as_ref(),
+                    Some(crate::Shape::Primitive(*kind)),
+                    std::iter::empty(),
+                )
+            }),
+        )
+        .map_err(|error| self.with_progress(error.into()))?;
+        self.add_schema_tree(directory, name, &schema)
+    }
+
     pub(super) fn add_schema_tree(
         &mut self,
         directory: &DirectoryHandle,
@@ -566,6 +592,20 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         values: PrimitiveSlice<'_>,
     ) -> Result<(), WriteError> {
         self.access(&dataset.0, true, |target| target.append_scalars(values))
+    }
+
+    /// Append aligned scalar columns, in the tree's declaration order.
+    ///
+    /// Every slice must have the declared type and the same length. The
+    /// writer checks the entire batch before accepting any entries.
+    pub fn append_scalar_columns(
+        &mut self,
+        dataset: &DatasetHandle,
+        columns: &[PrimitiveSlice<'_>],
+    ) -> Result<(), WriteError> {
+        self.access(&dataset.0, true, |target| {
+            target.append_scalar_columns(columns)
+        })
     }
 
     /// Set or replace a tree's UserInfo, or clear it with `None`.
