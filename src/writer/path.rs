@@ -170,6 +170,17 @@ pub struct WritableDirectory<'a> {
 }
 
 impl<'a> WritableDirectory<'a> {
+    /// Write a typed named object in this directory.
+    pub fn write_object<T: crate::NamedObject>(
+        &mut self,
+        name: impl AsRef<[u8]>,
+        value: &T,
+    ) -> Result<(), WriteError> {
+        self.writer
+            .writer
+            .write_named_object(&self.directory, name.as_ref(), value)
+    }
+
     /// Open an existing child directory by its literal stored name.
     pub fn directory(mut self, name: impl AsRef<[u8]>) -> Result<Self, WriteError> {
         self.directory = self
@@ -671,12 +682,22 @@ impl PathWriter {
         self.writer.append_records(dataset, rows)
     }
 
-    pub fn write_object(
-        &mut self,
-        object: &ObjectHandle,
-        input: RecordView<'_>,
-    ) -> Result<(), WriteError> {
-        self.writer.write_object(object, input)
+    /// Write a typed value under a literal name at the file root, or write a
+    /// record to a handle declared with [`add_object`](Self::add_object).
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut output = froot::create("notes.root")?;
+    /// output.write_object("status", &froot::TObjString::new("passed"))?;
+    /// output.finish()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn write_object<N, V>(&mut self, name: N, value: V) -> Result<(), WriteError>
+    where
+        (N, V): PathObjectInput,
+    {
+        object_input::Sealed::write((name, value), self)
     }
 
     pub fn write_string(&mut self, object: &ObjectHandle, value: &[u8]) -> Result<(), WriteError> {
@@ -780,6 +801,36 @@ impl PathWriter {
             progress,
             staging_path,
         })
+    }
+}
+
+/// The supported argument pairs of [`PathWriter::write_object`].
+#[doc(hidden)]
+#[allow(private_bounds)]
+pub trait PathObjectInput: object_input::Sealed {}
+
+impl PathObjectInput for (&ObjectHandle, RecordView<'_>) {}
+impl<N: AsRef<[u8]>, T: crate::NamedObject> PathObjectInput for (N, &T) {}
+
+mod object_input {
+    use super::{ObjectHandle, PathWriter, RecordView, WriteError};
+
+    pub(super) trait Sealed {
+        fn write(self, output: &mut PathWriter) -> Result<(), WriteError>;
+    }
+
+    impl Sealed for (&ObjectHandle, RecordView<'_>) {
+        fn write(self, output: &mut PathWriter) -> Result<(), WriteError> {
+            output.writer.write_object(self.0, self.1)
+        }
+    }
+
+    impl<N: AsRef<[u8]>, T: crate::NamedObject> Sealed for (N, &T) {
+        fn write(self, output: &mut PathWriter) -> Result<(), WriteError> {
+            output
+                .writer
+                .write_named_object(&output.root(), self.0.as_ref(), self.1)
+        }
     }
 }
 

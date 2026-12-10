@@ -189,3 +189,28 @@ revisits one. A writable directory and any dataset writer borrowed from it
 use the same open file. When making several declarations through a named
 directory handle, use `handle.reborrow()` to keep the handle available for
 the next operation.
+
+## Read and write a named object
+
+Use `keys()` to inspect stored names, classes, and cycles before decoding
+an object. `object::<T>(name)` selects the latest cycle. To read a specific
+cycle, take its descriptor from `key_exact` and pass it to `object_at::<T>`.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use froot::TObjString;
+
+let input = froot::open("run.root")?;
+let analysis = input.directory("analysis")?;
+let label = analysis.object::<TObjString>("label")?;
+
+let mut output = froot::create("notes.root")?;
+output.create_directory("analysis")?.write_object("label_copy", &label)?;
+output.write_object("status", &TObjString::new("passed"))?;
+output.finish()?;
+# Ok(())
+# }
+```
+
+The string keeps its exact stored bytes. The output key name can differ
+from both the original key name and the string contents.

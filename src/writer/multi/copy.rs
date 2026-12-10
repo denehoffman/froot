@@ -12,7 +12,38 @@ pub struct KeyCopyOptions<'a> {
     pub conversion: Option<(EncodeTarget<'a>, RecordView<'a>)>,
 }
 
+struct ObjectKey<'a> {
+    name: &'a [u8],
+    title: &'a [u8],
+    cycle: KeyCycle,
+    kept: bool,
+}
+
 impl<W: Write + Seek> MultiFileWriter<W> {
+    pub(in crate::writer) fn write_named_object<T: crate::NamedObject>(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        value: &T,
+    ) -> Result<(), WriteError> {
+        self.check_open()?;
+        let result = (|| {
+            let directory = check_handle(&self.owner, &directory.0)?;
+            let object = value.bind(&self.budget, &EncoderRegistry::standard())?;
+            self.write_value_key(
+                directory,
+                ObjectKey {
+                    name,
+                    title: b"",
+                    cycle: KeyCycle::default(),
+                    kept: false,
+                },
+                &object,
+            )
+        })();
+        result.map_err(|error| self.with_progress(error))
+    }
+
     /// Re-encode a named object supplied with its source key.
     /// The supplied value must be the object loaded from that key.
     pub fn copy_object(
@@ -51,17 +82,38 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         } else {
             BoundObject::from_loaded(&self.budget, registry, value, false)?
         };
-        let name = options.name.unwrap_or_else(|| source.name());
-        let title = options.title.unwrap_or_else(|| source.title());
-        let cycle = options
-            .cycle
-            .unwrap_or_else(|| KeyCycle::Exact(source.cycle()));
+        self.write_value_key(
+            directory,
+            ObjectKey {
+                name: options.name.unwrap_or_else(|| source.name()),
+                title: options.title.unwrap_or_else(|| source.title()),
+                cycle: options
+                    .cycle
+                    .unwrap_or_else(|| KeyCycle::Exact(source.cycle())),
+                kept: source.is_kept(),
+            },
+            &object,
+        )
+    }
+
+    fn write_value_key(
+        &mut self,
+        directory: usize,
+        key: ObjectKey<'_>,
+        object: &BoundObject<'_>,
+    ) -> Result<(), WriteError> {
+        let ObjectKey {
+            name,
+            title,
+            cycle,
+            kept,
+        } = key;
         let mut pending = self.prepare_key(directory, name, title, object.class.name, cycle)?;
-        pending.key.kept = source.is_kept();
+        pending.key.kept = kept;
         let mut count = 0usize;
         object.visit_declarations(&mut |_| {
             count = count.checked_add(1).ok_or_else(|| {
-                Error::codec(ErrorKind::ResourceLimit, "copied object declaration count")
+                Error::codec(ErrorKind::ResourceLimit, "named object declaration count")
             })?;
             Ok(())
         })?;
@@ -79,13 +131,13 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         let offset = self.extent;
         let decoded = object
             .size()
-            .map_err(|cause| Error::io("measuring copied object", offset, 0, cause))?;
+            .map_err(|cause| Error::io("measuring named object", offset, 0, cause))?;
         let record = KeyRecord {
             class: object.class.name,
             name,
             title,
             decoded,
-            body: KeyBody::Value(&object),
+            body: KeyBody::Value(object),
         };
         let location = self.location(&pending.key, offset);
         let header = record.header_bytes(location.wide());
@@ -99,7 +151,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             .as_ref()
             .map(|compression| compression.reserve(&self.budget, decoded, header + decoded, offset))
             .transpose()?;
-        self.check_cancelled("writing copied object")?;
+        self.check_cancelled("writing named object")?;
         if let Some(growth) = growth {
             self.compression
                 .as_mut()
@@ -115,7 +167,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         let end = output.pos;
         let payload = result.map_err(|error| self.fail(error.into()))?;
         self.extent = end;
-        self.check_cancelled("accepting copied object")?;
+        self.check_cancelled("accepting named object")?;
         pending.key.seek = offset;
         pending.key.payload = payload;
         pending.key.target = KeyTarget::Written {

@@ -318,6 +318,19 @@ impl<'a> Target<'a> {
 }
 
 impl<'a> BoundObject<'a> {
+    pub(super) fn bind_string(
+        value: &'a [u8],
+        properties: UserInfoProperties,
+        budget: &MemoryBudget,
+        registry: &EncoderRegistry,
+    ) -> Result<Self, Error> {
+        Target {
+            input: ObjectInput::String(value),
+            properties,
+        }
+        .bind(budget, registry)
+    }
+
     pub(super) fn from_loaded(
         budget: &MemoryBudget,
         registry: &EncoderRegistry,

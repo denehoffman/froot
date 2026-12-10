@@ -73,6 +73,110 @@ fn read_values(path: &Path) -> Vec<i32> {
 }
 
 #[test]
+fn typed_objects_preserve_payload_bytes_independently_of_the_key_name()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("typed-objects.root");
+    let mut output = froot::create(&path)?;
+    let label = froot::TObjString::new(b"run\0alpha");
+    output
+        .create_directory("analysis")?
+        .write_object("label", &label)?;
+    output.write_object(b"literal/slash;7\xff", &label)?;
+    assert!(
+        output
+            .directory("analysis")?
+            .write_object("label", &label)
+            .is_err()
+    );
+    output.finish()?;
+    keep_skim_for_root(&path);
+
+    let input = froot::open(&path)?;
+    let analysis = input.directory("analysis")?;
+    let label = analysis.object::<froot::TObjString>("label")?;
+    assert_eq!(label.as_bytes(), b"run\0alpha");
+    assert_eq!(
+        input
+            .object::<froot::TObjString>(b"literal/slash;7\xff")?
+            .as_bytes(),
+        label.as_bytes()
+    );
+    assert_eq!(
+        input
+            .object::<froot::TObjString>("analysis")
+            .err()
+            .unwrap()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    let key = analysis.key_exact(b"label", 1)?.unwrap();
+    assert_eq!(
+        analysis.object_at::<froot::TObjString>(&key)?.as_bytes(),
+        b"run\0alpha"
+    );
+
+    let mut unsupported = fs::read(&path)?;
+    let version = (key.offset() + u64::from(key.key_bytes())) as usize + 4;
+    unsupported[version..version + 2].copy_from_slice(&2u16.to_be_bytes());
+    let bad = RootFile::from_source(
+        froot::io::MemorySource::new(unsupported),
+        ReadOptions::default(),
+    )?;
+    assert_eq!(
+        bad.directory("analysis")?
+            .object::<froot::TObjString>("label")
+            .err()
+            .unwrap()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    Ok(())
+}
+
+#[test]
+fn typed_objects_choose_the_latest_cycle_and_allow_an_exact_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    use froot::{DecoderRegistry, EncoderRegistry, KeyCopyOptions, KeyCycle, TObjString};
+    let work = TestDirectory::new();
+    let source = work.0.join("source.root");
+    let output = work.0.join("cycles.root");
+    let mut writer = froot::create(&source)?;
+    writer.write_object("one", &TObjString::new("first"))?;
+    writer.write_object("two", &TObjString::new("second"))?;
+    writer.finish()?;
+    let file = froot::open(&source)?;
+    let root = file.root_directory();
+    let registry = DecoderRegistry::standard();
+    let mut writer = froot::create(&output)?;
+    for (name, cycle) in [(b"two", 7), (b"one", 1)] {
+        let key = root.key_latest(name)?.unwrap();
+        let object = root.load_object(&root.prepare_object(&key, &registry)?)?;
+        writer.copy_object(
+            &writer.root(),
+            &key,
+            &object,
+            KeyCopyOptions {
+                name: Some(b"label"),
+                cycle: Some(KeyCycle::Exact(cycle)),
+                ..KeyCopyOptions::default()
+            },
+            &EncoderRegistry::standard(),
+        )?;
+    }
+    writer.finish()?;
+    let file = froot::open(&output)?;
+    let keys = file.key_catalog();
+    assert_eq!(file.object::<TObjString>("label")?.as_bytes(), b"second");
+    assert_eq!(
+        file.object_at::<TObjString>(&keys.key_exact(b"label", 1)?.unwrap())?
+            .as_bytes(),
+        b"first"
+    );
+    Ok(())
+}
+
+#[test]
 fn everyday_directories_can_be_revisited_and_keep_dataset_names_scoped()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TestDirectory::new();

@@ -10,12 +10,17 @@ mod input;
 pub use input::{NamedLeaf, WriterInput, WriterInputMapping};
 pub(crate) mod metadata;
 mod multi;
+mod named_object;
 pub use multi::{
     DatasetHandle, DirectoryHandle, KeyCopyOptions, KeyCycle, MultiFileWriter, MultiFinished,
     ObjectHandle, RNTupleHandle, TreeWriteTarget,
 };
+pub(crate) use named_object::decode as decode_named_object;
+pub use named_object::{NamedObject, TObjString};
 mod output;
 mod path;
+#[doc(hidden)]
+pub use path::PathObjectInput;
 pub use path::{
     PathAborted, PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter,
     RNTupleSkim, ReplacePolicy, TreeSkim, WritableDirectory, create,

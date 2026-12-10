@@ -366,6 +366,16 @@ impl<S: ByteSource> RootFile<S> {
         self.root_directory().directory(name)
     }
 
+    /// Read a named object from the root directory's latest key cycle.
+    pub fn object<T: crate::NamedObject>(&self, name: impl AsRef<[u8]>) -> Result<T, Error> {
+        self.root_directory().object(name)
+    }
+
+    /// Read a named object at an explicit root key, including its selected cycle.
+    pub fn object_at<T: crate::NamedObject>(&self, key: &KeyDescriptor<'_>) -> Result<T, Error> {
+        self.root_directory().object_at(key)
+    }
+
     /// Open the latest cycle of a TTree by its literal stored name.
     pub fn tree(&self, name: impl AsRef<[u8]>) -> Result<crate::TTree<'_, S>, Error> {
         self.root_directory().tree(name)
@@ -436,6 +446,26 @@ impl<'a, S: ByteSource> Directory<'a, S> {
     }
     pub fn key_catalog(&self) -> KeyCatalog {
         self.catalog.clone()
+    }
+
+    /// Read a named object by exact stored name, choosing the latest cycle.
+    pub fn object<T: crate::NamedObject>(&self, name: impl AsRef<[u8]>) -> Result<T, Error> {
+        self.object_at(&self.require_key(name.as_ref())?)
+    }
+
+    /// Read a named object at an explicit key from this directory.
+    /// Use [`keys`](Self::keys) to discover names and classes or
+    /// [`key_exact`](Self::key_exact) to select a specific cycle.
+    pub fn object_at<T: crate::NamedObject>(&self, key: &KeyDescriptor<'_>) -> Result<T, Error> {
+        if !key.belongs_to(self.file.accounting.identity()) || key.parent_offset() != self.offset {
+            return Err(Error::new(
+                ErrorKind::InvalidHandle,
+                "key belongs to another file or directory",
+                key.offset(),
+                u64::from(key.key_bytes()),
+            ));
+        }
+        crate::writer::decode_named_object(self, key)
     }
 
     /// Prepare a standalone object stored in this directory.

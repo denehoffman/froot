@@ -80,16 +80,19 @@ pub use ttree::{
     ProjectionReader, ReadBranch, ReadExplanation, TTree, TreeBatch, TreeBatches, TreeBranch,
     TreeSelection, UnavailableUserObject, UserInfo, UserInfoEntry,
 };
+#[doc(hidden)]
+pub use writer::PathObjectInput;
+pub use writer::TObjString;
 pub use writer::{
     Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
     Durability, FileWriter, Finished, FixedLeaf, KeyCopyOptions, KeyCycle, LeafValues,
-    MultiFileWriter, MultiFinished, NamedLeaf, ObjectHandle, PathAborted, PathFinished,
-    PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter, RNTupleFieldTarget,
-    RNTupleHandle, RNTupleInput, RNTupleSkim, RNTupleVariantTag, RNTupleWriteField,
-    RNTupleWriteOptions, RNTupleWriteTarget, RNTupleWriter, ReplacePolicy, TreeSkim,
-    TreeWriteTarget, UserInfoBuilder, UserInfoProperties, UserInfoTarget, WritableDirectory,
-    WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress, WriteStage,
-    WriterInput, WriterInputMapping, WriterState, create,
+    MultiFileWriter, MultiFinished, NamedLeaf, NamedObject, ObjectHandle, PathAborted,
+    PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter,
+    RNTupleFieldTarget, RNTupleHandle, RNTupleInput, RNTupleSkim, RNTupleVariantTag,
+    RNTupleWriteField, RNTupleWriteOptions, RNTupleWriteTarget, RNTupleWriter, ReplacePolicy,
+    TreeSkim, TreeWriteTarget, UserInfoBuilder, UserInfoProperties, UserInfoTarget,
+    WritableDirectory, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
+    WriteStage, WriterInput, WriterInputMapping, WriterState, create,
 };
 
 mod decoder;
