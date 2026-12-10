@@ -23,6 +23,21 @@ cargo doc --no-deps --open
 specialist reference. Examples marked `ignore` illustrate partial
 workflows that depend on surrounding setup.
 
+## Edit the manual
+
+Edit the Markdown under `docs/book/guide/` and `docs/book/reference/`. The
+chapter order lives in `docs/book/SUMMARY.md`. The same files render on GitHub
+and feed the crate's doctests. The book links to supporting repository
+files at the checked-out commit.
+
+```sh
+nix develop -c mdbook build
+nix develop -c mdbook serve --open
+```
+
+The generated book is under `target/book/`. Use `cargo doc --no-deps` to
+build the separate API reference under `target/doc/`.
+
 ## Independent ROOT checks
 
 From the checkout, enter the pinned shell and run the corpus verifier.
@@ -49,7 +64,7 @@ without ROOT. The feature matrix and pinned toolchain commands are in the
 | TTree writer and compression | [Scalar writer readback](../tests/fixtures/ttree_write/README.md), [zlib](../tests/fixtures/ttree_zlib/README.md), [LZ4](../tests/fixtures/ttree_lz4/README.md), [Zstandard](../tests/fixtures/ttree_zstd/README.md), and [XZ](../tests/fixtures/ttree_xz/README.md). |
 | RNTuple data and failure cases | [Discovery](../tests/fixtures/rntuple_discovery/README.md), [seeded inputs and mutations](../tests/fixtures/rntuple_generated/README.md), and [mixed-file readback](../tests/fixtures/mixed_rntuple_writer/README.md). |
 
-The [specialist reference](reference/README.md) links to more fixtures
+The [specialist reference](book/reference/README.md) links to more fixtures
 for specific class layouts and RNTuple field types. Container framing can
 be cross-checked with the pinned [TFile implementation](https://root.cern.ch/doc/v640/TFile_8cxx_source.html)
 and [directory key-list reader](https://root.cern.ch/doc/v640/TDirectoryFile_8cxx_source.html).

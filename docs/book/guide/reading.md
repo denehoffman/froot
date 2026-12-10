@@ -2,24 +2,15 @@
 
 ## Find datasets and objects
 
-Start with `RootFile::open(path, ReadOptions::default())` for a local file.
-The examples in this chapter use files from the checkout's fixture corpus.
-Key inspection exposes names, titles, classes, cycles, and record sizes.
-It can discover unknown classes without loading their payloads. Directory
-views support explicit nested navigation and literal-name lookup. Latest
-lookup selects the highest stored cycle for a name. Exact lookup returns
-`None` if that cycle is missing. `/` and `;` are literal name bytes.
+Start with `froot::open(path)` for a local file. Use `file.tree("events")?`
+or `file.rntuple("hits")?` when you know the stored name. Use `keys()`
+to discover names, titles, classes, cycles, and record sizes before
+loading a payload. [Iterate over a TTree or RNTuple](iteration.md)
 
 ```rust
-use froot::{ReadOptions, RootFile};
-use froot::io::MemorySource;
-
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/root_keys/keys.root"));
-let file = RootFile::from_source(
-    MemorySource::new(bytes.as_slice()),
-    ReadOptions::with_budget(16_384)?,
-)?;
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/root_keys/keys.root");
+let file = froot::open(path)?;
 for key in file.keys() {
     let key = key?;
     println!("{};{} ({})", String::from_utf8_lossy(key.name()),
@@ -29,27 +20,53 @@ for key in file.keys() {
 # }
 ```
 
-```rust
-use froot::{ReadOptions, RootFile};
-use froot::io::MemorySource;
+Call `directory(name)` for each level of a nested directory. A child has
+the same `keys()`, `tree(name)`, and `rntuple(name)` methods as the root.
+Names are literal. A slash or semicolon in a stored name is part of that
+name.
 
+```rust
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/root_keys/directories.root"));
-let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(32_768)?)?;
-let root = file.root_directory();
-let literal = root.key_latest(b"literal/slash;7")?.unwrap();
-assert_eq!(literal.cycle(), 1);
-let key = root.key_exact(b"nested", 1)?.unwrap();
-let nested = root.open_directory(&key)?;
-assert_eq!(nested.key_latest(b"same")?.unwrap().title(), b"nested value");
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/root_keys/directories.root");
+let file = froot::open(path)?;
+let nested = file.directory("nested")?;
+let key = nested.key_exact(b"same", 1)?.ok_or("missing key cycle")?;
+assert_eq!(key.title(), b"nested value");
 # Ok(())
 # }
 ```
 
-## Read a TTree field
+## Read a named object
 
-An ordinary scalar TTree projection prepares one checked field handle and
-returns retained event batches. It admits Boolean, signed and unsigned 8-,
+`object::<T>(name)` reads the latest key cycle for a name. For an exact
+cycle, find its key with `key_exact` and pass the descriptor to
+`object_at::<T>(&key)`. The key name and the payload name can differ.
+
+```rust
+use froot::Th1D;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/histogram/histograms.root");
+let file = froot::open(path)?;
+let plots = file.directory("plots")?;
+let pt = plots.object::<Th1D>("pt")?;
+assert_eq!(pt.name(), b"intrinsic");
+assert_eq!(pt.bins(), &[2.25, 3.0, 5.0]);
+let key = plots.key_exact(b"pt", 1)?.ok_or("missing cycle 1")?;
+let first_cycle = plots.object_at::<Th1D>(&key)?;
+assert_eq!(first_cycle.bins(), pt.bins());
+# Ok(())
+# }
+```
+
+`TObjString` and `Th1D` are available as typed objects. The specialist
+reference covers class discovery and decoder registries. [Named object reference](../reference/objects.md)
+
+## Set explicit TTree read options
+
+Use `RootFile::open(path, options)` to set an owner memory limit and a
+prepared projection to set the entry range and batch targets. A scalar
+TTree projection admits Boolean values, signed and unsigned 8-,
 16-, 32- and 64-bit integers, and ordinary `f32` and `f64` leaves. It reads
 actual ROOT metadata and complete baskets in Rust. Batch boundaries may cross
 basket boundaries. Fixed arrays retain all dimensions, including singleton axes.
@@ -82,13 +99,11 @@ for result in reader.batches() {
 # }
 ```
 
-The example uses the stored TTree name `events` and the literal field name
-`value.I`. For your own file, open it with
-`RootFile::open(path, ReadOptions::default())` and use its stored names.
-See [sources and memory budgets](../reference/resources.md) for other
-source adapters and working-memory controls.
+The branch's literal name is `value.I`. This example opens an in-memory
+fixture with the same options you can pass to the local reader.
+[Source adapters and working-memory controls](../reference/resources.md)
 
-## Select multiple fields or members
+## Prepare nested selections and mappings
 
 `TTree::prepare_projection(&[field_a, field_b])` prepares multiple fields in
 caller order. Use the projection's schema to find output handles and its
@@ -144,10 +159,10 @@ TLeafI object value. Unavailable checksums stay `None`; version-zero checksum
 frames retain both their serialized version and checksum. These charged
 descriptors remain inspectable after the file and tree are dropped.
 
-## Read an RNTuple
+## Set explicit RNTuple read options
 
-Open the key with `open_rntuple`, then prepare a field and read batches.
-RNTuple fields can include native records, sequences, strings, and choices.
+Use `prepare` to set the entry range and batch targets for one RNTuple field.
+For an exact key cycle, find the key and pass it to `open_rntuple`.
 
 ```rust
 use froot::{ReadOptions, RootFile, io::MemorySource};

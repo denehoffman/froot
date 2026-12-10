@@ -84,7 +84,7 @@ are rejected before navigation I/O.
 The default `zlib`, `lz4`, `zstd`, and `lzma` features read compressed key
 payloads, `StreamerInfo`, TTree baskets, and RNTuple pages and envelopes.
 RNTuple metadata associations and present page checksums are verified before
-publishing selected values. See the [RNTuple codec corpus](../../tests/fixtures/rntuple_codecs/README.md).
+publishing selected values. See the [RNTuple codec corpus](../../../tests/fixtures/rntuple_codecs/README.md).
 ROOT `ZL` blocks finish a zlib stream with
 Adler-32 integrity. ROOT `L4` blocks verify the stored big-endian XXH64 over the
 compressed bytes before raw-block decoding. ROOT `ZS` blocks verify a Zstandard
@@ -131,7 +131,7 @@ are excluded from the working-memory limit. Retained schemas keep their charges.
 
 The standalone scalar TTree writer chooses narrow or wide ROOT positions as
 the file grows. It emits cycle 1, ordinary scalar baskets, a deterministic
-timestamp, and a nil file UUID. See the [writing guide](../guide/writing.md#publish-a-file-on-disk)
+timestamp, and a nil file UUID. See the [writing guide](../guide/writing.md#set-publication-and-durability-policies)
 for file sync and publication, and the [compatibility scope](README.md#compatibility-and-evidence)
 for tested container and class layouts.
 

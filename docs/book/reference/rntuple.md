@@ -22,7 +22,7 @@ retained `EventBatch` used for TTree. Use `prepare_mapping()` for a typed view.
 Supported top-level fields remain readable when an unsupported encoding blocks
 another field and its dependent aliases. Compatible shared page locators can
 reuse one accounted packed page during decoding. See the
-[shared locator fixtures](../../tests/fixtures/rntuple_shared/README.md).
+[shared locator fixtures](../../../tests/fixtures/rntuple_shared/README.md).
 
 ## Projections, aliases, and deferred fields
 
@@ -46,7 +46,7 @@ selected ranges across clusters in one contiguous batch. The file budget
 accounts for pages, assembly workspace, and retained batches. When pressure
 prevents a complete entry, `try_next_batch()` returns `ResourceLimit` at the
 same entry so the caller can release retained batches or change the limit and
-retry. The [composite and pressure fixtures](../../tests/fixtures/rntuple_composites/README.md)
+retry. The [composite and pressure fixtures](../../../tests/fixtures/rntuple_composites/README.md)
 exercise these reads against pinned ROOT producer data.
 
 Stored projections retain their own field handles. `projection_source()` and
@@ -55,7 +55,7 @@ storage. The reader selects the active representation independently in each clus
 Footer schema additions appear in the same schema. Before a field's first
 stored element, reads yield zero scalars and fixed-array elements, empty strings
 and collections, absent optionals, or valueless variants. See the
-[deferred field fixture](../../tests/fixtures/rntuple_deferred/README.md).
+[deferred field fixture](../../../tests/fixtures/rntuple_deferred/README.md).
 
 ## Streamed classes and source fixtures
 
@@ -63,22 +63,22 @@ ROOT-streamed `TLorentzVector` version 4 and `TVector3` version 3 fields use the
 shared record columns and expose their source classes through `source_class()`
 on the batch. The reader assembles complete class-body intervals from the
 index and Byte columns before decoding. See the
-[streamed physics fixture](../../tests/fixtures/rntuple_streamed/README.md).
+[streamed physics fixture](../../../tests/fixtures/rntuple_streamed/README.md).
 Use `open_rntuple_with_registry()` to bind an external streamed decoder.
 The RNTuple uses its embedded StreamerInfo and the field's declared class
 version to prepare an exact registration. See the
-[custom streamer fixture](../../tests/fixtures/rntuple_custom_streamers/README.md).
+[custom streamer fixture](../../../tests/fixtures/rntuple_custom_streamers/README.md).
 Objectwise `TClonesArray` version 4 fields bind their contained class from the
 first serialized value. The shared sequence preserves the slot count and
 validity, including trailing holes. See the
-[objectwise clones fixture](../../tests/fixtures/rntuple_clones/README.md).
+[objectwise clones fixture](../../../tests/fixtures/rntuple_clones/README.md).
 For strings, `column.as_bytes()` preserves every byte. Call `utf8(row)` for
-checked text conversion. See the [native field](../../tests/fixtures/rntuple_native/README.md),
-[split scalar](../../tests/fixtures/rntuple_split/README.md), [string](../../tests/fixtures/rntuple_strings/README.md),
-[composite](../../tests/fixtures/rntuple_composites/README.md),
-[collection index](../../tests/fixtures/rntuple_indexes/README.md), and
-[optional and variant](../../tests/fixtures/rntuple_choices/README.md) fixtures. See the
-[alias and representation fixtures](../../tests/fixtures/rntuple_aliases/README.md) for
+checked text conversion. See the [native field](../../../tests/fixtures/rntuple_native/README.md),
+[split scalar](../../../tests/fixtures/rntuple_split/README.md), [string](../../../tests/fixtures/rntuple_strings/README.md),
+[composite](../../../tests/fixtures/rntuple_composites/README.md),
+[collection index](../../../tests/fixtures/rntuple_indexes/README.md), and
+[optional and variant](../../../tests/fixtures/rntuple_choices/README.md) fixtures. See the
+[alias and representation fixtures](../../../tests/fixtures/rntuple_aliases/README.md) for
 stored projections and suppression across clusters.
 
 ## Read linked attribute sets
@@ -96,7 +96,7 @@ pass the resulting range to `set.query(&range, relation, event_cap, byte_target)
 intersection. Use `Contains` with a one-entry range for point coverage. Queries
 skip empty ranges and return original row IDs and full stored ranges in stored
 order. Pass those row IDs to `reader()` to load their user values. See the
-[linked attribute fixture](../../tests/fixtures/rntuple_attributes/README.md).
+[linked attribute fixture](../../../tests/fixtures/rntuple_attributes/README.md).
 
 ## Declare output fields and attribute sets
 
@@ -132,15 +132,15 @@ Each `append_attribute(name, start, length, values)` supplies one row in that
 set's fixed user schema. Its half-open range must fit the owner entries already
 accepted. A zero-length range at the current EOF is valid and stays there after
 later appends. Finishing the writer completes the linked datasets before the
-owner's footer. See the [pinned ROOT attribute readback](../../tests/fixtures/rntuple_attribute_write/README.md).
+owner's footer. See the [pinned ROOT attribute readback](../../../tests/fixtures/rntuple_attribute_write/README.md).
 
 Consuming `finish()` writes the footer, anchor, and file directory, then
 returns the supplied destination with its completion receipt. Pages carry
 checksums and default to raw storage. With the `zlib` feature, choose
 `RNTupleWriteOptions::with_compression(WriteCompression::Zlib { level: 4 })`
 to compress pages with raw fallback. See the
-[pinned ROOT readback](../../tests/fixtures/rntuple_write/README.md).
+[pinned ROOT readback](../../../tests/fixtures/rntuple_write/README.md).
 
-See the [reading guide](../guide/reading.md#read-an-rntuple) and
-[writing guide](../guide/writing.md#write-a-scalar-rntuple) for scalar examples.
-The [RNTuple design](../design/rntuple-milestone.md) details the format boundaries.
+See the guide for everyday [field iteration](../guide/iteration.md#rntuple-fields)
+and [schema-based skimming](../guide/writing.md#keep-selected-rntuple-entries).
+The [RNTuple design](../../design/rntuple-milestone.md) details the format boundaries.

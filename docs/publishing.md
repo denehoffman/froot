@@ -1,10 +1,11 @@
-# Documentation publishing options
+# Documentation format and hosting options
 
-Keep the [user guide](guide/README.md) and
-[specialist reference](reference/README.md) in the repository. They can
-change with the code and share the same review history. Keep Rustdoc for
-public types and methods. The Markdown already works in a checkout or
-on GitHub, and the Rust examples use the crate's doctest command.
+mdBook builds the [user guide](book/guide/README.md) and
+[specialist reference](book/reference/README.md) from the repository's Markdown.
+The chapters change with the code and share its review history. Rustdoc
+provides the API reference for public types and methods. The Rust examples
+in the chapters run through the crate's doctest command.
+[Local build instructions](README.md#build-locally)
 
 | Option | What it gives froot | Trade-off |
 | --- | --- | --- |
@@ -14,8 +15,4 @@ on GitHub, and the Rust examples use the crate's doctest command.
 | **GitHub Pages** | Serves the static output from mdBook with GitHub-based deployment. A simple option for a public manual. | Site visibility is separate from repository visibility. Private publication requires GitHub Enterprise Cloud. [GitHub Pages visibility](https://docs.github.com/en/enterprise-cloud@latest/pages/getting-started-with-github-pages/changing-the-visibility-of-your-github-pages-site) |
 | **GitHub Wiki** | Quick browser edits and access tied to the repository when the plan supports private wikis. A fit for informal project notes. | Wiki changes have their own history. Keeping versioned examples and release chapters aligned with code would require a separate workflow. [GitHub Wiki availability and access](https://docs.github.com/en/communities/documenting-your-project-with-wikis/about-wikis) |
 
-The recommended published layout is **mdBook for the guide and specialist
-chapters, plus rustdoc for the API**. Keep both local while the repository
-is private and hosting is undecided. GitHub Pages suits a public manual.
-Read the Docs is worth choosing if hosted release versions or restricted
-access are part of the publishing requirements.
+Hosting is undecided. The book and API reference build from the checkout.

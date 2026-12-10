@@ -47,7 +47,9 @@
               rust-analyzer
               root
               cmake
+              mdbook
               pkg-config
+              python3
             ];
 
             RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;

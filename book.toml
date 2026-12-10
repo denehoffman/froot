@@ -1,0 +1,23 @@
+[book]
+title = "froot"
+description = "A user guide and specialist reference for ROOT file I/O in Rust."
+src = "docs/book"
+language = "en"
+
+[build]
+build-dir = "target/book"
+create-missing = false
+
+[rust]
+edition = "2024"
+
+[preprocessor.repository-links]
+command = "python3 scripts/book_links.py"
+after = ["index", "links"]
+
+[output.html]
+git-repository-url = "https://github.com/denehoffman/froot"
+no-section-label = true
+
+[output.html.playground]
+runnable = false

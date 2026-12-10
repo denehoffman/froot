@@ -19,11 +19,11 @@ decoder. A supported projection can skip unrelated fields when it can
 interpret all of its required storage. Writers produce the selected target
 schema and encoding.
 
-- [Release qualification](../research/release-qualification.md) records
+- [Release qualification](../../research/release-qualification.md) records
   the checked read and write corpus, ROOT readback, and Linux feature
   builds.
-- [TTree compatibility](../design/milestone-one-compatibility.md) and
-  [RNTuple compatibility](../design/rntuple-milestone.md) define the
+- [TTree compatibility](../../design/milestone-one-compatibility.md) and
+  [RNTuple compatibility](../../design/rntuple-milestone.md) define the
   intended scope and extensions that remain deferred.
-- [Developer notes](../development.md#fixture-and-format-evidence) link
+- [Developer notes](../../development.md#fixture-and-format-evidence) link
   to pinned fixture manifests and wire-format evidence.

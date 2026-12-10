@@ -69,7 +69,7 @@ observed mismatching version and accounting. Diagnostic class names are bounded
 to 256 bytes with an explicit truncation flag; source catalog names remain exact.
 
 The physics profile is the producer-backed bootstrap catalog and
-counted object framing documented in the [physics corpus](../../tests/fixtures/physics/README.md).
+counted object framing documented in the [physics corpus](../../../tests/fixtures/physics/README.md).
 The standalone physics corpus covers ordinary objectwise records. An unrelated
 key remains discoverable even when its object is unsupported.
 
@@ -141,7 +141,7 @@ The TTree class catalog also retains the admitted standard pointer/STL metadata
 declarations and raw ROOT schema-evolution rule strings needed by these files.
 Those declarations do not enable their payload codecs. Schema rules are never
 executed and never silently change the logical output. The
-[physics event corpus](../../tests/fixtures/physics_events/README.md) records exact
+[physics event corpus](../../../tests/fixtures/physics_events/README.md) records exact
 framing, producer expectations, traceable mutations and exclusions for the
 unsplit objectwise event profile.
 
@@ -165,7 +165,7 @@ report incomplete lookup when a link's name is unknown. Use
 unavailable targets retain their class, location, reason, and available source
 declaration. Snapshots and cloned loaded objects keep their file-owner budget
 charges and can be inspected after the reader is dropped. See the
-[UserInfo fixtures](../../tests/fixtures/ttree_user_info/README.md).
+[UserInfo fixtures](../../../tests/fixtures/ttree_user_info/README.md).
 
 ## Read TClonesArray layouts
 
@@ -237,11 +237,11 @@ nested variable element growth and reference graphs fail explicitly.
 Offsets, name arenas, element columns,
 metadata and old/new growth coexist under the file owner's budget, and retained
 batches remain valid after reader destruction. See the
-[dense collection corpus](../../tests/fixtures/clones_dense/README.md) for provenance,
+[dense collection corpus](../../../tests/fixtures/clones_dense/README.md) for provenance,
 independent ROOT readback and traceable failures. The
-[sparse corpus](../../tests/fixtures/clones_sparse/README.md) verifies serialized slot
+[sparse corpus](../../../tests/fixtures/clones_sparse/README.md) verifies serialized slot
 extent with fresh ROOT event state, including holes after dense events. The
-[memberwise corpus](../../tests/fixtures/clones_memberwise/README.md) verifies the
+[memberwise corpus](../../../tests/fixtures/clones_memberwise/README.md) verifies the
 bypass flag, action grouping and embedded frames independently with ROOT.
 
 Dense split `TClonesArray` branches for `TLorentzVector` 4 and `TVector3` 3
@@ -253,7 +253,7 @@ their entry boundaries differ. `PreparedRead::explain().branches()` lists these
 dependencies and `PreparedRead::transport()` reports `DecodeTransport::Split`.
 The qualified layout covers dense slot data and the
 persisted element members. Sparse split arrays and split output are outside
-this profile. See the [split clones corpus](../../tests/fixtures/clones_split/README.md).
+this profile. See the [split clones corpus](../../../tests/fixtures/clones_split/README.md).
 
 ## Encode physics, custom, and conventional classes
 
@@ -311,7 +311,7 @@ exact registrations with `DecoderRegistry::require_registration`. The encoder
 accepts static declarations for scalar members, bases and embedded objects with
 explicit child versions. Prepared plans retain those declarations or the source
 catalog under the file owner's budget. The
-[external consumer](../../tests/fixtures/custom_streamers/README.md) writes and reads a
+[external consumer](../../../tests/fixtures/custom_streamers/README.md) writes and reads a
 handwritten class whose two versions share a checksum but use different field
 orders. Each direction uses checked child dispatch and declares workspace
 through the context. Public codec traits support sequential `Rc` state.
@@ -336,7 +336,7 @@ plan writes bases and members in declaration order. The admitted writer profile
 allows up to two direct base or embedded child plans per class. The target registry
 resolves all child plans before bootstrap and keeps their declarations for
 finalization. The
-[conventional record fixture](../../tests/fixtures/conventional_records/README.md)
+[conventional record fixture](../../../tests/fixtures/conventional_records/README.md)
 qualifies standalone objects and unsplit TTree events with ROOT.
 
 ## Select split physics members
@@ -356,10 +356,10 @@ IDs and leaf layout identify candidate branches during discovery. Preparing
 a split selection checks its ancestry against StreamerInfo without adding a
 catalog dependency to ordinary scalar preparation. Requested split levels and dotted
 names do not establish the layout. The
-[split physics fixture](../../tests/fixtures/physics_split/README.md) records the
+[split physics fixture](../../../tests/fixtures/physics_split/README.md) records the
 actual branch hierarchy and basket indexes verified by ROOT.
 
-The [physics output qualification](../../tests/fixtures/physics_write/README.md)
+The [physics output qualification](../../../tests/fixtures/physics_write/README.md)
 records the tested output transport. The [writing guide](../guide/writing.md#combine-datasets-and-directories)
 covers coordinated output and path publication.
 
@@ -380,4 +380,4 @@ maximum encoded row size, basket offsets and indexes, and class declarations.
 Each occupied slot has its own object frame. A hole consumes only a presence
 byte. Object references, memberwise writing, and split writing fall outside
 this profile. Pinned ROOT readback verifies the bytes independently for
-[standalone collections and unsplit event fields](../../tests/fixtures/clones_write/README.md).
+[standalone collections and unsplit event fields](../../../tests/fixtures/clones_write/README.md).

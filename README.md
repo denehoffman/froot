@@ -1,11 +1,12 @@
 # froot
 
-froot reads and writes CERN ROOT files from Rust. Open a TTree or RNTuple,
-select the fields you need, and process them in batches. Write new ROOT files
-that C++ ROOT can reopen. The library runs without a CERN ROOT installation.
+froot reads and writes CERN ROOT files from Rust. Iterate over TTree and
+RNTuple entries or batches, skim datasets into new files, and read and
+write named objects such as histograms. The library runs without a CERN
+ROOT installation.
 
-See the [user guide](docs/guide/README.md) for common workflows and the
-[specialist reference](docs/reference/README.md) for supported layouts,
+See the [user guide](docs/book/guide/README.md) for common workflows and the
+[specialist reference](docs/book/reference/README.md) for supported layouts,
 custom codecs, and I/O guarantees. [Documentation index](docs/README.md)
 
 ## Installation
@@ -20,46 +21,35 @@ froot = { path = "../froot" }
 Rust 1.88 or later is required. The verified platform is x86-64 GNU/Linux.
 The default features enable all four supported read codecs. The bundled
 Zstandard and XZ builds need a native C toolchain.
-[Git dependencies, codec features, and source packaging](docs/guide/README.md#installation)
+[Git dependencies, codec features, and source packaging](docs/book/guide/README.md#installation)
 
 ## Quick example
 
-Write three integers to a TTree in memory, then reopen it and read the
-`value` column as an `i32` slice.
+Keep entries from a TTree whose `energy` branch exceeds a cut. The new
+tree gets its branch names and types from the input schema.
 
-```rust
-use froot::{io::MemorySource, FileWriter, ReadOptions, RootFile, WriteOptions};
-use std::io::Cursor;
-
+```rust,no_run
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut writer = FileWriter::new(
-        Cursor::new(Vec::new()),
-        b"events",
-        b"value",
-        WriteOptions::new(1 << 20, 128)?,
-    )
-    .map_err(|failure| failure.error)?;
-    writer.append(&[10, 20, 30])?;
-    let finished = writer.finish().map_err(|failure| failure.error)?;
+    let input = froot::open("run.root")?;
+    let events = input.tree("events")?;
+    let mut output = froot::create("selected.root")?;
+    let mut selected = output.create_tree("events", events.schema())?;
 
-    let source = MemorySource::new(finished.destination.into_inner());
-    let file = RootFile::from_source(source, ReadOptions::with_budget(1 << 20)?)?;
-    let keys = file.key_catalog();
-    let key = keys.key_latest(b"events")?.ok_or("missing tree")?;
-    let tree = file.open_tree(&key)?;
-    let field = tree.schema().field_named(b"value")?.ok_or("missing field")?;
-    let plan = tree.prepare(&field)?;
-    let mut reader = plan.reader(0..tree.entries(), 128, 4096)?;
-
-    for batch in reader.batches() {
-        println!("{:?}", batch?.column(&field)?.as_i32()?);
+    for row in events.rows()? {
+        let row = row?;
+        if row.get::<f64>("energy")? > 10.0 {
+            selected.append(&row)?;
+        }
     }
+
+    output.finish()?;
     Ok(())
 }
 ```
 
-For a file on disk, start with `RootFile::open`.
-[Reading guide](docs/guide/reading.md) · [Writing guide](docs/guide/writing.md)
+For a single branch, iterate directly over `events.branch::<f64>("energy")?`
+or call `batches()` for slices. RNTuple uses `field::<T>(name)` for the
+same operations. [Iteration guide](docs/book/guide/iteration.md) · [Writing guide](docs/book/guide/writing.md)
 
 ## Development
 

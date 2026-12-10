@@ -1,6 +1,157 @@
 # Writing ROOT files
 
-## Write a scalar TTree
+Start a local output file with `froot::create(path)`. Declare datasets and
+objects, then call `finish()` to publish the completed file. The default
+policy protects an existing destination.
+
+## Keep selected TTree entries
+
+Pass the input schema to the output file to declare a tree. A normal Rust
+loop can apply several cuts, calculate derived values, and track counts
+before appending an accepted row. Append order determines the entry order
+in the output file.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let input = froot::open("run.root")?;
+let source = input.tree("events")?;
+let mut output = froot::create("skim.root")?;
+let mut skim = output.create_tree("events", source.schema())?;
+for row in source.rows()? {
+    let row = row?;
+    if row.get::<f64>("energy")? > 10.0 {
+        skim.append(&row)?;
+    }
+}
+output.finish()?;
+# Ok(())
+# }
+```
+
+A skim supports primitive scalars, fixed-size primitive arrays, and
+counted primitive arrays with their stored counters. An unsupported
+branch produces a setup error with the branch name. An incomplete row
+cannot fill a declared tree. You can finish a file with zero accepted
+rows and reopen the tree with its declared branches. The default file
+writer protects an existing destination, and publication happens in
+`output.finish()`.
+
+## Keep selected RNTuple entries
+
+Use `input.rntuple(name)` and `output.create_rntuple(name, source.schema())`
+with the same selection loop. The writer derives native fields, fixed
+arrays, records, collections, strings, optionals, and variants when their
+shapes have a supported writable layout.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let input = froot::open("run.root")?;
+let source = input.rntuple("hits")?;
+let mut output = froot::create("skim.root")?;
+let mut skim = output.create_rntuple("hits", source.schema())?;
+for row in source.rows()? {
+    let row = row?;
+    if row.get::<i32>("event")? > 10 {
+        skim.append(&row)?;
+    }
+}
+output.finish()?;
+# Ok(())
+# }
+```
+
+The declared schema covers main entries. Linked attributes have their own
+entry ranges and require explicit remapping for a filtered dataset.
+
+## Write inside a directory
+
+Call `create_directory(name)` to declare a child, then use `directory(name)`
+to revisit it. Navigate one level at a time using each child's stored name.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let input = froot::open("run.root")?;
+let events = input.directory("analysis")?.directory("runs")?.tree("events")?;
+
+let mut output = froot::create("skim.root")?;
+output.create_directory("analysis")?.create_directory("runs")?;
+let mut skim = output.directory("analysis")?.directory("runs")?
+    .create_tree("events", events.schema())?;
+for row in events.rows()? {
+    skim.append(&row?)?;
+}
+output.finish()?;
+# Ok(())
+# }
+```
+
+A writable directory and any dataset writer borrowed from it use the same
+open file. Use `handle.reborrow()` when making several declarations through
+one directory handle.
+
+## Write a named object
+
+Call `write_object(name, &value)` at the file root or on a writable
+directory. Use a value loaded from an input file or construct a new one.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use froot::TObjString;
+
+let input = froot::open("run.root")?;
+let analysis = input.directory("analysis")?;
+let label = analysis.object::<TObjString>("label")?;
+
+let mut output = froot::create("notes.root")?;
+output.create_directory("analysis")?.write_object("label_copy", &label)?;
+output.write_object("status", &TObjString::new("passed"))?;
+output.finish()?;
+# Ok(())
+# }
+```
+
+The string keeps its exact stored bytes. The output key name can differ
+from both the original key name and the string contents.
+
+## Read and write a TH1D histogram
+
+Read a histogram with `object::<Th1D>(name)`, or construct one from
+strictly increasing bin edges and regular bin contents. Use
+`from_regular_bins(min, max, bins)` to declare uniform binning.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use froot::Th1D;
+
+let input = froot::open("run.root")?;
+let histogram = input.directory("plots")?.object::<Th1D>("pt")?;
+let selected = Th1D::from_bins([0.0, 1.0, 2.5], [3.0, 8.0])?
+    .with_name_title("selected", "Selected events")
+    .with_x_title("pT");
+
+let mut output = froot::create("histograms.root")?;
+let mut plots = output.create_directory("plots")?;
+plots.write_object("pt", &histogram)?;
+plots.write_object("selected", &selected)?;
+output.finish()?;
+# Ok(())
+# }
+```
+
+`bins()` returns the regular bins. `with_flow_bins()` includes underflow
+first and overflow last. `sumw2()` returns stored squared errors in that
+same order when ROOT wrote an explicit error array. Newly constructed
+values start with zero flow bins and can supply them with `with_flows`.
+Use `with_sumw2` to add a complete squared-error array.
+Construction from bin contents starts with zero entries and fill statistics.
+Reading and copying an existing histogram preserves its stored statistics.
+
+The supported ROOT layout includes regular and variable X binning,
+axis titles, and the original histogram statistics and drawing properties.
+Histograms with fill buffers, attached functions, or axis labels produce
+an unsupported-layout error.
+
+## Declare a scalar TTree in a supplied destination
 
 The scalar writer creates one fixed-schema scalar TTree in an
 owned or exclusively borrowed, initially empty `Write + Seek` destination.
@@ -34,7 +185,7 @@ Reader columns expose typed accessors such as `as_u64` and `as_f32`, and
 `as_primitive` exposes the same borrowed slice with its type. Integer widths,
 signedness, and ordinary float bits are preserved through each direction.
 
-## Write a scalar RNTuple
+## Declare a scalar RNTuple in a supplied destination
 
 Use `RNTupleWriter` for an RNTuple-only file. The [RNTuple reference](../reference/rntuple.md)
 covers composite schemas, streamed fields, and linked attributes.
@@ -64,9 +215,9 @@ All targets share its memory limit and directory catalog. Use `add_rntuple`
 with `RNTupleWriteTarget` to declare the fields and page and cluster targets.
 `append_rntuple` accepts native or streamed columns in declaration order.
 Use `create_rntuple_attribute_set` and `append_rntuple_attribute` for linked
-attribute ranges, and `set_user_info` for tree-owned metadata. Read either
-dataset through its directory's `open_tree` or `open_rntuple` method.
-[Mixed-file verification](../../tests/fixtures/mixed_rntuple_writer/README.md)
+attribute ranges, and `set_user_info` for tree-owned metadata. Open either
+dataset from the finished file by name with `tree` or `rntuple`.
+[Mixed-file verification](../../../tests/fixtures/mixed_rntuple_writer/README.md)
 The writer rejects duplicate names within a directory by default. Use
 `KeyCycle::Next` for one higher than the greatest existing cycle or
 `KeyCycle::Exact` for a specific free positive cycle. Names are literal bytes
@@ -98,12 +249,11 @@ assert_eq!(finished.entries(&summary)?, 1);
 # }
 ```
 
-## Publish a file on disk
+## Set publication and durability policies
 
-Use `PathWriter` to publish a completed file at a filesystem path. It exposes
-the coordinated writer's tree, RNTuple, object, and directory operations. `finish`
-completes and flushes the file in private sibling staging before publishing the
-final pathname. The default policy keeps any existing target, including one
+Use `PathWriter::create(path, options)` to set filesystem publication options.
+`finish` completes and flushes the file in sibling staging before publishing
+the final pathname. The default policy keeps any existing target, including one
 created concurrently. Select `ReplacePolicy::ReplaceExisting` to let readers
 opening the path switch atomically from the old file to the completed file.
 
@@ -209,7 +359,7 @@ standalone object. For writes, register a row limit with
 `EncoderRegistry::register_lorentz_vector` and select
 `EncodeTarget::objectwise(b"vector<TLorentzVector>", 6)`. Pass shared record
 columns to `append_records` or a standalone record to `write_object`. See the
-[pinned ROOT vector fixture](../../tests/fixtures/ttree_lorentz_vectors/README.md).
+[pinned ROOT vector fixture](../../../tests/fixtures/ttree_lorentz_vectors/README.md).
 
 Read `std::string`, `TString`, and ordinary ROOT `/C` leaves with
 `Column::as_bytes`, `EventRow::bytes`, or the standalone record byte view.

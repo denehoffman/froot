@@ -1,8 +1,8 @@
 # User guide
 
-froot works with finalized ROOT files and writes new TTree and embedded
-RNTuple datasets. Use the [README example](../../README.md#quick-example)
-for a complete in-memory round trip.
+Use `froot::open` to read a local ROOT file and `froot::create` to write
+a new one. The quick example shows how to skim a TTree to disk using its
+original schema. [Quick example](../../../README.md#quick-example)
 
 ## Installation
 
@@ -42,7 +42,7 @@ zlib support, use `default-features = false, features = ["zlib"]` in the
 dependency specification. With all codec features disabled, reading a
 compressed payload that needs one of them returns an unsupported error.
 The bundled Zstandard and XZ libraries require a native C toolchain on the
-qualified platform. [Codec build profiles](../../tests/fixtures/codec_profiles/README.md)
+qualified platform. [Codec build profiles](../../../tests/fixtures/codec_profiles/README.md)
 
 ### Nix
 
@@ -52,11 +52,13 @@ for fixture generation and readback.
 
 ## Common workflows
 
-1. [Read a file](reading.md) to inspect keys, select TTree or RNTuple
-   fields, and process batches.
-2. [Write a file](writing.md) to declare a schema, append values, and
-   finalize a new ROOT file.
-3. [Check compatibility](../reference/README.md#compatibility-and-evidence)
+1. [Open a file](reading.md) to inspect keys, navigate directories, and
+   read a named object.
+2. [Iterate over a TTree or RNTuple](iteration.md) to read rows, a single
+   branch or field, or batches of selected data.
+3. [Write a file](writing.md) to skim a dataset, write named objects, and
+   publish a finished ROOT file.
+4. [Check compatibility](../reference/README.md#compatibility-and-evidence)
    for supported class versions, physical layouts, and codec boundaries.
 
 Use the [specialist reference](../reference/README.md) for typed
