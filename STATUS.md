@@ -1,6 +1,6 @@
 # froot project status
 
-Status as of December 9, 2026, at revision `cfb5e65`.
+Status as of December 10, 2026.
 
 ## Implemented
 
@@ -29,9 +29,9 @@ reference, and rustdoc holds the API reference. Hosting is undecided. The
 README discloses that Codex wrote most of the implementation and documentation.
 [README](README.md) · [Documentation index](docs/README.md)
 
-## GlueX compatibility check on `ernest`
+## Initial GlueX compatibility check on `ernest`
 
-The check used 12 event-file headers across four run periods and three sample
+The check at revision `cfb5e65` used 12 event-file headers across four run periods and three sample
 types, four polarization files, and small controls written with ROOT 6.40.04.
 Event and histogram contents stayed on `ernest`. The temporary files were removed
 after the check.
@@ -50,7 +50,7 @@ The six-branch result verifies the scalar skim workflow, and the 150-branch
 result verifies schema discovery up to row-scan preparation.
 [File header version check](src/container.rs#L55)
 
-## Remaining work
+## Follow-up compatibility checks
 
 The [downstream integration plan](docs/research/downstream-integration-plan.md)
 combines these findings with the laddu and gluex-rs investigations.
@@ -80,15 +80,33 @@ flow bins, and entry counts matched. The input class profiles were
 `TH1D` v2 and v3, with `TH1` v8 and `TAttMarker` v2. All original inputs
 and sample outputs stayed on ernest.
 
-1. **Qualify broader historical production coverage.** Compare the full
-   downstream Analysis and Thrown Tree workflows across data and Monte
-   Carlo samples and multiple run periods.
-2. **Skim the complete GlueX TTree.** Qualify the production object branches
-   and check that the full skim preserves branch names, types, and values.
+A second bounded production check covered 12 original files across f18, s17,
+s18, and s20. The real data used ROOT 6.24.04 and 6.32.20, and the two Monte
+Carlo samples used 6.32.20. froot projected every branch of the Analysis and
+Thrown Trees for the first and last eight entries per file. ROOT independently
+matched 55,921 primitive values with their stored types, 12,693 vectors
+including the contents of `TClonesArray` branches, and 454 stored map pairs
+across the files. The map comparison counted each file once. The comparison
+included array lengths and order and preserved exact integer and floating
+point values.
 
-Full C++ ROOT compatibility is broader than the GlueX workflow. The
-qualified scope covers selected class versions and storage layouts on
-x86-64 GNU/Linux. Wider parity requires coverage for more historical
-layouts, C++ streamer behavior, object reference graphs, and existing-file
-updates. The controlled performance calibration is deferred and the release
-performance gates remain open. [Release qualification](docs/research/release-qualification.md)
+The default codec profile supports 64-bit x86 and Arm on Linux, macOS, and
+Windows. The Linux suite passed with all codecs and with codecs disabled.
+Windows x86-64 GNU and Apple Silicon cross-checks passed with zlib and LZ4.
+Native runs on those two operating systems remain pending.
+
+## Remaining work
+
+- **Skim a complete GlueX TTree.** Source-schema skims support primitive
+  branches and admitted UserInfo objects. A full GlueX skim also needs mixed
+  scalar and object branches and copying its UserInfo maps and lists.
+- **Finish release adoption.** The audited XZ backend and oxyroot require
+  different native packages with the same Cargo `links` value. The
+  combined build works with froot features `zlib,lz4,zstd`. A build with froot
+  XZ enabled needs one native provider or a coordinated oxyroot removal.
+  Native cross-platform qualification and controlled performance calibration
+  remain open.
+  [Release qualification](docs/research/release-qualification.md)
+
+Wider C++ ROOT parity requires more historical class layouts, custom C++
+streamer behavior, object reference graphs, and existing-file updates.

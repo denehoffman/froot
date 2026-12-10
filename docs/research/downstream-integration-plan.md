@@ -45,6 +45,9 @@ Production backend switches still need workflow-level parity and a release
 profile. The bounded ernest follow-up read 133 branches of an original
 wide-offset 6.24.04 Analysis Tree and verified a projected skim in C++ ROOT.
 It also round-tripped all 17 original polarization histograms from 6.16.00
-and 6.26.06 files. Broader production workflow parity, full object-branch
-skimming, and release distribution remain open.
+and 6.26.06 files. A second pass compared every branch across the first and
+last eight entries per original file, with data, accepted Monte Carlo, and
+generated Monte Carlo from four run periods. C++ ROOT matched the types and values of
+primitive leaves, vector collections, and the stored string map pairs.
+Full object-branch skimming and release distribution remain open.
 [Project status](../../STATUS.md)
