@@ -160,11 +160,18 @@ determines the logical width of `Long_t`.
 
 Use `entry.string_map()` for a byte-counted version-1, -2, or -3 `TMap`
 whose objects are strings and `entry.string_list()` for a nested version-5
-`TList` of strings. Both views retain the serialized order and any stored
+`TList` of strings. Use `entry.string_list_map()` for a map of string keys to
+string lists, including GlueX `DecayProductMap`. These views retain the serialized order and any stored
 collection name. Version-1 maps have an empty name. Map pairs expose byte
 slices for keys and values, and list entries also expose their link options.
 A null object is exposed as `None`. References to admitted string objects
 resolve to the same stored bytes. [ROOT TMap streamer](https://root.cern.ch/doc/v640/TMap_8cxx_source.html)
+
+When copying a tree's UserInfo, froot writes these string collections as
+version-3 maps and version-5 lists. It preserves null links, repeated keys,
+stored names, string identities, and list options. A collection containing
+another object type causes the copy to fail before replacing any previously
+accepted metadata. You can still copy the other links by position.
 
 `find_all_named()` yields matching links in stored order, including aliases.
 `find_unique_named()` returns an error for duplicate names. Both operations

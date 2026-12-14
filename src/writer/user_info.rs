@@ -1,3 +1,4 @@
+mod collections;
 use super::{
     FileWriter, WriteError, compressed,
     encode::{self, Counter, Encoder},
@@ -8,6 +9,7 @@ use crate::{
     MemoryBudget, ObjectAvailability, PreparedEncoder, RecordView, ScalarValue, UserInfo,
     UserInfoEntry, resources::BudgetArray,
 };
+use collections::{Item, References, Tag};
 use std::{
     io::{self, Cursor, Seek, Write},
     rc::Rc,
@@ -535,36 +537,19 @@ impl Snapshot {
                 "too many UserInfo links",
             ));
         }
-        let mut tags = BudgetArray::filled(budget, input.target_slots(), 0u32, 0)?;
         let mut objects = BudgetArray::empty_slots(budget, input.target_slots())?;
-        let mut originals = 0;
         for position in 0..input.len() {
             let link = input.link(position)?;
             validate_string(link.option, true)?;
             let output = &mut objects.as_mut_slice()[link.index];
             if output.is_none() {
-                *output = Some(match link.target {
-                    LinkTarget::Built(target) => target.bind(budget, registry)?,
-                    LinkTarget::Loaded(entry) => match entry.object() {
-                        ObjectAvailability::Available(object) => {
-                            BoundObject::from_loaded(budget, registry, object, true)?
-                        }
-                        ObjectAvailability::Unavailable(object) => {
-                            return Err(Error::new(
-                                ErrorKind::Unsupported,
-                                "required UserInfo copy target is unavailable",
-                                object.tree_key_offset(),
-                                0,
-                            ));
-                        }
-                    },
-                });
-                originals += 1;
+                *output = Some(Item::bind(link, budget, registry)?);
             }
         }
         let declarations = bind_declarations(budget, objects.as_slice(), profile, extra)?;
         let mut counter = Counter::default();
-        let size = encode_info(
+        let mut tags = collections::tags(budget, objects.as_slice())?;
+        let (size, alias_count) = encode_info(
             &mut counter,
             input,
             objects.as_slice(),
@@ -572,8 +557,7 @@ impl Snapshot {
             None,
         )?;
         let mut bytes = budget.allocate_buffer(size)?;
-        let mut aliases = BudgetArray::filled(budget, input.len() - originals, 0u32, 0)?;
-        tags.as_mut_slice().fill(0);
+        let mut aliases = BudgetArray::filled(budget, alias_count, 0u32, 0)?;
         let mut sink = Cursor::new(bytes.as_mut_slice());
         encode_info(
             &mut sink,
@@ -613,7 +597,7 @@ impl Snapshot {
 
 fn bind_declarations(
     budget: &MemoryBudget,
-    objects: &[Option<BoundObject<'_>>],
+    objects: &[Option<Item<'_>>],
     profile: metadata::Profile,
     extra: &[Option<&'static metadata::Class>],
 ) -> Result<Option<multi::Declarations>, Error> {
@@ -673,10 +657,11 @@ fn validate_properties(properties: UserInfoProperties) -> Result<(), Error> {
 fn encode_info<W: Write + Seek>(
     sink: &mut W,
     input: SnapshotInput<'_>,
-    objects: &[Option<BoundObject<'_>>],
-    tags: &mut [u32],
-    mut aliases: Option<&mut [u32]>,
-) -> Result<usize, Error> {
+    objects: &[Option<Item<'_>>],
+    tags: &mut [Tag],
+    aliases: Option<&mut [u32]>,
+) -> Result<(usize, usize), Error> {
+    let mut refs = References::new(tags, aliases);
     let mut e = Encoder {
         sink,
         pos: 0,
@@ -692,22 +677,8 @@ fn encode_info<W: Write + Seek>(
         for position in 0..input.len() {
             let InfoLink { index, option, .. } =
                 input.link(position).expect("validated UserInfo link");
-            if tags[index] == 0 {
-                let item = objects[index].as_ref().expect("bound UserInfo target");
-                let (target, tag) = e.object(item.class.name)?;
-                tags[index] = tag;
-                item.emit(&mut e)?;
-                e.end_frame(target)?;
-            } else {
-                if let Some(refs) = aliases.as_mut() {
-                    let (first, rest) = std::mem::take(refs)
-                        .split_first_mut()
-                        .expect("measured alias count");
-                    *first = e.pos as u32;
-                    *refs = rest;
-                }
-                e.u32(tags[index])?;
-            }
+            let item = objects[index].as_ref().expect("bound UserInfo target");
+            item.emit(&mut e, &mut refs)?;
             e.string(option)?;
         }
         e.end_frame(list)?;
@@ -719,7 +690,7 @@ fn encode_info<W: Write + Seek>(
             "UserInfo exceeds ROOT object framing",
         )
     })?;
-    Ok(e.pos as usize)
+    Ok((e.pos as usize, refs.count))
 }
 
 fn tobject<W: Write + Seek>(

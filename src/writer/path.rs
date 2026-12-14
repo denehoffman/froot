@@ -278,6 +278,20 @@ impl TreeSkim<'_> {
             .copy_user_info(&self.dataset, Some(source), &EncoderRegistry::standard())
     }
 
+    /// Copy selected UserInfo links in the supplied order, preserving shared targets.
+    pub fn copy_user_info_selected(
+        &mut self,
+        source: &UserInfo,
+        positions: &[usize],
+    ) -> Result<(), WriteError> {
+        self.writer.writer.copy_user_info_selected(
+            &self.dataset,
+            source,
+            positions,
+            &EncoderRegistry::standard(),
+        )
+    }
+
     /// Append one complete row. Its stored names, types and shapes must match.
     pub fn append(&mut self, row: &crate::ScanRow) -> Result<(), WriteError> {
         self.writer.writer.append_tree_row(&self.dataset, row)
@@ -290,7 +304,7 @@ impl TreeSkim<'_> {
             .append_scalar_columns(&self.dataset, columns)
     }
 
-    /// Append aligned scalar and counted columns in branch declaration order.
+    /// Append aligned scalar, counted and object columns in branch declaration order.
     pub fn append_branch_columns(
         &mut self,
         columns: &[TreeBranchValues<'_>],

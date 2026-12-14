@@ -5,25 +5,57 @@ pub(super) enum StringCollection {
     List(StringList),
 }
 
+#[derive(Clone, Copy)]
+struct StoredString {
+    position: usize,
+    status: (u32, u32),
+    value: Span,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct StringTarget<'a> {
+    pub position: usize,
+    pub status: (u32, u32),
+    pub value: &'a [u8],
+}
+
+impl StoredString {
+    fn target(self, bytes: &[u8]) -> StringTarget<'_> {
+        StringTarget {
+            position: self.position,
+            status: self.status,
+            value: self.value.bytes(bytes),
+        }
+    }
+}
+
+pub(crate) enum CollectionTarget<'a> {
+    String(StringTarget<'a>),
+    List(usize, UserInfoStringList<'a>),
+}
+
 pub(super) struct StringMap {
+    status: (u32, u32),
     name: Span,
     pairs: BudgetArray<Pair>,
+    lists: Option<BudgetArray<Option<(usize, StringList)>>>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct Pair {
-    key: Option<Span>,
-    value: Option<Span>,
+    key: Option<StoredString>,
+    value: Option<StoredString>,
 }
 
 pub(super) struct StringList {
+    status: (u32, u32),
     name: Span,
     elements: BudgetArray<Element>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct Element {
-    value: Option<Span>,
+    value: Option<StoredString>,
     option: Span,
 }
 
@@ -32,6 +64,37 @@ struct Element {
 pub struct UserInfoStringMap<'a> {
     source: &'a StringMap,
     bytes: &'a [u8],
+}
+
+/// A TMap with string keys and nested string lists, such as DecayProductMap.
+#[derive(Clone, Copy)]
+pub struct UserInfoStringListMap<'a>(pub(super) UserInfoStringMap<'a>);
+
+/// One stored string key and its list of string values.
+#[derive(Clone, Copy)]
+pub struct UserInfoStringListPair<'a> {
+    pub key: Option<&'a [u8]>,
+    pub value: Option<UserInfoStringList<'a>>,
+}
+
+impl<'a> UserInfoStringListMap<'a> {
+    pub fn name_bytes(self) -> &'a [u8] {
+        self.0.name_bytes()
+    }
+
+    pub fn pairs(self) -> impl ExactSizeIterator<Item = UserInfoStringListPair<'a>> {
+        let lists = self.0.source.lists.as_ref().expect("list values");
+        self.0
+            .source
+            .pairs
+            .as_slice()
+            .iter()
+            .zip(lists.as_slice())
+            .map(move |(pair, list)| UserInfoStringListPair {
+                key: pair.key.map(|item| item.value.bytes(self.0.bytes)),
+                value: list.as_ref().map(|(_, list)| list.view(self.0.bytes)),
+            })
+    }
 }
 
 /// The byte-exact key and value of a TMap link.
@@ -69,14 +132,41 @@ impl<'a> UserInfoStringMap<'a> {
         self.source.name.bytes(self.bytes)
     }
 
+    pub(crate) fn status(self) -> (u32, u32) {
+        self.source.status
+    }
+
+    pub(super) fn has_lists(self) -> bool {
+        self.source.lists.is_some()
+    }
+
+    pub(crate) fn targets(self) -> impl Iterator<Item = Option<CollectionTarget<'a>>> {
+        let string = move |s: StoredString| CollectionTarget::String(s.target(self.bytes));
+        self.source
+            .pairs
+            .as_slice()
+            .iter()
+            .enumerate()
+            .flat_map(move |(index, pair)| {
+                let value = if let Some(lists) = &self.source.lists {
+                    lists.as_slice()[index]
+                        .as_ref()
+                        .map(|(at, list)| CollectionTarget::List(*at, list.view(self.bytes)))
+                } else {
+                    pair.value.map(string)
+                };
+                [pair.key.map(string), value]
+            })
+    }
+
     pub fn pairs(self) -> impl ExactSizeIterator<Item = UserInfoStringPair<'a>> {
         self.source
             .pairs
             .as_slice()
             .iter()
             .map(move |pair| UserInfoStringPair {
-                key: pair.key.map(|span| span.bytes(self.bytes)),
-                value: pair.value.map(|span| span.bytes(self.bytes)),
+                key: pair.key.map(|item| item.value.bytes(self.bytes)),
+                value: pair.value.map(|item| item.value.bytes(self.bytes)),
             })
     }
 }
@@ -95,13 +185,26 @@ impl<'a> UserInfoStringList<'a> {
         self.source.name.bytes(self.bytes)
     }
 
+    pub(crate) fn status(self) -> (u32, u32) {
+        self.source.status
+    }
+
+    pub(crate) fn targets(self) -> impl Iterator<Item = (Option<StringTarget<'a>>, &'a [u8])> {
+        self.source.elements.as_slice().iter().map(move |link| {
+            (
+                link.value.map(|item| item.target(self.bytes)),
+                link.option.bytes(self.bytes),
+            )
+        })
+    }
+
     pub fn entries(self) -> impl ExactSizeIterator<Item = UserInfoStringElement<'a>> {
         self.source
             .elements
             .as_slice()
             .iter()
             .map(move |link| UserInfoStringElement {
-                value: link.value.map(|span| span.bytes(self.bytes)),
+                value: link.value.map(|item| item.value.bytes(self.bytes)),
                 option: link.option.bytes(self.bytes),
             })
     }
@@ -113,11 +216,12 @@ pub(super) fn read_map(
     budget: &MemoryBudget,
 ) -> Result<StringMap, Error> {
     let (version, mut frame) = body.frame_any()?;
+    let mut status = (0, 0);
     let name = match version {
         1 => Span::default(),
         2 => Span::of(frame.string()?, frame.bytes),
         3 => {
-            frame.tobject()?;
+            status = frame.tobject_status()?;
             Span::of(frame.string()?, frame.bytes)
         }
         _ => return Err(frame.unsupported("UserInfo TMap version")),
@@ -127,13 +231,37 @@ pub(super) fn read_map(
         return Err(frame.bad("TMap pair count exceeds its frame"));
     }
     let mut pairs = BudgetArray::filled(budget, count, Pair::default(), frame.origin())?;
-    for pair in pairs.as_mut_slice() {
+    let mut lists = None;
+    let mut has_strings = false;
+    for (index, pair) in pairs.as_mut_slice().iter_mut().enumerate() {
         pair.key = read_string(&mut frame, map)?;
-        pair.value = read_string(&mut frame, map)?;
+        let (at, pointer) = resolve(&mut frame, map)?;
+        if let Pointer::Object {
+            class: b"TList",
+            body,
+        } = pointer
+        {
+            if lists.is_none() {
+                lists = Some(BudgetArray::empty_slots(budget, count)?);
+            }
+            lists.as_mut().expect("list slots").as_mut_slice()[index] =
+                Some((at, read_list(body, map, budget)?));
+        } else {
+            pair.value = string_body(&frame, at, pointer)?;
+            has_strings |= pair.value.is_some();
+        }
+    }
+    if has_strings && lists.is_some() {
+        return Err(frame.unsupported("mixed string and list map values"));
     }
     frame.finish()?;
     body.finish()?;
-    Ok(StringMap { name, pairs })
+    Ok(StringMap {
+        name,
+        pairs,
+        lists,
+        status,
+    })
 }
 
 pub(super) fn read_list(
@@ -145,7 +273,7 @@ pub(super) fn read_list(
     if version != 5 {
         return Err(frame.unsupported("nested UserInfo TList version"));
     }
-    frame.tobject()?;
+    let status = frame.tobject_status()?;
     let name = Span::of(frame.string()?, frame.bytes);
     let count = frame.count()?;
     if count > frame.remaining() / 5 {
@@ -158,18 +286,37 @@ pub(super) fn read_list(
     }
     frame.finish()?;
     body.finish()?;
-    Ok(StringList { name, elements })
+    Ok(StringList {
+        name,
+        elements,
+        status,
+    })
 }
 
-fn read_string(input: &mut Wire<'_>, map: &mut ObjectMap) -> Result<Option<Span>, Error> {
+fn read_string(input: &mut Wire<'_>, map: &mut ObjectMap) -> Result<Option<StoredString>, Error> {
+    let (at, pointer) = resolve(input, map)?;
+    string_body(input, at, pointer)
+}
+
+fn resolve<'a>(input: &mut Wire<'a>, map: &mut ObjectMap) -> Result<(usize, Pointer<'a>), Error> {
+    let mut position = input.at;
     let pointer = match input.pointer(map)? {
         Pointer::Reference(at) => {
+            position = at;
             let mut target = Wire::new(input.bytes, input.origin());
             target.at = at;
             target.pointer(map)?
         }
         pointer => pointer,
     };
+    Ok((position, pointer))
+}
+
+fn string_body(
+    input: &Wire<'_>,
+    position: usize,
+    pointer: Pointer<'_>,
+) -> Result<Option<StoredString>, Error> {
     match pointer {
         Pointer::Null => Ok(None),
         Pointer::Object {
@@ -180,12 +327,16 @@ fn read_string(input: &mut Wire<'_>, map: &mut ObjectMap) -> Result<Option<Span>
             if version != 1 {
                 return Err(frame.unsupported("UserInfo collection TObjString version"));
             }
-            frame.tobject()?;
+            let status = frame.tobject_status()?;
             let bytes = frame.string()?;
             let span = Span::of(bytes, frame.bytes);
             frame.finish()?;
             body.finish()?;
-            Ok(Some(span))
+            Ok(Some(StoredString {
+                position,
+                status,
+                value: span,
+            }))
         }
         _ => Err(input.unsupported("UserInfo collection object class")),
     }

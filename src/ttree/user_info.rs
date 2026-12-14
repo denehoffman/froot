@@ -6,9 +6,11 @@ use crate::{
 };
 
 mod strings;
+pub(crate) use strings::CollectionTarget;
 use strings::StringCollection;
 pub use strings::{
-    UserInfoStringElement, UserInfoStringList, UserInfoStringMap, UserInfoStringPair,
+    UserInfoStringElement, UserInfoStringList, UserInfoStringListMap, UserInfoStringListPair,
+    UserInfoStringMap, UserInfoStringPair,
 };
 
 pub(super) struct Location {
@@ -199,6 +201,10 @@ impl<'a> UserInfoEntry<'a> {
         self.info.data.links.as_slice()[self.position]
     }
 
+    pub(crate) fn target_position(self) -> usize {
+        self.target().position
+    }
+
     pub(crate) fn target_index(self) -> usize {
         self.link().target
     }
@@ -214,7 +220,7 @@ impl<'a> UserInfoEntry<'a> {
     /// Literal naming bytes from the target's admitted class semantics.
     /// A TObjString uses its string payload as its name.
     pub fn name_bytes(self) -> Option<&'a [u8]> {
-        if let Some(map) = self.string_map() {
+        if let Some(map) = self.collection_map() {
             return Some(map.name_bytes());
         }
         if let Some(list) = self.string_list() {
@@ -231,6 +237,17 @@ impl<'a> UserInfoEntry<'a> {
 
     /// Return the stored TMap when its keys and values are strings or null links.
     pub fn string_map(self) -> Option<UserInfoStringMap<'a>> {
+        self.collection_map().filter(|map| !map.has_lists())
+    }
+
+    /// A string-keyed TMap with string-list values, including GlueX DecayProductMap.
+    pub fn string_list_map(self) -> Option<UserInfoStringListMap<'a>> {
+        self.collection_map()
+            .filter(|map| map.has_lists())
+            .map(UserInfoStringListMap)
+    }
+
+    pub(crate) fn collection_map(self) -> Option<UserInfoStringMap<'a>> {
         match self.target().strings.as_ref()? {
             StringCollection::Map(map) => Some(map.view(self.info.raw())),
             StringCollection::List(_) => None,

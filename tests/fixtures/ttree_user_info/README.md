@@ -36,6 +36,13 @@ against `manifest.json`. It also generates raw and zlib files with the Rust
 writer and verifies their event values and UserInfo through ROOT. Run `--check`
 for the ROOT-free manifest and file hash check.
 
+The synthetic `decay-map.root` contains a string-keyed map with two references
+to one nested string list and a second list sharing one of its two equal strings.
+Run `root -l -b -q 'make_decay_map.C("decay-map.root")'` with ROOT 6.40.00.
+The checked-in file has SHA-256
+`e634f758bcc638596576d0f0ff18c4ea937c4c1b23476c967d7b4eb159278bb0`.
+The path writer tests and `../path_writer/verify_mixed.C` check the copy.
+
 The same oracle independently checks semantic copies of the UserInfo lists and
 of the named keys in `../root_keys/directories.root`. It checks exact cycles
 and KEEP status, separate key and payload titles, converted physics class

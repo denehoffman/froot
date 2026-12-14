@@ -546,6 +546,134 @@ fn schema_tree_skim_preserves_user_info_and_aliases_across_baskets() {
     }
 }
 
+#[test]
+fn skim_copies_string_collections_with_fresh_shared_references() {
+    let directory = TestDirectory::new();
+    let file = froot::open("tests/fixtures/ttree_user_info/string-map.root").unwrap();
+    let tree = file.tree("events").unwrap();
+    let info = tree.load_user_info().unwrap().unwrap();
+    let row = tree.rows().unwrap().next().unwrap().unwrap();
+    let path = directory.0.join("collections.root");
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    for (name, selection) in [("forward", [0, 2]), ("reverse", [2, 0])] {
+        let mut skim = output.create_tree(name, tree.schema()).unwrap();
+        skim.copy_user_info_selected(&info, &selection).unwrap();
+        // The remaining mixed-class map cannot replace a valid snapshot.
+        assert_eq!(
+            skim.copy_user_info(&info).unwrap_err().kind,
+            ErrorKind::Unsupported
+        );
+        for _ in 0..35 {
+            skim.append(&row).unwrap();
+        }
+    }
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+
+    let file = froot::open(&path).unwrap();
+    for (name, map_at) in [("forward", 0), ("reverse", 1)] {
+        let tree = file.tree(name).unwrap();
+        assert_eq!(tree.entries(), 35);
+        let copy = tree.load_user_info().unwrap().unwrap();
+        assert_eq!(copy.len(), 2);
+        let map = copy.entry(map_at).unwrap().string_map().unwrap();
+        let list = copy.entry(1 - map_at).unwrap().string_list().unwrap();
+        assert_eq!(map.name_bytes(), b"PositionToPIDMap");
+        assert_eq!(list.name_bytes(), b"ParticleNameList");
+        assert!(
+            map.pairs()
+                .eq(info.entry(0).unwrap().string_map().unwrap().pairs())
+        );
+        assert!(
+            list.entries()
+                .eq(info.entry(2).unwrap().string_list().unwrap().entries())
+        );
+        let shared = list.entries().next().unwrap().value.unwrap();
+        assert!(
+            map.pairs()
+                .filter_map(|p| p.value)
+                .all(|s| std::ptr::eq(s, shared))
+        );
+        assert!(
+            list.entries()
+                .all(|s| std::ptr::eq(s.value.unwrap(), shared))
+        );
+        let next = directory.0.join(format!("recopy-{name}.root"));
+        let mut output = PathWriter::create(&next, options()).unwrap();
+        output
+            .create_tree("events", tree.schema())
+            .unwrap()
+            .copy_user_info(&copy)
+            .unwrap();
+        output.finish().unwrap();
+        let reopened = froot::open(next).unwrap();
+        assert_eq!(
+            reopened
+                .tree("events")
+                .unwrap()
+                .load_user_info()
+                .unwrap()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}
+
+#[test]
+fn full_skim_copies_decay_products_and_distinguishes_equal_strings() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("decay-skim.root");
+    let input = froot::open("tests/fixtures/ttree_user_info/decay-map.root").unwrap();
+    let source = input.tree("events").unwrap();
+    let info = source.load_user_info().unwrap().unwrap();
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    let mut skim = output.create_tree("events", source.schema()).unwrap();
+    skim.copy_user_info(&info).unwrap();
+    skim.append(&source.rows().unwrap().next().unwrap().unwrap())
+        .unwrap();
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+
+    let output = froot::open(&path).unwrap();
+    let copy = output
+        .tree("events")
+        .unwrap()
+        .load_user_info()
+        .unwrap()
+        .unwrap();
+    for info in [&info, &copy] {
+        let entry = info.entry(0).unwrap();
+        assert!(entry.string_map().is_none());
+        let map = entry.string_list_map().unwrap();
+        assert_eq!(map.name_bytes(), b"DecayProductMap");
+        let shared = info
+            .entry(1)
+            .unwrap()
+            .string_list()
+            .unwrap()
+            .entries()
+            .next()
+            .unwrap()
+            .value
+            .unwrap();
+        assert_eq!(map.pairs().len(), 2);
+        for pair in map.pairs() {
+            assert!(matches!(pair.key.unwrap(), b"parent" | b"other"));
+            let list = pair.value.unwrap();
+            assert_eq!(list.name_bytes(), b"daughters");
+            let mut entries = list.entries();
+            let first = entries.next().unwrap();
+            let second = entries.next().unwrap();
+            assert_eq!(first.option, b"leading");
+            assert_eq!(second.option, b"second");
+            assert_eq!(first.value, second.value);
+            assert!(std::ptr::eq(shared, first.value.unwrap()));
+            assert!(!std::ptr::eq(shared, second.value.unwrap()));
+        }
+    }
+}
+
 fn keep_skim_for_root(path: &Path) {
     if let Some(directory) = std::env::var_os("FROOT_SKIM_OUTPUT") {
         fs::copy(

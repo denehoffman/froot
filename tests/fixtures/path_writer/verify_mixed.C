@@ -1,6 +1,9 @@
 #include <TClonesArray.h>
 #include <TFile.h>
 #include <TLorentzVector.h>
+#include <TList.h>
+#include <TMap.h>
+#include <TObjString.h>
 #include <TTree.h>
 #include <TVector3.h>
 #undef NDEBUG
@@ -24,6 +27,31 @@ void verify_mixed(const char *directory) {
         }
         tree->ResetBranchAddresses();
         delete p4;
+    }
+    TFile decay((prefix + "decay-skim.root").c_str());
+    auto *info = decay.Get<TTree>("events")->GetUserInfo();
+    auto *map = dynamic_cast<TMap *>(info->FindObject("DecayProductMap"));
+    auto *names = dynamic_cast<TList *>(info->FindObject("ParticleNameList"));
+    assert(map && names && map->GetUniqueID() == 71);
+    auto *products = dynamic_cast<TList *>(map->GetValue("parent"));
+    assert(products && products->GetUniqueID() == 42 && products == map->GetValue("other"));
+    assert(products->At(0) == names->At(0) && products->At(0) != products->At(1));
+    assert(products->At(0)->GetUniqueID() == 123 && products->At(0)->TestBit(1u << 12));
+
+    TFile collections((prefix + "collections.root").c_str());
+    for (const auto *name : {"forward", "reverse"}) {
+        auto *tree = collections.Get<TTree>(name);
+        assert(tree && tree->GetEntries() == 35);
+        auto *info = tree->GetUserInfo();
+        auto *map = dynamic_cast<TMap *>(info->FindObject("PositionToPIDMap"));
+        auto *list = dynamic_cast<TList *>(info->FindObject("ParticleNameList"));
+        assert(map && list && map->GetSize() == 3 && list->GetSize() == 2);
+        auto *shared = dynamic_cast<TObjString *>(map->GetValue("proton"));
+        assert(shared && shared->GetString() == "2212");
+        assert(map->GetValue("target") == shared && map->GetValue("missing") == nullptr);
+        assert(list->At(0) == shared && list->At(1) == shared);
+        assert(std::string(list->FirstLink()->GetOption()) == "first");
+        assert(std::string(list->LastLink()->GetOption()) == "again");
     }
     for (bool sparse : {true, false}) {
         TFile file((prefix + (sparse ? "sparse-skim.root" : "memberwise-skim.root")).c_str());

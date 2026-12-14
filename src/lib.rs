@@ -76,7 +76,8 @@ pub use ttree::{
     BatchReader, Batches, BranchInfo, ObjectAvailability, PreparedProjection, PreparedRead,
     ProjectionBatches, ProjectionReader, ReadBranch, ReadExplanation, TTree, TreeBatch,
     TreeBatches, TreeBranch, TreeSelection, UnavailableUserObject, UserInfo, UserInfoEntry,
-    UserInfoStringElement, UserInfoStringList, UserInfoStringMap, UserInfoStringPair,
+    UserInfoStringElement, UserInfoStringList, UserInfoStringListMap, UserInfoStringListPair,
+    UserInfoStringMap, UserInfoStringPair,
 };
 #[doc(hidden)]
 pub use writer::PathObjectInput;

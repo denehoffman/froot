@@ -24,9 +24,11 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 mod physical;
 pub use physical::BranchInfo;
+pub(crate) use user_info::CollectionTarget;
 pub use user_info::{
     ObjectAvailability, UnavailableUserObject, UserInfo, UserInfoEntry, UserInfoStringElement,
-    UserInfoStringList, UserInfoStringMap, UserInfoStringPair,
+    UserInfoStringList, UserInfoStringListMap, UserInfoStringListPair, UserInfoStringMap,
+    UserInfoStringPair,
 };
 
 #[derive(Clone, Copy, Default)]

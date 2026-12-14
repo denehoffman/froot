@@ -340,6 +340,7 @@ pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
     crate::vector::VectorClass::named(name).is_some()
         || crate::StringEncoding::named(name).is_some()
         || name == b"TLeafC"
+        || name == USER_MAP.name
         || name == USER_STRING.name
         || USER_PARAMETERS.iter().any(|(class, _)| class.name == name)
         || Profile::Clones
@@ -368,6 +369,29 @@ pub(crate) fn declaration(name: &[u8], version: u16) -> Option<&'static Class> {
         .chain(super::vector_metadata::CLASSES)
         .find(|class| class.name == name && class.version == version as u32)
 }
+
+pub(super) const USER_MAP: Class = Class::new(
+    b"TMap",
+    3,
+    4274299784,
+    &[
+        Element::base(
+            b"TCollection",
+            b"Collection abstract base class",
+            3,
+            1474546588,
+            48,
+        ),
+        Element::member(
+            b"TStreamerObjectPointer",
+            b"fTable",
+            b"Hash table used to store TPair's",
+            b"THashTable*",
+            64,
+            8,
+        ),
+    ],
+);
 
 pub(super) const USER_STRING: Class = Class::new(
     b"TObjString",

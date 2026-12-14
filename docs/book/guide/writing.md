@@ -44,8 +44,10 @@ writer protects an existing destination, and publication happens in
 
 Use `skim.set_user_info(Some(&builder))` to attach metadata or
 `skim.copy_user_info(&info)` to copy a supported list returned by
-`source.load_user_info()`. The copy keeps link options and references shared
-within the list. ROOT 6.40.00 requires removing duplicate links in memory
+`source.load_user_info()`. The copy keeps link options and shared references,
+including strings shared between maps and nested lists. Use
+`skim.copy_user_info_selected(&info, &[0, 2])` to copy specific links in order
+when a file also contains unsupported classes. ROOT 6.40.00 requires removing duplicate links in memory
 before destroying a tree with shared UserInfo targets.
 [UserInfo classes](../reference/objects.md#read-ttree-userinfo)
 
