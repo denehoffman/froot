@@ -1,4 +1,5 @@
-use super::{super::user_info::BoundObject, *};
+use super::*;
+use crate::objects::binding::BoundObject;
 use crate::{KeyDescriptor, LoadedObject};
 
 /// Explicit transformations for a semantic copy. By default the key

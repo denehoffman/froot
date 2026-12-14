@@ -66,10 +66,10 @@ impl<'a> Item<'a> {
                     Kind::List => {} // TList belongs to every TTree profile.
                 });
                 if map {
-                    visit(&metadata::USER_MAP)?;
+                    visit(&crate::objects::declaration::USER_MAP)?;
                 }
                 if string {
-                    visit(&metadata::USER_STRING)?;
+                    visit(&crate::objects::declaration::USER_STRING)?;
                 }
                 Ok(())
             }

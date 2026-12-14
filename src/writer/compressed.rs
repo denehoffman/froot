@@ -201,7 +201,7 @@ pub(super) fn metadata_stage(tree_key: usize, tree_body: usize, info_body: usize
 
 pub(super) enum KeyBody<'a> {
     Object(&'a [u8]),
-    Value(&'a super::user_info::BoundObject<'a>),
+    Value(&'a crate::objects::binding::BoundObject<'a>),
     Counted(super::counted::TreeMetadata<'a>),
     Tree {
         names: Names<'a>,

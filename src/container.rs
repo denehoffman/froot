@@ -467,7 +467,7 @@ impl<'a, S: ByteSource> Directory<'a, S> {
         }
         self.file
             .check_cancelled("decoding named object", key.offset())?;
-        let value = crate::writer::decode_named_object(self, key)?;
+        let value = crate::objects::decode(self, key)?;
         self.file
             .check_cancelled("publishing named object", key.offset())?;
         Ok(value)

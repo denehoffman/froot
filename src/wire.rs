@@ -1,5 +1,7 @@
+mod encode;
 use crate::compression::StoredExtent;
 use crate::{BudgetBuffer, Error, ErrorKind};
+pub(crate) use encode::{Counter, Encoder};
 
 #[derive(Clone)]
 pub(crate) struct Wire<'a> {

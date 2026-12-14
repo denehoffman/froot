@@ -38,6 +38,7 @@ mod error;
 mod everyday;
 pub mod io;
 mod mapping;
+pub mod objects;
 mod parallel;
 mod resources;
 mod rntuple;
@@ -56,6 +57,7 @@ pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile, open};
 pub use error::{Error, ErrorKind, ReadContext};
 pub use everyday::{Rows, Scalar, ScalarBatch, ScalarValues, ScanRow};
 pub use mapping::{EventMapping, PreparedMapping, TypedBatch, TypedRows};
+pub use objects::{NamedObject, TObjString, Th1D, UserInfoProperties};
 pub use parallel::ParallelOptions;
 pub use resources::{
     Accounting, BudgetBasis, BudgetBuffer, CapacityBasis, CgroupKind, MemoryBudget, ReadOptions,
@@ -84,16 +86,14 @@ pub use writer::PathObjectInput;
 pub use writer::{
     Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
     Durability, FileWriter, Finished, FixedLeaf, KeyCopyOptions, KeyCycle, LeafValues,
-    MultiFileWriter, MultiFinished, NamedLeaf, NamedObject, ObjectHandle, PathAborted,
-    PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter,
-    RNTupleFieldTarget, RNTupleHandle, RNTupleInput, RNTupleSkim, RNTupleVariantTag,
-    RNTupleWriteField, RNTupleWriteOptions, RNTupleWriteTarget, RNTupleWriter, ReplacePolicy,
-    TreeBranchTarget, TreeBranchValues, TreeSkim, TreeWriteTarget, UserInfoBuilder,
-    UserInfoProperties, UserInfoTarget, WritableDirectory, WriteCompression, WriteError,
-    WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterInput, WriterInputMapping,
-    WriterState, create,
+    MultiFileWriter, MultiFinished, NamedLeaf, ObjectHandle, PathAborted, PathFinished,
+    PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter, RNTupleFieldTarget,
+    RNTupleHandle, RNTupleInput, RNTupleSkim, RNTupleVariantTag, RNTupleWriteField,
+    RNTupleWriteOptions, RNTupleWriteTarget, RNTupleWriter, ReplacePolicy, TreeBranchTarget,
+    TreeBranchValues, TreeSkim, TreeWriteTarget, UserInfoBuilder, UserInfoTarget,
+    WritableDirectory, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
+    WriteStage, WriterInput, WriterInputMapping, WriterState, create,
 };
-pub use writer::{TObjString, Th1D};
 
 mod decoder;
 mod encoder;

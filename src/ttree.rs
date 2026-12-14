@@ -1,5 +1,7 @@
 mod cache;
 mod counted;
+mod layout;
+use layout::{TreeClasses, metadata_class};
 mod fixed;
 mod members;
 mod objects;
@@ -68,89 +70,6 @@ const LEAF_OBJECT: u16 = 1 << 7;
 const LEAF_ELEMENT: u16 = 1 << 8;
 const LEAF_C: u16 = 1 << 9;
 
-const fn metadata_class(name: &'static [u8], version: u16) -> crate::MetadataClass<'static> {
-    crate::MetadataClass {
-        name,
-        version,
-        checksum: None,
-    }
-}
-fn io_class(version: u16) -> crate::MetadataClass<'static> {
-    crate::MetadataClass {
-        name: b"ROOT::TIOFeatures",
-        version,
-        checksum: (version == 0).then_some(0x1aa12f10),
-    }
-}
-struct TreeClasses {
-    classes: [crate::MetadataClass<'static>; 8],
-    len: usize,
-}
-
-impl TreeClasses {
-    fn new(marker_version: u16, io_version: Option<u16>) -> Self {
-        let array = metadata_class(b"TObjArray", 3);
-        let classes = [
-            metadata_class(b"TTree", if io_version.is_some() { 20 } else { 19 }),
-            metadata_class(b"TNamed", 1),
-            metadata_class(b"TObject", 1),
-            metadata_class(b"TAttLine", 2),
-            metadata_class(b"TAttFill", 2),
-            metadata_class(b"TAttMarker", marker_version),
-            io_version.map_or(array, io_class),
-            array,
-        ];
-        Self {
-            classes,
-            len: if io_version.is_some() { 8 } else { 7 },
-        }
-    }
-
-    fn as_slice(&self) -> &[crate::MetadataClass<'static>] {
-        &self.classes[..self.len]
-    }
-}
-
-impl Metadata {
-    fn classes(&self) -> TreeClasses {
-        TreeClasses::new(self.marker_version, self.io_version)
-    }
-}
-
-impl Branch {
-    fn metadata_classes(self) -> impl Iterator<Item = crate::MetadataClass<'static>> + Clone {
-        [
-            metadata_class(b"TBranch", if self.io_version.is_some() { 13 } else { 12 }),
-            metadata_class(b"TNamed", 1),
-            metadata_class(b"TObject", 1),
-            metadata_class(b"TAttFill", 2),
-        ]
-        .into_iter()
-        .chain(self.io_version.map(io_class))
-        .chain([metadata_class(b"TObjArray", 3)])
-        .chain(
-            [
-                (self.leaf_classes != 0).then_some(metadata_class(b"TLeaf", 2)),
-                self.object.then_some(metadata_class(b"TLeafObject", 4)),
-                (self.leaf_classes & LEAF_C != 0).then_some(metadata_class(b"TLeafC", 1)),
-                self.object.then_some(metadata_class(b"TBranchObject", 1)),
-                self.element
-                    .is_some()
-                    .then_some(metadata_class(b"TBranchElement", 10)),
-                (self.leaf_classes & LEAF_ELEMENT != 0)
-                    .then_some(metadata_class(b"TLeafElement", 1)),
-            ]
-            .into_iter()
-            .flatten(),
-        )
-        .chain(
-            LeafClass::ALL
-                .into_iter()
-                .filter(move |class| class.mask() & self.leaf_classes != 0)
-                .map(|class| metadata_class(class.name(), 1)),
-        )
-    }
-}
 struct Metadata {
     bytes: BudgetBuffer,
     branches: split::Inventory,
@@ -220,9 +139,7 @@ impl<S: ByteSource> RootFile<S> {
         };
         let mut outer = Wire::new(bytes.as_slice(), origin);
         let (tree_version, mut tree) = outer.frame_any()?;
-        if !matches!(tree_version, 19 | 20) {
-            return Err(tree.unsupported("ROOT metadata class version"));
-        }
+        let has_features = layout::TREE.has_features(tree_version, &tree)?;
         let name = tree.named()?;
         let tree_name_start = name.as_ptr() as usize - bytes.as_slice().as_ptr() as usize;
         let tree_name_len = name.len();
@@ -244,7 +161,7 @@ impl<S: ByteSource> RootFile<S> {
         tree.take(6 * 8)?;
         tree.numeric_array(clusters, 8)?;
         tree.numeric_array(clusters, 8)?;
-        let io_version = if tree_version == 20 {
+        let io_version = if has_features {
             let (version, features) = tree.io_features()?;
             if !features {
                 return Err(tree.unsupported("TTree I/O feature bits"));
@@ -443,9 +360,7 @@ fn parse_branch(
     let object = layout == BranchLayout::Object;
     let mut element = (layout == BranchLayout::Element).then(split::Element::default);
     let (branch_version, mut b) = body.frame_any()?;
-    if !matches!(branch_version, 12 | 13) {
-        return Err(b.unsupported("ROOT metadata class version"));
-    }
+    let has_features = layout::BRANCH.has_features(branch_version, &b)?;
     let (name, title) = b.named_with_title()?;
     let name_start = name.as_ptr() as usize - b.bytes.as_ptr() as usize;
     let mut fill = b.frame(2)?;
@@ -456,7 +371,7 @@ fn parse_branch(
     let offset_len = b.count()?;
     let baskets = b.count()?;
     let entry_number = b.entries()?;
-    let (io_version, features) = if branch_version == 13 {
+    let (io_version, features) = if has_features {
         let (version, features) = b.io_features()?;
         (Some(version), features)
     } else {

@@ -1,9 +1,16 @@
-use super::user_info::BoundObject;
+//! Named ROOT objects and the payloads shared with tree metadata.
+//!
+//! Read an object with [`Directory::object`] or write one with
+//! [`write_object`](crate::WritableDirectory::write_object).
+pub(crate) mod binding;
+pub(crate) mod declaration;
 use crate::io::ByteSource;
 use crate::{
     DecoderRegistry, Directory, EncoderRegistry, Error, ErrorKind, FieldHandle, KeyDescriptor,
-    LoadedObject, MemoryBudget, UserInfoProperties,
+    LoadedObject, MemoryBudget,
 };
+use binding::BoundObject;
+pub use binding::UserInfoProperties;
 mod histogram;
 pub use histogram::Th1D;
 
@@ -11,10 +18,10 @@ pub use histogram::Th1D;
 #[allow(private_bounds)]
 pub trait NamedObject: codec::Codec {}
 
-pub(super) mod codec {
+mod codec {
     use super::*;
 
-    pub(in crate::writer) trait Codec: Sized {
+    pub(crate) trait Codec: Sized {
         const CLASS: &'static [u8];
 
         fn read<S: ByteSource>(

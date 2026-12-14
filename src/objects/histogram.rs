@@ -1,9 +1,11 @@
 use super::{BoundObject, NamedObject, codec};
 use crate::io::ByteSource;
 use crate::resources::BudgetArray;
+use crate::wire::Encoder;
 use crate::wire::Wire;
-use crate::writer::{encode::Encoder, metadata::histogram::Layouts};
+pub(super) mod layouts;
 use crate::{Directory, EncoderRegistry, Error, ErrorKind, KeyDescriptor, MemoryBudget};
+use layouts::Layouts;
 use std::io::{self, Seek, Write};
 
 /// A one-dimensional ROOT `TH1D` histogram with owned bin and axis data.
@@ -170,9 +172,9 @@ impl Axis {
         layouts: &Layouts,
     ) -> Result<Self, Error> {
         let (version, mut wire) = wire.frame_any()?;
-        if !layouts.axis(version) {
-            return Err(wire.unsupported("unqualified TAxis frame version"));
-        }
+        let layout = layouts
+            .axis(version)
+            .ok_or_else(|| wire.unsupported("unqualified TAxis frame version"))?;
         let named = Name::read(&mut wire, budget)?;
         let appearance = read_frame(&mut wire, 4)?;
         let bins = wire.count()?;
@@ -210,7 +212,7 @@ impl Axis {
             return Err(wire.bad("invalid histogram axis time-display flag"));
         }
         let time_format = Values::copy_from(wire.string()?, budget)?;
-        if wire.u32()? != 0 || (version == 10 && wire.u32()? != 0) {
+        if wire.u32()? != 0 || (layout.modified_labels && wire.u32()? != 0) {
             return Err(wire.unsupported("histogram axis labels or label overrides"));
         }
         wire.finish()?;
@@ -448,10 +450,10 @@ impl Th1D {
 
     fn parse(wire: &mut Wire<'_>, budget: &MemoryBudget, layouts: &Layouts) -> Result<Self, Error> {
         let (version, mut object) = wire.frame_any()?;
-        let base_version = layouts
+        let layout = layouts
             .base(version)
             .ok_or_else(|| object.unsupported("unqualified TH1D frame version"))?;
-        let mut base = object.frame(base_version)?;
+        let mut base = object.frame(layout.version)?;
         let named = Name::read(&mut base, budget)?;
         let line = read_frame(&mut base, 2)?;
         let fill = read_frame(&mut base, 2)?;
@@ -491,7 +493,11 @@ impl Th1D {
         }
         let error_option = base.u32()?;
         // TH1 v7 uses the global policy. kNeutral preserves that behavior in v8.
-        let stat_overflows = if base_version == 7 { 2 } else { base.u32()? };
+        let stat_overflows = if layout.stat_overflows {
+            base.u32()?
+        } else {
+            2
+        };
         if error_option > 2 || stat_overflows > 2 {
             return Err(base.unsupported("histogram error or overflow statistics mode"));
         }
@@ -521,10 +527,7 @@ impl Th1D {
         })
     }
 
-    pub(in crate::writer) fn emit<W: Write + Seek>(
-        &self,
-        encoder: &mut Encoder<'_, W>,
-    ) -> io::Result<()> {
+    pub(super) fn emit<W: Write + Seek>(&self, encoder: &mut Encoder<'_, W>) -> io::Result<()> {
         let histogram = encoder.begin_frame(3)?;
         let base = encoder.begin_frame(8)?;
         self.named.write(encoder)?;

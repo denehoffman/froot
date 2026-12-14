@@ -12,13 +12,10 @@ mod input;
 pub use input::{NamedLeaf, WriterInput, WriterInputMapping};
 pub(crate) mod metadata;
 mod multi;
-mod named_object;
 pub use multi::{
     DatasetHandle, DirectoryHandle, KeyCopyOptions, KeyCycle, MultiFileWriter, MultiFinished,
     ObjectHandle, RNTupleHandle, TreeWriteTarget,
 };
-pub(crate) use named_object::decode as decode_named_object;
-pub use named_object::{NamedObject, TObjString, Th1D};
 mod output;
 mod path;
 mod plan;
@@ -37,7 +34,7 @@ pub use rntuple::{
 };
 mod strings;
 mod user_info;
-pub use user_info::{UserInfoBuilder, UserInfoProperties, UserInfoTarget};
+pub use user_info::{UserInfoBuilder, UserInfoTarget};
 mod vector_metadata;
 mod vectors;
 use crate::resources::BudgetArray;

@@ -1,9 +1,9 @@
-use super::{Class, Counter, Element};
 use crate::PrimitiveType::{Bool, F32, F64, I16, I32, U16};
+use crate::objects::declaration::{Class, Counter, Element};
 use crate::{SourceClass, SourceCounter};
 
 // Dictionary evidence from the ROOT 6.40.04 histogram fixture.
-pub(in crate::writer) static TH1D: Class = Class::new(
+pub(in crate::objects) static TH1D: Class = Class::new(
     b"TH1D",
     3,
     0xf9b1569f,
@@ -137,7 +137,7 @@ static T_ARRAY: Class = Class::new(
     &[count(b"fN", b"Number of array elements")],
 );
 
-pub(in crate::writer) const DECLARATIONS: [&Class; 6] =
+pub(in crate::objects) const DECLARATIONS: [&Class; 6] =
     [&TH1D, &TH1, &T_AXIS, &T_ATT_AXIS, &T_ARRAY_D, &T_ARRAY];
 
 // The same TH1D v2 was written with both TH1 v7 and v8. Select the
@@ -152,55 +152,97 @@ static OLD_TH1D: Class = Class::new(
     ],
 );
 
-pub(in crate::writer) struct Layouts {
-    bases: [Option<u16>; 3],
-    axes: [bool; 2],
+/// A histogram class version can occur with different base dictionaries.
+/// Resolve both before processing any bin payload.
+#[derive(Clone, Copy)]
+pub(super) struct Base {
+    pub version: u16,
+    pub stat_overflows: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Axis {
+    pub modified_labels: bool,
+}
+
+pub(super) struct Layouts {
+    histograms: [(u16, Option<Base>); 4],
+    axes: [(u16, Option<Axis>); 2],
+}
+
+/// The historical layout ends before the indicated field. A new suffix in
+/// the current dictionary must never change the members of an older one.
+fn predecessor(
+    current: &Class,
+    version: u16,
+    checksum: u32,
+    first_missing: &[u8],
+) -> Option<Class> {
+    let end = current
+        .elements
+        .iter()
+        .position(|field| field.name == first_missing)?;
+    Some(Class::new(
+        current.name,
+        version,
+        checksum,
+        &current.elements[..end],
+    ))
 }
 
 impl Layouts {
-    pub(in crate::writer) fn qualify(catalog: &crate::SourceCatalog) -> Option<Self> {
+    pub(super) fn qualify(catalog: &crate::SourceCatalog) -> Option<Self> {
         let matches = |class: &Class, version| {
             catalog
                 .resolve(class.name, Some(version))
                 .is_ok_and(|source| qualified(&source, class))
         };
-        // These layouts precede fStatOverflows and fModLabs respectively.
-        let base7 = Class::new(
-            b"TH1",
-            7,
-            0x3f5eb8a3,
-            &TH1.elements[..TH1.elements.len() - 1],
-        );
-        let axis9 = Class::new(
-            b"TAxis",
-            9,
-            0xd9b23b36,
-            &T_AXIS.elements[..T_AXIS.elements.len() - 1],
-        );
-        let has7 = matches(&base7, 7);
-        let has8 = matches(&TH1, 8);
-        let bases = [1, 2, 3].map(|version| {
-            if version <= 2 && has7 && matches(&OLD_TH1D, version) {
-                Some(7)
-            } else if version >= 2 && has8 && matches(&TH1D, version) {
-                Some(8)
-            } else {
-                None
-            }
+        let base7 = predecessor(&TH1, 7, 0x3f5eb8a3, b"fStatOverflows")?;
+        let axis9 = predecessor(&T_AXIS, 9, 0xd9b23b36, b"fModLabs")?;
+        let old = matches(&base7, 7).then_some(Base {
+            version: 7,
+            stat_overflows: false,
         });
-        let axes = [matches(&axis9, 9), matches(&T_AXIS, 10)];
-        (bases.iter().any(Option::is_some) && axes.contains(&true)).then_some(Self { bases, axes })
+        let current = matches(&TH1, 8).then_some(Base {
+            version: 8,
+            stat_overflows: true,
+        });
+        let histograms = [
+            (1, &OLD_TH1D, old),
+            (2, &OLD_TH1D, old),
+            (2, &TH1D, current),
+            (3, &TH1D, current),
+        ]
+        .map(|(version, class, base)| (version, base.filter(|_| matches(class, version))));
+        let axes = [
+            (
+                9,
+                matches(&axis9, 9).then_some(Axis {
+                    modified_labels: false,
+                }),
+            ),
+            (
+                10,
+                matches(&T_AXIS, 10).then_some(Axis {
+                    modified_labels: true,
+                }),
+            ),
+        ];
+        (histograms.iter().any(|(_, base)| base.is_some())
+            && axes.iter().any(|(_, axis)| axis.is_some()))
+        .then_some(Self { histograms, axes })
     }
 
-    pub(in crate::writer) fn base(&self, version: u16) -> Option<u16> {
-        self.bases
-            .get(usize::from(version.checked_sub(1)?))
-            .copied()
-            .flatten()
+    pub(super) fn base(&self, version: u16) -> Option<Base> {
+        self.histograms
+            .iter()
+            .find_map(|&(v, base)| base.filter(|_| v == version))
     }
 
-    pub(in crate::writer) fn axis(&self, version: u16) -> bool {
-        matches!(version, 9 | 10) && self.axes[(version - 9) as usize]
+    pub(super) fn axis(&self, version: u16) -> Option<Axis> {
+        self.axes
+            .iter()
+            .find_map(|&(v, axis)| axis.filter(|_| v == version))
     }
 }
 
