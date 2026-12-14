@@ -58,3 +58,16 @@ direnv exec . python3 tests/fixtures/ttree_user_info/verify.py --verify
 regenerating either file with the pinned runtime, run `verify.py --record-layout`
 in that environment to refresh the manifest. `parameters.cxx` accepts
 `generate <path>` for the numeric fixture.
+
+## Mixed collection values
+
+ROOT 6.40.00 produced `mixed.root`. The same TObjString and TMap appear
+in a map and in an ordered list with distinct link options. Regenerate it
+from the repository root with the following command.
+
+```sh
+root -l -b -q 'tests/fixtures/ttree_user_info/make_mixed.C("tests/fixtures/ttree_user_info/mixed.root")'
+```
+
+The path writer tests copy these references. `verify_mixed.C` checks
+the relocated pointers and options in C++ ROOT.

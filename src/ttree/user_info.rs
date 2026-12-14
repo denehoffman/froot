@@ -5,9 +5,10 @@ use crate::{
     SourceClass,
 };
 
+mod collections;
 mod strings;
-pub(crate) use strings::CollectionTarget;
-use strings::StringCollection;
+pub(crate) use collections::Kind as CollectionKind;
+pub use collections::UserInfoValue;
 pub use strings::{
     UserInfoStringElement, UserInfoStringList, UserInfoStringListMap, UserInfoStringListPair,
     UserInfoStringMap, UserInfoStringPair,
@@ -52,7 +53,7 @@ struct Link {
 struct Target {
     position: usize,
     value: TargetValue,
-    strings: Option<StringCollection>,
+    collection: Option<collections::Node>,
 }
 
 enum TargetValue {
@@ -220,11 +221,8 @@ impl<'a> UserInfoEntry<'a> {
     /// Literal naming bytes from the target's admitted class semantics.
     /// A TObjString uses its string payload as its name.
     pub fn name_bytes(self) -> Option<&'a [u8]> {
-        if let Some(map) = self.collection_map() {
-            return Some(map.name_bytes());
-        }
-        if let Some(list) = self.string_list() {
-            return Some(list.name_bytes());
+        if let Some(value) = self.collection() {
+            return Some(value.name_bytes());
         }
         let ObjectAvailability::Available(object) = self.object() else {
             return None;
@@ -235,31 +233,27 @@ impl<'a> UserInfoEntry<'a> {
         value.bytes(&field).ok()
     }
 
+    /// Borrow the entire TMap or TList, including heterogeneous nested values.
+    pub fn collection(self) -> Option<UserInfoValue<'a>> {
+        self.target()
+            .collection
+            .as_ref()
+            .map(|node| node.view(self.info.raw()))
+    }
+
     /// Return the stored TMap when its keys and values are strings or null links.
     pub fn string_map(self) -> Option<UserInfoStringMap<'a>> {
-        self.collection_map().filter(|map| !map.has_lists())
+        self.collection()?.string_map()
     }
 
     /// A string-keyed TMap with string-list values, including GlueX DecayProductMap.
     pub fn string_list_map(self) -> Option<UserInfoStringListMap<'a>> {
-        self.collection_map()
-            .filter(|map| map.has_lists())
-            .map(UserInfoStringListMap)
-    }
-
-    pub(crate) fn collection_map(self) -> Option<UserInfoStringMap<'a>> {
-        match self.target().strings.as_ref()? {
-            StringCollection::Map(map) => Some(map.view(self.info.raw())),
-            StringCollection::List(_) => None,
-        }
+        self.collection()?.string_list_map()
     }
 
     /// Return a nested TList when its members are strings or null links.
     pub fn string_list(self) -> Option<UserInfoStringList<'a>> {
-        match self.target().strings.as_ref()? {
-            StringCollection::List(list) => Some(list.view(self.info.raw())),
-            StringCollection::Map(_) => None,
-        }
+        self.collection()?.string_list()
     }
 
     fn target(self) -> &'a Target {
@@ -445,7 +439,7 @@ impl<S: ByteSource> TTree<'_, S> {
                             Ok(index) => index,
                             Err(index) => {
                                 let parent = registered[..index].last().and_then(Option::as_ref);
-                                if !parent.is_some_and(|parent| parent.strings.is_some() &&
+                                if !parent.is_some_and(|parent| parent.collection.is_some() &&
                                     matches!(&parent.value, TargetValue::Unavailable(d) if d.body.contains(offset))) {
                                     return Err(list.unsupported("UserInfo reference outside its admitted targets"));
                                 }
@@ -551,25 +545,20 @@ impl<S: ByteSource> TargetDecoder<'_, S> {
         body: Wire<'_>,
         map: &mut ObjectMap,
     ) -> Result<Target, Error> {
-        let strings = match class {
-            b"TMap" => strings::read_map(body.clone(), map, self.budget)
-                .map(StringCollection::Map)
-                .map(Some),
-            b"TList" => strings::read_list(body.clone(), map, self.budget)
-                .map(StringCollection::List)
-                .map(Some),
-            _ => Ok(None),
-        };
-        let strings = match strings {
-            Ok(strings) => strings,
-            Err(error) if error.kind == ErrorKind::Unsupported => None,
-            Err(error) => return Err(error),
+        let collection = if matches!(class, b"TMap" | b"TList") {
+            match collections::read(at, class, body.clone(), map, self.budget) {
+                Ok(value) => Some(value),
+                Err(error) if error.kind == ErrorKind::Unsupported => None,
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
         };
         let value = self.decode(class, body)?;
         Ok(Target {
             position: at,
             value,
-            strings,
+            collection,
         })
     }
 

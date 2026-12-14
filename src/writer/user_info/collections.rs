@@ -1,22 +1,14 @@
 use super::*;
-use crate::{UserInfoStringList, UserInfoStringMap, ttree::CollectionTarget};
+use crate::{UserInfoValue, ttree::CollectionKind as Kind};
 
 pub(super) struct Item<'a> {
     position: usize,
     body: Body<'a>,
 }
 
-struct Header<'a> {
-    version: u16,
-    name: &'a [u8],
-    status: (u32, u32),
-    count: usize,
-}
-
 enum Body<'a> {
     Object(BoundObject<'a>),
-    Map(UserInfoStringMap<'a>),
-    List(UserInfoStringList<'a>),
+    Collection(UserInfoValue<'a>),
 }
 
 fn properties((unique_id, bits): (u32, u32)) -> UserInfoProperties {
@@ -35,10 +27,9 @@ impl<'a> Item<'a> {
         let (position, body) = match link.target {
             LinkTarget::Built(target) => (link.index, Body::Object(target.bind(budget, registry)?)),
             LinkTarget::Loaded(entry) => {
-                let body = if let Some(map) = entry.collection_map() {
-                    Body::Map(map)
-                } else if let Some(list) = entry.string_list() {
-                    Body::List(list)
+                let body = if let Some(value) = entry.collection() {
+                    validate(value)?;
+                    Body::Collection(value)
                 } else {
                     match entry.object() {
                         ObjectAvailability::Available(object) => {
@@ -57,36 +48,7 @@ impl<'a> Item<'a> {
                 (entry.target_position(), body)
             }
         };
-        let item = Self { position, body };
-        item.validate()?;
-        Ok(item)
-    }
-
-    fn validate(&self) -> Result<(), Error> {
-        if let Some(Header { name, status, .. }) = self.header() {
-            validate_string(name, true)?;
-            validate_properties(properties(status))?;
-            for (target, option) in self.links() {
-                match target {
-                    Some(CollectionTarget::String(target)) => {
-                        validate_properties(properties(target.status))?;
-                        validate_string(target.value, false)?;
-                    }
-                    Some(CollectionTarget::List(position, list)) => {
-                        Self {
-                            position,
-                            body: Body::List(list),
-                        }
-                        .validate()?;
-                    }
-                    None => {}
-                }
-                if let Some(option) = option {
-                    validate_string(option, true)?;
-                }
-            }
-        }
-        Ok(())
+        Ok(Self { position, body })
     }
 
     pub(super) fn visit_declarations(
@@ -95,65 +57,23 @@ impl<'a> Item<'a> {
     ) -> Result<(), Error> {
         match &self.body {
             Body::Object(object) => object.visit_declarations(visit),
-            Body::Map(_) => {
-                visit(&metadata::USER_MAP)?;
-                visit(&metadata::USER_STRING)
+            Body::Collection(value) => {
+                let mut map = false;
+                let mut string = false;
+                walk(*value, &mut |child| match child.kind() {
+                    Kind::String => string = true,
+                    Kind::Map => map = true,
+                    Kind::List => {} // TList belongs to every TTree profile.
+                });
+                if map {
+                    visit(&metadata::USER_MAP)?;
+                }
+                if string {
+                    visit(&metadata::USER_STRING)?;
+                }
+                Ok(())
             }
-            Body::List(_) => visit(&metadata::USER_STRING),
         }
-    }
-
-    fn header(&self) -> Option<Header<'a>> {
-        match self.body {
-            Body::Object(_) => None,
-            Body::Map(map) => Some(Header {
-                version: 3,
-                name: map.name_bytes(),
-                status: map.status(),
-                count: map.pairs().len(),
-            }),
-            Body::List(list) => Some(Header {
-                version: 5,
-                name: list.name_bytes(),
-                status: list.status(),
-                count: list.entries().len(),
-            }),
-        }
-    }
-
-    fn links(&self) -> impl Iterator<Item = (Option<CollectionTarget<'a>>, Option<&'a [u8]>)> {
-        let (map, list) = match self.body {
-            Body::Object(_) => (None, None),
-            Body::Map(map) => (Some(map), None),
-            Body::List(list) => (None, Some(list)),
-        };
-        map.into_iter()
-            .flat_map(|map| map.targets())
-            .map(|target| (target, None))
-            .chain(
-                list.into_iter()
-                    .flat_map(|list| list.targets())
-                    .map(|(target, option)| (target.map(CollectionTarget::String), Some(option))),
-            )
-    }
-
-    fn positions(&self) -> impl Iterator<Item = usize> + '_ {
-        std::iter::once(self.position).chain(
-            self.links()
-                .filter_map(|(target, _)| target)
-                .flat_map(|target| {
-                    let (position, children) = match target {
-                        CollectionTarget::String(string) => (string.position, None),
-                        CollectionTarget::List(position, list) => (position, Some(list)),
-                    };
-                    std::iter::once(position).chain(
-                        children
-                            .into_iter()
-                            .flat_map(|list| list.targets())
-                            .filter_map(|(child, _)| child.map(|s| s.position)),
-                    )
-                }),
-        )
     }
 
     pub(super) fn emit<W: Write + Seek>(
@@ -161,53 +81,76 @@ impl<'a> Item<'a> {
         e: &mut Encoder<'_, W>,
         refs: &mut References<'_>,
     ) -> io::Result<()> {
-        let class = match &self.body {
-            Body::Object(object) => object.class.name,
-            Body::Map(_) => b"TMap",
-            Body::List(_) => b"TList",
-        };
-        let Some(target) = refs.begin(e, self.position, class)? else {
-            return Ok(());
-        };
-        if let Body::Object(object) = &self.body {
-            object.emit(e)?;
-        } else {
-            let Header {
-                version,
-                name,
-                status,
-                count,
-            } = self.header().expect("collection header");
-            let frame = e.begin_frame(version)?;
-            tobject(e, properties(status))?;
-            e.string(name)?;
-            e.u32(count as u32)?;
-            for (link, option) in self.links() {
-                if let Some(CollectionTarget::List(position, list)) = link {
-                    Self {
-                        position,
-                        body: Body::List(list),
-                    }
-                    .emit(e, refs)?;
-                } else if let Some(CollectionTarget::String(string)) = link {
-                    if let Some(pointer) = refs.begin(e, string.position, b"TObjString")? {
-                        let body = e.begin_frame(1)?;
-                        tobject(e, properties(string.status))?;
-                        e.string(string.value)?;
-                        e.end_frame(body)?;
-                        e.end_frame(pointer)?;
-                    }
-                } else {
-                    e.u32(0)?;
+        match &self.body {
+            Body::Collection(value) => emit_value(*value, e, refs),
+            Body::Object(object) => {
+                if let Some(target) = refs.begin(e, self.position, object.class.name)? {
+                    object.emit(e)?;
+                    e.end_frame(target)?;
                 }
-                if let Some(option) = option {
-                    e.string(option)?;
-                }
+                Ok(())
             }
-            e.end_frame(frame)?;
         }
-        e.end_frame(target)
     }
+}
+
+fn validate(value: UserInfoValue<'_>) -> Result<(), Error> {
+    validate_properties(properties(value.status()))?;
+    validate_string(value.name_bytes(), value.kind() != Kind::String)?;
+    for (target, option) in value.links() {
+        if let Some(target) = target {
+            validate(target)?;
+        }
+        if let Some(option) = option {
+            validate_string(option, true)?;
+        }
+    }
+    Ok(())
+}
+
+fn walk<'a>(value: UserInfoValue<'a>, visit: &mut dyn FnMut(UserInfoValue<'a>)) {
+    visit(value);
+    for (child, _) in value.links() {
+        if let Some(child) = child {
+            walk(child, visit);
+        }
+    }
+}
+
+fn emit_value<W: Write + Seek>(
+    value: UserInfoValue<'_>,
+    e: &mut Encoder<'_, W>,
+    refs: &mut References<'_>,
+) -> io::Result<()> {
+    let Some(target) = refs.begin(e, value.position(), value.class_name())? else {
+        return Ok(());
+    };
+    let version = match value.kind() {
+        Kind::String => 1,
+        Kind::List => 5,
+        Kind::Map => 3,
+    };
+    let frame = e.begin_frame(version)?;
+    tobject(e, properties(value.status()))?;
+    e.string(value.name_bytes())?;
+    let links = value.links();
+    match value.kind() {
+        Kind::Map => e.u32((links.len() / 2) as u32)?,
+        Kind::List => e.u32(links.len() as u32)?,
+        Kind::String => {}
+    }
+    for (link, option) in links {
+        if let Some(link) = link {
+            emit_value(link, e, refs)?;
+        } else {
+            e.u32(0)?;
+        }
+        if let Some(option) = option {
+            e.string(option)?;
+        }
+    }
+    e.end_frame(frame)?;
+    e.end_frame(target)
 }
 
 // Source positions identify distinct objects even when their strings are equal.
@@ -222,11 +165,19 @@ pub(super) fn tags(
     budget: &MemoryBudget,
     items: &[Option<Item<'_>>],
 ) -> Result<BudgetArray<Tag>, Error> {
-    let positions = || items.iter().flatten().flat_map(Item::positions);
-    let mut tags = BudgetArray::filled(budget, positions().count(), Tag::default(), 0)?;
-    for (tag, position) in tags.as_mut_slice().iter_mut().zip(positions()) {
-        tag.position = position;
-    }
+    let positions = |visit: &mut dyn FnMut(usize)| {
+        for item in items.iter().flatten() {
+            match item.body {
+                Body::Object(_) => visit(item.position),
+                Body::Collection(value) => walk(value, &mut |child| visit(child.position())),
+            }
+        }
+    };
+    let mut count = 0;
+    positions(&mut |_| count += 1);
+    let mut tags = BudgetArray::filled(budget, count, Tag::default(), 0)?;
+    let mut slots = tags.as_mut_slice().iter_mut();
+    positions(&mut |position| slots.next().expect("measured tags").position = position);
     tags.as_mut_slice().sort_unstable_by_key(|tag| tag.position);
     Ok(tags)
 }

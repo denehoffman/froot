@@ -28,6 +28,18 @@ void verify_mixed(const char *directory) {
         tree->ResetBranchAddresses();
         delete p4;
     }
+    TFile metadata((prefix + "mixed-info.root").c_str());
+    auto *user = metadata.Get<TTree>("events")->GetUserInfo();
+    auto *outer = dynamic_cast<TMap *>(user->FindObject("mixed"));
+    assert(outer && outer->GetSize() == 3);
+    auto *inner = dynamic_cast<TMap *>(outer->GetValue("nested"));
+    auto *items = dynamic_cast<TList *>(outer->GetValue("children"));
+    auto *value = dynamic_cast<TObjString *>(outer->GetValue("name"));
+    assert(inner && items && value && value->GetUniqueID() == 121);
+    assert(inner->GetValue("name") == value && items->At(0) == value && items->At(1) == inner);
+    assert(std::string(items->FirstLink()->GetOption()) == "first");
+    assert(std::string(items->LastLink()->GetOption()) == "second");
+
     TFile decay((prefix + "decay-skim.root").c_str());
     auto *info = decay.Get<TTree>("events")->GetUserInfo();
     auto *map = dynamic_cast<TMap *>(info->FindObject("DecayProductMap"));

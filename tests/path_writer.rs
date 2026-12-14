@@ -621,6 +621,69 @@ fn skim_copies_string_collections_with_fresh_shared_references() {
 }
 
 #[test]
+fn heterogeneous_user_info_keeps_nested_aliases_and_options() {
+    fn check(info: &froot::UserInfo) {
+        let entry = info.entry(0).unwrap();
+        assert!(entry.string_map().is_none());
+        assert!(entry.string_list_map().is_none());
+        let map = entry.collection().unwrap();
+        assert_eq!(map.name_bytes(), b"mixed");
+        let get = |name: &[u8]| {
+            map.pairs()
+                .unwrap()
+                .find(|(key, _)| key.unwrap().string_bytes() == Some(name))
+                .unwrap()
+                .1
+                .unwrap()
+        };
+        let name = get(b"name");
+        let inner = get(b"nested");
+        assert_eq!(name.string_bytes(), Some(&b"pion"[..]));
+        assert!(
+            inner
+                .pairs()
+                .unwrap()
+                .next()
+                .unwrap()
+                .1
+                .unwrap()
+                .same_target(name)
+        );
+        let mut entries = get(b"children").entries().unwrap();
+        let (first, option) = entries.next().unwrap();
+        assert!(first.unwrap().same_target(name));
+        assert_eq!(option, b"first");
+        let (second, option) = entries.next().unwrap();
+        assert!(second.unwrap().same_target(inner));
+        assert_eq!(option, b"second");
+        assert!(entries.next().is_none());
+    }
+
+    let directory = TestDirectory::new();
+    let path = directory.0.join("mixed-info.root");
+    let file = froot::open("tests/fixtures/ttree_user_info/mixed.root").unwrap();
+    let tree = file.tree("events").unwrap();
+    let info = tree.load_user_info().unwrap().unwrap();
+    check(&info);
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    let mut skim = output.create_tree("events", tree.schema()).unwrap();
+    skim.copy_user_info(&info).unwrap();
+    skim.append(&tree.rows().unwrap().next().unwrap().unwrap())
+        .unwrap();
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+    let file = froot::open(&path).unwrap();
+    check(
+        &file
+            .tree("events")
+            .unwrap()
+            .load_user_info()
+            .unwrap()
+            .unwrap(),
+    );
+}
+
+#[test]
 fn full_skim_copies_decay_products_and_distinguishes_equal_strings() {
     let directory = TestDirectory::new();
     let path = directory.0.join("decay-skim.root");

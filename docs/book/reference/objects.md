@@ -167,11 +167,31 @@ slices for keys and values, and list entries also expose their link options.
 A null object is exposed as `None`. References to admitted string objects
 resolve to the same stored bytes. [ROOT TMap streamer](https://root.cern.ch/doc/v640/TMap_8cxx_source.html)
 
-When copying a tree's UserInfo, froot writes these string collections as
-version-3 maps and version-5 lists. It preserves null links, repeated keys,
-stored names, string identities, and list options. A collection containing
-another object type causes the copy to fail before replacing any previously
-accepted metadata. You can still copy the other links by position.
+For mixed collections, start with `entry.collection()`. Each
+`UserInfoValue` can expose map
+pairs, list entries with options, or string bytes. The typed helpers above
+return `None` if a value would be lost in that view.
+
+```rust,no_run
+# fn inspect(entry: froot::UserInfoEntry<'_>) {
+if let Some(map) = entry.collection() {
+    for (key, value) in map.pairs().into_iter().flatten() {
+        let Some(key) = key.and_then(|key| key.string_bytes()) else { continue };
+        if let Some(value) = value {
+            println!("{key:?} = {:?}", value.name_bytes());
+        }
+    }
+}
+# }
+```
+
+Use `same_target()` on two values to distinguish aliases from equal strings.
+Copying writes version-3 maps and version-5 lists with the original names,
+null links, repeated keys, shared targets and list options. Nested values
+can contain maps, lists and strings up to 16 levels including the outer
+collection. Cycles, deeper nesting or other nested classes leave the
+collection view unavailable. Select supported links by position to copy a
+subset. Failed copies preserve previously accepted metadata.
 
 `find_all_named()` yields matching links in stored order, including aliases.
 `find_unique_named()` returns an error for duplicate names. Both operations
