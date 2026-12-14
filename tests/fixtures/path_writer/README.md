@@ -25,18 +25,17 @@ direnv exec . python3 tests/fixtures/path_writer/verify.py --generate
 ROOT. `--generate` updates the manifest after the pinned ROOT oracle passes.
 The Linux Rust suite also runs filesystem race and error injection tests.
 
-## Verify schema-based TTree skims
+## Verify skims and object output
 
-Run the path-writer tests with `FROOT_SKIM_OUTPUT` set to a scratch directory
-to retain the populated and empty skims. Then run the independent readback
-with the ROOT executable from the pinned environment.
+The standard `--verify` command runs all six ROOT readback macros. Run
+just these checks from the repository root in the pinned shell with
 
 ```sh
-skim_dir=$(mktemp -d)
-FROOT_SKIM_OUTPUT="$skim_dir" cargo test --locked --test path_writer
-root -l -b -q "tests/fixtures/path_writer/verify_skim.C(\"$skim_dir\")"
-root -l -b -q "tests/fixtures/path_writer/verify_mixed.C(\"$skim_dir\")"
-root -l -b -q "tests/fixtures/path_writer/verify_rntuple_skim.C(\"$skim_dir\")"
-root -l -b -q "tests/fixtures/path_writer/verify_directory.C(\"$skim_dir/directory-skim.root\")"
-root -l -b -q "tests/fixtures/path_writer/verify_objects.C(\"$skim_dir/typed-objects.root\")"
+python3 -B tests/fixtures/path_writer/verify.py --skims
 ```
+
+This creates fresh TTree, RNTuple, directory, histogram and historical
+outputs in temporary storage. The mixed-tree checks also compare
+UserInfo pointer identity and options. To keep outputs for inspection,
+set `FROOT_SKIM_OUTPUT` to an existing scratch directory and run
+`cargo test --locked --test path_writer` directly.

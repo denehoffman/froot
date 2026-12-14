@@ -36,7 +36,39 @@ def compile_oracle(executable):
     )
 
 
+def verify_skims():
+    """Reopen the path writer's schema, collection and historical outputs in ROOT."""
+    if root_config("--version") != ROOT_VERSION:
+        raise SystemExit(f"Pinned ROOT {ROOT_VERSION} required")
+    checks = (
+        ("path_writer/verify_skim.C", None),
+        ("path_writer/verify_mixed.C", None),
+        ("path_writer/verify_rntuple_skim.C", None),
+        ("path_writer/verify_directory.C", "directory-skim.root"),
+        ("path_writer/verify_objects.C", "typed-objects.root"),
+        ("ttree_legacy/verify_historical.C", None),
+    )
+    with tempfile.TemporaryDirectory(prefix="froot-skims-") as directory:
+        subprocess.run(
+            ["cargo", "test", "--locked", "--test", "path_writer"],
+            cwd=REPOSITORY,
+            env={**os.environ, "FROOT_SKIM_OUTPUT": directory},
+            check=True,
+        )
+        for macro, filename in checks:
+            target = Path(directory) / filename if filename else Path(directory)
+            path = (DIRECTORY.parent / macro).relative_to(REPOSITORY)
+            subprocess.run(
+                ["root", "-l", "-b", "-q", f"{path}({json.dumps(str(target))})"],
+                cwd=REPOSITORY,
+                check=True,
+            )
+
+
 def main(mode):
+    if mode == "--skims":
+        return verify_skims()
+
     with tempfile.TemporaryDirectory(prefix="froot-path-writer-") as temporary:
         temporary = Path(temporary)
         output = temporary / "output"
@@ -88,11 +120,13 @@ def main(mode):
         MANIFEST.write_text(json.dumps(result, indent=2) + "\n")
     elif json.loads(MANIFEST.read_text()) != result:
         raise SystemExit("Path writer output differs from the recorded manifest")
+    if mode == "--verify":
+        verify_skims()
     print("Published file hashes verified" if mode == "--check" else
           "Pinned ROOT verified synchronized and cancelled-after-publication output")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in ("--check", "--verify", "--generate"):
-        raise SystemExit("usage: verify.py --check|--verify|--generate")
+    if len(sys.argv) != 2 or sys.argv[1] not in ("--check", "--verify", "--generate", "--skims"):
+        raise SystemExit("usage: verify.py --check|--verify|--generate|--skims")
     main(sys.argv[1])
