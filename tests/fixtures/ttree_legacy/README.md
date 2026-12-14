@@ -46,7 +46,10 @@ c++ -std=c++11 make_historical.cxx $(root-config --cflags --libs) -o make_histor
 The old histograms use `TH1` v7. ROOT 5.34.38 stores `TH1D` v1 and
 `TAxis` v9. ROOT 6.08.06 and 6.12.06 store `TH1D` v2 and `TAxis` v10.
 The [path writer verifier](../path_writer/README.md#verify-skims-and-object-output)
-runs `verify_historical.C` on originals and fresh froot skims.
+runs `verify_historical.C` on originals and fresh froot skims. It checks
+event IDs, shared counter values, each PID, signed weights, histogram edges,
+flow bins and errors for all four versions. The three earlier fixtures
+also exercise the unsplit physics objects and UserInfo map.
 
 Build the 6.24.04 producer with that release's `root-config --cflags --libs`
 and run it with the output filename. Its seven entries exercise unsigned

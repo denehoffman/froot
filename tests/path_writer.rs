@@ -766,14 +766,17 @@ fn full_skim_copies_decay_products_and_distinguishes_equal_strings() {
 fn skim_historical_mixed_trees_with_user_info_and_histograms()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TestDirectory::new();
-    for version in [534, 608, 612] {
+    for version in [534, 608, 612, 624] {
+        let mixed = version != 624;
         let source = froot::open(format!("tests/fixtures/ttree_legacy/native{version}.root"))?;
         let tree = source.tree("events")?;
         let histogram = source.object::<froot::Th1D>("polarization")?;
         let path = directory.0.join(format!("historical-{version}.root"));
         let mut output = PathWriter::create(&path, options())?;
         let mut skim = output.create_tree("events", tree.schema())?;
-        skim.copy_user_info(&tree.load_user_info()?.unwrap())?;
+        if mixed {
+            skim.copy_user_info(&tree.load_user_info()?.unwrap())?;
+        }
         for row in tree.rows()?.step_by(2) {
             skim.append(&row?)?;
         }
@@ -783,15 +786,21 @@ fn skim_historical_mixed_trees_with_user_info_and_histograms()
 
         let file = froot::open(&path)?;
         let tree = file.tree("events")?;
-        let info = tree.load_user_info()?.unwrap();
-        assert_eq!(
-            info.entry(0).unwrap().name_bytes(),
-            Some(b"NameToPIDMap".as_slice())
-        );
+        if mixed {
+            let info = tree.load_user_info()?.unwrap();
+            assert_eq!(
+                info.entry(0).unwrap().name_bytes(),
+                Some(b"NameToPIDMap".as_slice())
+            );
+        }
         assert_eq!(tree.entries(), 4);
         for row in tree.rows()? {
             let row = row?;
             assert_eq!(row.get::<u64>("EventNumber")?, (1 << 63) + 2 * row.entry());
+            assert_eq!(row.get::<f64>("Weight")?, (2 * row.entry()) as f64 - 2.5);
+            if !mixed {
+                continue;
+            }
             let vertex = row.record("Vertex")?;
             assert_eq!(
                 vertex.f64(&vertex.field_named(b"fX")?.unwrap())?.to_bits(),
