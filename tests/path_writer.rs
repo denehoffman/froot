@@ -674,6 +674,71 @@ fn full_skim_copies_decay_products_and_distinguishes_equal_strings() {
     }
 }
 
+#[cfg(feature = "zlib")]
+#[test]
+fn skim_historical_mixed_trees_with_user_info_and_histograms()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = TestDirectory::new();
+    for version in [534, 608, 612] {
+        let source = froot::open(format!("tests/fixtures/ttree_legacy/native{version}.root"))?;
+        let tree = source.tree("events")?;
+        let histogram = source.object::<froot::Th1D>("polarization")?;
+        let path = directory.0.join(format!("historical-{version}.root"));
+        let mut output = PathWriter::create(&path, options())?;
+        let mut skim = output.create_tree("events", tree.schema())?;
+        skim.copy_user_info(&tree.load_user_info()?.unwrap())?;
+        for row in tree.rows()?.step_by(2) {
+            skim.append(&row?)?;
+        }
+        output.write_object("polarization", &histogram)?;
+        output.finish()?;
+        keep_skim_for_root(&path);
+
+        let file = froot::open(&path)?;
+        let tree = file.tree("events")?;
+        let info = tree.load_user_info()?.unwrap();
+        assert_eq!(
+            info.entry(0).unwrap().name_bytes(),
+            Some(b"NameToPIDMap".as_slice())
+        );
+        assert_eq!(tree.entries(), 4);
+        for row in tree.rows()? {
+            let row = row?;
+            assert_eq!(row.get::<u64>("EventNumber")?, (1 << 63) + 2 * row.entry());
+            let vertex = row.record("Vertex")?;
+            assert_eq!(
+                vertex.f64(&vertex.field_named(b"fX")?.unwrap())?.to_bits(),
+                (-0.0_f64).to_bits()
+            );
+        }
+        let copy = file.object::<froot::Th1D>("polarization")?;
+        assert_eq!(copy.edges(), histogram.edges());
+        assert_eq!(copy.with_flow_bins(), histogram.with_flow_bins());
+        assert_eq!(copy.sumw2(), histogram.sumw2());
+        assert_eq!(copy.x_title(), b"energy");
+        assert_eq!(copy.entries(), 5.);
+
+        // A v1 outer frame requires its own dictionary and v7 TH1 base.
+        let keys = file.key_catalog();
+        let key = keys.key_latest(b"polarization")?.unwrap();
+        let offset = (key.offset() + u64::from(key.key_bytes())) as usize;
+        for (at, version) in [(offset + 4, 1_u16), (offset + 10, 7)] {
+            let mut bytes = fs::read(&path)?;
+            bytes[at..at + 2].copy_from_slice(&version.to_be_bytes());
+            let bad =
+                RootFile::from_source(froot::io::MemorySource::new(bytes), ReadOptions::default())?;
+            assert_eq!(
+                bad.object::<froot::Th1D>("polarization")
+                    .err()
+                    .unwrap()
+                    .kind,
+                ErrorKind::Unsupported
+            );
+        }
+    }
+    Ok(())
+}
+
 fn keep_skim_for_root(path: &Path) {
     if let Some(directory) = std::env::var_os("FROOT_SKIM_OUTPUT") {
         fs::copy(

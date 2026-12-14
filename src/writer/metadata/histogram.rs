@@ -139,16 +139,79 @@ static T_ARRAY: Class = Class::new(
 
 pub(in crate::writer) const DECLARATIONS: [&Class; 6] =
     [&TH1D, &TH1, &T_AXIS, &T_ATT_AXIS, &T_ARRAY_D, &T_ARRAY];
-pub(in crate::writer) const QUALIFIED_BASE_CLASSES: [&Class; 2] = [&TH1, &T_AXIS];
 
-pub(in crate::writer) fn qualified(source: &SourceClass, class: &Class) -> bool {
+// The same TH1D v2 was written with both TH1 v7 and v8. Select the
+// serialized base from the dictionary, never from the producer release.
+static OLD_TH1D: Class = Class::new(
+    b"TH1D",
+    2,
+    0xf03880de,
+    &[
+        Element::base(b"TH1", b"1-Dim histogram base class", 7, 0x3f5eb8a3, 0),
+        Element::base(b"TArrayD", b"Array of doubles", 1, 0x7139ef34, 24),
+    ],
+);
+
+pub(in crate::writer) struct Layouts {
+    bases: [Option<u16>; 3],
+    axes: [bool; 2],
+}
+
+impl Layouts {
+    pub(in crate::writer) fn qualify(catalog: &crate::SourceCatalog) -> Option<Self> {
+        let matches = |class: &Class, version| {
+            catalog
+                .resolve(class.name, Some(version))
+                .is_ok_and(|source| qualified(&source, class))
+        };
+        // These layouts precede fStatOverflows and fModLabs respectively.
+        let base7 = Class::new(
+            b"TH1",
+            7,
+            0x3f5eb8a3,
+            &TH1.elements[..TH1.elements.len() - 1],
+        );
+        let axis9 = Class::new(
+            b"TAxis",
+            9,
+            0xd9b23b36,
+            &T_AXIS.elements[..T_AXIS.elements.len() - 1],
+        );
+        let has7 = matches(&base7, 7);
+        let has8 = matches(&TH1, 8);
+        let bases = [1, 2, 3].map(|version| {
+            if version <= 2 && has7 && matches(&OLD_TH1D, version) {
+                Some(7)
+            } else if version >= 2 && has8 && matches(&TH1D, version) {
+                Some(8)
+            } else {
+                None
+            }
+        });
+        let axes = [matches(&axis9, 9), matches(&T_AXIS, 10)];
+        (bases.iter().any(Option::is_some) && axes.contains(&true)).then_some(Self { bases, axes })
+    }
+
+    pub(in crate::writer) fn base(&self, version: u16) -> Option<u16> {
+        self.bases
+            .get(usize::from(version.checked_sub(1)?))
+            .copied()
+            .flatten()
+    }
+
+    pub(in crate::writer) fn axis(&self, version: u16) -> bool {
+        matches!(version, 9 | 10) && self.axes[(version - 9) as usize]
+    }
+}
+
+fn qualified(source: &SourceClass, class: &Class) -> bool {
     let members = source.members();
     source.checksum() == Some(class.checksum)
         && members.len() == class.elements.len()
         && members.zip(class.elements).all(|(member, expected)| {
             member.name == expected.name
                 && member.streamer_kind == expected.kind
-                && member.type_name == expected.type_name
+                && member.matches_type_name(expected.type_name)
                 && member.type_code == expected.type_code
                 && member.array_len == expected.array_len
                 && member.array_dim == expected.array_dim
@@ -159,7 +222,11 @@ pub(in crate::writer) fn qualified(source: &SourceClass, class: &Class) -> bool 
                 && member.base_checksum == expected.base_version.map(|_| expected.max_index[1])
                 && member.counter
                     == expected.counter.as_ref().map(|counter| SourceCounter {
-                        version: counter.version,
+                        version: if class.name == b"TH1" {
+                            class.version
+                        } else {
+                            counter.version
+                        },
                         name: counter.name,
                         class: counter.class,
                     })

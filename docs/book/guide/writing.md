@@ -197,6 +197,12 @@ values start with zero flow bins and can supply them with `with_flows`.
 Use `with_sumw2` to add a complete squared-error array.
 Construction from bin contents starts with zero entries and fill statistics.
 Reading and copying an existing histogram preserves its stored statistics.
+The reader checks the `TH1D`, `TH1`, and `TAxis` dictionaries against the
+serialized frames. It accepts the tested `TH1D` v1 through v3 layouts,
+including the two versions of the `TH1` base found with `TH1D` v2. Output
+uses `TH1D` v3, `TH1` v8, and `TAxis` v10. Older histograms without a
+per-object overflow policy inherit ROOT's global setting.
+[Historical histogram fixtures](../../../tests/fixtures/ttree_legacy/README.md)
 
 The supported ROOT layout includes regular and variable X binning,
 axis titles, and the original histogram statistics and drawing properties.

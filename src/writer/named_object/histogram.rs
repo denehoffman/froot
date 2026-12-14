@@ -2,10 +2,7 @@ use super::{BoundObject, NamedObject, codec};
 use crate::io::ByteSource;
 use crate::resources::BudgetArray;
 use crate::wire::Wire;
-use crate::writer::{
-    encode::Encoder,
-    metadata::histogram::{self, QUALIFIED_BASE_CLASSES, TH1D},
-};
+use crate::writer::{encode::Encoder, metadata::histogram::Layouts};
 use crate::{Directory, EncoderRegistry, Error, ErrorKind, KeyDescriptor, MemoryBudget};
 use std::io::{self, Seek, Write};
 
@@ -170,8 +167,12 @@ impl Axis {
         wire: &mut Wire<'_>,
         budget: &MemoryBudget,
         x_bins: Option<usize>,
+        layouts: &Layouts,
     ) -> Result<Self, Error> {
-        let mut wire = wire.frame(10)?;
+        let (version, mut wire) = wire.frame_any()?;
+        if !layouts.axis(version) {
+            return Err(wire.unsupported("unqualified TAxis frame version"));
+        }
         let named = Name::read(&mut wire, budget)?;
         let appearance = read_frame(&mut wire, 4)?;
         let bins = wire.count()?;
@@ -209,7 +210,7 @@ impl Axis {
             return Err(wire.bad("invalid histogram axis time-display flag"));
         }
         let time_format = Values::copy_from(wire.string()?, budget)?;
-        if wire.u32()? != 0 || wire.u32()? != 0 {
+        if wire.u32()? != 0 || (version == 10 && wire.u32()? != 0) {
             return Err(wire.unsupported("histogram axis labels or label overrides"));
         }
         wire.finish()?;
@@ -445,16 +446,12 @@ impl Th1D {
         (!values.is_empty()).then_some(values)
     }
 
-    fn parse(
-        wire: &mut Wire<'_>,
-        budget: &MemoryBudget,
-        versions: [bool; 2],
-    ) -> Result<Self, Error> {
+    fn parse(wire: &mut Wire<'_>, budget: &MemoryBudget, layouts: &Layouts) -> Result<Self, Error> {
         let (version, mut object) = wire.frame_any()?;
-        if !(version == 2 && versions[0] || version == 3 && versions[1]) {
-            return Err(object.unsupported("unqualified TH1D frame version"));
-        }
-        let mut base = object.frame(8)?;
+        let base_version = layouts
+            .base(version)
+            .ok_or_else(|| object.unsupported("unqualified TH1D frame version"))?;
+        let mut base = object.frame(base_version)?;
         let named = Name::read(&mut base, budget)?;
         let line = read_frame(&mut base, 2)?;
         let fill = read_frame(&mut base, 2)?;
@@ -473,9 +470,9 @@ impl Th1D {
             return Err(object.bad("TH1D cell count differs from its bin array extent"));
         }
         let axes = [
-            Axis::read(&mut base, budget, Some(x_bins))?,
-            Axis::read(&mut base, budget, None)?,
-            Axis::read(&mut base, budget, None)?,
+            Axis::read(&mut base, budget, Some(x_bins), layouts)?,
+            Axis::read(&mut base, budget, None, layouts)?,
+            Axis::read(&mut base, budget, None, layouts)?,
         ];
         let bars = base.take(4)?.try_into().unwrap();
         let mut statistics = [0.; 8];
@@ -493,7 +490,8 @@ impl Th1D {
             return Err(base.unsupported("histogram fill buffer"));
         }
         let error_option = base.u32()?;
-        let stat_overflows = base.u32()?;
+        // TH1 v7 uses the global policy. kNeutral preserves that behavior in v8.
+        let stat_overflows = if base_version == 7 { 2 } else { base.u32()? };
         if error_option > 2 || stat_overflows > 2 {
             return Err(base.unsupported("histogram error or overflow statistics mode"));
         }
@@ -633,20 +631,7 @@ impl codec::Codec for Th1D {
                 0,
             )
         };
-        let versions = [2, 3].map(|version| {
-            catalog
-                .resolve(b"TH1D", Some(version))
-                .is_ok_and(|source| histogram::qualified(&source, &TH1D))
-        });
-        if !versions.into_iter().any(|qualified| qualified) {
-            return Err(dictionary_error());
-        }
-        for class in QUALIFIED_BASE_CLASSES {
-            let source = catalog.resolve(class.name, Some(class.version as u16))?;
-            if !histogram::qualified(&source, class) {
-                return Err(dictionary_error());
-            }
-        }
+        let layouts = Layouts::qualify(&catalog).ok_or_else(dictionary_error)?;
         drop(catalog);
         let payload = directory.named_object_payload(key, Self::CLASS)?;
         let mut wire = Wire::new(
@@ -654,7 +639,7 @@ impl codec::Codec for Th1D {
             key.offset() + u64::from(key.key_bytes()),
         )
         .in_compressed_unit(key.compressed_extent());
-        let histogram = Self::parse(&mut wire, &budget, versions)?;
+        let histogram = Self::parse(&mut wire, &budget, &layouts)?;
         wire.finish()?;
         Ok(histogram)
     }

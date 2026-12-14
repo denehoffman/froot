@@ -43,6 +43,17 @@ c++ -std=c++11 make_historical.cxx $(root-config --cflags --libs) -o make_histor
 ./make_historical native608.root
 ```
 
+The old histograms use `TH1` v7. ROOT 5.34.38 stores `TH1D` v1 and
+`TAxis` v9. ROOT 6.08.06 and 6.12.06 store `TH1D` v2 and `TAxis` v10.
+Run the independent readback on the original files and froot skims from
+the repository root.
+
+```sh
+out=$(mktemp -d)
+FROOT_SKIM_OUTPUT="$out" cargo test --locked --test path_writer skim_historical
+root -l -b -q "tests/fixtures/ttree_legacy/verify_historical.C(\"$out\")"
+```
+
 Build the 6.24.04 producer with that release's `root-config --cflags --libs`
 and run it with the output filename. Its seven entries exercise unsigned
 counters, counted PID arrays, signed weights, and full-width event IDs. The

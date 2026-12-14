@@ -203,8 +203,8 @@ fn check_native(bytes: &'static [u8], version: u32) {
         assert_eq!(values.values(), PrimitiveSlice::I32(&expected));
     }
 
+    check_histogram(&file);
     if version == 62_404 {
-        check_histogram(&file);
         return;
     }
 
