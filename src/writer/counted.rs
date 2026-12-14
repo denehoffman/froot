@@ -15,6 +15,7 @@ use std::cell::Cell;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::rc::Rc;
 
+mod object;
 pub(super) mod skim;
 
 const BASKET_CAPACITY: &str = "counted basket exceeds ROOT record width";
@@ -42,6 +43,8 @@ pub struct CountedValues<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum TreeBranchTarget<'a> {
     Scalar(PrimitiveType),
+    /// An unsplit physics object with a matching record column.
+    Object(crate::TreeObject),
     Counted {
         /// Declaration index of the preceding i32 or u32 scalar counter.
         counter: usize,
@@ -54,6 +57,8 @@ pub enum TreeBranchTarget<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum TreeBranchValues<'a> {
     Scalar(PrimitiveSlice<'a>),
+    /// Native records for the declared physics object.
+    Object(crate::RecordColumns<'a>),
     Counted(CountedValues<'a>),
 }
 
@@ -80,6 +85,7 @@ struct Branch {
     primitive: PrimitiveType,
     elements: usize,
     counter: Option<usize>,
+    object: Option<object::Plan>,
     maximum: Option<u32>,
     target: usize,
     pending: BudgetBuffer,
@@ -143,6 +149,7 @@ impl Branch {
             primitive,
             elements,
             counter: counter.map(|(_, index)| index),
+            object: None,
             maximum: None,
             target,
             pending: budget.allocate_buffer(0)?,
@@ -159,14 +166,21 @@ impl Branch {
         &self.title.as_slice()[..self.name_len]
     }
 
+    fn has_offsets(&self) -> bool {
+        self.counter.is_some() || self.object.is_some()
+    }
+
     fn names<'a>(&'a self, tree: &'a [u8], compression: u32) -> Names<'a> {
         Names {
             tree,
             field: self.name(),
-            leaf_title: self.title.as_slice(),
+            leaf_title: self
+                .object
+                .as_ref()
+                .map_or(self.title.as_slice(), |plan| plan.class()),
             scalar: self.primitive,
             compression,
-            class: None,
+            class: self.object.as_ref().map(object::Plan::class),
             fixed: None,
             cstring: None,
             user_info: None,
@@ -220,7 +234,7 @@ impl Branch {
             rows = 0;
         }
         for count in counts {
-            let length = if self.counter.is_some() {
+            let length = if self.has_offsets() {
                 stride.checked_mul(count as usize).ok_or_else(overflow)?
             } else {
                 stride
@@ -239,7 +253,7 @@ impl Branch {
         if rows != 0 {
             max_body = max_body.max(self.body_bytes(used, rows)?);
         }
-        if self.counter.is_some() {
+        if self.has_offsets() {
             payload_bytes = payload_bytes
                 .checked_add(4 * pending_rows as u64)
                 .and_then(|bytes| bytes.checked_add(8 * future as u64))
@@ -247,7 +261,7 @@ impl Branch {
         }
         Ok(PendingSize {
             body: max_body,
-            offsets: if self.counter.is_some() {
+            offsets: if self.has_offsets() {
                 pending_rows.min(target)
             } else {
                 0
@@ -259,7 +273,7 @@ impl Branch {
     }
 
     fn body_bytes(&self, data: usize, rows: usize) -> Result<usize, Error> {
-        let table = if self.counter.is_some() {
+        let table = if self.has_offsets() {
             (rows + 2) * 4
         } else {
             0
@@ -336,16 +350,18 @@ impl Branch {
             return Ok(());
         }
         let offsets = self
-            .counter
-            .is_some()
+            .has_offsets()
             .then(|| &self.offsets.as_slice()[..self.rows]);
         let names = Names {
             tree,
             field: &self.title.as_slice()[..self.name_len],
-            leaf_title: self.title.as_slice(),
+            leaf_title: self
+                .object
+                .as_ref()
+                .map_or(self.title.as_slice(), |plan| plan.class()),
             scalar: self.primitive,
             compression: settings,
-            class: None,
+            class: self.object.as_ref().map(object::Plan::class),
             fixed: None,
             cstring: None,
             user_info: None,
@@ -427,7 +443,7 @@ impl TreeMetadata<'_> {
                 &branch.names(self.tree, self.settings),
                 branch.index(),
                 self.entries,
-                Some(branch.spec()),
+                branch.object.is_none().then(|| branch.spec()),
                 reference,
             )?;
             let tag = (at - output.base + 2) as u32;

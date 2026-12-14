@@ -544,6 +544,13 @@ pub struct RecordColumns<'a> {
     node: usize,
     field_offset: isize,
 }
+impl std::fmt::Debug for RecordColumns<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordColumns")
+            .field("rows", &self.len())
+            .finish_non_exhaustive()
+    }
+}
 impl<'a> RecordColumns<'a> {
     pub fn len(&self) -> usize {
         self.storage.rows

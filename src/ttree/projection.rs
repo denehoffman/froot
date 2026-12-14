@@ -137,6 +137,14 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             layouts.as_slice().iter().flatten().map(PreparedRead::field),
         )?;
         let fields = layouts.as_slice();
+        for (index, plan) in fields.iter().flatten().enumerate() {
+            if plan.member_projection.is_none()
+                && plan.field().shape() == Some(Shape::Record)
+                && let Some(object) = self.schema().tree_object(plan.source_field().index)
+            {
+                schema.set_tree_object(index, object);
+            }
+        }
         schema.set_tree_counters(
             &budget,
             fields.iter().map(|plan| {

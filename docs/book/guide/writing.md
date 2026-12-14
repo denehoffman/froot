@@ -28,8 +28,12 @@ output.finish()?;
 # }
 ```
 
-A skim supports primitive scalars, fixed-size primitive arrays, and
-counted primitive arrays with stored `i32` or `u32` counters. For a projected
+A skim can mix primitive scalars, fixed-size primitive arrays, counted arrays
+with stored `i32` or `u32` counters, and unsplit `TBranchObject` branches for
+`TLorentzVector`, `TVector3`, and `TClonesArray` of either vector class.
+Clone arrays keep their slot positions, holes, and lower bounds. froot writes
+them objectwise, including when the input used memberwise streaming.
+For a projected
 skim, use the selection's schema and include each counter before the branches
 that depend on it. An unsupported
 branch produces a setup error with the branch name. An incomplete row
@@ -68,6 +72,12 @@ output.finish()?;
 # Ok(())
 # }
 ```
+
+For an object column, use `create_tree_from_branches` with
+`TreeBranchTarget::Object(TreeObject::LorentzVector)`, `TreeObject::Vector3`,
+or `TreeObject::ClonesArray`. Pass the matching
+`TreeBranchValues::Object(records)` to `append_branch_columns`. Each
+clone-array branch must keep the same element class across all appends.
 
 Use `create_tree_from_branches` when the tree also has counted arrays. Declare
 the counter branch first and pass its zero-based declaration index in

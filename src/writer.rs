@@ -575,7 +575,9 @@ impl<W: Write + Seek> FileWriter<W> {
             metadata::Profile::Scalar(scalar.leaf().class),
             |(target, _, _)| metadata::Profile::Fixed(target.classes),
         );
-        let profile = if cstring.is_some() {
+        let profile = if let Some(target) = &skim {
+            target.profile
+        } else if cstring.is_some() {
             metadata::Profile::CString
         } else {
             profile
@@ -1387,7 +1389,7 @@ impl<W: Write + Seek> FileWriter<W> {
     }
     fn metadata_profile(&self) -> metadata::Profile {
         if let Some(target) = &self.skim {
-            return metadata::Profile::Fixed(target.classes);
+            return target.profile;
         }
         if self.cstring.is_some() {
             return metadata::Profile::CString;

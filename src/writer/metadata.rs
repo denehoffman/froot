@@ -168,6 +168,7 @@ impl Element {
 pub(crate) enum Profile {
     Scalar(LeafClass),
     Fixed(u16),
+    Mixed(u16),
     Physics,
     Clones,
     BranchElement,
@@ -201,7 +202,7 @@ impl Profile {
                 super::physics_metadata::CLASSES
             },
             match self {
-                Self::Clones => super::clones_metadata::CLASSES,
+                Self::Clones | Self::Mixed(_) => super::clones_metadata::CLASSES,
                 Self::BranchElement | Self::LorentzVectorBranch => super::vector_metadata::CLASSES,
                 _ => &[],
             },
@@ -215,7 +216,7 @@ impl Profile {
                 match self {
                     Self::Scalar(leaf) if class.name == b"TLeafI" => Some(leaf_declaration(leaf)),
                     Self::CString if class.name == b"TLeafI" => Some(&super::strings::CHAR_LEAF),
-                    Self::Fixed(_) if class.name == b"TLeafI" => None,
+                    Self::Fixed(_) | Self::Mixed(_) if class.name == b"TLeafI" => None,
                     _ => Some(class),
                 }
             })
@@ -223,7 +224,7 @@ impl Profile {
                 LeafClass::ALL
                     .into_iter()
                     .filter_map(move |leaf| match self {
-                        Self::Fixed(mask) if mask & leaf.mask() != 0 => {
+                        Self::Fixed(mask) | Self::Mixed(mask) if mask & leaf.mask() != 0 => {
                             Some(leaf_declaration(leaf))
                         }
                         _ => None,

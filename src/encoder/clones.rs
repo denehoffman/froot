@@ -5,6 +5,7 @@ struct Clones {
     element: TargetClass,
     max_slots: usize,
     max_name_bytes: usize,
+    skim: bool,
 }
 
 impl EncoderRegistry {
@@ -16,6 +17,20 @@ impl EncoderRegistry {
         element: EncodeTarget<'_>,
         max_slots: usize,
         max_name_bytes: usize,
+    ) -> Result<(), Error> {
+        self.register_clones_plan(element, max_slots, max_name_bytes, false)
+    }
+
+    pub(crate) fn register_skim_clones(&mut self, element: EncodeTarget<'_>) -> Result<(), Error> {
+        self.register_clones_plan(element, i32::MAX as usize, i32::MAX as usize, true)
+    }
+
+    fn register_clones_plan(
+        &mut self,
+        element: EncodeTarget<'_>,
+        max_slots: usize,
+        max_name_bytes: usize,
+        skim: bool,
     ) -> Result<(), Error> {
         let declaration = metadata::declaration(element.name, element.version)
             .filter(|class| {
@@ -38,6 +53,7 @@ impl EncoderRegistry {
                 },
                 max_slots,
                 max_name_bytes,
+                skim,
             }),
             RegistrationPolicy::RejectConflict,
         )
@@ -52,6 +68,7 @@ struct Plan {
     lower_bound: FieldHandle,
     max_slots: usize,
     max_name_bytes: usize,
+    skim: bool,
 }
 
 impl EncoderFactory for Clones {
@@ -103,22 +120,28 @@ impl EncoderFactory for Clones {
             .ok_or_else(|| {
                 request.error(ErrorKind::InvalidRequest, "collection base requires fBits")
             })?;
-        let capacity = element
-            .encoded_capacity()
-            .checked_add(1)
-            .and_then(|slot| slot.checked_mul(self.max_slots))
-            .and_then(|bytes| bytes.checked_add(self.max_name_bytes))
-            .and_then(|bytes| bytes.checked_add(base.encoded_capacity()))
-            .and_then(|bytes| bytes.checked_add(5 + 1 + self.element.name().len() + 1 + 5 + 8))
-            .filter(|_| {
-                self.max_slots <= i32::MAX as usize && self.max_name_bytes <= i32::MAX as usize
-            })
-            .ok_or_else(|| {
-                request.error(
-                    ErrorKind::InvalidRequest,
-                    "collection capacity exceeds ROOT framing",
-                )
-            })?;
+        // Mixed trees admit individual encoded rows against the writer budget.
+        // The prepared plan itself is limited by ROOT's counted frame width.
+        let capacity = if self.skim {
+            0x3fff_ffff - 6
+        } else {
+            element
+                .encoded_capacity()
+                .checked_add(1)
+                .and_then(|slot| slot.checked_mul(self.max_slots))
+                .and_then(|bytes| bytes.checked_add(self.max_name_bytes))
+                .and_then(|bytes| bytes.checked_add(base.encoded_capacity()))
+                .and_then(|bytes| bytes.checked_add(5 + 1 + self.element.name().len() + 1 + 5 + 8))
+                .filter(|_| {
+                    self.max_slots <= i32::MAX as usize && self.max_name_bytes <= i32::MAX as usize
+                })
+                .ok_or_else(|| {
+                    request.error(
+                        ErrorKind::InvalidRequest,
+                        "collection capacity exceeds ROOT framing",
+                    )
+                })?
+        };
         let base = PreparedChild {
             encoder: base,
             field: base_field,
@@ -135,6 +158,7 @@ impl EncoderFactory for Clones {
             lower_bound: field(b"lower_bound")?,
             max_slots: self.max_slots,
             max_name_bytes: self.max_name_bytes,
+            skim: self.skim,
         };
         request.finish_bound(
             schema,
@@ -184,7 +208,7 @@ impl EncoderPlan for Plan {
             ));
         }
         let base = input.record(&self.base.field)?;
-        if base.u32(&self.bits)? & ((1 << 4) | (1 << 12)) != 0 {
+        if !self.skim && base.u32(&self.bits)? & ((1 << 4) | (1 << 12)) != 0 {
             return Err(Error::codec(
                 ErrorKind::Unsupported,
                 "persistent reference or bypass collection status",
@@ -206,6 +230,12 @@ impl EncoderPlan for Plan {
 
     fn encode(&self, input: RecordView<'_>, output: &mut EncodeContext<'_>) -> Result<(), Error> {
         output.encode_child(&self.base.encoder, &self.base.field, input)?;
+        if self.skim {
+            // A memberwise source becomes an objectwise stream. kBypassStreamer
+            // lives in the final word of the serialized TObject base.
+            let bits = input.record(&self.base.field)?.u32(&self.bits)? & !(1 << 12);
+            output.bytes[output.at - 4..output.at].copy_from_slice(&bits.to_be_bytes());
+        }
         let name = input.bytes(&self.name)?;
         if name.len() < 255 {
             output.write_bytes(&[name.len() as u8])?;
@@ -246,5 +276,41 @@ impl EncoderPlan for Plan {
             }
         }
         Ok(())
+    }
+}
+
+impl PreparedEncoder {
+    /// Upper bound for one preflighted object, including the counted frame.
+    pub(crate) fn skim_capacity(&self, input: RecordView<'_>) -> Result<usize, Error> {
+        if self.target().name() != b"TClonesArray" {
+            return Ok(self.encoded_capacity());
+        }
+        let input = input.rebind(self.schema());
+        let base = self.data.children[0].as_ref().expect("collection base");
+        let element = self.data.children[1].as_ref().expect("collection element");
+        let slots = input.sequence(&element.field)?;
+        let name = input.bytes(
+            &self
+                .schema()
+                .field_named(b"name")?
+                .expect("collection name"),
+        )?;
+        // Frame, base, TString name, "class;version", extent, presence and slot bodies.
+        let overhead = 6
+            + base.encoder.encoded_capacity()
+            + 5
+            + name.len()
+            + 1
+            + element.encoder.target().name().len()
+            + 2
+            + 8;
+        slots
+            .len()
+            .checked_mul(1 + element.encoder.encoded_capacity())
+            .and_then(|size| size.checked_add(overhead))
+            .filter(|&size| size <= self.encoded_capacity())
+            .ok_or_else(|| {
+                Error::codec(ErrorKind::InvalidRequest, "collection exceeds ROOT framing")
+            })
     }
 }

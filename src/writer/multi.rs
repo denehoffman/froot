@@ -490,6 +490,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                     TreeBranchTarget::Scalar(kind) => {
                         (crate::Shape::Primitive(kind), &[][..], None)
                     }
+                    TreeBranchTarget::Object(_) => (crate::Shape::Record, &[][..], None),
                     TreeBranchTarget::Counted {
                         primitive,
                         inner_dimensions,
@@ -512,11 +513,16 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             .set_tree_counters(
                 &self.budget,
                 branches.iter().map(|(_, branch)| match *branch {
-                    TreeBranchTarget::Scalar(_) => None,
+                    TreeBranchTarget::Scalar(_) | TreeBranchTarget::Object(_) => None,
                     TreeBranchTarget::Counted { counter, .. } => Some(counter),
                 }),
             )
             .map_err(|error| self.with_progress(error.into()))?;
+        for (index, (_, target)) in branches.iter().enumerate() {
+            if let TreeBranchTarget::Object(object) = target {
+                schema.set_tree_object(index, *object);
+            }
+        }
         self.add_schema_tree(directory, name, &schema)
     }
 

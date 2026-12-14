@@ -1,0 +1,63 @@
+#include <TClonesArray.h>
+#include <TFile.h>
+#include <TLorentzVector.h>
+#include <TTree.h>
+#include <TVector3.h>
+#undef NDEBUG
+#include <cassert>
+#include <string>
+
+void verify_mixed(const char *directory) {
+    const std::string prefix = std::string(directory) + "/";
+    TFile mixed((prefix + "mixed-skim.root").c_str());
+    for (const auto *name : {"events", "selected"}) {
+        auto *tree = mixed.Get<TTree>(name);
+        assert(tree && tree->GetEntries() == 4);
+        TLorentzVector *p4 = nullptr;
+        double y;
+        assert(tree->SetBranchAddress("p4", &p4) == 0);
+        assert(tree->SetBranchAddress("y", &y) == 0);
+        for (int i = 0; i < 4; ++i) {
+            assert(tree->GetEntry(i) > 0 && y == 2*i + .25);
+            assert(p4 && p4->E() == 2*i + 10. && p4->X() == 2*i + .125);
+            assert(p4->GetUniqueID() == 2*i + 7);
+        }
+        tree->ResetBranchAddresses();
+        delete p4;
+    }
+    for (bool sparse : {true, false}) {
+        TFile file((prefix + (sparse ? "sparse-skim.root" : "memberwise-skim.root")).c_str());
+        auto *tree = file.Get<TTree>("events");
+        assert(tree && tree->GetEntries() == 9);
+        TClonesArray *p4 = nullptr, *v3 = nullptr;
+        assert(tree->SetBranchAddress("p4s", &p4) == 0);
+        assert(tree->SetBranchAddress("v3s", &v3) == 0);
+        // Recreate the arrays on each entry, including previously occupied holes.
+        tree->GetBranch("p4s")->SetAutoDelete(true);
+        tree->GetBranch("v3s")->SetAutoDelete(true);
+        const int lengths[] = {0,3,1,5,0,2,4,1,0};
+        const int extents[] = {0,3,4,8,4,5,2,6,0};
+        const int masks[] = {0,7,5,5,10,0,3,1,0};
+        for (int i = 0; i < 9; ++i) {
+            assert(tree->GetEntry(i) > 0 && p4 && v3);
+            const int n = sparse ? extents[i] : lengths[i];
+            for (auto *array : {p4, v3}) {
+                assert(array->LowerBound() == -3 && !array->CanBypassStreamer());
+                assert(array->GetEntriesFast() == n);
+            }
+            for (int j = 0; j < n; ++j) {
+                auto *p = dynamic_cast<TLorentzVector *>(p4->At(j-3));
+                auto *v = dynamic_cast<TVector3 *>(v3->At(j-3));
+                const bool present = !sparse || (masks[i] & (1 << j));
+                assert(bool(p) == present && bool(v) == present);
+                if (present) {
+                    const double x = i*100 + j + .25;
+                    assert(p->E() == x+10 && v->X() == x);
+                }
+            }
+        }
+        tree->ResetBranchAddresses();
+        delete p4;
+        delete v3;
+    }
+}

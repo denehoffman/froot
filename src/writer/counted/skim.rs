@@ -1,4 +1,6 @@
-use super::{BASKET_CAPACITY, Branch, Growth, TreeBranchValues, TreeMetadata, overflow};
+use super::{
+    BASKET_CAPACITY, Branch, Growth, Profile, TreeBranchValues, TreeMetadata, object, overflow,
+};
 use crate::resources::BudgetArray;
 use crate::writer::compressed::{BufferGrowth, KeyBody, KeyRecord, ZlibOutput, metadata_stage};
 use crate::writer::encode::{self, Encoder};
@@ -13,7 +15,7 @@ use std::io::{Seek, Write};
 pub(in crate::writer) struct Target {
     branches: BudgetArray<Option<Branch>>,
     empty_metadata_bytes: usize,
-    pub(in crate::writer) classes: u16,
+    pub(in crate::writer) profile: Profile,
 }
 
 impl Target {
@@ -31,12 +33,16 @@ impl Target {
         }
         let mut branches = BudgetArray::empty_slots(budget, schema.len())?;
         let mut classes = 0;
+        let mut mixed = false;
         for (slot, field) in branches.as_mut_slice().iter_mut().zip(schema.fields()) {
             let unsupported = || {
                 Error::codec(ErrorKind::Unsupported, "unsupported skim branch layout")
                     .with_field_name(field.name())
             };
+            let object = schema.tree_object(field.index);
             let (kind, dimensions, counter) = match field.shape() {
+                // Object entries are staged as variable-length wire bytes.
+                _ if object.is_some() => (PrimitiveType::U8, &[][..], None),
                 Some(Shape::Primitive(kind)) => (kind, &[][..], None),
                 Some(Shape::FixedArray(kind)) => (kind, field.dimensions().unwrap_or(&[]), None),
                 Some(Shape::Sequence) => {
@@ -61,7 +67,7 @@ impl Target {
                 _ => return Err(unsupported()),
             };
             let name = field.name();
-            if field.children().is_some()
+            if (object.is_none() && field.children().is_some())
                 || name.is_empty()
                 || name.contains(&0)
                 || ((counter.is_some() || !dimensions.is_empty())
@@ -79,18 +85,25 @@ impl Target {
             if counter.is_some_and(|(name, _)| name.contains(&b']')) {
                 return Err(unsupported());
             }
-            classes |= kind.leaf().class.mask();
-            *slot = Some(
-                Branch::new(
-                    budget,
-                    field.name(),
-                    kind,
-                    counter,
-                    dimensions,
-                    config.basket_entries,
-                )
-                .map_err(|error| error.with_field_name(field.name()))?,
-            );
+            let mut branch = Branch::new(
+                budget,
+                field.name(),
+                kind,
+                counter,
+                dimensions,
+                config.basket_entries,
+            )
+            .map_err(|error| error.with_field_name(field.name()))?;
+            if let Some(object) = object {
+                branch.object = Some(
+                    object::Plan::new(budget, object, &field)
+                        .map_err(|error| error.with_field_name(field.name()))?,
+                );
+                mixed = true;
+            } else {
+                classes |= kind.leaf().class.mask();
+            }
+            *slot = Some(branch);
         }
         for field in schema.fields() {
             if let Some(counter) = schema.tree_counter(field.index) {
@@ -111,7 +124,11 @@ impl Target {
         Ok(Self {
             branches,
             empty_metadata_bytes,
-            classes,
+            profile: if mixed {
+                Profile::Mixed(classes)
+            } else {
+                Profile::Fixed(classes)
+            },
         })
     }
 
@@ -279,15 +296,22 @@ impl Target {
             .flatten()
             .zip(inputs.iter().flatten())
         {
+            let (values, count) = match input {
+                Input::Primitive { values, count } => (values, count),
+                Input::Object(object) => {
+                    object.append(branch);
+                    continue;
+                }
+            };
             if branch.counter.is_some() {
                 branch.offsets.as_mut_slice()[branch.rows] = branch.used as u32;
             }
-            for index in 0..input.values.len() {
-                branch.append(input.values.get(index).expect("validated branch input"));
+            for index in 0..values.len() {
+                branch.append(values.get(index).expect("validated branch input"));
             }
             branch.rows += 1;
             if let Some(prior) = &mut branch.maximum {
-                *prior = (*prior).max(input.count as u32);
+                *prior = (*prior).max(*count as u32);
             }
         }
     }
@@ -308,9 +332,21 @@ struct OutputContext<'a> {
     user_info: Option<&'a Snapshot>,
 }
 
-struct Input<'a> {
-    values: PrimitiveSlice<'a>,
-    count: i32,
+enum Input<'a> {
+    Primitive {
+        values: PrimitiveSlice<'a>,
+        count: i32,
+    },
+    Object(object::Encoded),
+}
+
+impl Input<'_> {
+    fn count(&self) -> i32 {
+        match self {
+            Self::Primitive { count, .. } => *count,
+            Self::Object(encoded) => encoded.size(),
+        }
+    }
 }
 
 impl<W: Write + Seek> FileWriter<W> {
@@ -326,7 +362,7 @@ impl<W: Write + Seek> FileWriter<W> {
             inputs.as_slice()[index]
                 .as_ref()
                 .expect("validated row")
-                .count
+                .count()
         })?;
         if self.pending_tree_rows() >= limit {
             self.flush_skim(false)?;
@@ -359,7 +395,51 @@ impl<W: Write + Seek> FileWriter<W> {
         if rows == 0 {
             return Ok(());
         }
+        // Encode before admission so a malformed later object cannot leave a
+        // prefix of this batch accepted. Primitive columns remain borrowed.
+        let mut staged = BudgetArray::empty_slots(
+            &self.budget,
+            if (0..len).any(|i| matches!(column(i), TreeBranchValues::Object(_))) {
+                len
+            } else {
+                0
+            },
+        )
+        .map_err(|error| self.preflight_error(error))?;
+        for (index, slot) in staged.as_mut_slice().iter_mut().enumerate() {
+            if let TreeBranchValues::Object(records) = column(index) {
+                let mut objects = BudgetArray::empty_slots(&self.budget, rows)
+                    .map_err(|error| self.preflight_error(error))?;
+                for (row, value) in objects.as_mut_slice().iter_mut().enumerate() {
+                    self.check_cancelled("encoding TTree object column")?;
+                    let branch = self.skim.as_ref().expect("tree").branches.as_slice()[index]
+                        .as_ref()
+                        .expect("object branch");
+                    *value = Some(
+                        branch
+                            .object
+                            .as_ref()
+                            .expect("validated object")
+                            .stage(
+                                &self.budget,
+                                records.row(row).expect("validated object row"),
+                            )
+                            .map_err(|error| {
+                                self.preflight_error(error.with_field_name(branch.name()))
+                            })?,
+                    );
+                }
+                *slot = Some(objects);
+            }
+        }
         let limit = self.admit_rows(rows, |index, row| match column(index) {
+            TreeBranchValues::Object(_) => staged.as_slice()[index]
+                .as_ref()
+                .expect("staged column")
+                .as_slice()[row]
+                .as_ref()
+                .expect("staged object")
+                .size(),
             TreeBranchValues::Scalar(_) => 0,
             TreeBranchValues::Counted(input) => {
                 (input.offsets[row + 1] - input.offsets[row]) as i32
@@ -381,7 +461,13 @@ impl<W: Write + Seek> FileWriter<W> {
                 .flatten()
                 .enumerate()
             {
-                append_column(branch, column(index), copied..copied + take);
+                if let Some(Some(objects)) = staged.as_slice().get(index) {
+                    for object in objects.as_slice()[copied..copied + take].iter().flatten() {
+                        object.append(branch);
+                    }
+                } else {
+                    append_column(branch, column(index), copied..copied + take);
+                }
             }
             copied += take;
             self.entries += take as u64;
@@ -395,10 +481,11 @@ impl<W: Write + Seek> FileWriter<W> {
     ) -> Result<usize, WriteError> {
         let rows = match column(0) {
             TreeBranchValues::Scalar(values) => values.len(),
+            TreeBranchValues::Object(records) => records.len(),
             TreeBranchValues::Counted(_) => {
                 return Err(self.preflight_error(Error::codec(
                     ErrorKind::InvalidRequest,
-                    "first TTree column must be scalar",
+                    "first TTree column cannot be counted",
                 )));
             }
         };
@@ -410,6 +497,13 @@ impl<W: Write + Seek> FileWriter<W> {
             .as_slice();
         for (index, field) in self.schema.fields().enumerate() {
             let valid = match column(index) {
+                TreeBranchValues::Object(records) => {
+                    records.len() == rows
+                        && branches[index]
+                            .as_ref()
+                            .and_then(|branch| branch.object.as_ref())
+                            .is_some_and(|object| object.accepts(records))
+                }
                 TreeBranchValues::Scalar(values) => {
                     field.shape() == Some(Shape::Primitive(values.kind())) && values.len() == rows
                 }
@@ -525,6 +619,16 @@ impl<W: Write + Seek> FileWriter<W> {
                 .schema()
                 .field_named(field.name())?
                 .ok_or_else(|| incompatible(field.name()))?;
+            if let Some(plan) = &branch.object {
+                if source.shape() != Some(Shape::Record) {
+                    return Err(incompatible(field.name()));
+                }
+                *slot = Some(Input::Object(
+                    plan.stage(&self.budget, view.record(&source)?)
+                        .map_err(|error| error.with_field_name(field.name()))?,
+                ));
+                continue;
+            }
             if source.shape() != field.shape()
                 || source.dimensions() != field.dimensions()
                 || source.sequence_primitive() != field.sequence_primitive()
@@ -559,7 +663,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 }
                 _ => unreachable!("prequalified tree schema"),
             };
-            *slot = Some(Input { values, count });
+            *slot = Some(Input::Primitive { values, count });
         }
         Ok(inputs)
     }
@@ -598,6 +702,7 @@ impl<W: Write + Seek> FileWriter<W> {
 
 fn append_column(branch: &mut Branch, column: TreeBranchValues<'_>, rows: std::ops::Range<usize>) {
     match column {
+        TreeBranchValues::Object(_) => unreachable!("staged object branch"),
         TreeBranchValues::Scalar(values) => {
             for row in rows {
                 let value = values.get(row).expect("validated scalar column");

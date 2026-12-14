@@ -314,6 +314,16 @@ impl<S: ByteSource> RootFile<S> {
                 .iter()
                 .map(|branch| branch.counted.and_then(|leaf| leaf.counter_index)),
         )?;
+        for (index, branch) in branches.as_slice()[..count].iter().enumerate() {
+            if branch.readable
+                && branch.object
+                && let Some(object) = crate::TreeObject::named(
+                    &bytes.as_slice()[branch.class_start..branch.class_start + branch.class_len],
+                )
+            {
+                schema.set_tree_object(index, object);
+            }
+        }
         Ok(TTree {
             file: self,
             metadata: Rc::new(Metadata {

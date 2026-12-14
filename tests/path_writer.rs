@@ -831,19 +831,155 @@ fn schema_tree_skim_preserves_unsigned_counters() {
 }
 
 #[test]
-fn unsupported_tree_branch_names_are_reported_without_publication() {
+fn mixed_object_skim_preserves_full_and_projected_rows() {
     let directory = TestDirectory::new();
-    let path = directory.0.join("unsupported.root");
+    let path = directory.0.join("mixed-skim.root");
     let input = froot::open(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/ttree_projection/events.root"
     ))
     .unwrap();
     let source = input.tree("events").unwrap();
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    let mut skim = output.create_tree("events", source.schema()).unwrap();
+    for row in source.rows().unwrap().take(8).step_by(2) {
+        skim.append(&row.unwrap()).unwrap();
+    }
+    let selection = source.select(["p4", "y"]).unwrap();
+    let mut skim = output.create_tree("selected", selection.schema()).unwrap();
+    for row in selection.rows().unwrap().take(8).step_by(2) {
+        skim.append(&row.unwrap()).unwrap();
+    }
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+    let output = froot::open(&path).unwrap();
+    for name in ["events", "selected"] {
+        let tree = output.tree(name).unwrap();
+        assert_eq!(tree.entries(), 4);
+        for row in tree.rows().unwrap() {
+            let row = row.unwrap();
+            let index = 2 * row.entry() as i32;
+            if name == "events" {
+                assert_eq!(row.get::<i32>("x").unwrap(), 3 * index - 10);
+            }
+            assert_eq!(row.get::<f64>("y").unwrap(), f64::from(index) + 0.25);
+            let p4 = row.record("p4").unwrap();
+            assert_eq!(
+                p4.f64(&p4.field_named(b"fE").unwrap().unwrap()).unwrap(),
+                f64::from(index) + 10.
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_skim_preserves_clone_slots_and_converts_memberwise_transport() {
+    let directory = TestDirectory::new();
+    for (name, source, lengths) in [
+        (
+            "sparse",
+            "clones_sparse/sparse",
+            [0, 3, 4, 8, 4, 5, 2, 6, 0],
+        ),
+        (
+            "memberwise",
+            "clones_memberwise/events",
+            [0, 3, 1, 5, 0, 2, 4, 1, 0],
+        ),
+    ] {
+        let path = directory.0.join(format!("{name}-skim.root"));
+        let file = froot::open(format!("tests/fixtures/{source}.root")).unwrap();
+        let tree = file.tree("events").unwrap();
+        let mut output = PathWriter::create(&path, options()).unwrap();
+        let mut skim = output.create_tree("events", tree.schema()).unwrap();
+        for row in tree.rows().unwrap() {
+            skim.append(&row.unwrap()).unwrap();
+        }
+        output.finish().unwrap();
+        keep_skim_for_root(&path);
+        let output = froot::open(&path).unwrap();
+        let tree = output.tree("events").unwrap();
+        assert_eq!(tree.entries(), 9);
+        for row in tree.rows().unwrap() {
+            let row = row.unwrap();
+            let i = row.entry() as usize;
+            for (branch, class) in [("p4s", "TLorentzVector"), ("v3s", "TVector3")] {
+                let clones = row.record(branch).unwrap();
+                let field = |name| clones.field_named(name).unwrap().unwrap();
+                assert_eq!(clones.i32(&field(b"lower_bound")).unwrap(), -3);
+                let slots = clones.sequence(&field(b"elements")).unwrap();
+                assert_eq!(slots.source_class().unwrap().name(), class.as_bytes());
+                assert_eq!(slots.len(), lengths[i]);
+                for j in 0..slots.len() {
+                    let present =
+                        name == "memberwise" || [0, 7, 5, 5, 10, 0, 3, 1, 0][i] & (1 << j) != 0;
+                    assert_eq!(slots.optional_row(j).unwrap().is_some(), present);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_declared_columns_reject_changing_clone_classes_before_append() {
+    use froot::{TreeBranchTarget as Target, TreeBranchValues as Values, TreeObject};
+    let directory = TestDirectory::new();
+    let path = directory.0.join("declared-objects.root");
+    let file = froot::open("tests/fixtures/clones_sparse/sparse.root").unwrap();
+    let tree = file.tree("events").unwrap();
+    let batch = |name| {
+        let plan = tree
+            .prepare(&tree.schema().field_named(name).unwrap().unwrap())
+            .unwrap();
+        let batch = plan
+            .reader(0..4, 4, 50_000)
+            .unwrap()
+            .try_next_batch()
+            .unwrap()
+            .unwrap();
+        (batch, plan.field().clone())
+    };
+    let (p4, fp) = batch(b"p4s");
+    let (v3, fv) = batch(b"v3s");
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    let mut skim = output
+        .create_tree_from_branches(
+            "events",
+            &[
+                ("id", Target::Scalar(PrimitiveType::U64)),
+                ("tracks", Target::Object(TreeObject::ClonesArray)),
+            ],
+        )
+        .unwrap();
+    let ids = Values::Scalar(PrimitiveSlice::U64(&[u64::MAX, 2, 3, 4]));
+    let tracks = Values::Object(p4.column(&fp).unwrap().as_record().unwrap());
+    let wrong = Values::Object(v3.column(&fv).unwrap().as_record().unwrap());
+    skim.append_branch_columns(&[ids, tracks]).unwrap();
+    assert_eq!(
+        skim.append_branch_columns(&[ids, wrong]).unwrap_err().kind,
+        ErrorKind::InvalidRequest
+    );
+    skim.append_branch_columns(&[ids, tracks]).unwrap();
+    output.finish().unwrap();
+    keep_skim_for_root(&path);
+    let file = froot::open(&path).unwrap();
+    let tree = file.tree("events").unwrap();
+    assert_eq!(tree.entries(), 8);
+    let row = tree.rows().unwrap().next().unwrap().unwrap();
+    assert_eq!(row.get::<u64>("id").unwrap(), u64::MAX);
+    assert!(row.record("tracks").is_ok());
+}
+
+#[test]
+fn unsupported_tree_branch_names_are_reported_without_publication() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("unsupported.root");
+    let input = froot::open("tests/fixtures/physics_split/events.root").unwrap();
+    let source = input.tree("events").unwrap();
     let mut output = froot::create(&path).unwrap();
     let error = output.create_tree("events", source.schema()).err().unwrap();
     assert_eq!(error.kind, ErrorKind::Unsupported);
-    assert_eq!(error.field_name(), Some(b"p4".as_slice()));
+    assert_eq!(error.field_name(), Some(b"p4.".as_slice()));
     drop(output);
     assert!(!path.exists());
 }

@@ -115,6 +115,7 @@ struct Field {
     dimensions: Span,
     primitive_element: Option<PrimitiveType>,
     direct_element: Option<Shape>,
+    tree_object: Option<TreeObject>,
     rntuple_record: RNTupleRecord,
     child: Option<usize>,
 }
@@ -126,6 +127,28 @@ pub(crate) enum RNTupleRecord {
     Pair,
     Other,
 }
+/// Unsplit physics object written as a TBranchObject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeObject {
+    /// A TLorentzVector with momentum and energy.
+    LorentzVector,
+    /// A TVector3 with three spatial components.
+    Vector3,
+    /// A TClonesArray of one consistent physics vector class, including holes.
+    ClonesArray,
+}
+
+impl TreeObject {
+    pub(crate) fn named(class: &[u8]) -> Option<Self> {
+        match class {
+            b"TLorentzVector" => Some(Self::LorentzVector),
+            b"TVector3" => Some(Self::Vector3),
+            b"TClonesArray" => Some(Self::ClonesArray),
+            _ => None,
+        }
+    }
+}
+
 struct SchemaData {
     names: BudgetBuffer,
     fields: BudgetArray<Field>,
@@ -246,6 +269,7 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
+                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             },
@@ -262,6 +286,7 @@ impl Schema {
                 dimensions: dimensions.append(axes),
                 primitive_element,
                 direct_element: None,
+                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child,
             };
@@ -367,6 +392,7 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
+                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             },
@@ -393,6 +419,7 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
+                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             };
@@ -434,6 +461,7 @@ impl Schema {
                                 .append(source.dimensions(old.dimensions).iter().copied()),
                             primitive_element: old.primitive_element,
                             direct_element: old.direct_element,
+                            tree_object: old.tree_object,
                             rntuple_record: old.rntuple_record,
                             child: old.child.map(|n| n + node_at),
                         };
@@ -615,6 +643,7 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
+                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             },
@@ -638,6 +667,7 @@ impl Schema {
                         .append(source.dimensions(entry.dimensions).iter().copied()),
                     primitive_element: entry.primitive_element,
                     direct_element: entry.direct_element,
+                    tree_object: entry.tree_object,
                     rntuple_record: entry.rntuple_record,
                     child: entry.child.map(|node| node_at + node - 1),
                 }
@@ -957,6 +987,18 @@ impl Schema {
         }
     }
 
+    pub(crate) fn set_tree_object(&mut self, index: usize, object: TreeObject) {
+        Rc::get_mut(&mut self.data)
+            .expect("unpublished tree schema")
+            .fields
+            .as_mut_slice()[index]
+            .tree_object = Some(object);
+    }
+
+    pub(crate) fn tree_object(&self, index: usize) -> Option<TreeObject> {
+        self.data.fields.as_slice()[index].tree_object
+    }
+
     pub(crate) fn copy_tree_leaves(
         &self,
         budget: &MemoryBudget,
@@ -967,22 +1009,45 @@ impl Schema {
             budget,
             name,
             &[],
-            source.fields.as_slice()[..self.len()]
+            source
+                .fields
+                .as_slice()
                 .iter()
                 .enumerate()
                 .map(|(index, field)| {
-                    debug_assert!(field.child.is_none());
                     (
                         &source.names.as_slice()[field.start..field.start + field.len],
                         field.shape,
                         source.class_evidence(field.classes),
-                        None,
+                        field.child,
                         self.dimensions_at(index).iter().copied(),
                         field.primitive_element,
                     )
                 }),
-            std::iter::once((0, self.len())),
+            source
+                .records
+                .as_slice()
+                .iter()
+                .map(|node| (node.fields.start, node.fields.len)),
         )?;
+        let data = Rc::get_mut(&mut schema.data).expect("unpublished tree schema");
+        for (field, old) in data
+            .fields
+            .as_mut_slice()
+            .iter_mut()
+            .zip(source.fields.as_slice())
+        {
+            field.tree_object = old.tree_object;
+            field.direct_element = old.direct_element;
+        }
+        for (record, old) in data
+            .records
+            .as_mut_slice()
+            .iter_mut()
+            .zip(source.records.as_slice())
+        {
+            record.optional = old.optional;
+        }
         schema.set_tree_counters(
             budget,
             (0..self.len()).map(|index| self.tree_counter(index)),

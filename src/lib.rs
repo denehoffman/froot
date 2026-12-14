@@ -70,7 +70,7 @@ pub use rntuple::{
     RNTuplePhysicalColumn, RNTuplePreparedRead, RNTupleSelection, RNTupleStreamedClass,
     RNTupleVersion,
 };
-pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
+pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape, TreeObject};
 pub use strings::StringEncoding;
 pub use ttree::{
     BatchReader, Batches, BranchInfo, ObjectAvailability, PreparedProjection, PreparedRead,
