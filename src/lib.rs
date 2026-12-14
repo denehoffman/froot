@@ -82,8 +82,13 @@ mod writer;
 pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile, open};
 pub use error::{Error, ErrorKind, ReadContext};
 pub use everyday::{Rows, Scalar, ScalarBatch, ScalarValues, ScanRow};
+#[doc(hidden)]
+pub use objects::Th1D;
 #[doc(inline)]
-pub use objects::{TObjString, Th1D};
+pub use objects::{
+    TH1C, TH1D, TH1F, TH1I, TH1L, TH1S, TH2C, TH2D, TH2F, TH2I, TH2L, TH2S, TH3C, TH3D, TH3F, TH3I,
+    TH3L, TH3S, TNamed, TObjString, TParameter,
+};
 #[doc(inline)]
 pub use rntuple::RNTuple;
 #[doc(inline)]
@@ -99,7 +104,7 @@ pub use codec::*;
 #[doc(no_inline)]
 pub use mapping::*;
 #[doc(no_inline)]
-pub use objects::{LoadedObject, NamedObject, UserInfoProperties};
+pub use objects::{Histogram, LoadedObject, NamedObject, UserInfoProperties};
 #[doc(no_inline)]
 pub use resources::*;
 #[doc(no_inline)]

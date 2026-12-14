@@ -124,7 +124,7 @@ classes before a caller asks for a decoded payload.
 ```rust
 let analysis = input.directory("analysis")?;
 let plots = analysis.directory("plots")?;
-let pt = plots.object::<Th1D>("pt")?;
+let pt = plots.object::<TH1D>("pt")?;
 
 let mut output = froot::create("plots.root")?;
 output
@@ -147,9 +147,10 @@ file would require a future update workflow.
 
 `object::<T>` and `write_object` use the same type and codec machinery
 for all admitted named objects. They resolve class and version before
-decoding or writing. The first histogram target, `Th1D`, represents the
-stored histogram data and can be constructed from bin edges and contents.
-Fixture evidence establishes the supported ROOT class version and layout.
+decoding or writing. Histogram types use ROOT class names such as
+`TH1D` and `TH2F`. They share axis and bin handling and retain the native
+content type. [Named object layouts](../book/reference/objects.md#typed-named-objects)
+lists the qualified classes and versions.
 
 ## Implementation order
 

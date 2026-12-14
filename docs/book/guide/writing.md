@@ -161,7 +161,7 @@ directory. Use a value loaded from an input file or construct a new one.
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-use froot::TObjString;
+use froot::{TNamed, TObjString, TParameter};
 
 let input = froot::open("run.root")?;
 let analysis = input.directory("analysis")?;
@@ -170,6 +170,8 @@ let label = analysis.object::<TObjString>("label")?;
 let mut output = froot::create("notes.root")?;
 output.create_directory("analysis")?.write_object("label_copy", &label)?;
 output.write_object("status", &TObjString::new("passed"))?;
+output.write_object("description", &TNamed::new("run", "First run"))?;
+output.write_object("scale", &TParameter::new("scale", 1.25_f64))?;
 output.finish()?;
 # Ok(())
 # }
@@ -178,19 +180,19 @@ output.finish()?;
 The string keeps its exact stored bytes. The output key name can differ
 from both the original key name and the string contents.
 
-## Read and write a TH1D histogram
+## Read and write a histogram
 
-Read a histogram with `object::<Th1D>(name)`, or construct one from
+Read a histogram with `object::<TH1D>(name)`, or construct one from
 strictly increasing bin edges and regular bin contents. Use
 `from_regular_bins(min, max, bins)` to declare uniform binning.
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-use froot::Th1D;
+use froot::TH1D;
 
 let input = froot::open("run.root")?;
-let histogram = input.directory("plots")?.object::<Th1D>("pt")?;
-let selected = Th1D::from_bins([0.0, 1.0, 2.5], [3.0, 8.0])?
+let histogram = input.directory("plots")?.object::<TH1D>("pt")?;
+let selected = TH1D::from_bins([0.0, 1.0, 2.5], [3.0, 8.0])?
     .with_name_title("selected", "Selected events")
     .with_x_title("pT");
 
@@ -210,17 +212,34 @@ values start with zero flow bins and can supply them with `with_flows`.
 Use `with_sumw2` to add a complete squared-error array.
 Construction from bin contents starts with zero entries and fill statistics.
 Reading and copying an existing histogram preserves its stored statistics.
-The reader checks the `TH1D`, `TH1`, and `TAxis` dictionaries against the
-serialized frames. It accepts the tested `TH1D` v1 through v3 layouts,
-including the two versions of the `TH1` base found with `TH1D` v2. Output
-uses `TH1D` v3, `TH1` v8, and `TAxis` v10. Older histograms without a
-per-object overflow policy inherit ROOT's global setting.
-[Historical histogram fixtures](../../../tests/fixtures/ttree_legacy/README.md)
 
-The supported ROOT layout includes regular and variable X binning,
-axis titles, and the original histogram statistics and drawing properties.
-Histograms with fill buffers, attached functions, or axis labels produce
-an unsupported-layout error.
+### Two and three dimensions
+
+Give `from_bins` one edge array per axis followed by the regular bin
+contents. X varies fastest, then Y, then Z. For uniform bins, pass a
+`(count, min, max)` tuple per axis to `from_regular_bins`.
+
+```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use froot::{TH2F, TH3I};
+
+let plane = TH2F::from_bins([0., 1., 3.], [-1., 0., 1.], [1., 2., 3., 4.])?
+    .with_x_title("energy")
+    .with_y_title("angle");
+assert_eq!(plane.bin([0, 1]), Some(3.));
+let volume = TH3I::from_regular_bins(
+    (2, 0., 2.), (1, -1., 1.), (3, 0., 3.), [1, 2, 3, 4, 5, 6],
+)?;
+assert_eq!(volume.bin([0, 0, 2]), Some(5));
+# Ok(())
+# }
+```
+
+Write either value with `write_object`. In two and three dimensions,
+`bins()` iterates over regular contents, skipping the flow cells that
+surround each row and plane. `with_flow_bins()` and `sumw2()` use the
+full ROOT cell order, including the flow cells on every axis.
+[Supported classes and layouts](../reference/objects.md#typed-named-objects)
 
 ## Declare a scalar TTree in a supplied destination
 

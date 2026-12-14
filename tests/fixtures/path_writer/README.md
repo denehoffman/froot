@@ -27,7 +27,7 @@ The Linux Rust suite also runs filesystem race and error injection tests.
 
 ## Verify skims and object output
 
-The standard `--verify` command runs all six ROOT readback macros. Run
+The standard `--verify` command runs all seven ROOT readback macros. Run
 just these checks from the repository root in the pinned shell with
 
 ```sh

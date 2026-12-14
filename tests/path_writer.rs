@@ -79,6 +79,20 @@ fn typed_objects_preserve_payload_bytes_independently_of_the_key_name()
     let path = directory.0.join("typed-objects.root");
     let mut output = froot::create(&path)?;
     let label = froot::TObjString::new(b"run\0alpha");
+    use froot::{TNamed, TParameter};
+    let named = froot::open("tests/fixtures/root_keys/directories.root")?
+        .directory("nested")?
+        .object::<TNamed>("same")?;
+    let long = froot::open("tests/fixtures/ttree_user_info/parameters.root")?
+        .object::<TParameter<i64>>("parameter-key")?;
+    output.write_object("named_copy", &named)?;
+    output.write_object("long_copy", &long)?;
+    output.write_object("description", &TNamed::new("run", "first run"))?;
+    output.write_object("flag", &TParameter::new("good", true))?;
+    output.write_object("run_id", &TParameter::new("run", -17_i32))?;
+    output.write_object("counter", &TParameter::new("events", (1_i64 << 54) + 3))?;
+    output.write_object("weight", &TParameter::new("weight", -0.0_f32))?;
+    output.write_object("scale", &TParameter::new("scale", 1.25_f64))?;
     output
         .create_directory("analysis")?
         .write_object("label", &label)?;
@@ -94,6 +108,32 @@ fn typed_objects_preserve_payload_bytes_independently_of_the_key_name()
 
     let input = froot::open(&path)?;
     let analysis = input.directory("analysis")?;
+    let named = input.object::<TNamed>("named_copy")?;
+    assert_eq!(named.name(), b"payload-internal-name");
+    assert_eq!(named.title(), b"nested value");
+    assert_eq!(input.object::<TNamed>("description")?.title(), b"first run");
+    let long = input.object::<TParameter<i64>>("long_copy")?;
+    assert_eq!(long.name(), b"long\xfe");
+    assert_eq!(long.value(), -((1_i64 << 45) + 9));
+    assert!(input.object::<TParameter<bool>>("flag")?.value());
+    assert_eq!(input.object::<TParameter<i32>>("run_id")?.value(), -17);
+    assert_eq!(
+        input.object::<TParameter<i64>>("counter")?.value(),
+        (1_i64 << 54) + 3
+    );
+    assert_eq!(
+        input.object::<TParameter<f32>>("weight")?.value().to_bits(),
+        (-0.0_f32).to_bits()
+    );
+    assert_eq!(input.object::<TParameter<f64>>("scale")?.value(), 1.25);
+    assert_eq!(
+        input
+            .object::<TParameter<f64>>("weight")
+            .err()
+            .unwrap()
+            .kind,
+        ErrorKind::Unsupported
+    );
     let label = analysis.object::<froot::TObjString>("label")?;
     assert_eq!(label.as_bytes(), b"run\0alpha");
     assert_eq!(
@@ -770,7 +810,7 @@ fn skim_historical_mixed_trees_with_user_info_and_histograms()
         let mixed = version != 624;
         let source = froot::open(format!("tests/fixtures/ttree_legacy/native{version}.root"))?;
         let tree = source.tree("events")?;
-        let histogram = source.object::<froot::Th1D>("polarization")?;
+        let histogram = source.object::<froot::TH1D>("polarization")?;
         let path = directory.0.join(format!("historical-{version}.root"));
         let mut output = PathWriter::create(&path, options())?;
         let mut skim = output.create_tree("events", tree.schema())?;
@@ -807,7 +847,7 @@ fn skim_historical_mixed_trees_with_user_info_and_histograms()
                 (-0.0_f64).to_bits()
             );
         }
-        let copy = file.object::<froot::Th1D>("polarization")?;
+        let copy = file.object::<froot::TH1D>("polarization")?;
         assert_eq!(copy.edges(), histogram.edges());
         assert_eq!(copy.with_flow_bins(), histogram.with_flow_bins());
         assert_eq!(copy.sumw2(), histogram.sumw2());
@@ -824,7 +864,7 @@ fn skim_historical_mixed_trees_with_user_info_and_histograms()
             let bad =
                 RootFile::from_source(froot::io::MemorySource::new(bytes), ReadOptions::default())?;
             assert_eq!(
-                bad.object::<froot::Th1D>("polarization")
+                bad.object::<froot::TH1D>("polarization")
                     .err()
                     .unwrap()
                     .kind,

@@ -1,5 +1,5 @@
 //! Read a tree and a histogram from the small ROOT 6.24.04 fixture.
-use froot::objects::Th1D;
+use froot::objects::TH1D;
 
 fn main() -> Result<(), froot::Error> {
     let input = froot::open(concat!(
@@ -11,7 +11,7 @@ fn main() -> Result<(), froot::Error> {
         println!("weight = {}", weight?);
     }
 
-    let histogram = input.object::<Th1D>("polarization")?;
+    let histogram = input.object::<TH1D>("polarization")?;
     for (range, value) in histogram.edges().windows(2).zip(histogram.bins()) {
         println!("{} to {} = {value}", range[0], range[1]);
     }

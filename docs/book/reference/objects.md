@@ -1,5 +1,50 @@
 # Named objects, class codecs, and TTree metadata
 
+## Typed named objects
+
+Use the same type with `object::<T>`, `object_at::<T>` and `write_object`.
+Both `froot` and `froot::objects` export the ROOT names. The earlier
+`Th1D` spelling remains an alias for `TH1D`.
+
+| Native bin type | One axis | Two axes | Three axes |
+| --- | --- | --- | --- |
+| `i8` | `TH1C` | `TH2C` | `TH3C` |
+| `i16` | `TH1S` | `TH2S` | `TH3S` |
+| `i32` | `TH1I` | `TH2I` | `TH3I` |
+| `i64` | `TH1L` | `TH2L` | `TH3L` |
+| `f32` | `TH1F` | `TH2F` | `TH3F` |
+| `f64` | `TH1D` | `TH2D` | `TH3D` |
+
+The requested histogram class must match the key. Contents retain their
+native precision. Edges, statistics, and stored squared errors use `f64`.
+The reader checks the class and base dictionaries against the serialized
+frames. The [ROOT 6.40.04 fixtures](../../../tests/fixtures/histogram/README.md)
+cover version 3 for one axis and version 4 for two and three axes, except
+the `L` classes, which use version 0. Output uses `TH1` v8, `TAxis` v10
+and, where applicable, `TH2` v5 or `TH3` v6.
+
+The reader also accepts [historical `TH1D` layouts](../../../tests/fixtures/ttree_legacy/README.md)
+v1 and v2, including both the v7 and v8 `TH1` bases found with `TH1D` v2.
+Older histograms without a per-object overflow policy inherit ROOT's global
+setting. Copying preserves uniform or variable axes, titles, statistics,
+drawing properties and flow cells. Fill buffers, attached functions and
+axis labels return `ErrorKind::Unsupported`.
+
+| ROOT metadata class | Rust type | Accessors |
+| --- | --- | --- |
+| `TObjString` | `TObjString` | `as_bytes()`, `as_str()` |
+| `TNamed` | `TNamed` | `name()`, `title()` |
+| `TParameter<bool>` | `TParameter<bool>` | `name()`, `value()` |
+| `TParameter<int>` | `TParameter<i32>` | `name()`, `value()` |
+| `TParameter<Long64_t>`, `TParameter<long>` | `TParameter<i64>` | `name()`, `value()` |
+| `TParameter<float>` | `TParameter<f32>` | `name()`, `value()` |
+| `TParameter<double>` | `TParameter<f64>` | `name()`, `value()` |
+
+New `i64` parameters use `Long64_t`. Reading a 32-bit `long` widens the
+value to `i64`. Writing the loaded object preserves the source declaration,
+unique ID and persistent status bits. Construct a new parameter with
+`TParameter::new(name, value)` to choose a different type.
+
 ## Read standalone objects
 
 Load standalone `TLorentzVector` version 4 and `TVector3` version 3 objects

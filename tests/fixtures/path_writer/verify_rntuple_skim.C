@@ -2,6 +2,7 @@
 #include <TROOT.h>
 #include <array>
 #include <bit>
+#undef NDEBUG
 #include <cassert>
 #include <cstdint>
 #include <optional>

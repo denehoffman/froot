@@ -248,7 +248,7 @@ fn check_native(bytes: &'static [u8], version: u32) {
 
 #[cfg(feature = "zlib")]
 fn check_histogram(file: &RootFile<MemorySource<&[u8]>>) {
-    let histogram = file.object::<froot::Th1D>("polarization").unwrap();
+    let histogram = file.object::<froot::TH1D>("polarization").unwrap();
     assert_eq!(histogram.edges(), [-2., 0., 3., 7.]);
     assert_eq!(histogram.with_flow_bins(), [0.5, 1., 2., 3., 4.]);
     assert_eq!(histogram.sumw2(), Some([0.25, 1., 4., 9., 16.].as_slice()));

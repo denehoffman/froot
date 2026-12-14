@@ -1,6 +1,6 @@
 //! Bind named keys and UserInfo targets to the same checked object encoder.
 use super::declaration as metadata;
-use super::histogram::layouts;
+use super::histogram;
 use crate::wire::{Counter, Encoder};
 use crate::{
     BudgetBuffer, EncodeTarget, EncodeTransport, EncoderRegistry, Error, ErrorKind, LoadedObject,
@@ -11,7 +11,7 @@ use std::io::{self, Seek, Write};
 // ROOT derives these two flags from the lifetime of the new object.
 pub(crate) const LIFETIME_BITS: u32 = (1 << 24) | (1 << 25);
 
-/// Persisted TObject properties for a list or an object in UserInfo.
+/// Persisted TObject properties for a named object, list or UserInfo entry.
 #[derive(Clone, Copy, Default)]
 pub struct UserInfoProperties {
     pub unique_id: u32,
@@ -36,7 +36,7 @@ pub(crate) struct BoundObject<'a> {
 }
 
 enum ObjectBody<'a> {
-    Histogram(&'a crate::Th1D),
+    Histogram(histogram::View<'a>),
     Standard {
         properties: UserInfoProperties,
         strings: [Option<&'a [u8]>; 2],
@@ -112,24 +112,11 @@ impl<'a> Target<'a> {
 }
 
 impl<'a> BoundObject<'a> {
-    pub(crate) fn bind_histogram(histogram: &'a crate::Th1D) -> Self {
+    pub(super) fn bind_histogram(histogram: histogram::View<'a>) -> Self {
         Self {
-            class: &layouts::TH1D,
+            class: histogram.class,
             body: ObjectBody::Histogram(histogram),
         }
-    }
-
-    pub(crate) fn bind_string(
-        value: &'a [u8],
-        properties: UserInfoProperties,
-        budget: &MemoryBudget,
-        registry: &EncoderRegistry,
-    ) -> Result<Self, Error> {
-        Target {
-            input: ObjectInput::String(value),
-            properties,
-        }
-        .bind(budget, registry)
     }
 
     pub(crate) fn from_loaded(
@@ -274,7 +261,7 @@ impl<'a> BoundObject<'a> {
         visit: &mut dyn FnMut(&'static metadata::Class) -> Result<(), Error>,
     ) -> Result<(), Error> {
         match &self.body {
-            ObjectBody::Histogram(_) => layouts::DECLARATIONS.into_iter().try_for_each(visit),
+            ObjectBody::Histogram(histogram) => histogram.visit_declarations(visit),
             ObjectBody::Standard { .. } => visit(self.class),
             ObjectBody::Record { encoder, .. } => encoder.visit_streamer_declarations(visit),
         }
@@ -294,7 +281,7 @@ pub(crate) fn validate_string(bytes: &[u8], c_string: bool) -> Result<(), Error>
     if bytes.len() >= 0x4000_0000 || (c_string && bytes.contains(&0)) {
         return Err(Error::codec(
             ErrorKind::InvalidRequest,
-            "invalid UserInfo name, option, or string extent",
+            "invalid object name, option, or string extent",
         ));
     }
     Ok(())

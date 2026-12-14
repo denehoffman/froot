@@ -1,7 +1,20 @@
 //! Named ROOT objects and the payloads shared with tree metadata.
 //!
 //! Read an object with [`Directory::object`] or write one with
-//! [`write_object`](crate::WritableDirectory::write_object).
+//! [`write_object`](crate::WritableDirectory::write_object). Use the ROOT class
+//! name stored in the key, for example [`TH1D`], [`TH2F`], or [`TH3I`].
+//!
+//! | Bin type | One axis | Two axes | Three axes |
+//! | --- | --- | --- | --- |
+//! | `i8` | [`TH1C`] | [`TH2C`] | [`TH3C`] |
+//! | `i16` | [`TH1S`] | [`TH2S`] | [`TH3S`] |
+//! | `i32` | [`TH1I`] | [`TH2I`] | [`TH3I`] |
+//! | `i64` | [`TH1L`] | [`TH2L`] | [`TH3L`] |
+//! | `f32` | [`TH1F`] | [`TH2F`] | [`TH3F`] |
+//! | `f64` | [`TH1D`] | [`TH2D`] | [`TH3D`] |
+//!
+//! See [`Histogram`] for construction and bin access. For metadata use
+//! [`TNamed`], [`TObjString`] or [`TParameter`].
 pub(crate) mod binding;
 pub(crate) mod declaration;
 use crate::io::ByteSource;
@@ -13,7 +26,13 @@ use crate::{
 use binding::BoundObject;
 pub use binding::UserInfoProperties;
 mod histogram;
-pub use histogram::Th1D;
+mod metadata;
+pub use histogram::*;
+pub use metadata::{TNamed, TObjString, TParameter};
+
+// Preserve the original Rust spelling for existing callers.
+#[doc(hidden)]
+pub use TH1D as Th1D;
 
 /// A type supported by the everyday named-object reader and writer.
 #[allow(private_bounds)]
@@ -24,6 +43,10 @@ mod codec {
 
     pub(crate) trait Codec: Sized {
         const CLASS: &'static [u8];
+
+        fn accepts(class: &[u8]) -> bool {
+            class == Self::CLASS
+        }
 
         fn read<S: ByteSource>(
             directory: &Directory<'_, S>,
@@ -42,7 +65,7 @@ pub(crate) fn decode<T: NamedObject, S: ByteSource>(
     directory: &Directory<'_, S>,
     key: &KeyDescriptor<'_>,
 ) -> Result<T, Error> {
-    if key.class_name() != T::CLASS {
+    if !T::accepts(key.class_name()) {
         return Err(Error::new(
             ErrorKind::Unsupported,
             "stored class differs from requested object type",
@@ -51,89 +74,4 @@ pub(crate) fn decode<T: NamedObject, S: ByteSource>(
         ));
     }
     T::read(directory, key)
-}
-
-/// A ROOT `TObjString` payload. The string and the key name are independent.
-#[derive(Clone)]
-pub struct TObjString {
-    value: StringValue,
-}
-
-#[derive(Clone)]
-enum StringValue {
-    Bytes(Vec<u8>),
-    Loaded {
-        object: LoadedObject,
-        field: FieldHandle,
-    },
-}
-
-impl TObjString {
-    /// Construct a string payload from text or exact byte values.
-    pub fn new(value: impl AsRef<[u8]>) -> Self {
-        Self {
-            value: StringValue::Bytes(value.as_ref().to_vec()),
-        }
-    }
-
-    /// The exact stored payload, including any zero bytes.
-    pub fn as_bytes(&self) -> &[u8] {
-        match &self.value {
-            StringValue::Bytes(bytes) => bytes,
-            StringValue::Loaded { object, field } => object
-                .record()
-                .bytes(field)
-                .expect("checked TObjString field"),
-        }
-    }
-
-    /// Interpret the payload as UTF-8.
-    pub fn as_str(&self) -> Result<&str, Error> {
-        crate::strings::utf8(self.as_bytes())
-    }
-}
-
-impl NamedObject for TObjString {}
-
-impl codec::Codec for TObjString {
-    const CLASS: &'static [u8] = b"TObjString";
-
-    fn read<S: ByteSource>(
-        directory: &Directory<'_, S>,
-        key: &KeyDescriptor<'_>,
-    ) -> Result<Self, Error> {
-        let registry = DecoderRegistry::standard();
-        let plan = directory.prepare_object(key, &registry)?;
-        if plan.source_class().version() != 1 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "unsupported TObjString class version",
-                key.offset(),
-                0,
-            ));
-        }
-        let object = directory.load_object(&plan)?;
-        let field = object.record().field_named(b"fString")?.ok_or_else(|| {
-            Error::codec(ErrorKind::Unsupported, "missing TObjString string field")
-        })?;
-        object.record().bytes(&field)?;
-        Ok(Self {
-            value: StringValue::Loaded { object, field },
-        })
-    }
-
-    fn bind<'a>(
-        &'a self,
-        budget: &MemoryBudget,
-        registry: &EncoderRegistry,
-    ) -> Result<BoundObject<'a>, Error> {
-        match &self.value {
-            StringValue::Loaded { object, .. } => {
-                BoundObject::from_loaded(budget, registry, object, false)
-            }
-            StringValue::Bytes(bytes) => {
-                BoundObject::bind_string(bytes, UserInfoProperties::default(), budget, registry)
-            }
-        }
-    }
 }

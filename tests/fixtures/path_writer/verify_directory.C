@@ -4,6 +4,7 @@
 #include <TLeaf.h>
 #include <TROOT.h>
 #include <TTree.h>
+#undef NDEBUG
 #include <cassert>
 #include <cstdint>
 

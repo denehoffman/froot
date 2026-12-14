@@ -15,7 +15,7 @@ included in the repository.
 
 Rustdoc groups the types by task. Look under `froot::tree` for branches,
 `froot::rntuple` for fields, `froot::objects` for named objects and
-`froot::writing` for file output. Direct imports such as `froot::Th1D`
+`froot::writing` for file output. Direct imports such as `froot::TH1D`
 and `froot::TTree` also work.
 
 ## Installation

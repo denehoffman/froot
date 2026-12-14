@@ -254,6 +254,12 @@ fn long_uses_its_source_schema_and_checks_the_eight_byte_wire_value() {
         .unwrap();
     let loaded = file.load_object(&plan).unwrap();
     assert_eq!(scalar(&loaded), ScalarValue::I32(-12345));
+    assert_eq!(
+        file.object::<froot::TParameter<i64>>("parameter-key")
+            .unwrap()
+            .value(),
+        -12345
+    );
 
     let mut writer = MultiFileWriter::new(
         Cursor::new(Vec::new()),

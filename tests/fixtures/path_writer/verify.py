@@ -46,13 +46,15 @@ def verify_skims():
         ("path_writer/verify_rntuple_skim.C", None),
         ("path_writer/verify_directory.C", "directory-skim.root"),
         ("path_writer/verify_objects.C", "typed-objects.root"),
+        ("histogram/verify.C", "histograms.root"),
         ("ttree_legacy/verify_historical.C", None),
     )
     with tempfile.TemporaryDirectory(prefix="froot-skims-") as directory:
         subprocess.run(
-            ["cargo", "test", "--locked", "--test", "path_writer"],
+            ["cargo", "test", "--locked", "--test", "path_writer", "--test", "histogram"],
             cwd=REPOSITORY,
-            env={**os.environ, "FROOT_SKIM_OUTPUT": directory},
+            env={**os.environ, "FROOT_SKIM_OUTPUT": directory,
+                 "FROOT_HISTOGRAM_OUTPUT": str(Path(directory) / "histograms.root")},
             check=True,
         )
         for macro, filename in checks:

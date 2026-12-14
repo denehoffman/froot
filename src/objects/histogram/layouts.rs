@@ -2,16 +2,164 @@ use crate::PrimitiveType::{Bool, F32, F64, I16, I32, U16};
 use crate::objects::declaration::{Class, Counter, Element};
 use crate::{SourceClass, SourceCounter};
 
+use super::{Dimension, Histogram};
+
+// Each concrete ROOT class has two bases. Its dimension selects the
+// histogram base and its native bin type selects the TArray base.
+pub(super) trait Specification {
+    const DECLARATION: &'static Class;
+}
+
+pub(super) trait Storage: Copy + Default {
+    const ARRAY: &'static Class;
+    const BASE: Element;
+
+    fn from_bytes(bytes: &[u8]) -> Self;
+    fn slice(values: &[Self]) -> crate::PrimitiveSlice<'_>;
+}
+
+macro_rules! storage {
+    ($ty:ty, $kind:ident, $array:literal, $checksum:literal, $title:literal,
+     $description:literal, $pointer:literal, $code:literal) => {
+        impl Storage for $ty {
+            const ARRAY: &'static Class = &Class::new(
+                $array,
+                1,
+                $checksum,
+                &[
+                    Element::base(b"TArray", b"Abstract array base class", 1, 0x7021b2, 16),
+                    pointer(
+                        b"fArray",
+                        $description,
+                        $pointer,
+                        $code,
+                        1,
+                        b"fN",
+                        b"TArray",
+                    ),
+                ],
+            );
+            const BASE: Element = Element::base($array, $title, 1, $checksum, 24);
+
+            fn from_bytes(bytes: &[u8]) -> Self {
+                Self::from_be_bytes(bytes.try_into().expect("native bin width"))
+            }
+
+            fn slice(values: &[Self]) -> crate::PrimitiveSlice<'_> {
+                crate::PrimitiveSlice::$kind(values)
+            }
+        }
+    };
+}
+
 // Dictionary evidence from the ROOT 6.40.04 histogram fixture.
-pub(in crate::objects) static TH1D: Class = Class::new(
-    b"TH1D",
-    3,
-    0xf9b1569f,
-    &[
-        Element::base(b"TH1", b"1-Dim histogram base class", 8, 0x1c3740c4, 976),
-        Element::base(b"TArrayD", b"Array of doubles", 1, 0x7139ef34, 24),
-    ],
+storage!(
+    i8,
+    I8,
+    b"TArrayC",
+    0xae879936,
+    b"Array of chars",
+    b"[fN] Array of fN chars",
+    b"char*",
+    41
 );
+storage!(
+    i16,
+    I16,
+    b"TArrayS",
+    0x035c9314,
+    b"Array of shorts",
+    b"[fN] Array of fN shorts",
+    b"short*",
+    42
+);
+storage!(
+    i32,
+    I32,
+    b"TArrayI",
+    0xd9d571c7,
+    b"Array of ints",
+    b"[fN] Array of fN 32 bit integers",
+    b"int*",
+    43
+);
+storage!(
+    i64,
+    I64,
+    b"TArrayL64",
+    0x18e70794,
+    b"Array of long64s",
+    b"[fN] Array of fN long64s",
+    b"Long64_t*",
+    56
+);
+storage!(
+    f32,
+    F32,
+    b"TArrayF",
+    0x5a0bf6f1,
+    b"Array of floats",
+    b"[fN] Array of fN floats",
+    b"float*",
+    45
+);
+storage!(
+    f64,
+    F64,
+    b"TArrayD",
+    0x7139ef34,
+    b"Array of doubles",
+    b"[fN] Array of fN doubles",
+    b"double*",
+    48
+);
+
+const fn base(class: &Class, title: &'static [u8], size: u32) -> Element {
+    Element::base(
+        class.name,
+        title,
+        class.version as u16,
+        class.checksum,
+        size,
+    )
+}
+
+const BASE_1: Element = base(&TH1, b"1-Dim histogram base class", 976);
+const BASE_2: Element = base(&TH2, b"2-Dim histogram base class", 1008);
+const BASE_3: Element = base(&TH3, b"3-Dim histogram base class", 1040);
+
+macro_rules! histogram {
+    ($name:ident, $ty:ty, $dim:literal, $base:ident, $version:literal, $checksum:literal) => {
+        #[doc = concat!("ROOT ", stringify!($dim), "D [histogram](Histogram) with native `", stringify!($ty), "` bins.")]
+        pub type $name = Histogram<$ty, $dim>;
+
+        impl Specification for $name {
+            const DECLARATION: &'static Class = &Class::new(
+                stringify!($name).as_bytes(), $version, $checksum,
+                &[$base, <$ty as Storage>::BASE],
+            );
+        }
+    };
+}
+
+histogram!(TH1C, i8, 1, BASE_1, 3, 0x36f6e4ad);
+histogram!(TH1S, i16, 1, BASE_1, 3, 0x8c4d9dcb);
+histogram!(TH1I, i32, 1, BASE_1, 3, 0x627564f6);
+histogram!(TH1L, i64, 1, BASE_1, 0, 0xe7618979);
+histogram!(TH1F, f32, 1, BASE_1, 3, 0xe2939644);
+histogram!(TH1D, f64, 1, BASE_1, 3, 0xf9b1569f);
+histogram!(TH2C, i8, 2, BASE_2, 4, 0xbd0010fe);
+histogram!(TH2S, i16, 2, BASE_2, 4, 0x1256ca1c);
+histogram!(TH2I, i32, 2, BASE_2, 4, 0xe87e9147);
+histogram!(TH2L, i64, 2, BASE_2, 0, 0x9db41852);
+histogram!(TH2F, f32, 2, BASE_2, 4, 0x689cc295);
+histogram!(TH2D, f64, 2, BASE_2, 4, 0x7fba82f0);
+histogram!(TH3C, i8, 3, BASE_3, 4, 0xa1ff8d94);
+histogram!(TH3S, i16, 3, BASE_3, 4, 0xf75646b2);
+histogram!(TH3I, i32, 3, BASE_3, 4, 0xcd7e0ddd);
+histogram!(TH3L, i64, 3, BASE_3, 0, 0xaaaf7998);
+histogram!(TH3F, f32, 3, BASE_3, 4, 0x4d9c3f2b);
+histogram!(TH3D, f64, 3, BASE_3, 4, 0x64b9ff86);
 
 static TH1: Class = Class::new(
     b"TH1",
@@ -55,6 +203,8 @@ static TH1: Class = Class::new(
         pointer(
             b"fBuffer",
             b"[fBufferSize] entry buffer",
+            b"double*",
+            48,
             8,
             b"fBufferSize",
             b"TH1",
@@ -71,6 +221,42 @@ static TH1: Class = Class::new(
         ),
     ],
 );
+
+const SUM_Y: Element = Element::scalar(b"fTsumwy", b"Total Sum of weight*Y", F64);
+const SUM_Y2: Element = Element::scalar(b"fTsumwy2", b"Total Sum of weight*Y*Y", F64);
+const SUM_XY: Element = Element::scalar(b"fTsumwxy", b"Total Sum of weight*X*Y", F64);
+
+static TH2: Class = Class::new(
+    b"TH2",
+    5,
+    0x0182347f,
+    &[
+        BASE_1,
+        Element::scalar(b"fScalefactor", b"Scale factor", F64),
+        SUM_Y,
+        SUM_Y2,
+        SUM_XY,
+    ],
+);
+
+static TH3: Class = Class::new(
+    b"TH3",
+    6,
+    0x42d2445f,
+    &[
+        BASE_1,
+        Element::base(b"TAtt3D", b"3D attributes", 1, 0x757a, 8),
+        SUM_Y,
+        SUM_Y2,
+        SUM_XY,
+        Element::scalar(b"fTsumwz", b"Total Sum of weight*Z", F64),
+        Element::scalar(b"fTsumwz2", b"Total Sum of weight*Z*Z", F64),
+        Element::scalar(b"fTsumwxz", b"Total Sum of weight*X*Z", F64),
+        Element::scalar(b"fTsumwyz", b"Total Sum of weight*Y*Z", F64),
+    ],
+);
+
+static T_ATT_3D: Class = Class::new(b"TAtt3D", 1, 0x757a, &[]);
 
 static T_AXIS: Class = Class::new(
     b"TAxis",
@@ -120,16 +306,6 @@ static T_ATT_AXIS: Class = Class::new(
     ],
 );
 
-static T_ARRAY_D: Class = Class::new(
-    b"TArrayD",
-    1,
-    0x7139ef34,
-    &[
-        Element::base(b"TArray", b"Abstract array base class", 1, 0x7021b2, 16),
-        pointer(b"fArray", b"[fN] Array of fN doubles", 1, b"fN", b"TArray"),
-    ],
-);
-
 static T_ARRAY: Class = Class::new(
     b"TArray",
     1,
@@ -137,8 +313,29 @@ static T_ARRAY: Class = Class::new(
     &[count(b"fN", b"Number of array elements")],
 );
 
-pub(in crate::objects) const DECLARATIONS: [&Class; 6] =
-    [&TH1D, &TH1, &T_AXIS, &T_ATT_AXIS, &T_ARRAY_D, &T_ARRAY];
+pub(super) fn declarations(
+    class: &'static Class,
+    array: &'static Class,
+    dimension: &Dimension,
+    visit: &mut dyn FnMut(&'static Class) -> Result<(), crate::Error>,
+) -> Result<(), crate::Error> {
+    visit(class)?;
+    match dimension {
+        Dimension::Two(_) => visit(&TH2)?,
+        Dimension::Three(_) => {
+            visit(&TH3)?;
+            visit(&T_ATT_3D)?;
+        }
+        Dimension::One => {}
+    }
+    // Axis edges, contours and squared errors always use TArrayD.
+    if array.name != f64::ARRAY.name {
+        visit(array)?;
+    }
+    [&TH1, &T_AXIS, &T_ATT_AXIS, f64::ARRAY, &T_ARRAY]
+        .into_iter()
+        .try_for_each(visit)
+}
 
 // The same TH1D v2 was written with both TH1 v7 and v8. Select the
 // serialized base from the dictionary, never from the producer release.
@@ -148,7 +345,7 @@ static OLD_TH1D: Class = Class::new(
     0xf03880de,
     &[
         Element::base(b"TH1", b"1-Dim histogram base class", 7, 0x3f5eb8a3, 0),
-        Element::base(b"TArrayD", b"Array of doubles", 1, 0x7139ef34, 24),
+        f64::BASE,
     ],
 );
 
@@ -191,15 +388,26 @@ fn predecessor(
 }
 
 impl Layouts {
-    pub(super) fn qualify(catalog: &crate::SourceCatalog) -> Option<Self> {
+    pub(super) fn qualify(
+        catalog: &crate::SourceCatalog,
+        class: &Class,
+        dimension: usize,
+    ) -> Option<Self> {
         let matches = |class: &Class, version| {
             catalog
                 .resolve(class.name, Some(version))
                 .is_ok_and(|source| qualified(&source, class))
         };
+        match dimension {
+            1 => {}
+            2 if matches(&TH2, 5) => {}
+            3 if matches(&TH3, 6) && matches(&T_ATT_3D, 1) => {}
+            _ => return None,
+        }
         let base7 = predecessor(&TH1, 7, 0x3f5eb8a3, b"fStatOverflows")?;
         let axis9 = predecessor(&T_AXIS, 9, 0xd9b23b36, b"fModLabs")?;
-        let old = matches(&base7, 7).then_some(Base {
+        let legacy = class.name == b"TH1D";
+        let old = (legacy && matches(&base7, 7)).then_some(Base {
             version: 7,
             stat_overflows: false,
         });
@@ -210,8 +418,8 @@ impl Layouts {
         let histograms = [
             (1, &OLD_TH1D, old),
             (2, &OLD_TH1D, old),
-            (2, &TH1D, current),
-            (3, &TH1D, current),
+            (2, class, current.filter(|_| legacy)),
+            (class.version as u16, class, current),
         ]
         .map(|(version, class, base)| (version, base.filter(|_| matches(class, version))));
         let axes = [
@@ -306,11 +514,13 @@ const fn count(name: &'static [u8], title: &'static [u8]) -> Element {
 const fn pointer(
     name: &'static [u8],
     title: &'static [u8],
+    type_name: &'static [u8],
+    code: u32,
     version: u32,
     count: &'static [u8],
     class: &'static [u8],
 ) -> Element {
-    let mut element = Element::member(b"TStreamerBasicPointer", name, title, b"double*", 48, 8);
+    let mut element = Element::member(b"TStreamerBasicPointer", name, title, type_name, code, 8);
     element.counter = Some(Counter {
         version,
         name: count,

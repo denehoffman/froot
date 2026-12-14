@@ -43,24 +43,44 @@ cycle, find its key with `key_exact` and pass the descriptor to
 `object_at::<T>(&key)`. The key name and the payload name can differ.
 
 ```rust
-use froot::Th1D;
+use froot::TH1D;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/histogram/histograms.root");
 let file = froot::open(path)?;
 let plots = file.directory("plots")?;
-let pt = plots.object::<Th1D>("pt")?;
+let pt = plots.object::<TH1D>("pt")?;
 assert_eq!(pt.name(), b"intrinsic");
 assert_eq!(pt.bins(), &[2.25, 3.0, 5.0]);
 let key = plots.key_exact(b"pt", 1)?.ok_or("missing cycle 1")?;
-let first_cycle = plots.object_at::<Th1D>(&key)?;
+let first_cycle = plots.object_at::<TH1D>(&key)?;
 assert_eq!(first_cycle.bins(), pt.bins());
 # Ok(())
 # }
 ```
 
-`TObjString` and `Th1D` are available as typed objects. The specialist
-reference covers class discovery and decoder registries. [Named object reference](../reference/objects.md)
+Use the class name from the key for a histogram. For example, `TH2F`
+stores two axes and `f32` contents. `shape()` lists the number of regular
+bins in X, Y, Z order. `bin` uses zero-based coordinates. `bin_with_flow`
+uses ROOT bin numbers, with 0 for underflow and N + 1 for overflow on
+each axis.
+
+```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/histogram/histograms.root");
+# let file = froot::open(path)?;
+let plane = file.directory("plots")?.object::<froot::TH2F>("TH2F")?;
+assert_eq!(plane.shape(), [2, 3]);
+assert_eq!(plane.bin([1, 1]), Some(4.0));
+assert_eq!(plane.bin_with_flow([0, 1]), Some(-3.0));
+# Ok(())
+# }
+```
+
+Read text with `object::<TObjString>`, a name and title with
+`object::<TNamed>`, and a named scalar with `object::<TParameter<f64>>`
+for a ROOT `TParameter<double>`. See the [named object reference](../reference/objects.md)
+for the complete type table, layouts, and decoder registries.
 
 ## Inspect physical TTree branches
 

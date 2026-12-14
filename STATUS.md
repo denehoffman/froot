@@ -17,8 +17,9 @@ Updated December 2026.
   [Writing guide](docs/book/guide/writing.md)
 - **Directories and named objects.** Navigate nested directories in an input
   file, declare and revisit directories in a new output file, and use typed
-  I/O for supported named objects, including `TObjString` and qualified
-  `TH1D` layouts. [Writing guide](docs/book/guide/writing.md)
+  I/O for `TObjString`, `TNamed`, numeric `TParameter` values and 18 dense
+  histogram classes across one, two and three dimensions.
+  [Supported classes](docs/book/reference/objects.md#typed-named-objects)
 - **Specialist I/O.** The lower-level APIs expose stored class metadata,
   projected readers, custom codecs, resource limits, and caller-provided I/O
   sources. The verified profile includes selected physics and streamed
