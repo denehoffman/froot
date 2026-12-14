@@ -7,10 +7,21 @@ use std::{error::Error, fs::File};
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().collect();
     let input = RootFile::open(&args[1], ReadOptions::with_budget(500_000)?)?;
-    let destination = File::create(&args[2])?;
     let keys = input.key_catalog();
     let target = EncodeTarget::objectwise(b"RunEvent", 1);
     let encoders = declarations::encoders()?;
+    if args[3] == "skim" {
+        let events = input.tree("events")?;
+        let mut output = froot::create(&args[2])?;
+        let mut skim = output.create_tree_with_registry("events", events.schema(), &encoders)?;
+        for row in events.rows()? {
+            skim.append(&row?)?;
+        }
+        output.finish()?;
+        return Ok(());
+    }
+
+    let destination = File::create(&args[2])?;
     let options = WriteOptions::new(500_000, 3)?;
     if args[3] == "object" {
         let key = keys.key_latest(b"record")?.ok_or("missing object")?;

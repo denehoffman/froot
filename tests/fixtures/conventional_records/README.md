@@ -9,8 +9,10 @@ unsupported float member.
 
 The Rust reader uses generic StreamerInfo interpretation. The Rust writer
 uses the dictionary declarations in `declarations.rs` with the generic
-conventional encoder. The ROOT oracle reopens each fresh standalone and
-event output and checks complete file extent, class versions and checksums,
+conventional encoder. The [writer example](../../../examples/write_conventional.rs)
+uses the same registered classes in a standalone object, a single-branch
+writer and a schema-based skim. The ROOT oracle reopens all three outputs
+and checks complete file extent, class versions and checksums,
 inherited and embedded IDs and status, all scalars, and signed zero.
 
 ```sh

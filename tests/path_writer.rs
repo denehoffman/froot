@@ -1138,6 +1138,28 @@ fn registered_object_skims_preserve_nested_streamers_and_require_a_matching_enco
             .kind,
         ErrorKind::Unsupported
     );
+    static OTHER: froot::ClassDeclaration = froot::ClassDeclaration::new(
+        b"RunEvent",
+        2,
+        1,
+        &[froot::MemberDeclaration::scalar(
+            b"id",
+            b"",
+            PrimitiveType::I32,
+        )],
+    );
+    let mut ambiguous = declarations::encoders().unwrap();
+    ambiguous
+        .register_conventional(&OTHER, &[], froot::RegistrationPolicy::RejectConflict)
+        .unwrap();
+    assert_eq!(
+        output
+            .create_tree_with_registry("events", selection.schema(), &ambiguous)
+            .err()
+            .unwrap()
+            .kind,
+        ErrorKind::InvalidRequest
+    );
     let mut skim = output
         .create_tree_with_registry(
             "events",

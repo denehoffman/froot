@@ -51,11 +51,12 @@ def main(mode):
             print(declarations)
             return
         outputs = []
-        for kind in ("object", "tree"):
+        for kind in ("object", "tree", "skim"):
             output = build / f"{kind}.root"
             command(["cargo", "run", "--locked", "--quiet", "--example",
                      "write_conventional", "--", fixture, output, kind])
-            assert command([executable, "verify", output, kind], build) == declarations
+            expected = "tree" if kind == "skim" else kind
+            assert command([executable, "verify", output, expected], build) == declarations
             outputs.append(digest(output))
     result = {
         "root_version": config("--version"),
