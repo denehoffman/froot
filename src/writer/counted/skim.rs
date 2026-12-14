@@ -1,5 +1,6 @@
 use super::{
-    BASKET_CAPACITY, Branch, Growth, Profile, TreeBranchValues, TreeMetadata, object, overflow,
+    BASKET_CAPACITY, Branch, Growth, Payload, Profile, TreeBranchValues, TreeMetadata, object,
+    overflow,
 };
 use crate::resources::BudgetArray;
 use crate::writer::compressed::{BufferGrowth, KeyBody, KeyRecord, ZlibOutput, metadata_stage};
@@ -16,6 +17,7 @@ pub(in crate::writer) struct Target {
     branches: BudgetArray<Option<Branch>>,
     empty_metadata_bytes: usize,
     pub(in crate::writer) profile: Profile,
+    pub(in crate::writer) declarations: Option<crate::writer::multi::Declarations>,
 }
 
 impl Target {
@@ -23,6 +25,7 @@ impl Target {
         budget: &MemoryBudget,
         tree: &[u8],
         schema: &Schema,
+        registry: &crate::EncoderRegistry,
         config: WriterConfig,
     ) -> Result<Self, Error> {
         if schema.is_empty() {
@@ -33,38 +36,45 @@ impl Target {
         }
         let mut branches = BudgetArray::empty_slots(budget, schema.len())?;
         let mut classes = 0;
-        let mut mixed = false;
         for (slot, field) in branches.as_mut_slice().iter_mut().zip(schema.fields()) {
             let unsupported = || {
                 Error::codec(ErrorKind::Unsupported, "unsupported skim branch layout")
                     .with_field_name(field.name())
             };
             let object = schema.tree_object(field.index);
-            let (kind, dimensions, counter) = match field.shape() {
-                // Object entries are staged as variable-length wire bytes.
-                _ if object.is_some() => (PrimitiveType::U8, &[][..], None),
-                Some(Shape::Primitive(kind)) => (kind, &[][..], None),
-                Some(Shape::FixedArray(kind)) => (kind, field.dimensions().unwrap_or(&[]), None),
-                Some(Shape::Sequence) => {
-                    let counter = schema
-                        .tree_counter(field.index)
-                        .filter(|&i| i < field.index)
-                        .and_then(|index| schema.field_at(index))
-                        .filter(|field| {
-                            matches!(
-                                field.shape(),
-                                Some(Shape::Primitive(PrimitiveType::I32 | PrimitiveType::U32))
-                            )
-                        })
-                        .ok_or_else(unsupported)?;
-                    let kind = field.sequence_primitive().ok_or_else(unsupported)?;
-                    (
-                        kind,
-                        field.inner_dimensions().ok_or_else(unsupported)?,
-                        Some(counter.index),
-                    )
-                }
-                _ => return Err(unsupported()),
+            let (payload, dimensions, counter) = if let Some(class) = object {
+                let plan = object::Plan::new(budget, class, registry, &field)
+                    .map_err(|error| error.with_field_name(field.name()))?;
+                (Payload::Object(plan), &[][..], None)
+            } else {
+                let (kind, dimensions, counter) = match field.shape() {
+                    Some(Shape::Primitive(kind)) => (kind, &[][..], None),
+                    Some(Shape::FixedArray(kind)) => {
+                        (kind, field.dimensions().unwrap_or(&[]), None)
+                    }
+                    Some(Shape::Sequence) => {
+                        let counter = schema
+                            .tree_counter(field.index)
+                            .filter(|&i| i < field.index)
+                            .and_then(|index| schema.field_at(index))
+                            .filter(|field| {
+                                matches!(
+                                    field.shape(),
+                                    Some(Shape::Primitive(PrimitiveType::I32 | PrimitiveType::U32))
+                                )
+                            })
+                            .ok_or_else(unsupported)?;
+                        let kind = field.sequence_primitive().ok_or_else(unsupported)?;
+                        (
+                            kind,
+                            field.inner_dimensions().ok_or_else(unsupported)?,
+                            Some(counter.index),
+                        )
+                    }
+                    _ => return Err(unsupported()),
+                };
+                classes |= kind.leaf().class.mask();
+                (Payload::Primitive(kind), dimensions, counter)
             };
             let name = field.name();
             if (object.is_none() && field.children().is_some())
@@ -85,24 +95,15 @@ impl Target {
             if counter.is_some_and(|(name, _)| name.contains(&b']')) {
                 return Err(unsupported());
             }
-            let mut branch = Branch::new(
+            let branch = Branch::new(
                 budget,
                 field.name(),
-                kind,
+                payload,
                 counter,
                 dimensions,
                 config.basket_entries,
             )
             .map_err(|error| error.with_field_name(field.name()))?;
-            if let Some(object) = object {
-                branch.object = Some(
-                    object::Plan::new(budget, object, &field)
-                        .map_err(|error| error.with_field_name(field.name()))?,
-                );
-                mixed = true;
-            } else {
-                classes |= kind.leaf().class.mask();
-            }
             *slot = Some(branch);
         }
         for field in schema.fields() {
@@ -121,14 +122,30 @@ impl Target {
             user_info: None,
         }
         .size()?;
+        let profile = Profile::Fixed(classes);
+        let declarations =
+            crate::writer::multi::bind_declarations(budget, profile, &[], |visit| {
+                let mut objects = branches
+                    .as_slice()
+                    .iter()
+                    .flatten()
+                    .filter_map(|branch| branch.payload.object())
+                    .peekable();
+                if objects.peek().is_some() {
+                    for class in crate::writer::metadata::object_branch_classes() {
+                        visit(class)?;
+                    }
+                }
+                for plan in objects {
+                    plan.visit_declarations(visit)?;
+                }
+                Ok(())
+            })?;
         Ok(Self {
             branches,
             empty_metadata_bytes,
-            profile: if mixed {
-                Profile::Mixed(classes)
-            } else {
-                Profile::Fixed(classes)
-            },
+            profile,
+            declarations,
         })
     }
 
@@ -417,8 +434,8 @@ impl<W: Write + Seek> FileWriter<W> {
                         .expect("object branch");
                     *value = Some(
                         branch
-                            .object
-                            .as_ref()
+                            .payload
+                            .object()
                             .expect("validated object")
                             .stage(
                                 &self.budget,
@@ -496,7 +513,7 @@ impl<W: Write + Seek> FileWriter<W> {
                     records.len() == rows
                         && branches[index]
                             .as_ref()
-                            .and_then(|branch| branch.object.as_ref())
+                            .and_then(|branch| branch.payload.object())
                             .is_some_and(|object| object.accepts(records))
                 }
                 TreeBranchValues::Scalar(values) => {
@@ -511,7 +528,7 @@ impl<W: Write + Seek> FileWriter<W> {
                         input.offsets.len().checked_sub(1) == Some(rows)
                             && input.offsets.first() == Some(&0)
                             && field.inner_dimensions() == Some(input.inner_dimensions)
-                            && input.values.kind() == branch.primitive
+                            && matches!(branch.payload, Payload::Primitive(kind) if kind == input.values.kind())
                             && input.offsets[rows].checked_mul(branch.elements)
                                 == Some(input.values.len())
                             && input.offsets.windows(2).enumerate().all(|(row, offsets)| {
@@ -610,7 +627,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 .schema()
                 .field_named(field.name())?
                 .ok_or_else(|| incompatible(field.name()))?;
-            if let Some(plan) = &branch.object {
+            if let Some(plan) = branch.payload.object() {
                 if source.shape() != Some(Shape::Record) {
                     return Err(incompatible(field.name()));
                 }

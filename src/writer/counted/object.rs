@@ -1,7 +1,7 @@
 use super::Branch;
 use crate::{
-    BudgetBuffer, EncodeTarget, EncoderRegistry, Error, ErrorKind, MemoryBudget, PreparedEncoder,
-    RecordColumns, RecordView, TreeObject,
+    BudgetBuffer, EncoderRegistry, Error, ErrorKind, MemoryBudget, PreparedEncoder, RecordColumns,
+    RecordView,
 };
 
 /// A clone array's element is stored in the entries, not in TLeafObject.
@@ -14,24 +14,11 @@ pub(super) struct Plan {
 impl Plan {
     pub(super) fn new(
         budget: &MemoryBudget,
-        object: TreeObject,
+        class: &[u8],
+        registry: &EncoderRegistry,
         field: &crate::FieldHandle,
     ) -> Result<Self, Error> {
-        let vector = EncodeTarget::objectwise(b"TVector3", 3);
-        let lorentz = EncodeTarget::objectwise(b"TLorentzVector", 4);
-        let clones = |element| {
-            let mut registry = EncoderRegistry::standard();
-            registry.register_skim_clones(element)?;
-            registry.prepare(EncodeTarget::objectwise(b"TClonesArray", 4), budget)
-        };
-        let mut primary = match object {
-            TreeObject::Vector3 => EncoderRegistry::standard().prepare(vector, budget)?,
-            TreeObject::LorentzVector => EncoderRegistry::standard().prepare(lorentz, budget)?,
-            TreeObject::ClonesArray => clones(lorentz)?,
-        };
-        let mut alternative = (object == TreeObject::ClonesArray)
-            .then(|| clones(vector))
-            .transpose()?;
+        let (mut primary, mut alternative) = registry.prepare_branch(class, budget)?;
         // A prepared projection already carries the full element layout.
         if let Some(fields) = field.children() {
             let matches = |plan: &PreparedEncoder| {
@@ -55,6 +42,17 @@ impl Plan {
             primary,
             alternative,
         })
+    }
+
+    pub(super) fn visit_declarations(
+        &self,
+        visit: &mut dyn FnMut(&'static crate::ClassDeclaration) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.primary.visit_streamer_declarations(visit)?;
+        if let Some(plan) = &self.alternative {
+            plan.visit_streamer_declarations(visit)?;
+        }
+        Ok(())
     }
 
     pub(super) fn class(&self) -> &'static [u8] {
@@ -81,21 +79,13 @@ impl Plan {
                 .as_ref()
                 .filter(|p| input.compatible(p.schema()))
                 .ok_or_else(|| {
-                    Error::codec(
-                        ErrorKind::InvalidRequest,
-                        "incompatible physics object record",
-                    )
+                    Error::codec(ErrorKind::InvalidRequest, "incompatible object record")
                 })?
         };
         encoder.preflight(input)?;
-        let class = self.class();
-        let start = class.len() + 2;
-        let mut bytes = budget.allocate_buffer(start + encoder.skim_capacity(input)?)?;
-        let buffer = bytes.as_mut_slice();
-        buffer[0] = class.len() as u8;
-        buffer[1..start - 1].copy_from_slice(class);
-        buffer[start - 1] = 0;
-        let used = start + encoder.run(input, &mut buffer[start..])?;
+        let capacity = self.class().len() + 2 + encoder.skim_capacity(input)?;
+        let mut bytes = budget.allocate_buffer(capacity)?;
+        let used = encoder.run_branch(input, bytes.as_mut_slice())?;
         Ok(Encoded {
             bytes,
             used,
@@ -116,7 +106,9 @@ impl Encoded {
     }
 
     pub(super) fn append(&self, branch: &mut Branch) {
-        let plan = branch.object.as_mut().expect("object branch");
+        let super::Payload::Object(plan) = &mut branch.payload else {
+            unreachable!("object branch")
+        };
         if let Some(alternative) = plan.alternative.take()
             && self.element == alternative.element_target().map(|target| target.name())
         {

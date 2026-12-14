@@ -334,7 +334,7 @@ enum TargetRequest<'a> {
     Record(RecordRequest<'a>),
     Fixed(&'a [FixedLeaf<'a>]),
     CString(usize),
-    Skim(&'a crate::Schema),
+    Skim(&'a crate::Schema, &'a crate::EncoderRegistry),
 }
 impl TargetRequest<'_> {
     fn key_class(&self) -> &[u8] {
@@ -1059,32 +1059,10 @@ impl<W: Write + Seek> FileWriter<W> {
     ) -> Result<(), WriteError> {
         self.check_cancelled("encoding record entry")?;
         self.offsets.as_mut_slice()[self.pending_rows] = self.used as u32;
-        let class = encoder.target().name();
-        let (start, result) = if encoder.is_vector() {
-            (
-                self.used,
-                encoder.run_vector_entry(input, &mut self.pending.as_mut_slice()[self.used..]),
-            )
-        } else if encoder.string_encoding().is_some() {
-            (
-                self.used,
-                encoder.run(input, &mut self.pending.as_mut_slice()[self.used..]),
-            )
-        } else {
-            let prefix = self.used;
-            self.pending.as_mut_slice()[prefix] = class.len() as u8;
-            self.pending.as_mut_slice()[prefix + 1..prefix + 1 + class.len()]
-                .copy_from_slice(class);
-            self.pending.as_mut_slice()[prefix + 1 + class.len()] = 0;
-            let start = prefix + class.len() + 2;
-            (
-                start,
-                encoder.run(input, &mut self.pending.as_mut_slice()[start..]),
-            )
-        };
+        let result = encoder.run_branch(input, &mut self.pending.as_mut_slice()[self.used..]);
         let bytes = result.map_err(|error| self.failed(error))?;
         self.check_cancelled("accepting encoded record entry")?;
-        self.used = start + bytes;
+        self.used += bytes;
         self.pending_rows += 1;
         self.entries += 1;
         if self.pending_rows == target {
@@ -1235,9 +1213,14 @@ impl<W: Write + Seek> FileWriter<W> {
         snapshot.map_or(base, |snapshot| snapshot.declarations_or(base))
     }
     fn base_extra_declarations(&self) -> &[Option<&'static metadata::Class>] {
-        self.plan
-            .record()
-            .map_or(&[], |record| record.declarations.as_slice())
+        match &self.plan {
+            Plan::Record(record) => record.declarations.as_slice(),
+            Plan::Skim(skim) => skim
+                .declarations
+                .as_ref()
+                .map_or(&[], |decl| decl.classes.as_slice()),
+            _ => &[],
+        }
     }
     fn key_class(&self) -> &[u8] {
         match self.plan.record() {

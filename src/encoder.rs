@@ -4,6 +4,8 @@ use crate::{
     RecordField, RecordView, RegistrationPolicy, Reservation, Schema,
 };
 use std::rc::Rc;
+mod branch;
+pub use branch::TreeObject;
 mod clones;
 mod conventional;
 mod strings;
@@ -211,6 +213,7 @@ pub trait EncoderPlan {
     }
     fn encode(&self, input: RecordView<'_>, output: &mut EncodeContext<'_>) -> Result<(), Error>;
 }
+#[derive(Clone)]
 struct Registration {
     name: Vec<u8>,
     version: u16,
@@ -218,6 +221,7 @@ struct Registration {
     external: Option<TargetClass>,
 }
 /// Caller-owned configuration; frozen plans do not consult it during writes.
+#[derive(Clone)]
 pub struct EncoderRegistry {
     entries: Vec<Registration>,
 }
@@ -253,11 +257,7 @@ impl EncoderRegistry {
     }
     pub fn standard() -> Self {
         let mut registry = Self::empty();
-        for (name, version) in [
-            (b"TObject".as_slice(), 1),
-            (b"TVector3", 3),
-            (b"TLorentzVector", 4),
-        ] {
+        for (name, version) in branch::STANDARD {
             registry.entries.push(Registration {
                 name: name.to_vec(),
                 version,
@@ -643,6 +643,7 @@ impl EncodeRequest<'_> {
                 capabilities,
                 capacity,
                 exact_string_size: false,
+                entry_capacity: None,
                 body: Box::new(plan),
                 children,
                 budget: self.budget.clone(),
@@ -661,6 +662,8 @@ impl EncodeRequest<'_> {
         )
     }
 }
+type EntryCapacity = fn(&PreparedEncoder, RecordView<'_>) -> Result<usize, Error>;
+
 struct PreparedData {
     target: TargetClass,
     schema: Schema,
@@ -668,6 +671,7 @@ struct PreparedData {
     capabilities: EncoderCapabilities,
     capacity: usize,
     exact_string_size: bool,
+    entry_capacity: Option<EntryCapacity>,
     body: Box<dyn EncoderPlan>,
     children: [Option<PreparedChild>; 2],
     budget: MemoryBudget,
@@ -754,7 +758,7 @@ impl PreparedEncoder {
     }
     pub(crate) fn visit_streamer_declarations(
         &self,
-        visit: &mut impl FnMut(&'static ClassDeclaration) -> Result<(), Error>,
+        visit: &mut dyn FnMut(&'static ClassDeclaration) -> Result<(), Error>,
     ) -> Result<(), Error> {
         // Collection targets with compiled ROOT dictionaries use their
         // placeholders for encoder selection only.

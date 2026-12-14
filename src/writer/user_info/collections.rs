@@ -91,7 +91,7 @@ impl<'a> Item<'a> {
 
     pub(super) fn visit_declarations(
         &self,
-        visit: &mut impl FnMut(&'static metadata::Class) -> Result<(), Error>,
+        visit: &mut dyn FnMut(&'static metadata::Class) -> Result<(), Error>,
     ) -> Result<(), Error> {
         match &self.body {
             Body::Object(object) => object.visit_declarations(visit),

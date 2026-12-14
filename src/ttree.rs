@@ -341,22 +341,15 @@ impl<S: ByteSource> RootFile<S> {
                 }),
             )?
         };
-        schema.set_tree_counters(
+        schema.set_tree_bindings(
             &budget,
-            branches.as_slice()[..count]
-                .iter()
-                .map(|branch| branch.counted.and_then(|leaf| leaf.counter_index)),
+            branches.as_slice()[..count].iter().map(|branch| {
+                let class = (branch.readable && branch.object).then(|| {
+                    &bytes.as_slice()[branch.class_start..branch.class_start + branch.class_len]
+                });
+                (branch.counted.and_then(|leaf| leaf.counter_index), class)
+            }),
         )?;
-        for (index, branch) in branches.as_slice()[..count].iter().enumerate() {
-            if branch.readable
-                && branch.object
-                && let Some(object) = crate::TreeObject::named(
-                    &bytes.as_slice()[branch.class_start..branch.class_start + branch.class_len],
-                )
-            {
-                schema.set_tree_object(index, object);
-            }
-        }
         Ok(TTree {
             file: self,
             metadata: Rc::new(Metadata {

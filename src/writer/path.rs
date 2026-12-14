@@ -215,6 +215,26 @@ impl<'a> WritableDirectory<'a> {
             .create_tree_in(&self.directory, name.as_ref(), schema)
     }
 
+    /// Create a tree in this directory using explicit encoders for unsplit object branches.
+    /// A branch stores only a class name. Register exactly one output version per class.
+    pub fn create_tree_with_registry(
+        self,
+        name: impl AsRef<[u8]>,
+        schema: &Schema,
+        registry: &crate::EncoderRegistry,
+    ) -> Result<TreeSkim<'a>, WriteError> {
+        let dataset = self.writer.writer.add_schema_tree_with_registry(
+            &self.directory,
+            name.as_ref(),
+            schema,
+            registry,
+        )?;
+        Ok(TreeSkim {
+            writer: self.writer,
+            dataset,
+        })
+    }
+
     /// Declare a TTree with independent scalar branches in this directory.
     pub fn create_scalar_tree(
         self,
@@ -416,6 +436,26 @@ impl PathWriter {
         schema: &Schema,
     ) -> Result<TreeSkim<'_>, WriteError> {
         let dataset = self.writer.add_schema_tree(directory, name, schema)?;
+        Ok(TreeSkim {
+            writer: self,
+            dataset,
+        })
+    }
+
+    /// Create a tree using explicit encoders for unsplit object branches.
+    /// A branch stores only a class name. Register exactly one output version per class.
+    pub fn create_tree_with_registry(
+        &mut self,
+        name: impl AsRef<[u8]>,
+        schema: &Schema,
+        registry: &crate::EncoderRegistry,
+    ) -> Result<TreeSkim<'_>, WriteError> {
+        let dataset = self.writer.add_schema_tree_with_registry(
+            &self.root(),
+            name.as_ref(),
+            schema,
+            registry,
+        )?;
         Ok(TreeSkim {
             writer: self,
             dataset,

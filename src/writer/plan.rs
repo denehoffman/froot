@@ -61,8 +61,10 @@ impl TargetRequest<'_> {
                 title.as_mut_slice().copy_from_slice(name);
                 (Plan::Record(record), schema, title)
             }
-            Self::Skim(schema) => (
-                Plan::Skim(counted::skim::Target::new(budget, tree, schema, config)?),
+            Self::Skim(schema, registry) => (
+                Plan::Skim(counted::skim::Target::new(
+                    budget, tree, schema, registry, config,
+                )?),
                 schema.copy_tree_leaves(budget, tree)?,
                 // Each branch owns its own title.
                 budget.allocate_buffer(0)?,

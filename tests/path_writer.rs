@@ -1047,6 +1047,54 @@ fn schema_tree_skim_preserves_unsigned_counters() {
     }
 }
 
+#[path = "fixtures/conventional_records/declarations.rs"]
+mod declarations;
+
+#[test]
+fn registered_object_skims_preserve_nested_streamers_and_require_a_matching_encoder() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("registered-skim.root");
+    let source = froot::open("tests/fixtures/conventional_records/records.root").unwrap();
+    let tree = source.tree("events").unwrap();
+    let selection = tree.select(["record"]).unwrap();
+    let mut output = PathWriter::create(&path, options()).unwrap();
+    assert_eq!(
+        output
+            .create_tree("events", selection.schema())
+            .err()
+            .unwrap()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    let mut skim = output
+        .create_tree_with_registry(
+            "events",
+            selection.schema(),
+            &declarations::encoders().unwrap(),
+        )
+        .unwrap();
+    for row in selection.rows().unwrap().take(7) {
+        skim.append(&row.unwrap()).unwrap();
+    }
+    output.finish().unwrap();
+    let output = froot::open(&path).unwrap();
+    let tree = output.tree("events").unwrap();
+    assert_eq!(tree.entries(), 7);
+    for row in tree.rows().unwrap() {
+        let row = row.unwrap();
+        let record = row.record("record").unwrap();
+        let point = record
+            .record(&record.field_named(b"point").unwrap().unwrap())
+            .unwrap();
+        assert_eq!(
+            point
+                .u32(&point.field_named(b"channel").unwrap().unwrap())
+                .unwrap(),
+            0x8000_0000 + row.entry() as u32
+        );
+    }
+}
+
 #[test]
 fn mixed_object_skim_preserves_full_and_projected_rows() {
     let directory = TestDirectory::new();

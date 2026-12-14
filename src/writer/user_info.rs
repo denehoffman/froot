@@ -480,7 +480,7 @@ impl<'a> BoundObject<'a> {
 
     pub(super) fn visit_declarations(
         &self,
-        visit: &mut impl FnMut(&'static metadata::Class) -> Result<(), Error>,
+        visit: &mut dyn FnMut(&'static metadata::Class) -> Result<(), Error>,
     ) -> Result<(), Error> {
         match &self.body {
             ObjectBody::Histogram(_) => metadata::histogram::DECLARATIONS
@@ -546,7 +546,12 @@ impl Snapshot {
                 *output = Some(Item::bind(link, budget, registry)?);
             }
         }
-        let declarations = bind_declarations(budget, objects.as_slice(), profile, extra)?;
+        let declarations = multi::bind_declarations(budget, profile, extra, |visit| {
+            for object in objects.as_slice().iter().flatten() {
+                object.visit_declarations(visit)?;
+            }
+            Ok(())
+        })?;
         let mut counter = Counter::default();
         let mut tags = collections::tags(budget, objects.as_slice())?;
         let (size, alias_count) = encode_info(
@@ -593,45 +598,6 @@ impl Snapshot {
         }
         encoder.bytes(&bytes[start..])
     }
-}
-
-fn bind_declarations(
-    budget: &MemoryBudget,
-    objects: &[Option<Item<'_>>],
-    profile: metadata::Profile,
-    extra: &[Option<&'static metadata::Class>],
-) -> Result<Option<multi::Declarations>, Error> {
-    let mut count = 0usize;
-    for object in objects.iter().flatten() {
-        object.visit_declarations(&mut |_| {
-            count = count
-                .checked_add(1)
-                .ok_or_else(|| Error::codec(ErrorKind::ResourceLimit, "UserInfo class count"))?;
-            Ok(())
-        })?;
-    }
-    let mut classes = BudgetArray::empty_slots(budget, count)?;
-    let mut slots = classes.as_mut_slice().iter_mut();
-    for object in objects.iter().flatten() {
-        object.visit_declarations(&mut |class| {
-            let slot = slots.next().expect("measured UserInfo declarations");
-            if let Some(existing) = profile
-                .classes()
-                .find(|existing| existing.name == class.name && existing.version == class.version)
-            {
-                if existing != class {
-                    return Err(Error::codec(
-                        ErrorKind::InvalidRequest,
-                        "conflicting UserInfo class declaration",
-                    ));
-                }
-            } else {
-                *slot = Some(class);
-            }
-            Ok(())
-        })?;
-    }
-    multi::declarations(budget, extra, classes.as_slice().iter().flatten().copied())
 }
 
 fn validate_string(bytes: &[u8], c_string: bool) -> Result<(), Error> {

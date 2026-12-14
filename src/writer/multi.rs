@@ -510,19 +510,15 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         )
         .map_err(|error| self.with_progress(error.into()))?;
         schema
-            .set_tree_counters(
+            .set_tree_bindings(
                 &self.budget,
                 branches.iter().map(|(_, branch)| match *branch {
-                    TreeBranchTarget::Scalar(_) | TreeBranchTarget::Object(_) => None,
-                    TreeBranchTarget::Counted { counter, .. } => Some(counter),
+                    TreeBranchTarget::Scalar(_) => (None, None),
+                    TreeBranchTarget::Object(object) => (None, Some(object.class())),
+                    TreeBranchTarget::Counted { counter, .. } => (Some(counter), None),
                 }),
             )
             .map_err(|error| self.with_progress(error.into()))?;
-        for (index, (_, target)) in branches.iter().enumerate() {
-            if let TreeBranchTarget::Object(object) = target {
-                schema.set_tree_object(index, *object);
-            }
-        }
         self.add_schema_tree(directory, name, &schema)
     }
 
@@ -531,6 +527,23 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         directory: &DirectoryHandle,
         name: &[u8],
         schema: &Schema,
+    ) -> Result<DatasetHandle, WriteError> {
+        self.add_schema_tree_with_registry(
+            directory,
+            name,
+            schema,
+            &crate::EncoderRegistry::standard(),
+        )
+    }
+
+    /// Prepare a schema-based tree with explicit object encoders.
+    /// Each object branch needs exactly one registered target version for its class.
+    pub fn add_schema_tree_with_registry(
+        &mut self,
+        directory: &DirectoryHandle,
+        name: &[u8],
+        schema: &Schema,
+        registry: &crate::EncoderRegistry,
     ) -> Result<DatasetHandle, WriteError> {
         let first = schema.field_at(0).ok_or_else(|| {
             self.with_progress(
@@ -545,7 +558,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             directory,
             name,
             first.name(),
-            TargetRequest::Skim(schema),
+            TargetRequest::Skim(schema, registry),
             KeyCycle::default(),
         )
         .map(DatasetHandle)
@@ -1648,6 +1661,43 @@ fn replace_slots<T>(
         }
         *array = replacement;
     }
+}
+
+/// Measure, then bind each reachable declaration exactly once against the
+/// existing file inventory. Both branches and UserInfo can refer to a class.
+pub(super) fn bind_declarations(
+    budget: &MemoryBudget,
+    profile: metadata::Profile,
+    extra: &[Option<&'static metadata::Class>],
+    visit: impl Fn(&mut dyn FnMut(&'static metadata::Class) -> Result<(), Error>) -> Result<(), Error>,
+) -> Result<Option<Declarations>, Error> {
+    let mut count = 0usize;
+    visit(&mut |_| {
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| Error::codec(ErrorKind::ResourceLimit, "output class count"))?;
+        Ok(())
+    })?;
+    let mut classes = BudgetArray::empty_slots(budget, count)?;
+    let mut slots = classes.as_mut_slice().iter_mut();
+    visit(&mut |class| {
+        let slot = slots.next().expect("measured declarations");
+        if let Some(existing) = profile
+            .classes()
+            .find(|existing| existing.name == class.name && existing.version == class.version)
+        {
+            if existing != class {
+                return Err(Error::codec(
+                    ErrorKind::InvalidRequest,
+                    "conflicting output class declaration",
+                ));
+            }
+        } else {
+            *slot = Some(class);
+        }
+        Ok(())
+    })?;
+    declarations(budget, extra, classes.as_slice().iter().flatten().copied())
 }
 
 pub(super) fn declarations(

@@ -137,28 +137,30 @@ impl<'a, S: ByteSource> TTree<'a, S> {
             layouts.as_slice().iter().flatten().map(PreparedRead::field),
         )?;
         let fields = layouts.as_slice();
-        for (index, plan) in fields.iter().flatten().enumerate() {
-            if plan.member_projection.is_none()
-                && plan.field().shape() == Some(Shape::Record)
-                && let Some(object) = self.schema().tree_object(plan.source_field().index)
-            {
-                schema.set_tree_object(index, object);
-            }
-        }
-        schema.set_tree_counters(
+        schema.set_tree_bindings(
             &budget,
             fields.iter().map(|plan| {
-                let source = plan.as_ref()?.source_field();
-                let counter = self.schema().tree_counter(source.index)?;
-                fields.iter().position(|candidate| {
-                    candidate.as_ref().is_some_and(|candidate| {
-                        candidate.source_field().index == counter
-                            && matches!(
-                                candidate.field().shape(),
-                                Some(Shape::Primitive(PrimitiveType::I32 | PrimitiveType::U32))
-                            )
+                let plan = plan.as_ref().expect("prepared field");
+                let index = plan.source_field().index;
+                let object = if plan.member_projection.is_none()
+                    && plan.field().shape() == Some(Shape::Record)
+                {
+                    self.schema().tree_object(index)
+                } else {
+                    None
+                };
+                let counter = self.schema().tree_counter(index).and_then(|counter| {
+                    fields.iter().position(|candidate| {
+                        candidate.as_ref().is_some_and(|candidate| {
+                            candidate.source_field().index == counter
+                                && matches!(
+                                    candidate.field().shape(),
+                                    Some(Shape::Primitive(PrimitiveType::I32 | PrimitiveType::U32))
+                                )
+                        })
                     })
-                })
+                });
+                (counter, object)
             }),
         )?;
         self.file

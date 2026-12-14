@@ -115,7 +115,6 @@ struct Field {
     dimensions: Span,
     primitive_element: Option<PrimitiveType>,
     direct_element: Option<Shape>,
-    tree_object: Option<TreeObject>,
     rntuple_record: RNTupleRecord,
     child: Option<usize>,
 }
@@ -127,26 +126,11 @@ pub(crate) enum RNTupleRecord {
     Pair,
     Other,
 }
-/// Unsplit physics object written as a TBranchObject.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TreeObject {
-    /// A TLorentzVector with momentum and energy.
-    LorentzVector,
-    /// A TVector3 with three spatial components.
-    Vector3,
-    /// A TClonesArray of one consistent physics vector class, including holes.
-    ClonesArray,
-}
-
-impl TreeObject {
-    pub(crate) fn named(class: &[u8]) -> Option<Self> {
-        match class {
-            b"TLorentzVector" => Some(Self::LorentzVector),
-            b"TVector3" => Some(Self::Vector3),
-            b"TClonesArray" => Some(Self::ClonesArray),
-            _ => None,
-        }
-    }
+// Physical hints for a tree projection. A TLeafObject stores a class
+// name, not a version. The writer resolves that name against its registry.
+enum TreeBinding {
+    Counter(usize),
+    Object(BudgetBuffer),
 }
 
 struct SchemaData {
@@ -157,7 +141,7 @@ struct SchemaData {
     dataset_classes: Span,
     records: BudgetArray<RecordNode>,
     dimensions: BudgetArray<usize>,
-    tree_counters: Option<BudgetArray<Option<usize>>>,
+    tree_bindings: Option<BudgetArray<Option<TreeBinding>>>,
     _charge: Reservation,
 }
 
@@ -269,7 +253,6 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
-                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             },
@@ -286,7 +269,6 @@ impl Schema {
                 dimensions: dimensions.append(axes),
                 primitive_element,
                 direct_element: None,
-                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child,
             };
@@ -304,7 +286,7 @@ impl Schema {
                 dataset_classes: dataset_class_span,
                 records: nodes,
                 dimensions: dimensions.values,
-                tree_counters: None,
+                tree_bindings: None,
                 _charge: charge,
             }),
         })
@@ -392,7 +374,6 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
-                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             },
@@ -419,7 +400,6 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
-                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             };
@@ -461,7 +441,6 @@ impl Schema {
                                 .append(source.dimensions(old.dimensions).iter().copied()),
                             primitive_element: old.primitive_element,
                             direct_element: old.direct_element,
-                            tree_object: old.tree_object,
                             rntuple_record: old.rntuple_record,
                             child: old.child.map(|n| n + node_at),
                         };
@@ -490,7 +469,7 @@ impl Schema {
                 fields: descriptors,
                 records,
                 dimensions: dimensions.values,
-                tree_counters: None,
+                tree_bindings: None,
                 dataset_name_len: name.len(),
                 classes: BudgetArray::filled(budget, 0, ClassEvidence::default(), 0)?,
                 dataset_classes: Span::default(),
@@ -643,7 +622,6 @@ impl Schema {
                 dimensions: Span::default(),
                 primitive_element: None,
                 direct_element: None,
-                tree_object: None,
                 rntuple_record: RNTupleRecord::Untyped,
                 child: None,
             },
@@ -667,7 +645,6 @@ impl Schema {
                         .append(source.dimensions(entry.dimensions).iter().copied()),
                     primitive_element: entry.primitive_element,
                     direct_element: entry.direct_element,
-                    tree_object: entry.tree_object,
                     rntuple_record: entry.rntuple_record,
                     child: entry.child.map(|node| node_at + node - 1),
                 }
@@ -699,7 +676,7 @@ impl Schema {
                 fields,
                 records,
                 dimensions: dimensions.values,
-                tree_counters: None,
+                tree_bindings: None,
                 dataset_name_len: name.len(),
                 dataset_classes,
                 _charge: charge,
@@ -946,31 +923,62 @@ impl Schema {
         &self.data.names.as_slice()[..self.data.dataset_name_len]
     }
 
-    pub(crate) fn set_tree_counters(
+    pub(crate) fn set_tree_bindings<'a>(
         &mut self,
         budget: &MemoryBudget,
-        counts: impl ExactSizeIterator<Item = Option<usize>> + Clone,
+        bindings: impl ExactSizeIterator<Item = (Option<usize>, Option<&'a [u8]>)> + Clone,
     ) -> Result<(), Error> {
-        if counts.clone().any(|counter| counter.is_some()) {
-            let mut stored = BudgetArray::filled(budget, counts.len(), None, 0)?;
-            for (slot, counter) in stored.as_mut_slice().iter_mut().zip(counts) {
-                *slot = counter;
-            }
-            Rc::get_mut(&mut self.data)
-                .expect("unpublished tree schema")
-                .tree_counters = Some(stored);
+        if !bindings
+            .clone()
+            .any(|(count, class)| count.is_some() || class.is_some())
+        {
+            return Ok(());
         }
+        let mut stored = BudgetArray::empty_slots(budget, bindings.len())?;
+        for (slot, (counter, object)) in stored.as_mut_slice().iter_mut().zip(bindings) {
+            *slot = match (counter, object) {
+                (Some(index), None) => Some(TreeBinding::Counter(index)),
+                (None, Some(name)) => {
+                    let mut bytes = budget.allocate_buffer(name.len())?;
+                    bytes.as_mut_slice().copy_from_slice(name);
+                    Some(TreeBinding::Object(bytes))
+                }
+                (None, None) => None,
+                _ => {
+                    return Err(Error::codec(
+                        ErrorKind::InvalidRequest,
+                        "object branch cannot have a leaf counter",
+                    ));
+                }
+            };
+        }
+        Rc::get_mut(&mut self.data)
+            .expect("unpublished tree schema")
+            .tree_bindings = Some(stored);
         Ok(())
     }
 
-    pub(crate) fn tree_counter(&self, field: usize) -> Option<usize> {
+    fn binding(&self, index: usize) -> Option<&TreeBinding> {
         self.data
-            .tree_counters
+            .tree_bindings
             .as_ref()?
             .as_slice()
-            .get(field)
-            .copied()
-            .flatten()
+            .get(index)?
+            .as_ref()
+    }
+
+    pub(crate) fn tree_counter(&self, index: usize) -> Option<usize> {
+        match self.binding(index)? {
+            TreeBinding::Counter(counter) => Some(*counter),
+            TreeBinding::Object(_) => None,
+        }
+    }
+
+    pub(crate) fn tree_object(&self, index: usize) -> Option<&[u8]> {
+        match self.binding(index)? {
+            TreeBinding::Object(class) => Some(class.as_slice()),
+            TreeBinding::Counter(_) => None,
+        }
     }
 
     pub(crate) fn set_rntuple_record(&mut self, index: usize, name: &[u8]) {
@@ -985,18 +993,6 @@ impl Schema {
                 RNTupleRecord::Other
             };
         }
-    }
-
-    pub(crate) fn set_tree_object(&mut self, index: usize, object: TreeObject) {
-        Rc::get_mut(&mut self.data)
-            .expect("unpublished tree schema")
-            .fields
-            .as_mut_slice()[index]
-            .tree_object = Some(object);
-    }
-
-    pub(crate) fn tree_object(&self, index: usize) -> Option<TreeObject> {
-        self.data.fields.as_slice()[index].tree_object
     }
 
     pub(crate) fn copy_tree_leaves(
@@ -1037,7 +1033,6 @@ impl Schema {
             .iter_mut()
             .zip(source.fields.as_slice())
         {
-            field.tree_object = old.tree_object;
             field.direct_element = old.direct_element;
         }
         for (record, old) in data
@@ -1048,9 +1043,9 @@ impl Schema {
         {
             record.optional = old.optional;
         }
-        schema.set_tree_counters(
+        schema.set_tree_bindings(
             budget,
-            (0..self.len()).map(|index| self.tree_counter(index)),
+            (0..self.len()).map(|index| (self.tree_counter(index), self.tree_object(index))),
         )?;
         Ok(schema)
     }

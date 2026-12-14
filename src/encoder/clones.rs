@@ -160,14 +160,20 @@ impl EncoderFactory for Clones {
             max_name_bytes: self.max_name_bytes,
             skim: self.skim,
         };
-        request.finish_bound(
+        let mut encoder = request.finish_bound(
             schema,
             EncoderFraming::Counted,
             EncoderCapabilities::OBJECTWISE,
             capacity,
             [Some(base), Some(element)],
             plan,
-        )
+        )?;
+        if self.skim {
+            Rc::get_mut(&mut encoder.data)
+                .expect("fresh encoder")
+                .entry_capacity = Some(PreparedEncoder::clone_entry_capacity);
+        }
+        Ok(encoder)
     }
 }
 
@@ -281,10 +287,7 @@ impl EncoderPlan for Plan {
 
 impl PreparedEncoder {
     /// Upper bound for one preflighted object, including the counted frame.
-    pub(crate) fn skim_capacity(&self, input: RecordView<'_>) -> Result<usize, Error> {
-        if self.target().name() != b"TClonesArray" {
-            return Ok(self.encoded_capacity());
-        }
+    fn clone_entry_capacity(&self, input: RecordView<'_>) -> Result<usize, Error> {
         let input = input.rebind(self.schema());
         let base = self.data.children[0].as_ref().expect("collection base");
         let element = self.data.children[1].as_ref().expect("collection element");

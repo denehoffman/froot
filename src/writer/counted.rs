@@ -78,14 +78,56 @@ impl<'a> From<crate::PrimitiveSequenceColumns<'a>> for CountedValues<'a> {
     }
 }
 
+enum Payload {
+    Primitive(PrimitiveType),
+    Object(object::Plan),
+}
+
+impl Payload {
+    fn object(&self) -> Option<&object::Plan> {
+        match self {
+            Self::Object(plan) => Some(plan),
+            Self::Primitive(_) => None,
+        }
+    }
+
+    fn stride(&self) -> usize {
+        match self {
+            Self::Primitive(kind) => kind.width(),
+            // Object counts measure staged bytes, not elements.
+            Self::Object(_) => 1,
+        }
+    }
+
+    fn names<'a>(
+        &self,
+        title: &'a [u8],
+        name_len: usize,
+        tree: &'a [u8],
+        compression: u32,
+    ) -> Names<'a> {
+        let (leaf_title, layout) = match self {
+            Self::Primitive(kind) => (title, encode::Layout::Scalar(*kind)),
+            Self::Object(plan) => (plan.class(), encode::Layout::Object(plan.class())),
+        };
+        Names {
+            tree,
+            field: &title[..name_len],
+            leaf_title,
+            layout,
+            compression,
+            user_info: None,
+        }
+    }
+}
+
 struct Branch {
     title: BudgetBuffer,
     name_len: usize,
     leaf_title_len: usize,
-    primitive: PrimitiveType,
+    payload: Payload,
     elements: usize,
     counter: Option<usize>,
-    object: Option<object::Plan>,
     maximum: Option<u32>,
     target: usize,
     pending: BudgetBuffer,
@@ -101,7 +143,7 @@ impl Branch {
     fn new(
         budget: &MemoryBudget,
         name: &[u8],
-        primitive: PrimitiveType,
+        payload: Payload,
         counter: Option<(&[u8], usize)>,
         dimensions: &[usize],
         target: usize,
@@ -110,7 +152,7 @@ impl Branch {
         let elements =
             crate::schema::array_elements(dimensions.iter().copied()).ok_or_else(overflow)?;
         if elements
-            .checked_mul(primitive.width())
+            .checked_mul(payload.stride())
             .is_none_or(|width| width > i32::MAX as usize)
         {
             return Err(overflow());
@@ -129,10 +171,16 @@ impl Branch {
             })
             .filter(|&length| length < 0x3fff_ffff - 2)
             .ok_or_else(overflow)?;
-        let mut title = budget.allocate_buffer(length + 2)?;
+        let suffix = match payload {
+            Payload::Primitive(kind) => Some(kind.leaf().code),
+            Payload::Object(_) => None,
+        };
+        let mut title = budget.allocate_buffer(length + if suffix.is_some() { 2 } else { 0 })?;
         let raw = title.as_mut_slice();
         raw[..name.len()].copy_from_slice(name);
-        raw[length..].copy_from_slice(&[b'/', primitive.leaf().code]);
+        if let Some(code) = suffix {
+            raw[length..].copy_from_slice(&[b'/', code]);
+        }
         let mut output = &mut raw[name.len()..length];
         if counter.is_some() {
             output.write_all(b"[").expect("measured counter title");
@@ -146,10 +194,9 @@ impl Branch {
             title,
             name_len: name.len(),
             leaf_title_len: length,
-            primitive,
+            payload,
             elements,
             counter: counter.map(|(_, index)| index),
-            object: None,
             maximum: None,
             target,
             pending: budget.allocate_buffer(0)?,
@@ -167,40 +214,29 @@ impl Branch {
     }
 
     fn has_offsets(&self) -> bool {
-        self.counter.is_some() || self.object.is_some()
+        self.counter.is_some() || self.payload.object().is_some()
     }
 
     fn names<'a>(&'a self, tree: &'a [u8], compression: u32) -> Names<'a> {
-        Names {
-            tree,
-            field: self.name(),
-            leaf_title: self
-                .object
-                .as_ref()
-                .map_or(self.title.as_slice(), |plan| plan.class()),
-            layout: self
-                .object
-                .as_ref()
-                .map_or(encode::Layout::Scalar(self.primitive), |plan| {
-                    encode::Layout::Object(plan.class())
-                }),
-            compression,
-            user_info: None,
-        }
+        self.payload
+            .names(self.title.as_slice(), self.name_len, tree, compression)
     }
 
-    fn spec(&self) -> LeafSpec<'_> {
-        let target = self.primitive.leaf();
-        LeafSpec {
+    fn spec(&self) -> Option<LeafSpec<'_>> {
+        let Payload::Primitive(kind) = self.payload else {
+            return None;
+        };
+        let target = kind.leaf();
+        Some(LeafSpec {
             name: self.name(),
             title: &self.title.as_slice()[..self.leaf_title_len],
             class: target.class.name(),
             elements: self.elements,
-            width: self.primitive.width(),
+            width: kind.width(),
             offset: 0,
             unsigned: target.unsigned,
             object: false,
-        }
+        })
     }
 
     fn index(&self) -> &[BasketIndex] {
@@ -229,7 +265,7 @@ impl Branch {
             .checked_add(future)
             .filter(|&count| count < 0x3fff_ffff / 20)
             .ok_or_else(overflow)?;
-        let stride = self.elements * self.primitive.width();
+        let stride = self.elements * self.payload.stride();
         if flush_pending {
             max_body = self.body_bytes(used, rows)?;
             used = 0;
@@ -335,7 +371,7 @@ impl Branch {
     }
 
     fn append(&mut self, value: ScalarValue) {
-        let width = self.primitive.width();
+        let width = self.payload.stride();
         value.write_wire(&mut self.pending.as_mut_slice()[self.used..self.used + width]);
         self.used += width;
     }
@@ -354,22 +390,9 @@ impl Branch {
         let offsets = self
             .has_offsets()
             .then(|| &self.offsets.as_slice()[..self.rows]);
-        let names = Names {
-            tree,
-            field: &self.title.as_slice()[..self.name_len],
-            leaf_title: self
-                .object
-                .as_ref()
-                .map_or(self.title.as_slice(), |plan| plan.class()),
-            layout: self
-                .object
-                .as_ref()
-                .map_or(encode::Layout::Scalar(self.primitive), |plan| {
-                    encode::Layout::Object(plan.class())
-                }),
-            compression: settings,
-            user_info: None,
-        };
+        let names = self
+            .payload
+            .names(self.title.as_slice(), self.name_len, tree, settings);
         let mut index = compressed::write_basket(
             output,
             &names,
@@ -447,7 +470,7 @@ impl TreeMetadata<'_> {
                 &branch.names(self.tree, self.settings),
                 branch.index(),
                 self.entries,
-                branch.object.is_none().then(|| branch.spec()),
+                branch.spec(),
                 reference,
             )?;
             let tag = (at - output.base + 2) as u32;
@@ -556,7 +579,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             let mut counter_branch = Branch::new(
                 &budget,
                 counter,
-                PrimitiveType::I32,
+                Payload::Primitive(PrimitiveType::I32),
                 None,
                 &[],
                 options.basket_entries,
@@ -569,7 +592,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 *slot = Some(Branch::new(
                     &budget,
                     branch.name,
-                    branch.primitive,
+                    Payload::Primitive(branch.primitive),
                     Some((counter, 0)),
                     branch.inner_dimensions,
                     branch.basket_entries,
