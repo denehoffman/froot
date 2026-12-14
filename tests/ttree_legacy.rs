@@ -95,16 +95,94 @@ fn reads_uproot_tree_with_reserved_directory_capacity() {
     assert_eq!(error.context, "trailing key list bytes");
 }
 
+#[test]
+fn historical_container_releases_still_validate_position_widths() {
+    let source = include_bytes!("fixtures/ttree_legacy/native608.root");
+    for release in [53_400_u32, 60_000, 61_804, 62_208, 62_810, 63_410] {
+        let mut bytes = source.to_vec();
+        bytes[4..8].copy_from_slice(&release.to_be_bytes());
+        assert_eq!(open(&bytes).version(), release);
+        bytes[32] = 8;
+        let error = RootFile::from_source(MemorySource::new(bytes), ReadOptions::default())
+            .err()
+            .unwrap();
+        assert_eq!(error.context, "file position width");
+    }
+}
+
 #[cfg(feature = "zlib")]
 #[test]
-fn reads_a_native_62404_tree_and_weighted_histogram() {
-    let file = open(include_bytes!("fixtures/ttree_legacy/native624.root"));
-    assert_eq!(file.version(), 62_404);
+fn reads_native_62404() {
+    check_native(
+        include_bytes!("fixtures/ttree_legacy/native624.root"),
+        62_404,
+    );
+}
+
+#[cfg(feature = "zlib")]
+#[test]
+fn reads_native_61206() {
+    check_native(
+        include_bytes!("fixtures/ttree_legacy/native612.root"),
+        61_206,
+    );
+}
+
+#[cfg(feature = "zlib")]
+#[test]
+fn reads_native_60806() {
+    check_native(
+        include_bytes!("fixtures/ttree_legacy/native608.root"),
+        60_806,
+    );
+}
+
+#[cfg(feature = "zlib")]
+#[test]
+fn reads_native_53438() {
+    check_native(
+        include_bytes!("fixtures/ttree_legacy/native534.root"),
+        53_438,
+    );
+}
+
+#[cfg(feature = "zlib")]
+fn check_native(bytes: &'static [u8], version: u32) {
+    let file = open(bytes);
+    assert_eq!(file.version(), version);
     let tree = file.tree("events").unwrap();
     assert_eq!(tree.entries(), 7);
     let selection = tree
         .select(["EventNumber", "NumBeam", "Beam__PID", "Weight"])
         .unwrap();
+    let older = version < 61_200;
+    for schema in [tree.schema(), selection.schema()] {
+        let field = schema.field_named(b"EventNumber").unwrap().unwrap();
+        for (classes, name, class_version) in [
+            (
+                schema.metadata_classes().collect::<Vec<_>>(),
+                b"TTree".as_slice(),
+                if older { 19 } else { 20 },
+            ),
+            (
+                field.metadata_classes().collect::<Vec<_>>(),
+                b"TBranch".as_slice(),
+                if older { 12 } else { 13 },
+            ),
+        ] {
+            assert!(
+                classes
+                    .iter()
+                    .any(|class| class.name == name && class.version == class_version)
+            );
+            assert_eq!(
+                classes
+                    .iter()
+                    .any(|class| class.name == b"ROOT::TIOFeatures"),
+                !older
+            );
+        }
+    }
     let pid = selection
         .schema()
         .field_named(b"Beam__PID")
@@ -125,6 +203,51 @@ fn reads_a_native_62404_tree_and_weighted_histogram() {
         assert_eq!(values.values(), PrimitiveSlice::I32(&expected));
     }
 
+    if version == 62_404 {
+        check_histogram(&file);
+        return;
+    }
+
+    let info = tree.load_user_info().unwrap().unwrap();
+    let map = info.entry(0).unwrap().string_map().unwrap();
+    assert_eq!(map.name_bytes(), b"NameToPIDMap");
+    let pair = map.pairs().next().unwrap();
+    assert_eq!(pair.key.unwrap(), b"beam");
+    assert_eq!(pair.value.unwrap(), b"22");
+    for row in tree.rows().unwrap() {
+        let row = row.unwrap();
+        let index = row.entry() as usize;
+        let beam = row.record("Beam").unwrap();
+        assert_eq!(
+            beam.f64(&beam.field_named(b"fE").unwrap().unwrap())
+                .unwrap(),
+            index as f64 + 8.
+        );
+        let vertex = row.record("Vertex").unwrap();
+        assert_eq!(
+            vertex
+                .f64(&vertex.field_named(b"fZ").unwrap().unwrap())
+                .unwrap(),
+            index as f64 - 2.
+        );
+        let tracks = row.record("Tracks").unwrap();
+        let slots = tracks
+            .sequence(&tracks.field_named(b"elements").unwrap().unwrap())
+            .unwrap();
+        assert_eq!(slots.len(), index % 4);
+        for i in 0..slots.len() {
+            let item = slots.optional_row(i).unwrap().unwrap();
+            assert_eq!(
+                item.f64(&item.field_named(b"fE").unwrap().unwrap())
+                    .unwrap(),
+                (10 + 2 * index + i) as f64
+            );
+        }
+    }
+}
+
+#[cfg(feature = "zlib")]
+fn check_histogram(file: &RootFile<MemorySource<&[u8]>>) {
     let histogram = file.object::<froot::Th1D>("polarization").unwrap();
     assert_eq!(histogram.edges(), [-2., 0., 3., 7.]);
     assert_eq!(histogram.with_flow_bins(), [0.5, 1., 2., 3., 4.]);

@@ -53,10 +53,9 @@ impl<S: ByteSource> RootFile<S> {
         let version = wire.u32()?;
         let wide = version >= 1_000_000;
         let release = if wide { version - 1_000_000 } else { version };
-        if !matches!(
-            release,
-            61_600 | 62_400 | 62_404 | 62_606 | 63_002 | 63_006 | 63_220 | 64_000 | 64_004
-        ) {
+        // The producer release is a container boundary. Embedded classes
+        // carry their own versions and must qualify independently.
+        if !matches!(release, 53_400..=53_438 | 60_000..=64_004) {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "unsupported ROOT file version",

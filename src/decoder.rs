@@ -1034,7 +1034,7 @@ impl PhysicsRecord {
         for name in record.scalar_names() {
             if !members.next().is_some_and(|member| {
                 member.name == *name
-                    && member.type_name == b"double"
+                    && member.matches_type_name(b"double")
                     && member.type_code == 8
                     && member.array_dim == 0
                     && member.array_len == 0

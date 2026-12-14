@@ -46,7 +46,7 @@ struct Branch {
     capacity: usize,
     readable: bool,
     leaf_classes: u16,
-    io_version: u16,
+    io_version: Option<u16>,
     primitive: Option<PrimitiveType>,
     object: bool,
     class_start: usize,
@@ -82,29 +82,52 @@ fn io_class(version: u16) -> crate::MetadataClass<'static> {
         checksum: (version == 0).then_some(0x1aa12f10),
     }
 }
-fn tree_classes(marker_version: u16, io_version: u16) -> [crate::MetadataClass<'static>; 8] {
-    [
-        metadata_class(b"TTree", 20),
-        metadata_class(b"TNamed", 1),
-        metadata_class(b"TObject", 1),
-        metadata_class(b"TAttLine", 2),
-        metadata_class(b"TAttFill", 2),
-        metadata_class(b"TAttMarker", marker_version),
-        io_class(io_version),
-        metadata_class(b"TObjArray", 3),
-    ]
+struct TreeClasses {
+    classes: [crate::MetadataClass<'static>; 8],
+    len: usize,
 }
+
+impl TreeClasses {
+    fn new(marker_version: u16, io_version: Option<u16>) -> Self {
+        let array = metadata_class(b"TObjArray", 3);
+        let classes = [
+            metadata_class(b"TTree", if io_version.is_some() { 20 } else { 19 }),
+            metadata_class(b"TNamed", 1),
+            metadata_class(b"TObject", 1),
+            metadata_class(b"TAttLine", 2),
+            metadata_class(b"TAttFill", 2),
+            metadata_class(b"TAttMarker", marker_version),
+            io_version.map_or(array, io_class),
+            array,
+        ];
+        Self {
+            classes,
+            len: if io_version.is_some() { 8 } else { 7 },
+        }
+    }
+
+    fn as_slice(&self) -> &[crate::MetadataClass<'static>] {
+        &self.classes[..self.len]
+    }
+}
+
+impl Metadata {
+    fn classes(&self) -> TreeClasses {
+        TreeClasses::new(self.marker_version, self.io_version)
+    }
+}
+
 impl Branch {
     fn metadata_classes(self) -> impl Iterator<Item = crate::MetadataClass<'static>> + Clone {
         [
-            metadata_class(b"TBranch", 13),
+            metadata_class(b"TBranch", if self.io_version.is_some() { 13 } else { 12 }),
             metadata_class(b"TNamed", 1),
             metadata_class(b"TObject", 1),
             metadata_class(b"TAttFill", 2),
-            io_class(self.io_version),
-            metadata_class(b"TObjArray", 3),
         ]
         .into_iter()
+        .chain(self.io_version.map(io_class))
+        .chain([metadata_class(b"TObjArray", 3)])
         .chain(
             [
                 (self.leaf_classes != 0).then_some(metadata_class(b"TLeaf", 2)),
@@ -134,7 +157,7 @@ struct Metadata {
     schema: Schema,
     entries: u64,
     marker_version: u16,
-    io_version: u16,
+    io_version: Option<u16>,
     tree_name_start: usize,
     tree_name_len: usize,
     key_offset: u64,
@@ -196,7 +219,10 @@ impl<S: ByteSource> RootFile<S> {
             base: key.key_bytes() as usize,
         };
         let mut outer = Wire::new(bytes.as_slice(), origin);
-        let mut tree = outer.frame(20)?;
+        let (tree_version, mut tree) = outer.frame_any()?;
+        if !matches!(tree_version, 19 | 20) {
+            return Err(tree.unsupported("ROOT metadata class version"));
+        }
         let name = tree.named()?;
         let tree_name_start = name.as_ptr() as usize - bytes.as_slice().as_ptr() as usize;
         let tree_name_len = name.len();
@@ -218,10 +244,15 @@ impl<S: ByteSource> RootFile<S> {
         tree.take(6 * 8)?;
         tree.numeric_array(clusters, 8)?;
         tree.numeric_array(clusters, 8)?;
-        let (io_version, features) = tree.io_features()?;
-        if !features {
-            return Err(tree.unsupported("TTree I/O feature bits"));
-        }
+        let io_version = if tree_version == 20 {
+            let (version, features) = tree.io_features()?;
+            if !features {
+                return Err(tree.unsupported("TTree I/O feature bits"));
+            }
+            Some(version)
+        } else {
+            None
+        };
         let (mut branch_array, count) = tree.array()?;
         let mut branches = split::Inventory::new(&budget, count, origin)?;
         for index in 0..count {
@@ -291,13 +322,13 @@ impl<S: ByteSource> RootFile<S> {
                 bytes.as_slice(),
                 &branches,
                 count,
-                &tree_classes(marker_version, io_version),
+                TreeClasses::new(marker_version, io_version).as_slice(),
             )?
         } else {
             Schema::build(
                 &budget,
                 name,
-                &tree_classes(marker_version, io_version),
+                TreeClasses::new(marker_version, io_version).as_slice(),
                 branches.as_slice().iter().take(count).map(|branch| {
                     (
                         branch.physical_name(bytes.as_slice()),
@@ -418,7 +449,10 @@ fn parse_branch(
 ) -> Result<Branch, Error> {
     let object = layout == BranchLayout::Object;
     let mut element = (layout == BranchLayout::Element).then(split::Element::default);
-    let mut b = body.frame(13)?;
+    let (branch_version, mut b) = body.frame_any()?;
+    if !matches!(branch_version, 12 | 13) {
+        return Err(b.unsupported("ROOT metadata class version"));
+    }
     let (name, title) = b.named_with_title()?;
     let name_start = name.as_ptr() as usize - b.bytes.as_ptr() as usize;
     let mut fill = b.frame(2)?;
@@ -429,7 +463,12 @@ fn parse_branch(
     let offset_len = b.count()?;
     let baskets = b.count()?;
     let entry_number = b.entries()?;
-    let (io_version, features) = b.io_features()?;
+    let (io_version, features) = if branch_version == 13 {
+        let (version, features) = b.io_features()?;
+        (Some(version), features)
+    } else {
+        (None, true)
+    };
     let offset = b.u32()?;
     let capacity = b.count()?;
     let split = b.u32()?;
@@ -877,7 +916,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                     self.schema().leaf_selection(
                         &budget,
                         field,
-                        &tree_classes(self.metadata.marker_version, self.metadata.io_version),
+                        self.metadata.classes().as_slice(),
                     )?,
                 )
             } else if let Some(primitive) = vector.and_then(crate::vector::VectorClass::primitive)
@@ -894,7 +933,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                     self.schema().leaf_selection(
                         &budget,
                         field,
-                        &tree_classes(self.metadata.marker_version, self.metadata.io_version),
+                        self.metadata.classes().as_slice(),
                     )?,
                 )
             } else if matches!(vector, Some(crate::vector::VectorClass::Lorentz))
@@ -905,7 +944,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
                     decoder.schema().name_codec_field(
                         &budget,
                         self.name(),
-                        &tree_classes(self.metadata.marker_version, self.metadata.io_version),
+                        self.metadata.classes().as_slice(),
                         field.name(),
                     )?,
                 )
@@ -923,11 +962,8 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         } else if branch.fixed.is_some() || branch.counted.is_some() || branch.cstring.is_some() {
             (
                 None,
-                self.schema().leaf_selection(
-                    &budget,
-                    field,
-                    &tree_classes(self.metadata.marker_version, self.metadata.io_version),
-                )?,
+                self.schema()
+                    .leaf_selection(&budget, field, self.metadata.classes().as_slice())?,
             )
         } else {
             (None, field.clone())
@@ -1623,7 +1659,7 @@ impl BasketView {
         if b.string()? != b"TBasket" || b.string()? != branch || b.string()? != tree {
             return Err(b.bad("basket class or branch identity"));
         }
-        if b.u16()? != 3 {
+        if !matches!(b.u16()?, 2 | 3) {
             return Err(b.unsupported("TBasket version"));
         }
         let buffer_size = b.count()?;
