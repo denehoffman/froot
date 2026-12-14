@@ -31,7 +31,11 @@ impl<'a, S: ByteSource> TTree<'a, S> {
 
     /// Prepare all branches and iterate over aligned batches in entry order.
     pub fn batches(&self) -> Result<TreeBatches<'a, S>, Error> {
-        if self.entries() == 0 && self.schema().is_empty() {
+        // A TClonesArray carries its element class in the first entry.
+        // Empty skims have no entry header and need no decoder to iterate.
+        if self.entries() == 0 {
+            self.file
+                .check_cancelled("iterating an empty TTree", self.metadata.key_offset)?;
             return Ok(TreeBatches { reader: None });
         }
         let projection =

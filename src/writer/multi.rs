@@ -473,7 +473,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         self.add_schema_tree(directory, name, &schema)
     }
 
-    /// Declare independent scalar and counted branches in declaration order.
+    /// Declare independent scalar, counted, and object branches in declaration order.
     pub fn add_tree_from_branches(
         &mut self,
         directory: &DirectoryHandle,
@@ -662,7 +662,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         })
     }
 
-    /// Append borrowed scalar and counted columns in declaration order.
+    /// Append borrowed scalar, counted, and object columns in declaration order.
     ///
     /// Offsets, stored counters, lengths and primitive types are checked
     /// for the whole batch before any rows are accepted.

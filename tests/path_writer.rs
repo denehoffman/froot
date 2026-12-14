@@ -1088,9 +1088,14 @@ fn mixed_skim_preserves_clone_slots_and_converts_memberwise_transport() {
         for row in tree.rows().unwrap() {
             skim.append(&row.unwrap()).unwrap();
         }
+        output.create_tree("empty", tree.schema()).unwrap();
         output.finish().unwrap();
         keep_skim_for_root(&path);
         let output = froot::open(&path).unwrap();
+        let empty = output.tree("empty").unwrap();
+        assert_eq!(empty.entries(), 0);
+        assert_eq!(empty.branches().len(), 2);
+        assert_eq!(empty.rows().unwrap().count(), 0);
         let tree = output.tree("events").unwrap();
         assert_eq!(tree.entries(), 9);
         for row in tree.rows().unwrap() {

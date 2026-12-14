@@ -38,7 +38,10 @@ skim, use the selection's schema and include each counter before the branches
 that depend on it. An unsupported
 branch produces a setup error with the branch name. An incomplete row
 cannot fill a declared tree. You can finish a file with zero accepted
-rows and reopen the tree with its declared branches. The default file
+rows and reopen the tree with its declared branches. On a zero-entry tree
+`rows()` and `batches()` return empty iterators. Preparing a specific
+`TClonesArray` decoder requires at least one stored entry to identify
+the element class. The default file
 writer protects an existing destination, and publication happens in
 `output.finish()`.
 

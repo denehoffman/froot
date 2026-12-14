@@ -57,6 +57,8 @@ void verify_mixed(const char *directory) {
         TFile file((prefix + (sparse ? "sparse-skim.root" : "memberwise-skim.root")).c_str());
         auto *tree = file.Get<TTree>("events");
         assert(tree && tree->GetEntries() == 9);
+        auto *empty = file.Get<TTree>("empty");
+        assert(empty && empty->GetEntries() == 0 && empty->GetBranch("p4s") && empty->GetBranch("v3s"));
         TClonesArray *p4 = nullptr, *v3 = nullptr;
         assert(tree->SetBranchAddress("p4s", &p4) == 0);
         assert(tree->SetBranchAddress("v3s", &v3) == 0);

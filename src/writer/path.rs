@@ -225,7 +225,7 @@ impl<'a> WritableDirectory<'a> {
             .create_scalar_tree_in(&self.directory, name.as_ref(), branches)
     }
 
-    /// Declare scalar and counted branches in this directory.
+    /// Declare scalar, counted, and object branches in this directory.
     pub fn create_tree_from_branches(
         self,
         name: impl AsRef<[u8]>,
@@ -449,7 +449,7 @@ impl PathWriter {
         })
     }
 
-    /// Declare scalar and counted branches, with each counter preceding its dependents.
+    /// Declare scalar, counted, and object branches, with each counter preceding its dependents.
     pub fn create_tree_from_branches(
         &mut self,
         name: impl AsRef<[u8]>,
