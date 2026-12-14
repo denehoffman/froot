@@ -757,7 +757,8 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                             target.extra_declarations()
                         };
                         target
-                            .metadata_profile()
+                            .plan
+                            .profile()
                             .classes()
                             .chain(extra.iter().flatten().copied())
                     });
@@ -781,12 +782,12 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 Some(OutputTarget::Classic(index)),
                 catalogue.as_ref().unwrap_or(&self.declarations),
             )?;
-            let names = target.names_with_user_info(snapshot.as_ref());
-            let info = target.metadata_profile().size(extra).map_err(|cause| {
+
+            let info = target.plan.profile().size(extra).map_err(|cause| {
                 Error::io("measuring UserInfo declarations", self.extent, 0, cause)
             })?;
             let growth = target.admit_user_info(
-                &names,
+                snapshot.as_ref(),
                 self.compression.as_ref(),
                 info,
                 tail,
@@ -1076,7 +1077,8 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             &self.budget,
             self.declarations.classes.as_slice(),
             target
-                .metadata_profile()
+                .plan
+                .profile()
                 .classes()
                 .chain(target.extra_declarations().iter().flatten().copied()),
         )?;
@@ -1323,11 +1325,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             .flatten()
             .enumerate()
         {
-            if target
-                .record
-                .as_ref()
-                .is_some_and(|record| record.standalone)
-            {
+            if target.plan.standalone().is_some() {
                 if target.entries != 1 {
                     return Err(target.preflight_error(Error::codec(
                         ErrorKind::InvalidRequest,

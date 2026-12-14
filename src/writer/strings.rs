@@ -67,7 +67,7 @@ impl<W: Write + Seek> FileWriter<W> {
     /// Strings passed to a /C target omit its implicit C terminator.
     pub fn append_strings(&mut self, values: &[&[u8]]) -> Result<(), WriteError> {
         self.check_open()?;
-        if let Some(target) = self.cstring {
+        if let Plan::CString(target) = self.plan {
             return self.append_cstrings(target, values);
         }
         let encoder = self.string_encoder(false)?;
@@ -80,7 +80,7 @@ impl<W: Write + Seek> FileWriter<W> {
         }
         let row_bytes = encoder
             .string_size(largest)
-            .unwrap_or_else(|| self.row_capacity());
+            .unwrap_or_else(|| self.plan.row_capacity());
         let target = self.admit_append(values.len(), row_bytes)?;
         for bytes in values {
             self.write_record_row(&encoder, scratch.set(bytes), target)?;
@@ -98,8 +98,8 @@ impl<W: Write + Seek> FileWriter<W> {
 
     fn string_encoder(&self, standalone: bool) -> Result<crate::PreparedEncoder, WriteError> {
         let record = self
-            .record
-            .as_ref()
+            .plan
+            .record()
             .filter(|record| {
                 record.standalone == standalone && record.encoder.string_encoding().is_some()
             })
@@ -167,7 +167,9 @@ impl<W: Write + Seek> FileWriter<W> {
                 output[at + length..end].copy_from_slice(bytes);
                 self.used = end;
             }
-            let target = self.cstring.as_mut().expect("character leaf target");
+            let Plan::CString(target) = &mut self.plan else {
+                unreachable!("character leaf target")
+            };
             target.extent = target.extent.max(bytes.len() + 1);
             self.pending_rows += 1;
             self.entries += 1;

@@ -200,8 +200,8 @@ impl<W: Write + Seek> FileWriter<W> {
     ) -> Result<(), WriteError> {
         self.check_open()?;
         let target = self
-            .fixed
-            .as_ref()
+            .plan
+            .fixed()
             .ok_or_else(|| self.preflight_error(invalid("writer has no fixed leaf-list target")))?;
         if columns.len() != target.len() {
             return Err(self.preflight_error(invalid("fixed leaf-list column count mismatch")));
@@ -240,7 +240,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let basket_rows = self.admit_append(rows, target.width)?;
         for row in 0..rows {
             self.check_cancelled("accepting fixed leaf-list entry")?;
-            let target = self.fixed.as_ref().expect("checked fixed target");
+            let target = self.plan.fixed().expect("checked fixed target");
             let output = &mut self.pending.as_mut_slice()[self.used..self.used + target.width];
             for ((_, input), layout) in columns.clone().zip(target.leaves.as_slice()) {
                 let (_, values) = input.parts();

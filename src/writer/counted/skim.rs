@@ -368,8 +368,8 @@ impl<W: Write + Seek> FileWriter<W> {
             self.flush_skim(false)?;
         }
         self.check_cancelled("accepting TTree skim row")?;
-        self.skim
-            .as_mut()
+        self.plan
+            .skim_mut()
             .expect("declared skim")
             .append(inputs.as_slice());
         self.entries += 1;
@@ -382,7 +382,7 @@ impl<W: Write + Seek> FileWriter<W> {
         column: impl Fn(usize) -> TreeBranchValues<'v>,
     ) -> Result<(), WriteError> {
         self.check_open()?;
-        if self.skim.is_none() || len == 0 || len != self.schema.len() {
+        if self.plan.skim().is_none() || len == 0 || len != self.schema.len() {
             return Err(self.preflight_error(Error::codec(
                 ErrorKind::InvalidRequest,
                 "columns do not match the declared tree",
@@ -412,7 +412,7 @@ impl<W: Write + Seek> FileWriter<W> {
                     .map_err(|error| self.preflight_error(error))?;
                 for (row, value) in objects.as_mut_slice().iter_mut().enumerate() {
                     self.check_cancelled("encoding TTree object column")?;
-                    let branch = self.skim.as_ref().expect("tree").branches.as_slice()[index]
+                    let branch = self.plan.skim().expect("tree").branches.as_slice()[index]
                         .as_ref()
                         .expect("object branch");
                     *value = Some(
@@ -453,7 +453,7 @@ impl<W: Write + Seek> FileWriter<W> {
             }
             self.check_cancelled("accepting TTree branch columns")?;
             let take = (limit - self.pending_tree_rows()).min(rows - copied);
-            let tree = self.skim.as_mut().expect("declared branch columns");
+            let tree = self.plan.skim_mut().expect("declared branch columns");
             for (index, branch) in tree
                 .branches
                 .as_mut_slice()
@@ -489,12 +489,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 )));
             }
         };
-        let branches = self
-            .skim
-            .as_ref()
-            .expect("declared tree")
-            .branches
-            .as_slice();
+        let branches = self.plan.skim().expect("declared tree").branches.as_slice();
         for (index, field) in self.schema.fields().enumerate() {
             let valid = match column(index) {
                 TreeBranchValues::Object(records) => {
@@ -543,11 +538,7 @@ impl<W: Write + Seek> FileWriter<W> {
     }
 
     fn pending_tree_rows(&self) -> usize {
-        self.skim
-            .as_ref()
-            .expect("declared tree")
-            .branches
-            .as_slice()[0]
+        self.plan.skim().expect("declared tree").branches.as_slice()[0]
             .as_ref()
             .expect("first branch")
             .rows
@@ -560,7 +551,7 @@ impl<W: Write + Seek> FileWriter<W> {
     ) -> Result<usize, WriteError> {
         let mut limit = self.target;
         loop {
-            let target = self.skim.as_mut().expect("declared skim");
+            let target = self.plan.skim_mut().expect("declared skim");
             let result = target.preflight(
                 OutputContext {
                     budget: &self.budget,
@@ -607,7 +598,7 @@ impl<W: Write + Seek> FileWriter<W> {
             ));
         }
         let view = row.view();
-        let target = self.skim.as_ref().expect("declared skim");
+        let target = self.plan.skim().expect("declared skim");
         let mut inputs = BudgetArray::empty_slots(&self.budget, self.schema.len())?;
         for ((slot, field), branch) in inputs
             .as_mut_slice()
@@ -675,7 +666,7 @@ impl<W: Write + Seek> FileWriter<W> {
             pos: self.extent,
             base: self.extent,
         };
-        let target = self.skim.as_mut().expect("declared skim");
+        let target = self.plan.skim_mut().expect("declared skim");
         let result = target
             .branches
             .as_mut_slice()

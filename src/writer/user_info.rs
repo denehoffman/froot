@@ -756,9 +756,10 @@ impl<W: Write + Seek> FileWriter<W> {
         self.check_open()?;
         let (snapshot, growth) = (|| {
             let snapshot = self.prepare_user_info(input, registry)?;
-            let names = self.names_with_user_info(snapshot.as_ref());
+
             let info_body = self
-                .metadata_profile()
+                .plan
+                .profile()
                 .size(self.extra_declarations_for(snapshot.as_ref()))
                 .map_err(|cause| {
                     Error::io("measuring UserInfo declarations", self.extent, 0, cause)
@@ -766,10 +767,10 @@ impl<W: Write + Seek> FileWriter<W> {
             let other = (encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", true)
                 + info_body
                 + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", true)
-                + encode::key_bytes(b"TTree", names.tree, b"", true)
+                + encode::key_bytes(b"TTree", self.tree.as_slice(), b"", true)
                 + 30) as u64;
             let growth = self.admit_user_info(
-                &names,
+                snapshot.as_ref(),
                 self.compression.as_ref(),
                 info_body,
                 other,
@@ -806,7 +807,7 @@ impl<W: Write + Seek> FileWriter<W> {
                     &self.budget,
                     info,
                     registry,
-                    self.metadata_profile(),
+                    self.plan.profile(),
                     self.base_extra_declarations(),
                 )
             })
@@ -815,26 +816,27 @@ impl<W: Write + Seek> FileWriter<W> {
 
     pub(super) fn admit_user_info(
         &self,
-        names: &encode::Names<'_>,
+        snapshot: Option<&Snapshot>,
         compression: Option<&compressed::ZlibOutput>,
         info_body: usize,
         other_output: u64,
         extent: u64,
     ) -> Result<Option<compressed::BufferGrowth>, Error> {
-        let tree_key = encode::key_bytes(b"TTree", names.tree, b"", false);
-        let (tree_body, largest, output) = if let Some(skim) = &self.skim {
-            let measured = skim.output_extent(names.tree, names.user_info)?;
+        let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
+        let (tree_body, largest, output) = if let Some(skim) = self.plan.skim() {
+            let measured = skim.output_extent(self.tree.as_slice(), snapshot)?;
             (measured.tree_body, measured.largest, measured.extent)
         } else {
             let pending = usize::from(self.pending_rows != 0);
             let index = &self.index.as_slice()[..self.baskets + pending];
-            let tree_body = encode::tree_size(names, index, self.entries).map_err(|_| {
+            let names = self.names_with_user_info(snapshot);
+            let tree_body = encode::tree_size(&names, index, self.entries).map_err(|_| {
                 Error::codec(
                     ErrorKind::InvalidRequest,
                     "UserInfo exceeds TTree metadata framing",
                 )
             })?;
-            let output = self.remaining_output_for(names, tree_body, tree_key + 8)?;
+            let output = self.remaining_output_for(&names, tree_body, tree_key + 8)?;
             (tree_body, tree_body, output)
         };
         super::multi::check_extent(extent, other_output + output)?;

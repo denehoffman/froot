@@ -178,11 +178,13 @@ impl Branch {
                 .object
                 .as_ref()
                 .map_or(self.title.as_slice(), |plan| plan.class()),
-            scalar: self.primitive,
+            layout: self
+                .object
+                .as_ref()
+                .map_or(encode::Layout::Scalar(self.primitive), |plan| {
+                    encode::Layout::Object(plan.class())
+                }),
             compression,
-            class: self.object.as_ref().map(object::Plan::class),
-            fixed: None,
-            cstring: None,
             user_info: None,
         }
     }
@@ -359,11 +361,13 @@ impl Branch {
                 .object
                 .as_ref()
                 .map_or(self.title.as_slice(), |plan| plan.class()),
-            scalar: self.primitive,
+            layout: self
+                .object
+                .as_ref()
+                .map_or(encode::Layout::Scalar(self.primitive), |plan| {
+                    encode::Layout::Object(plan.class())
+                }),
             compression: settings,
-            class: self.object.as_ref().map(object::Plan::class),
-            fixed: None,
-            cstring: None,
             user_info: None,
         };
         let mut index = compressed::write_basket(

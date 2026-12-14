@@ -21,12 +21,14 @@ pub(crate) use named_object::decode as decode_named_object;
 pub use named_object::{NamedObject, TObjString, Th1D};
 mod output;
 mod path;
+mod plan;
 #[doc(hidden)]
 pub use path::PathObjectInput;
 pub use path::{
     PathAborted, PathFinished, PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter,
     RNTupleSkim, ReplacePolicy, TreeSkim, WritableDirectory, create,
 };
+use plan::Plan;
 mod physics_metadata;
 mod rntuple;
 pub use rntuple::{
@@ -296,13 +298,9 @@ pub struct FileWriter<W> {
     used: usize,
     pending_rows: usize,
     offsets: BudgetArray<u32>,
-    scalar: crate::PrimitiveType,
+    plan: Plan,
     compression: Option<ZlibOutput>,
     compression_settings: u32,
-    record: Option<RecordTarget>,
-    fixed: Option<fixed::Target>,
-    cstring: Option<strings::CStringTarget>,
-    skim: Option<counted::skim::Target>,
     user_info: Option<user_info::Snapshot>,
     index: BudgetArray<BasketIndex>,
     baskets: usize,
@@ -518,14 +516,6 @@ impl<W: Write + Seek> FileWriter<W> {
         request: TargetRequest<'_>,
         owner: Option<Reservation>,
     ) -> Result<Self, Error> {
-        let cstring = match request {
-            TargetRequest::CString(maximum) => Some(strings::CStringTarget::new(maximum, field)?),
-            _ => None,
-        };
-        let scalar = match request {
-            TargetRequest::Scalar(scalar) => scalar,
-            _ => crate::PrimitiveType::I32,
-        };
         for name in [tree, field] {
             if name.is_empty() || name.contains(&0) {
                 return Err(Error::new(
@@ -544,139 +534,24 @@ impl<W: Write + Seek> FileWriter<W> {
                 0,
             ));
         }
-        let (record, fixed) = match request {
-            TargetRequest::Record(ref request) => {
-                let encoder = request.registry.prepare(request.target, &budget)?;
-                let declarations = encoder.extra_declarations()?;
-                (
-                    Some(RecordTarget {
-                        encoder,
-                        standalone: request.standalone,
-                        declarations,
-                    }),
-                    None,
-                )
-            }
-            TargetRequest::Fixed(leaves) => (
-                None,
-                Some(fixed::Target::new(&budget, tree, field, leaves)?),
-            ),
-            TargetRequest::Scalar(_) | TargetRequest::CString(_) | TargetRequest::Skim(_) => {
-                (None, None)
-            }
-        };
-        let skim = match request {
-            TargetRequest::Skim(schema) => {
-                Some(counted::skim::Target::new(&budget, tree, schema, config)?)
-            }
-            _ => None,
-        };
-        let profile = fixed.as_ref().map_or(
-            metadata::Profile::Scalar(scalar.leaf().class),
-            |(target, _, _)| metadata::Profile::Fixed(target.classes),
-        );
-        let profile = if let Some(target) = &skim {
-            target.profile
-        } else if cstring.is_some() {
-            metadata::Profile::CString
-        } else {
-            profile
-        };
+        let (plan, schema, title) = request.prepare(&budget, tree, field, config)?;
         // Raw metadata streams with bounded framing. The zlib path also
         // charges its explicit staging of each measured metadata unit.
         let finish = budget.reserve(256)?;
         // Reserve a conservative per-owner bound for shared read-only
         // built-in declaration tables as well as dynamic schema storage.
-        let declarations = budget.reserve(if record.is_some() || owner.is_none() {
+        let declarations = budget.reserve(if plan.record().is_some() || owner.is_none() {
             0
         } else {
-            profile.resident_bytes()
+            plan.profile().resident_bytes()
         })?;
         let mut tree_owned = budget.allocate_buffer(tree.len())?;
         tree_owned.as_mut_slice().copy_from_slice(tree);
         let mut field_owned = budget.allocate_buffer(field.len())?;
         field_owned.as_mut_slice().copy_from_slice(field);
-        let (fixed, fixed_schema, title) = if let Some((target, schema, title)) = fixed {
-            (Some(target), Some(schema), title)
-        } else {
-            let mut title =
-                budget.allocate_buffer(record.as_ref().map_or(field.len() + 2, |record| {
-                    record.encoder.target().name().len()
-                }))?;
-            if let Some(record) = &record {
-                title
-                    .as_mut_slice()
-                    .copy_from_slice(record.encoder.target().name());
-            } else {
-                title.as_mut_slice()[..field.len()].copy_from_slice(field);
-                let code = if cstring.is_some() {
-                    b'C'
-                } else {
-                    scalar.leaf().code
-                };
-                title.as_mut_slice()[field.len()..].copy_from_slice(&[b'/', code]);
-            }
-            (None, None, title)
-        };
         let pending = budget.allocate_buffer(0)?;
         let index = BudgetArray::filled(&budget, 0, BasketIndex::default(), 0)?;
         let offsets = BudgetArray::filled(&budget, 0, 0u32, 0)?;
-        let schema = if let TargetRequest::Skim(schema) = request {
-            schema.copy_tree_leaves(&budget, tree)?
-        } else if let Some(schema) = fixed_schema {
-            schema
-        } else if let Some(record) = &record {
-            if record.standalone {
-                record.encoder.schema().clone()
-            } else if record.encoder.target().name() == crate::vector::LORENTZ_NAME
-                && record.encoder.schema().single_record_sequence().is_some()
-            {
-                record
-                    .encoder
-                    .schema()
-                    .name_codec_field(&budget, tree, &[], field)?
-                    .schema()
-                    .clone()
-            } else {
-                let shape = if record.encoder.string_encoding().is_some()
-                    && record.encoder.schema().single_bytes().is_some()
-                {
-                    crate::FieldType::Bytes
-                } else if let Some(profile) = record.encoder.vector_profile()
-                    && record
-                        .encoder
-                        .schema()
-                        .single_primitive_sequence()
-                        .is_some_and(|field| {
-                            field.sequence_primitive() == Some(profile.kind)
-                                && field.inner_dimensions() == Some(&[])
-                        })
-                {
-                    crate::FieldType::PrimitiveSequence(profile.kind, &[])
-                } else {
-                    crate::FieldType::Record(record.encoder.schema())
-                };
-                crate::Schema::record(
-                    &budget,
-                    tree,
-                    &[crate::RecordField {
-                        name: field,
-                        value: shape,
-                    }],
-                )?
-            }
-        } else if cstring.is_some() {
-            crate::Schema::record(
-                &budget,
-                tree,
-                &[crate::RecordField {
-                    name: field,
-                    value: crate::FieldType::Bytes,
-                }],
-            )?
-        } else {
-            metadata::target_schema(&budget, tree, field, scalar)?
-        };
         Ok(Self {
             destination: None,
             budget,
@@ -688,13 +563,9 @@ impl<W: Write + Seek> FileWriter<W> {
             used: 0,
             pending_rows: 0,
             offsets,
-            scalar,
+            plan,
             compression: None,
             compression_settings: config.compression.settings(),
-            record,
-            fixed,
-            cstring,
-            skim,
             user_info: None,
             index,
             baskets: 0,
@@ -712,7 +583,7 @@ impl<W: Write + Seek> FileWriter<W> {
     // Validate fixed leaf-list metadata before bootstrap, even for an empty raw tree.
     // Zlib output also reserves its known initial finish buffers here.
     fn admit_initial_output(&mut self) -> Result<(), Error> {
-        if let Some(target) = &self.skim {
+        if let Some(target) = self.plan.skim() {
             return target.admit_empty(
                 &self.budget,
                 self.tree.as_slice(),
@@ -720,8 +591,8 @@ impl<W: Write + Seek> FileWriter<W> {
             );
         }
         let fixed_tree_size = self
-            .fixed
-            .as_ref()
+            .plan
+            .fixed()
             .map(|_| {
                 encode::tree_size(&self.names(), &[], 0).map_err(|_| {
                     Error::codec(
@@ -737,10 +608,11 @@ impl<W: Write + Seek> FileWriter<W> {
         let names = self.names();
         let measure = |cause| Error::io("measuring initial zlib metadata", 0, 0, cause);
         let info_body = self
-            .metadata_profile()
+            .plan
+            .profile()
             .size(self.extra_declarations())
             .map_err(measure)?;
-        let standalone = self.record.as_ref().filter(|record| record.standalone);
+        let standalone = self.plan.standalone();
         let (output_body, metadata) = if standalone.is_some() {
             (0, compressed::metadata_stage(0, 0, info_body))
         } else {
@@ -820,15 +692,9 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
-            fixed: self.fixed.as_ref(),
-            cstring: self.cstring.map(|target| target.extent),
-            scalar: self.scalar,
+            layout: self.plan.layout(),
             compression: self.compression_settings,
             user_info,
-            class: self
-                .record
-                .as_ref()
-                .map(|record| record.encoder.target().name()),
         }
     }
     fn failed(&mut self, mut error: Error) -> WriteError {
@@ -836,11 +702,7 @@ impl<W: Write + Seek> FileWriter<W> {
             self.release_pending();
         }
         if let Some(context) = error.encode_context_mut() {
-            if self
-                .record
-                .as_ref()
-                .is_some_and(|record| !record.standalone)
-            {
+            if self.plan.record().is_some_and(|record| !record.standalone) {
                 context.entries = Some(self.entries..self.entries + 1);
             }
             context.accounting = self.budget.snapshot();
@@ -947,7 +809,8 @@ impl<W: Write + Seek> FileWriter<W> {
             .map_err(|cause| Error::io("measuring final tree metadata", self.extent, 0, cause))?;
         let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
         let info = self
-            .metadata_profile()
+            .plan
+            .profile()
             .size(self.extra_declarations())
             .map_err(|cause| Error::io("measuring class metadata", self.extent, 0, cause))?;
         let other_output = self.coordinated_tail.unwrap_or_else(|| {
@@ -964,7 +827,7 @@ impl<W: Write + Seek> FileWriter<W> {
             .checked_add(self.used as u64)
             .and_then(|n| n.checked_add((appended as u64).saturating_mul(row_bytes as u64)))
             .and_then(|n| {
-                n.checked_add(if self.has_offsets() {
+                n.checked_add(if self.plan.has_offsets() {
                     (rows as u64).saturating_mul(12)
                 } else {
                     0
@@ -986,7 +849,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let later = (appended - first).min(target);
         let stored_size = |existing: usize, occupied: usize, payload_rows: usize| {
             let payload = payload_rows.checked_mul(row_bytes)?.checked_add(existing)?;
-            let offsets = if occupied != 0 && self.has_offsets() {
+            let offsets = if occupied != 0 && self.plan.has_offsets() {
                 occupied.checked_add(2)?.checked_mul(4)?
             } else {
                 0
@@ -1017,16 +880,17 @@ impl<W: Write + Seek> FileWriter<W> {
             })
             .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, BASKET_CAPACITY))?;
         let needed_rows = rows.min(target);
-        let mut new_offsets = if self.has_offsets() && needed_rows > self.offsets.as_slice().len() {
-            Some(BudgetArray::filled(
-                &self.budget,
-                needed_rows,
-                0u32,
-                self.extent,
-            )?)
-        } else {
-            None
-        };
+        let mut new_offsets =
+            if self.plan.has_offsets() && needed_rows > self.offsets.as_slice().len() {
+                Some(BudgetArray::filled(
+                    &self.budget,
+                    needed_rows,
+                    0u32,
+                    self.extent,
+                )?)
+            } else {
+                None
+            };
         let mut new_payload = if needed > self.pending.len() {
             Some(self.budget.allocate_buffer(needed)?)
         } else {
@@ -1073,41 +937,19 @@ impl<W: Write + Seek> FileWriter<W> {
         }
         Ok(())
     }
-    fn has_offsets(&self) -> bool {
-        self.record.is_some() || self.cstring.is_some()
-    }
-
-    fn row_capacity(&self) -> usize {
-        if let Some(target) = self.cstring {
-            return target.maximum + 5;
-        }
-        let fixed = self
-            .fixed
-            .as_ref()
-            .map_or(self.scalar.width(), |target| target.width);
-        self.record.as_ref().map_or(fixed, |record| {
-            if record.encoder.is_vector() {
-                record.encoder.embedded_capacity()
-            } else if record.encoder.string_encoding().is_some() {
-                record.encoder.encoded_capacity()
-            } else {
-                record.encoder.encoded_capacity() + record.encoder.target().name().len() + 2
-            }
-        })
-    }
     pub fn append(&mut self, values: &[i32]) -> Result<(), WriteError> {
         self.append_scalars(crate::PrimitiveSlice::I32(values))
     }
     /// Append borrowed values with the exact declared target type.
     pub fn append_scalars(&mut self, values: crate::PrimitiveSlice<'_>) -> Result<(), WriteError> {
         self.check_open()?;
-        if self.record.is_some() || self.fixed.is_some() || self.cstring.is_some() {
+        let Plan::Scalar(kind) = self.plan else {
             return Err(self.preflight_error(Error::codec(
                 ErrorKind::InvalidRequest,
                 "scalar input requires a scalar writer target",
             )));
-        }
-        if values.kind() != self.scalar {
+        };
+        if values.kind() != kind {
             return Err(self.preflight_error(Error::codec(
                 ErrorKind::InvalidRequest,
                 "scalar writer input differs from declared target type",
@@ -1116,7 +958,7 @@ impl<W: Write + Seek> FileWriter<W> {
         if values.is_empty() {
             return Ok(());
         }
-        let target = self.admit_append(values.len(), self.row_capacity())?;
+        let target = self.admit_append(values.len(), self.plan.row_capacity())?;
         use crate::PrimitiveSlice::*;
         match values {
             Bool(values) => self.append_native(values, target, |value| [u8::from(value)]),
@@ -1152,12 +994,12 @@ impl<W: Write + Seek> FileWriter<W> {
         self.check_cancelled("completing scalar append")
     }
     pub fn encoder(&self) -> Option<&crate::PreparedEncoder> {
-        self.record.as_ref().map(|record| &record.encoder)
+        self.plan.record().map(|record| &record.encoder)
     }
     /// Bind already validated shared record columns; input borrows end on return.
     pub fn append_records(&mut self, input: crate::RecordColumns<'_>) -> Result<(), WriteError> {
         self.check_open()?;
-        let Some(record) = &self.record else {
+        let Some(record) = self.plan.record() else {
             return Err(self.preflight_error(Error::codec(
                 ErrorKind::InvalidRequest,
                 "scalar writer requires scalar input",
@@ -1176,7 +1018,7 @@ impl<W: Write + Seek> FileWriter<W> {
         }
         let encoder = record.encoder.clone();
         let mut row_bytes = 0;
-        let bound = self.row_capacity();
+        let bound = self.plan.row_capacity();
         for row in 0..input.len() {
             let value = input.row(row).expect("validated record row");
             self.check_record_row(&encoder, value, row)?;
@@ -1254,7 +1096,7 @@ impl<W: Write + Seek> FileWriter<W> {
     /// implicit replacement of an accepted value are rejected.
     pub fn write_object(&mut self, input: crate::RecordView<'_>) -> Result<(), WriteError> {
         self.check_open()?;
-        let Some(record) = &self.record else {
+        let Some(record) = self.plan.record() else {
             return Err(self.preflight_error(Error::codec(
                 ErrorKind::InvalidRequest,
                 "writer has no object target",
@@ -1300,7 +1142,7 @@ impl<W: Write + Seek> FileWriter<W> {
         Ok(())
     }
     fn flush_basket(&mut self) -> Result<(), WriteError> {
-        if self.record.as_ref().is_some_and(|record| record.standalone) {
+        if self.plan.standalone().is_some() {
             return Ok(());
         }
         if self.pending_rows == 0 {
@@ -1312,17 +1154,12 @@ impl<W: Write + Seek> FileWriter<W> {
             tree: self.tree.as_slice(),
             field: self.field.as_slice(),
             leaf_title: self.title.as_slice(),
-            fixed: self.fixed.as_ref(),
-            cstring: self.cstring.map(|target| target.extent),
-            scalar: self.scalar,
+            layout: self.plan.layout(),
             compression: self.compression_settings,
             user_info: None,
-            class: self
-                .record
-                .as_ref()
-                .map(|record| record.encoder.target().name()),
         };
         let offsets = self
+            .plan
             .has_offsets()
             .then(|| &self.offsets.as_slice()[..self.pending_rows]);
         let result = {
@@ -1364,11 +1201,11 @@ impl<W: Write + Seek> FileWriter<W> {
     }
 
     fn flush_and_release_basket(&mut self) -> Result<(), WriteError> {
-        if self.skim.is_some() {
+        if self.plan.skim().is_some() {
             return self.flush_skim(true);
         }
         self.flush_basket()?;
-        if !self.record.as_ref().is_some_and(|record| record.standalone) {
+        if self.plan.standalone().is_none() {
             self.release_payload();
         }
         Ok(())
@@ -1387,21 +1224,6 @@ impl<W: Write + Seek> FileWriter<W> {
         }
         self.check_cancelled("completing destination flush")
     }
-    fn metadata_profile(&self) -> metadata::Profile {
-        if let Some(target) = &self.skim {
-            return target.profile;
-        }
-        if self.cstring.is_some() {
-            return metadata::Profile::CString;
-        }
-        if let Some(target) = &self.fixed {
-            return metadata::Profile::Fixed(target.classes);
-        }
-        match self.encoder() {
-            Some(encoder) => metadata::Profile::for_target(Some(encoder.target().name())),
-            None => metadata::Profile::Scalar(self.scalar.leaf().class),
-        }
-    }
     fn extra_declarations(&self) -> &[Option<&'static metadata::Class>] {
         self.extra_declarations_for(self.user_info.as_ref())
     }
@@ -1413,26 +1235,26 @@ impl<W: Write + Seek> FileWriter<W> {
         snapshot.map_or(base, |snapshot| snapshot.declarations_or(base))
     }
     fn base_extra_declarations(&self) -> &[Option<&'static metadata::Class>] {
-        self.record
-            .as_ref()
+        self.plan
+            .record()
             .map_or(&[], |record| record.declarations.as_slice())
     }
     fn key_class(&self) -> &[u8] {
-        match &self.record {
+        match self.plan.record() {
             Some(record) if record.standalone => record.encoder.target().name(),
             _ => b"TTree",
         }
     }
 
     fn remaining_output(&self) -> Result<u64, Error> {
-        if let Some(target) = &self.skim {
+        if let Some(target) = self.plan.skim() {
             return Ok(target
                 .output_extent(self.tree.as_slice(), self.user_info.as_ref())?
                 .extent);
         }
         let names = self.names();
         let header = encode::key_bytes(self.key_class(), names.tree, b"", true);
-        if let Some(record) = self.record.as_ref().filter(|record| record.standalone) {
+        if let Some(record) = self.plan.standalone() {
             let body = if self.entries == 0 {
                 record.encoder.encoded_capacity()
             } else {
@@ -1456,7 +1278,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let basket = if self.pending_rows == 0 {
             0
         } else {
-            let offsets = if self.has_offsets() {
+            let offsets = if self.plan.has_offsets() {
                 (self.pending_rows + 2) * 4
             } else {
                 0
@@ -1467,7 +1289,7 @@ impl<W: Write + Seek> FileWriter<W> {
     }
 
     fn final_key(&self) -> Result<KeyRecord<'_>, Error> {
-        if let Some(target) = &self.skim {
+        if let Some(target) = self.plan.skim() {
             return target.final_key(
                 self.tree.as_slice(),
                 self.entries,
@@ -1478,7 +1300,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let names = self.names();
         let index = &self.index.as_slice()[..self.baskets];
         let class = self.key_class();
-        let standalone = self.record.as_ref().is_some_and(|record| record.standalone);
+        let standalone = self.plan.standalone().is_some();
         let (decoded, body) = if standalone {
             (
                 self.used,
@@ -1507,7 +1329,7 @@ impl<W: Write + Seek> FileWriter<W> {
     }
     fn finish_inner(&mut self) -> Result<(), WriteError> {
         self.check_open()?;
-        let standalone = self.record.as_ref().is_some_and(|record| record.standalone);
+        let standalone = self.plan.standalone().is_some();
         if standalone && self.entries != 1 {
             return Err(self.preflight_error(Error::codec(
                 ErrorKind::InvalidRequest,
@@ -1520,7 +1342,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let mut compression = self.compression.take();
         let result = (|| {
             let key = self.final_key()?;
-            let profile = self.metadata_profile();
+            let profile = self.plan.profile();
             let extra = self.extra_declarations();
             let info_body = profile
                 .size(extra)

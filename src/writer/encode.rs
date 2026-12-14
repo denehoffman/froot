@@ -42,69 +42,82 @@ pub(super) struct BasketIndex {
     pub first: u64,
 }
 #[derive(Clone, Copy)]
+pub(super) enum Layout<'a> {
+    Scalar(crate::PrimitiveType),
+    Fixed(&'a super::fixed::Target),
+    CString(usize),
+    Object(&'a [u8]),
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Names<'a> {
     pub tree: &'a [u8],
     pub field: &'a [u8],
     pub leaf_title: &'a [u8],
-    pub scalar: crate::PrimitiveType,
+    pub layout: Layout<'a>,
     pub compression: u32,
-    pub class: Option<&'a [u8]>,
-    pub fixed: Option<&'a super::fixed::Target>,
-    pub cstring: Option<usize>,
     pub user_info: Option<&'a super::user_info::Snapshot>,
 }
 impl<'a> Names<'a> {
     fn native_branch(&self) -> Option<(crate::MetadataClass<'static>, u32)> {
-        let name = self.class?;
+        let Layout::Object(name) = self.layout else {
+            return None;
+        };
         crate::vector::VectorClass::named(name)
             .map(|profile| (profile.evidence(), 0))
             .or_else(|| crate::StringEncoding::named(name).map(|kind| (kind.evidence(), u32::MAX)))
     }
     fn leaf_count(&self) -> usize {
-        self.fixed.map_or(1, super::fixed::Target::len)
+        match self.layout {
+            Layout::Fixed(fixed) => fixed.len(),
+            _ => 1,
+        }
     }
 
     fn leaves(&self) -> impl Iterator<Item = LeafSpec<'a>> + '_ {
-        let scalar = self.scalar.leaf();
-        let native = self.native_branch().is_some();
-        self.fixed
-            .is_none()
-            .then_some(LeafSpec {
-                name: self.field,
-                title: if native {
-                    self.field
-                } else {
-                    self.class.unwrap_or(self.field)
-                },
-                class: if native {
-                    b"TLeafElement"
-                } else if self.class.is_some() {
-                    b"TLeafObject"
-                } else if self.cstring.is_some() {
-                    b"TLeafC"
-                } else {
-                    scalar.class.name()
-                },
-                elements: self.cstring.unwrap_or(1),
-                width: if native {
-                    0
-                } else if self.class.is_some() {
-                    8
-                } else if self.cstring.is_some() {
-                    1
-                } else {
-                    self.scalar.width()
-                },
-                offset: 0,
-                unsigned: self.class.is_none() && self.cstring.is_none() && scalar.unsigned,
-                object: self.class.is_some() && !native,
-            })
-            .into_iter()
-            .chain(
-                self.fixed
-                    .into_iter()
-                    .flat_map(|fixed| fixed.specs(self.leaf_title)),
-            )
+        let leaf = |class: &'a [u8], width| LeafSpec {
+            name: self.field,
+            title: self.field,
+            class,
+            width,
+            elements: 1,
+            offset: 0,
+            unsigned: false,
+            object: false,
+        };
+        let (single, fixed) = match self.layout {
+            Layout::Fixed(target) => (None, Some(target)),
+            Layout::Scalar(kind) => (
+                Some(LeafSpec {
+                    unsigned: kind.leaf().unsigned,
+                    ..leaf(kind.leaf().class.name(), kind.width())
+                }),
+                None,
+            ),
+            Layout::CString(extent) => (
+                Some(LeafSpec {
+                    elements: extent,
+                    ..leaf(b"TLeafC", 1)
+                }),
+                None,
+            ),
+            Layout::Object(_) if self.native_branch().is_some() => {
+                (Some(leaf(b"TLeafElement", 0)), None)
+            }
+            Layout::Object(name) => (
+                Some(LeafSpec {
+                    title: name,
+                    object: true,
+                    ..leaf(b"TLeafObject", 8)
+                }),
+                None,
+            ),
+        };
+        single.into_iter().chain(
+            fixed
+                .into_iter()
+                .flat_map(|fixed| fixed.specs(self.leaf_title)),
+        )
     }
 }
 
@@ -569,14 +582,19 @@ impl<W: Write + Seek> Encoder<'_, W> {
         let (stored, decoded) = index_sizes(index);
         let capacity = (index.len() + 1).max(10);
         let native = names.native_branch();
+        let class = if let Layout::Object(name) = names.layout {
+            Some(name)
+        } else {
+            None
+        };
         let (object, _) = self.object(if native.is_some() {
             b"TBranchElement"
-        } else if names.class.is_some() {
+        } else if class.is_some() {
             b"TBranchObject"
         } else {
             b"TBranch"
         })?;
-        let object_branch = if names.class.is_some() {
+        let object_branch = if class.is_some() {
             Some(self.begin_frame(if native.is_some() { 10 } else { 1 })?)
         } else {
             None
@@ -594,7 +612,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u32(names.compression)?;
         self.u32(32_000)?;
         self.u32(
-            if names.class.is_some() || names.cstring.is_some() || reference.tag != 0 {
+            if class.is_some() || matches!(names.layout, Layout::CString(_)) || reference.tag != 0 {
                 1000
             } else {
                 0
@@ -642,7 +660,7 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.string(b"")?;
         self.end_frame(branch)?;
         if let Some(frame) = object_branch {
-            self.string(names.class.unwrap())?;
+            self.string(class.unwrap())?;
             if let Some((evidence, branch_type)) = native {
                 self.string(b"")?; // Parent name.
                 self.string(b"")?; // Contained class name.

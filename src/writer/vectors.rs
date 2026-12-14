@@ -31,8 +31,8 @@ impl<W: Write + Seek> FileWriter<W> {
         let invalid =
             |reason| self.preflight_error(Error::codec(ErrorKind::InvalidRequest, reason));
         let record = self
-            .record
-            .as_ref()
+            .plan
+            .record()
             .filter(|record| record.standalone == standalone)
             .ok_or_else(|| invalid("writer has no primitive vector target for this mode"))?;
         let encoder = &record.encoder;
