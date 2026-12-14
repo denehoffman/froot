@@ -412,6 +412,11 @@ impl<S: ByteSource> TTree<'_, S> {
             BudgetArray::filled(&budget, count, Link::default(), self.metadata.key_offset)?;
         let mut targets = BudgetArray::empty_slots(&budget, count)?;
         let mut unique = 0;
+        // Ordinary top-level targets arrive in increasing wire order. Defer
+        // references into collections so their earlier offsets cannot disturb
+        // the binary search for subsequent top-level links.
+        let mut nested = None;
+        let mut nested_count = 0;
         let mut decode = TargetDecoder {
             file: self.file,
             registry,
@@ -429,37 +434,40 @@ impl<S: ByteSource> TTree<'_, S> {
                 })?;
                 let target = match pointer {
                     Pointer::Null => return Err(list.unsupported("serialized null UserInfo link")),
-                    Pointer::Reference(position) => targets.as_slice()[..unique]
-                        .binary_search_by_key(&position, |target: &Option<Target>| {
+                    Pointer::Reference(offset) => {
+                        let registered = &targets.as_slice()[..unique];
+                        match registered.binary_search_by_key(&offset, |target: &Option<Target>| {
                             target
                                 .as_ref()
                                 .expect("registered UserInfo object")
                                 .position
-                        })
-                        .map_err(|_| {
-                            list.unsupported("UserInfo reference outside its admitted targets")
-                        })?,
+                        }) {
+                            Ok(index) => index,
+                            Err(index) => {
+                                let parent = registered[..index].last().and_then(Option::as_ref);
+                                if !parent.is_some_and(|parent| parent.strings.is_some() &&
+                                    matches!(&parent.value, TargetValue::Unavailable(d) if d.body.contains(offset))) {
+                                    return Err(list.unsupported("UserInfo reference outside its admitted targets"));
+                                }
+                                if nested.is_none() {
+                                    nested = Some(BudgetArray::filled(
+                                        &budget,
+                                        count - position,
+                                        (0, 0),
+                                        location.origin,
+                                    )?);
+                                }
+                                nested.as_mut().expect("nested links").as_mut_slice()
+                                    [nested_count] = (offset, position);
+                                nested_count += 1;
+                                // Patched after all direct links have been registered.
+                                usize::MAX
+                            }
+                        }
+                    }
                     Pointer::Object { class, body } => {
-                        let strings = match class {
-                            b"TMap" => strings::read_map(body.clone(), &mut map, &budget)
-                                .map(StringCollection::Map)
-                                .map(Some),
-                            b"TList" => strings::read_list(body.clone(), &mut map, &budget)
-                                .map(StringCollection::List)
-                                .map(Some),
-                            _ => Ok(None),
-                        };
-                        let strings = match strings {
-                            Ok(strings) => strings,
-                            Err(error) if error.kind == ErrorKind::Unsupported => None,
-                            Err(error) => return Err(error),
-                        };
-                        let value = decode.decode(class, body)?;
-                        targets.as_mut_slice()[unique] = Some(Target {
-                            position: at,
-                            value,
-                            strings,
-                        });
+                        targets.as_mut_slice()[unique] =
+                            Some(decode.target(at, class, body, &mut map)?);
                         unique += 1;
                         unique - 1
                     }
@@ -474,6 +482,33 @@ impl<S: ByteSource> TTree<'_, S> {
         }
         list.finish()?;
         body.finish()?;
+        if let Some(mut nested) = nested {
+            let pending = &mut nested.as_mut_slice()[..nested_count];
+            pending.sort_unstable();
+            for group in pending.chunk_by(|a, b| a.0 == b.0) {
+                self.file
+                    .check_cancelled("decoding nested UserInfo target", self.metadata.key_offset)?;
+                let (offset, position) = group[0];
+                let mut wire =
+                    Wire::new(bytes, location.origin).in_compressed_unit(location.stored);
+                wire.at = offset;
+                let Pointer::Object { class, body } = wire.pointer(&mut map)? else {
+                    return Err(wire.bad("nested UserInfo reference target"));
+                };
+                let target =
+                    decode
+                        .target(offset, class, body, &mut map)
+                        .map_err(|mut error| {
+                            error.set_element_index(position);
+                            error
+                        })?;
+                targets.as_mut_slice()[unique] = Some(target);
+                for &(_, link) in group {
+                    links.as_mut_slice()[link].target = unique;
+                }
+                unique += 1;
+            }
+        }
         if let Some(catalogue) = &decode.catalogue {
             for target in targets.as_mut_slice()[..unique].iter_mut().flatten() {
                 if let TargetValue::Unavailable(descriptor) = &mut target.value
@@ -509,6 +544,35 @@ struct TargetDecoder<'a, S> {
 }
 
 impl<S: ByteSource> TargetDecoder<'_, S> {
+    fn target(
+        &mut self,
+        at: usize,
+        class: &[u8],
+        body: Wire<'_>,
+        map: &mut ObjectMap,
+    ) -> Result<Target, Error> {
+        let strings = match class {
+            b"TMap" => strings::read_map(body.clone(), map, self.budget)
+                .map(StringCollection::Map)
+                .map(Some),
+            b"TList" => strings::read_list(body.clone(), map, self.budget)
+                .map(StringCollection::List)
+                .map(Some),
+            _ => Ok(None),
+        };
+        let strings = match strings {
+            Ok(strings) => strings,
+            Err(error) if error.kind == ErrorKind::Unsupported => None,
+            Err(error) => return Err(error),
+        };
+        let value = self.decode(class, body)?;
+        Ok(Target {
+            position: at,
+            value,
+            strings,
+        })
+    }
+
     fn decode(&mut self, class: &[u8], body: Wire<'_>) -> Result<TargetValue, Error> {
         let unavailable = |version, source, reason| {
             TargetValue::Unavailable(Descriptor {

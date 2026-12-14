@@ -6,13 +6,14 @@
 
 void make_decay_map(const char *path) {
     TFile file(path, "RECREATE", "", 0);
-    TObjString shared("pion"), equal("pion"), first("parent"), second("other");
-    shared.SetUniqueID(123);
-    shared.SetBit(1u << 12);
+    auto *shared = new TObjString("pion");
+    TObjString equal("pion"), first("parent"), second("other");
+    shared->SetUniqueID(123);
+    shared->SetBit(1u << 12);
     TList daughters;
     daughters.SetName("daughters");
     daughters.SetUniqueID(42);
-    daughters.Add(&shared, "leading");
+    daughters.Add(shared, "leading");
     daughters.Add(&equal, "second");
 
     TTree tree("events", "");
@@ -25,9 +26,10 @@ void make_decay_map(const char *path) {
     map->Add(&second, &daughters);
     auto *names = new TList();
     names->SetName("ParticleNameList");
-    names->Add(&shared, "alias");
+    names->Add(shared, "alias");
     tree.GetUserInfo()->Add(map);
     tree.GetUserInfo()->Add(names);
+    tree.GetUserInfo()->Add(shared, "outer");
     tree.Fill();
     tree.Write();
 }

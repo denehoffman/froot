@@ -642,9 +642,33 @@ fn full_skim_copies_decay_products_and_distinguishes_equal_strings() {
         .load_user_info()
         .unwrap()
         .unwrap();
+    let selected_path = directory.0.join("nested-aliases.root");
+    let mut selected = PathWriter::create(&selected_path, options()).unwrap();
+    selected
+        .create_tree("events", source.schema())
+        .unwrap()
+        .copy_user_info_selected(&copy, &[0, 2, 2, 1])
+        .unwrap();
+    selected.finish().unwrap();
+    let file = froot::open(&selected_path).unwrap();
+    let aliases = file
+        .tree("events")
+        .unwrap()
+        .load_user_info()
+        .unwrap()
+        .unwrap();
+    assert!(
+        aliases
+            .entry(1)
+            .unwrap()
+            .same_target(aliases.entry(2).unwrap())
+    );
     for info in [&info, &copy] {
         let entry = info.entry(0).unwrap();
         assert!(entry.string_map().is_none());
+        let outer = info.entry(2).unwrap();
+        assert_eq!(outer.name_bytes(), Some(b"pion".as_slice()));
+        assert_eq!(outer.option_bytes(), b"outer");
         let map = entry.string_list_map().unwrap();
         assert_eq!(map.name_bytes(), b"DecayProductMap");
         let shared = info

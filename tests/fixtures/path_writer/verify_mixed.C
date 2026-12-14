@@ -35,6 +35,7 @@ void verify_mixed(const char *directory) {
     assert(map && names && map->GetUniqueID() == 71);
     auto *products = dynamic_cast<TList *>(map->GetValue("parent"));
     assert(products && products->GetUniqueID() == 42 && products == map->GetValue("other"));
+    assert(info->At(2) == products->At(0));
     assert(products->At(0) == names->At(0) && products->At(0) != products->At(1));
     assert(products->At(0)->GetUniqueID() == 123 && products->At(0)->TestBit(1u << 12));
 
