@@ -17,6 +17,9 @@ let input = froot::open("run.root")?;
 let source = input.tree("events")?;
 let mut output = froot::create("skim.root")?;
 let mut skim = output.create_tree("events", source.schema())?;
+if let Some(info) = source.load_user_info()? {
+    skim.copy_user_info(&info)?;
+}
 for row in source.rows()? {
     let row = row?;
     if row.get::<f64>("energy")? > 10.0 {
@@ -33,25 +36,24 @@ with stored `i32` or `u32` counters, and unsplit `TBranchObject` branches for
 `TLorentzVector`, `TVector3`, and `TClonesArray` of either vector class.
 Clone arrays keep their slot positions, holes, and lower bounds. froot writes
 them objectwise, including when the input used memberwise streaming.
-For a projected
-skim, use the selection's schema and include each counter before the branches
-that depend on it. An unsupported
-branch produces a setup error with the branch name. An incomplete row
-cannot fill a declared tree. You can finish a file with zero accepted
-rows and reopen the tree with its declared branches. On a zero-entry tree
+For a projected skim, use the selection's schema and include each counter
+before the branches that depend on it. An unsupported branch produces a
+setup error with the branch name. Each row must contain every declared branch.
+
+You can finish a file with zero accepted rows and reopen the tree with its
+declared branches. On a zero-entry tree
 `rows()` and `batches()` return empty iterators. Preparing a specific
 `TClonesArray` decoder requires at least one stored entry to identify
-the element class. The default file
-writer protects an existing destination, and publication happens in
-`output.finish()`.
+the element class.
 
 Use `skim.set_user_info(Some(&builder))` to attach metadata or
 `skim.copy_user_info(&info)` to copy a supported list returned by
 `source.load_user_info()`. The copy keeps link options and shared references,
 including strings shared between maps and nested lists. Use
 `skim.copy_user_info_selected(&info, &[0, 2])` to copy specific links in order
-when a file also contains unsupported classes. ROOT 6.40.00 requires removing duplicate links in memory
-before destroying a tree with shared UserInfo targets.
+when a file also contains unsupported classes. With ROOT 6.40.00, remove
+duplicate top-level links in memory before destroying a tree with shared
+UserInfo targets.
 [UserInfo classes](../reference/objects.md#read-ttree-userinfo)
 
 ## Write a TTree from scalar columns
@@ -282,7 +284,9 @@ dataset from the finished file by name with `tree` or `rntuple`.
 The writer rejects duplicate names within a directory by default. Use
 `KeyCycle::Next` for one higher than the greatest existing cycle or
 `KeyCycle::Exact` for a specific free positive cycle. Names are literal bytes
-within the supplied directory handle. Finishing returns the destination and a
+within the supplied directory handle. froot lists output keys by name and
+then by decreasing cycle. A copied directory can have a different key order
+from its source. Finishing returns the destination and a
 receipt with entry counts for the declared trees and RNTuples.
 
 Basket entry targets are nominal. An append can use shorter baskets to fit the

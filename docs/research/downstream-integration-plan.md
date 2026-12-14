@@ -49,5 +49,15 @@ and 6.26.06 files. A second pass compared every branch across the first and
 last eight entries per original file, with data, accepted Monte Carlo, and
 generated Monte Carlo from four run periods. C++ ROOT matched the types and values of
 primitive leaves, vector collections, and the stored string map pairs.
-Full object-branch skimming and release distribution remain open.
+
+froot then skimmed all branches of the same 12 files. Each skim kept
+eight entries and copied the tree's UserInfo. ROOT checked every output
+branch, the string maps, the nested lists in `DecayProductMap`, and
+`ParticleNameList` where present. The same writer accepts declared object
+columns and normalizes memberwise clone arrays to objectwise storage.
+[Mixed skims](../book/guide/writing.md#keep-selected-ttree-entries)
+
+Historical fixtures extend the reader checks to ROOT 5.34.38, 6.08.06, and
+6.12.06. Full workflow validation, native platform qualification, and
+release distribution remain open.
 [Project status](../../STATUS.md)

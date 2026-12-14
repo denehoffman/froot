@@ -1,6 +1,6 @@
 # froot project status
 
-Status as of December 10, 2026.
+Updated December 2026.
 
 ## Implemented
 
@@ -11,8 +11,9 @@ Status as of December 10, 2026.
   options. [Iteration guide](docs/book/guide/iteration.md)
 - **Schema-based skimming.** Pass the source schema to `create_tree` or
   `create_rntuple`, apply cuts in a Rust loop, and append accepted rows.
-  Support depends on the source layout and destination writer. RNTuple linked
-  attributes need explicit range remapping for skims.
+  A TTree can mix primitive leaves, counted arrays, and unsplit physics
+  object branches. Copy tree metadata explicitly with `copy_user_info`.
+  RNTuple linked attributes need explicit range remapping for skims.
   [Writing guide](docs/book/guide/writing.md)
 - **Directories and named objects.** Navigate nested directories in an input
   file, declare and revisit directories in a new output file, and use typed
@@ -90,6 +91,26 @@ across the files. The map comparison counted each file once. The comparison
 included array lengths and order and preserved exact integer and floating
 point values.
 
+### Skimming every branch and reading older ROOT releases
+
+On ernest, froot kept eight events from each of the 12 original files and
+copied the complete set of branches and UserInfo links. PyROOT compared the
+96 output rows with their sources. Every branch matched, including unsigned
+event identifiers, counted arrays, vectors and clone arrays. The trees had
+between 14 and 170 branches each.
+The metadata comparison included string maps, the lists of decay products
+stored in `DecayProductMap`, and `ParticleNameList` where present. The files
+stayed on ernest. The comparison covered a bounded sample of each dataset.
+
+The four polarization files also passed a repeat check of all 17 histograms.
+The output directory lists keys in sorted order. Comparisons by key name
+matched the bin edges, contents, errors, and flow bins.
+
+CERN ROOT 5.34.38, 6.08.06, and 6.12.06 produced small independent fixtures.
+ROOT 6.40.00 read back the original files and the froot skims, including
+mixed physics branches, a UserInfo map, and weighted `TH1D` histograms.
+[Reproduction instructions](tests/fixtures/ttree_legacy/README.md)
+
 The default codec profile supports 64-bit x86 and Arm on Linux, macOS, and
 Windows. The Linux suite passed with all codecs and with codecs disabled.
 Windows x86-64 GNU and Apple Silicon cross-checks passed with zlib and LZ4.
@@ -97,9 +118,10 @@ Native runs on those two operating systems remain pending.
 
 ## Remaining work
 
-- **Skim a complete GlueX TTree.** Source-schema skims support primitive
-  branches and admitted UserInfo objects. A full GlueX skim also needs mixed
-  scalar and object branches and copying its UserInfo maps and lists.
+- **Validate the downstream workflows.** The sampled skims cover the
+  production layouts checked so far. A backend switch still needs end-to-end
+  comparisons in laddu and gluex-rs, including their event selections,
+  polarization lookups, and analysis outputs.
 - **Finish release adoption.** The audited XZ backend and oxyroot require
   different native packages with the same Cargo `links` value. The
   combined build works with froot features `zlib,lz4,zstd`. A build with froot

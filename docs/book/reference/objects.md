@@ -119,7 +119,7 @@ admitted temporary workspace and are released before publication. Clones share
 one charge and all view access remains free of source I/O.
 
 The producer-backed event profile is unsplit `TBranchObject` 1 / `TLeafObject` 4
-with virtual-class prefixes and TBasket 3 offset tables. Each entry
+with virtual-class prefixes and TBasket 2 or 3 offset tables. Each entry
 is bounded by validated offsets, then its class prefix, outer count and every
 nested/base selector are checked independently. The source buffer map resets
 per entry when used; baskets and requested batches do not establish reference
@@ -161,8 +161,8 @@ determines the logical width of `Long_t`.
 Use `entry.string_map()` for a byte-counted version-1, -2, or -3 `TMap`
 whose objects are strings and `entry.string_list()` for a nested version-5
 `TList` of strings. Use `entry.string_list_map()` for a map of string keys to
-string lists, including GlueX `DecayProductMap`. These views retain the serialized order and any stored
-collection name. Version-1 maps have an empty name. Map pairs expose byte
+string lists, including GlueX `DecayProductMap`. These views retain the
+serialized order and any stored collection name. Version-1 maps have an empty name. Map pairs expose byte
 slices for keys and values, and list entries also expose their link options.
 A null object is exposed as `None`. References to admitted string objects
 resolve to the same stored bytes. [ROOT TMap streamer](https://root.cern.ch/doc/v640/TMap_8cxx_source.html)

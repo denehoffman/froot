@@ -19,6 +19,15 @@ decoder. A supported projection can skip unrelated fields when it can
 interpret all of its required storage. Writers produce the selected target
 schema and encoding.
 
+froot accepts container headers from ROOT 5.34.00 through 5.34.38 and
+6.00.00 through 6.40.04, including wide file positions. Each directory, key,
+basket, and class layout still needs a supported decoder. For example, the
+reader handles `TTree` v19 and v20, `TBranch` v12 and v13, and `TBasket`
+v2 and v3. The writer uses the current froot output layouts for skims
+from every supported release.
+
+- [Historical ROOT fixtures](../../../tests/fixtures/ttree_legacy/README.md)
+  show which releases produced the test files and how to check the skims.
 - [Release qualification](../../research/release-qualification.md) records
   the checked read and write corpus, ROOT readback, and Linux feature
   builds.
