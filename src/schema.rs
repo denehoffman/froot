@@ -1,11 +1,26 @@
+//! Logical fields, checked batches, structural values and builders.
+//!
+//! Inspect [`Schema::fields`] to discover names and shapes. Bind a [`FieldHandle`]
+//! once to access a column repeatedly in the same schema.
+
+pub use crate::batch::{
+    Column, EventBatch, EventRow, FixedArrayColumns, FixedArrayView, PrimitiveSequenceColumns,
+    PrimitiveSequenceView,
+};
+pub use crate::primitive::{FieldValues, PrimitiveSlice, ScalarValue};
+pub use crate::value::{
+    BytesColumns, ChoiceColumns, ChoiceValue, OptionalColumns, RecordBuilder, RecordColumns,
+    RecordView, SequenceBuilder, SequenceColumns, SequenceView,
+};
+
 use crate::resources::BudgetArray;
 use crate::{BudgetBuffer, Error, ErrorKind, MemoryBudget, Reservation};
 use std::rc::Rc;
 mod selection;
 pub(crate) use selection::MemberSelection;
 
-/// Logical shapes delivered by this slice. Discovery of other representations
-/// is explicit through an unavailable shape; it never fabricates values.
+/// The logical shape of a supported field. A field with an unknown layout
+/// reports no shape during discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Primitive(PrimitiveType),
@@ -16,6 +31,7 @@ pub enum Shape {
     Optional,
     Variant,
 }
+/// The scalar type of a value, including its exact width and signedness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimitiveType {
     Bool,
@@ -73,6 +89,7 @@ pub enum FieldType<'a> {
     /// Ordered variant alternatives, each described by its own child field.
     Variant(&'a Schema),
 }
+/// One named field supplied to [`Schema::record`].
 #[derive(Clone, Copy)]
 pub struct RecordField<'a> {
     pub name: &'a [u8],

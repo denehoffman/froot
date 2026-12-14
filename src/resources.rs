@@ -1,3 +1,11 @@
+//! Read options, memory accounting, parallelism and cancellation.
+//!
+//! [`ReadOptions`] controls a file's limits. [`Accounting`] reports retained
+//! memory and reservations, including batches still held by the caller.
+
+pub use crate::cancellation::CancellationToken;
+pub use crate::parallel::ParallelOptions;
+
 use crate::{Error, ErrorKind};
 use std::cell::Cell;
 use std::num::NonZeroU64;
@@ -13,6 +21,7 @@ pub struct CapacityBasis {
     pub checked_controls: u64,
 }
 
+/// The Linux cgroup hierarchy used to determine the process memory ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CgroupKind {
     V1,

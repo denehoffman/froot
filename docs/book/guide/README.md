@@ -4,6 +4,20 @@ Use `froot::open` to read a local ROOT file and `froot::create` to write
 a new one. The quick example shows how to skim a TTree to disk using its
 original schema. [Quick example](../../../README.md#quick-example)
 
+## Try the examples
+
+From the source checkout, run `cargo run --example read` to inspect the
+weights and polarization histogram in a small ROOT 6.24.04 file. The default
+features include the required zlib decoder. Run
+`cargo run --example skim -- selected.root` with an unused output path to
+select half of a mixed tree and reopen the result. Both examples use fixtures
+included in the repository.
+
+Rustdoc groups the types by task. Look under `froot::tree` for branches,
+`froot::rntuple` for fields, `froot::objects` for named objects and
+`froot::writing` for file output. Direct imports such as `froot::Th1D`
+and `froot::TTree` also work.
+
 ## Installation
 
 Build with Rust 1.88 or later. The qualified target is

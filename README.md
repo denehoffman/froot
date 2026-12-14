@@ -52,12 +52,16 @@ For a single branch, iterate directly over `events.branch::<f64>("energy")?`
 or call `batches()` for slices. RNTuple uses `field::<T>(name)` for the
 same operations. [Iteration guide](docs/book/guide/iteration.md) · [Writing guide](docs/book/guide/writing.md)
 
+Try [reading an existing fixture](examples/read.rs) with `cargo run --example read`
+or [skim a tree](examples/skim.rs) with `cargo run --example skim -- selected.root`.
+The skim writes to a new path and reopens it to report the entry count.
+
 ## Development
 
 Run `cargo test --locked` for the Rust tests and `cargo doc --no-deps --open`
 for the API reference. Use `nix develop` for the pinned development shell
 with ROOT 6.40.04 for fixture generation and independent readback.
-[Developer notes](docs/development.md)
+[Contributor map](docs/development.md#where-to-make-a-change) · [Developer notes](docs/development.md)
 
 ## AI use
 

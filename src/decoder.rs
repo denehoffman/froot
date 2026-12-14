@@ -20,6 +20,7 @@ pub use memberwise::{
 };
 use std::rc::Rc;
 
+/// How the stored representation groups the members of each object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeTransport {
     /// Records serialized one object at a time.
@@ -29,6 +30,7 @@ pub enum DecodeTransport {
     /// Dataset branches holding separate stored members and their dependencies.
     Split,
 }
+/// The byte count and version framing expected by a decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecoderFraming {
     Counted,
@@ -36,6 +38,7 @@ pub enum DecoderFraming {
     /// A body without a class-version prefix.
     Unframed,
 }
+/// How a registry handles a second registration for the same class and version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegistrationPolicy {
     RejectConflict,
@@ -340,6 +343,7 @@ impl Default for DecoderRegistry {
     }
 }
 
+/// Binds an objectwise decoder to validated source metadata before reading values.
 pub trait DecoderFactory {
     fn prepare(&self, request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Error>;
 }
@@ -352,6 +356,7 @@ pub trait DecoderPlan {
         output: &mut RecordBuilder<'_>,
     ) -> Result<(), Error>;
 }
+/// Source evidence, child bindings and resource limits for preparing a decoder.
 pub struct DecodeRequest<'a> {
     source: SourceClass,
     registry: &'a DecoderRegistry,
@@ -439,6 +444,7 @@ struct PreparedData {
     budget: MemoryBudget,
     _charge: Reservation,
 }
+/// A decoder bound to one source class, transport and logical schema.
 #[derive(Clone)]
 pub struct PreparedDecoder {
     data: Rc<PreparedData>,
@@ -707,6 +713,7 @@ impl SourceIdentity {
         }
     }
 }
+/// The class, stage and storage location associated with an object decoding error.
 #[derive(Debug, Clone)]
 pub struct ObjectContext {
     pub source: SourceIdentity,

@@ -120,6 +120,7 @@ impl DecodeRequest<'_> {
     }
 }
 
+/// Source layout and resources for preparing a memberwise collection decoder.
 pub struct MemberwiseDecodeRequest<'a> {
     source: SourceClass,
     registry: &'a DecoderRegistry,
@@ -205,6 +206,7 @@ struct MemberwiseData {
     _charge: Reservation,
 }
 
+/// A bound decoder for collection members stored in separate blocks.
 #[derive(Clone)]
 pub struct PreparedMemberwiseDecoder {
     data: Rc<MemberwiseData>,

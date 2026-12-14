@@ -1176,6 +1176,7 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
         })
     }
 }
+/// A cursor over an entry range of a prepared TTree branch.
 pub struct BatchReader<'a, S> {
     file: &'a RootFile<S>,
     metadata: Rc<Metadata>,

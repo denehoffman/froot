@@ -40,6 +40,14 @@ For a projected skim, use the selection's schema and include each counter
 before the branches that depend on it. An unsupported branch produces a
 setup error with the branch name. Each row must contain every declared branch.
 
+For a tree containing a custom unsplit object class, register its
+[encoder and declarations](../reference/objects.md) and use
+`output.create_tree_with_registry("events", source.schema(), &encoders)?`.
+The same method works on a writable directory. A branch supplies its class
+name, so the registry must select one output version of that class. Missing
+or ambiguous targets fail before the tree is added. The registry can be
+dropped once the writer has prepared the tree.
+
 You can finish a file with zero accepted rows and reopen the tree with its
 declared branches. On a zero-entry tree
 `rows()` and `batches()` return empty iterators. Preparing a specific

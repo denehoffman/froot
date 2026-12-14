@@ -38,6 +38,7 @@ struct Counter {
     name: Span,
     class: Span,
 }
+/// The class and member that supply a variable-length array’s count.
 #[derive(PartialEq, Eq)]
 pub struct SourceCounter<'a> {
     pub version: u32,
@@ -59,6 +60,7 @@ struct CatalogData {
 pub struct SourceCatalog {
     data: Rc<CatalogData>,
 }
+/// An immutable handle to a class declaration in the source catalog.
 #[derive(Clone)]
 pub struct SourceClass {
     catalog: SourceCatalog,
@@ -89,6 +91,7 @@ impl CollectionClass {
     }
 }
 
+/// Where the reader obtained a source class declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceBasis {
     StreamerInfo,
@@ -98,6 +101,7 @@ pub enum SourceBasis {
     /// Compiled string class identified by its stored class name.
     KnownString,
 }
+/// Persistent type and layout evidence for one member or base class.
 #[derive(PartialEq, Eq)]
 pub struct SourceMember<'a> {
     pub declaring_class: &'a [u8],

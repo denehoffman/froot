@@ -1,3 +1,11 @@
+//! Bind application views to checked batches and map user input to output fields.
+//!
+//! [`EventMapping`] projects a batch into typed views. [`ValueMapping`] works
+//! with a structural value. [`WriterInputMapping`] binds data for writing.
+
+pub use crate::value::ValueMapping;
+pub use crate::writer::{WriterInput, WriterInputMapping};
+
 use crate::{Error, ErrorKind, EventBatch, FieldHandle, MemoryBudget, ReadContext};
 use std::{iter::FusedIterator, ops::Range};
 

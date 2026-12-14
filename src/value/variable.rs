@@ -598,6 +598,7 @@ impl<'a> BytesColumns<'a> {
         Ok(&self.bytes[self.offsets[row]..self.offsets[row + 1]])
     }
 }
+/// Variable-length record sequences across the rows of a batch.
 #[derive(Clone, Copy)]
 pub struct SequenceColumns<'a> {
     offsets: &'a [usize],
@@ -643,6 +644,7 @@ impl<'a> SequenceColumns<'a> {
         })
     }
 }
+/// One row’s sequence, including any empty slots in a sparse collection.
 #[derive(Clone)]
 pub struct SequenceView<'a> {
     elements: RecordColumns<'a>,

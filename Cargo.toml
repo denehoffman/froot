@@ -28,3 +28,7 @@ lzma-sys = { package = "liblzma-sys", version = "=0.4.9", default-features = fal
 [dev-dependencies]
 # Compatibility check for the audited flate2 low-level miniz profile.
 flate2 = { version = "=1.1.10", default-features = false, features = ["miniz_oxide"] }
+
+[[example]]
+name = "read"
+required-features = ["zlib"]

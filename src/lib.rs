@@ -1,15 +1,36 @@
 //! Read and write CERN ROOT files from Rust.
 //!
-//! Use [`open`] to read a local ROOT file. Get a [`TTree`] or [`RNTuple`]
-//! by name and iterate over its rows, one branch or field, or aligned
-//! batches. Use [`Directory`] to navigate nested keys and read named objects.
+//! # Start with a file
 //!
-//! Use [`create`] to skim entries into a fresh file or write named objects,
-//! then publish it with [`PathWriter::finish`].
+//! [`open`] a file and use [`RootFile::tree`] or [`RootFile::rntuple`] to select
+//! a dataset. Both support rows and batches. Use [`create`] to start a new
+//! file and [`PathWriter::finish`] to publish it.
 //!
-//! The source checkout's `docs/book/guide/README.md` has setup and walkthroughs.
-//! The `docs/book/reference/README.md` index covers compatibility, codecs,
-//! mappings, and I/O guarantees.
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let file = froot::open("run.root")?;
+//! let events = file.tree("events")?;
+//! for energy in events.branch::<f64>("energy")? {
+//!     println!("{}", energy?);
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Find the right interface
+//!
+//! | Task | Start here |
+//! | --- | --- |
+//! | Iterate or skim events | [`tree`] for branches and UserInfo, [`rntuple`] for fields and attributes |
+//! | Browse keys or read a histogram | [`Directory`] and [`objects`] |
+//! | Create a file or choose durability | [`writing`] |
+//! | Inspect types or build batches | [`schema`] |
+//! | Use application-specific Rust types | [`mapping`] |
+//! | Support a ROOT class or class version | [`codec`] |
+//! | Supply a byte source or tune a memory budget | [`io`] and [`resources`] |
+//!
+//! The crate root also exports the types in these groups for direct imports.
+//! The guide and specialist reference live in `docs/book/` in the repository.
 
 #[cfg(doctest)]
 mod guide_examples {
@@ -29,83 +50,65 @@ mod guide_examples {
     mod rntuple {}
 }
 
+pub mod codec;
+pub mod io;
+pub mod mapping;
+pub mod objects;
+pub mod resources;
+pub mod rntuple;
+pub mod schema;
+pub mod tree;
+pub mod writing;
+
 mod batch;
 mod cancellation;
 mod capacity;
 mod compression;
 mod container;
+mod decoder;
+mod encoder;
 mod error;
 mod everyday;
-pub mod io;
-mod mapping;
-pub mod objects;
+mod leaf;
 mod parallel;
-mod resources;
-mod rntuple;
-mod schema;
+mod primitive;
 mod strings;
 mod ttree;
+mod value;
 mod vector;
+mod wire;
 mod writer;
 
-pub use batch::{
-    Column, EventBatch, EventRow, FixedArrayColumns, FixedArrayView, PrimitiveSequenceColumns,
-    PrimitiveSequenceView,
-};
-pub use cancellation::CancellationToken;
 pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile, open};
 pub use error::{Error, ErrorKind, ReadContext};
 pub use everyday::{Rows, Scalar, ScalarBatch, ScalarValues, ScanRow};
-pub use mapping::{EventMapping, PreparedMapping, TypedBatch, TypedRows};
-pub use objects::{NamedObject, TObjString, Th1D, UserInfoProperties};
-pub use parallel::ParallelOptions;
-pub use resources::{
-    Accounting, BudgetBasis, BudgetBuffer, CapacityBasis, CgroupKind, MemoryBudget, ReadOptions,
-    Reservation,
-};
-pub use rntuple::{
-    RNTuple, RNTupleAliasColumn, RNTupleAttributeBatch, RNTupleAttributeMatch,
-    RNTupleAttributeQuery, RNTupleAttributeReader, RNTupleAttributeRelation, RNTupleAttributeSet,
-    RNTupleAttributeSetDescriptor, RNTupleBatch, RNTupleBatchReader, RNTupleBatches,
-    RNTupleCapabilities, RNTupleClusterGroup, RNTupleColumnId, RNTupleEntryRange,
-    RNTupleEnvelopeExtent, RNTupleField, RNTupleFieldId, RNTupleFieldRole, RNTupleFieldScan,
-    RNTuplePhysicalColumn, RNTuplePreparedRead, RNTupleSelection, RNTupleStreamedClass,
-    RNTupleVersion,
-};
-pub use schema::{FieldHandle, MetadataClass, PrimitiveType, Schema, Shape};
-pub use strings::StringEncoding;
-pub use ttree::{
-    BatchReader, Batches, BranchInfo, ObjectAvailability, PreparedProjection, PreparedRead,
-    ProjectionBatches, ProjectionReader, ReadBranch, ReadExplanation, TTree, TreeBatch,
-    TreeBatches, TreeBranch, TreeSelection, UnavailableUserObject, UserInfo, UserInfoEntry,
-    UserInfoStringElement, UserInfoStringList, UserInfoStringListMap, UserInfoStringListPair,
-    UserInfoStringMap, UserInfoStringPair, UserInfoValue,
-};
+#[doc(inline)]
+pub use objects::{TObjString, Th1D};
+#[doc(inline)]
+pub use rntuple::RNTuple;
+#[doc(inline)]
+pub use schema::{EventBatch, Schema};
+#[doc(inline)]
+pub use tree::TTree;
+#[doc(inline)]
+pub use writing::{PathWriter, create};
+
+// Existing imports remain valid. Document specialist types with their peers.
+#[doc(no_inline)]
+pub use codec::*;
+#[doc(no_inline)]
+pub use mapping::*;
+#[doc(no_inline)]
+pub use objects::{LoadedObject, NamedObject, UserInfoProperties};
+#[doc(no_inline)]
+pub use resources::*;
+#[doc(no_inline)]
+pub use rntuple::*;
+#[doc(no_inline)]
+pub use schema::*;
+#[doc(no_inline)]
+pub use tree::*;
 #[doc(hidden)]
 pub use writer::PathObjectInput;
-pub use writer::{
-    Aborted, CountedBranch, CountedTreeWriter, CountedValues, DatasetHandle, DirectoryHandle,
-    Durability, FileWriter, Finished, FixedLeaf, KeyCopyOptions, KeyCycle, LeafValues,
-    MultiFileWriter, MultiFinished, NamedLeaf, ObjectHandle, PathAborted, PathFinished,
-    PathWriteError, PathWriteOptions, PathWriteProgress, PathWriter, RNTupleFieldTarget,
-    RNTupleHandle, RNTupleInput, RNTupleSkim, RNTupleVariantTag, RNTupleWriteField,
-    RNTupleWriteOptions, RNTupleWriteTarget, RNTupleWriter, ReplacePolicy, TreeBranchTarget,
-    TreeBranchValues, TreeSkim, TreeWriteTarget, UserInfoBuilder, UserInfoTarget,
-    WritableDirectory, WriteCompression, WriteError, WriteFailure, WriteOptions, WriteProgress,
-    WriteStage, WriterInput, WriterInputMapping, WriterState, create,
-};
-
-mod decoder;
-mod encoder;
-mod leaf;
-mod primitive;
-mod value;
-mod wire;
-pub use decoder::*;
-pub use encoder::*;
-pub use primitive::{FieldValues, PrimitiveSlice, ScalarValue};
-pub use schema::{FieldType, Fields, RecordField};
-pub use value::{
-    BytesColumns, ChoiceColumns, ChoiceValue, LoadedObject, OptionalColumns, RecordBuilder,
-    RecordColumns, RecordView, SequenceBuilder, SequenceColumns, SequenceView, ValueMapping,
-};
+#[doc(no_inline)]
+pub use writing::*;

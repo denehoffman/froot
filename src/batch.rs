@@ -372,6 +372,7 @@ impl<'a> ColumnValues<'a> {
         }
     }
 }
+/// A borrowed column from an event batch with checked access to its stored shape.
 pub struct Column<'a> {
     values: ColumnValues<'a>,
 }

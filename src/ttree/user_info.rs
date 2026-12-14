@@ -267,7 +267,7 @@ impl<'a> UserInfoEntry<'a> {
         Rc::ptr_eq(&self.info.data, &other.info.data) && self.link().target == other.link().target
     }
 
-    /// Return the generic codec value. String collections have separate borrowed views.
+    /// Return the generic codec value. Use [`collection`](Self::collection) for maps and lists.
     pub fn object(self) -> ObjectAvailability<'a> {
         let target = self.target();
         match &target.value {
@@ -290,6 +290,7 @@ pub enum ObjectAvailability<'a> {
     Unavailable(UnavailableUserObject<'a>),
 }
 
+/// Metadata for a UserInfo target without a generic decoded record.
 #[derive(Clone, Copy)]
 pub struct UnavailableUserObject<'a> {
     info: &'a UserInfo,

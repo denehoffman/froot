@@ -5,9 +5,10 @@
 pub(crate) mod binding;
 pub(crate) mod declaration;
 use crate::io::ByteSource;
+pub use crate::value::LoadedObject;
 use crate::{
     DecoderRegistry, Directory, EncoderRegistry, Error, ErrorKind, FieldHandle, KeyDescriptor,
-    LoadedObject, MemoryBudget,
+    MemoryBudget,
 };
 use binding::BoundObject;
 pub use binding::UserInfoProperties;

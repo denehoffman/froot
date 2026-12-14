@@ -19,6 +19,7 @@ pub struct ObjectMemberVersion {
     pub version: u16,
 }
 
+/// The requested on-disk organization of an encoded object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeTransport {
     Objectwise,
@@ -40,6 +41,7 @@ impl EncoderCapabilities {
         split: false,
     };
 }
+/// The byte count and class-version prefix emitted for an encoded body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncoderFraming {
     Counted,
@@ -91,6 +93,7 @@ impl std::fmt::Debug for TargetClass {
             .finish()
     }
 }
+/// The output class, stage and affected entries for an encoding error.
 #[derive(Debug, Clone)]
 pub struct EncodeErrorContext {
     pub target: TargetClass,
@@ -447,6 +450,7 @@ impl EncoderRegistry {
     }
 }
 
+/// Target declaration and shared resources available to an encoder factory.
 pub struct EncodeRequest<'a> {
     target: TargetClass,
     registry: &'a EncoderRegistry,
@@ -684,6 +688,7 @@ struct PreparedChild {
     encoder: PreparedEncoder,
     field: FieldHandle,
 }
+/// An encoder bound to an exact output class, version and input schema.
 #[derive(Clone)]
 pub struct PreparedEncoder {
     data: Rc<PreparedData>,

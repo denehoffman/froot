@@ -1,4 +1,12 @@
-//! Metadata discovery and reads for RNTuples embedded in ROOT files.
+//! RNTuple fields, attributes, projections, skims and writers.
+//!
+//! Start with [`RNTuple::field`], [`RNTuple::rows`] or [`RNTuple::batches`].
+//! Use [`create_rntuple`](crate::PathWriter::create_rntuple) to write selected rows.
+
+pub use crate::writer::{
+    RNTupleFieldTarget, RNTupleHandle, RNTupleInput, RNTupleSkim, RNTupleVariantTag,
+    RNTupleWriteField, RNTupleWriteOptions, RNTupleWriteTarget, RNTupleWriter,
+};
 
 mod attributes;
 mod columns;
@@ -60,6 +68,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '.' | ' ' | '\\' | '/'))
 }
 
+/// Operations supported for an RNTuple in the opened file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RNTupleCapabilities {
     pub discover: bool,
@@ -151,6 +160,7 @@ impl RNTupleColumnId {
     }
 }
 
+/// The structural role recorded for a field in the RNTuple descriptor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RNTupleFieldRole {
     #[default]

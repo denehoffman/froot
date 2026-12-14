@@ -1,5 +1,40 @@
 # Developer notes
 
+## Where to make a change
+
+Start with the [runnable skim](../examples/skim.rs). It follows one entry
+from `open` to `finish`. The [crate root](../src/lib.rs) groups the public
+names and keeps direct imports available. The [architecture decision](adr/0001-shared-model-and-extension-seams.md)
+explains which interfaces callers can extend.
+
+1. [Storage](../src/io.rs) supplies positional reads. The [container](../src/container.rs)
+   resolves directories, keys and cycles. A named object goes through
+   [objects](../src/objects.rs), which owns its payload independently of the key.
+2. [TTree](../src/ttree.rs) and [RNTuple](../src/rntuple.rs) discover
+   their own layouts. A projection binds requested fields and any required
+   counters. The [schema](../src/schema.rs) preserves names, shapes and
+   the information a skim needs to reconstruct branches.
+3. A prepared reader loads baskets or pages into [event batches](../src/batch.rs).
+   [Rows](../src/everyday.rs) borrow from these validated values. Add
+   application-specific Rust views through [mapping](../src/mapping.rs).
+4. [PathWriter](../src/writer/path.rs) manages staging and publication.
+   [MultiFileWriter](../src/writer/multi.rs) coordinates keys and shared
+   declarations. The [classic writer plan](../src/writer/plan.rs) selects
+   an output mode once. [Mixed trees](../src/writer/counted/skim.rs) prepare
+   each branch and validate a row or column batch before accepting it.
+   [RNTuple output](../src/writer/rntuple.rs) owns its separate page layout.
+
+| Change | Implementation and evidence |
+| --- | --- |
+| New object class | Start with [decoders](../src/decoder.rs) and [encoders](../src/encoder.rs). Use [conventional records](../tests/conventional_records.rs) for ordinary layouts. A registered unsplit object should work through [branch preparation](../src/encoder/branch.rs) without adding a schema variant. |
+| Historical class version | Match the stored class version and dictionary in [TTree layouts](../src/ttree/layout.rs) or [histogram layouts](../src/objects/histogram/layouts.rs). Add a producer fixture and a mismatched-layout test. |
+| UserInfo collection | Preserve link positions and options in the [collection reader](../src/ttree/user_info/collections.rs) and [copy writer](../src/writer/user_info/collections.rs). Keep convenience views in [strings](../src/ttree/user_info/strings.rs). Verify shared and equal-but-distinct targets. |
+| New output layout | Check the plan, size estimate, empty output and failed append. Add an independent ROOT readback to the [fixture verifier](../tests/fixtures/qualify.py). |
+
+Retain the file's [memory budget](../src/resources.rs) when constructing
+owned buffers and batches. Tests should exercise public interfaces and
+confirm that a failed operation leaves prior accepted data usable.
+
 ## Build and test
 
 Rust 1.88 is the minimum supported compiler. The qualified target is

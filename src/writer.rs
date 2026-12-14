@@ -189,11 +189,13 @@ fn check_supplied_durability(durability: Durability, has_file_sync: bool) -> Res
         )),
     }
 }
+/// Whether a writer can accept more input or has entered a terminal failure state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriterState {
     Open,
     Failed,
 }
+/// The last output milestone reached by a writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteStage {
     Untouched,
@@ -202,6 +204,7 @@ pub enum WriteStage {
     Flushed,
     FileSynced,
 }
+/// How far the writer got, including accepted entries and the known output extent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteProgress {
     pub stage: WriteStage,
@@ -256,6 +259,7 @@ impl From<Error> for WriteError {
         }
     }
 }
+/// A write error with its destination and the last confirmed progress.
 pub struct WriteFailure<W> {
     pub destination: W,
     pub error: WriteError,
@@ -269,6 +273,7 @@ impl<W> fmt::Debug for WriteFailure<W> {
             .finish_non_exhaustive()
     }
 }
+/// The finalized destination, output schema, entry count and achieved durability.
 pub struct Finished<W> {
     pub destination: W,
     pub entries: u64,
@@ -277,6 +282,7 @@ pub struct Finished<W> {
     pub schema: crate::Schema,
     pub file_version: u32,
 }
+/// The recovered destination and progress when writing stops before publication.
 pub struct Aborted<W> {
     pub destination: W,
     pub progress: WriteProgress,
