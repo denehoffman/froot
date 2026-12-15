@@ -65,21 +65,33 @@ impl<W: Write + Seek> Encoder<'_, W> {
         self.u8(0)?;
         Ok((at, (at - self.base + 2) as u32))
     }
-    pub fn tobject(&mut self) -> io::Result<()> {
+    pub fn tobject(&mut self, unique_id: u32, bits: u32) -> io::Result<()> {
         self.u16(1)?;
-        self.u32(0)?;
-        self.u32(0)
+        self.u32(unique_id)?;
+        self.u32(bits)
     }
     pub fn named(&mut self, name: &[u8], title: &[u8]) -> io::Result<()> {
+        self.named_with_status(name, title, 0, 0)
+    }
+    pub fn named_with_status(
+        &mut self,
+        name: &[u8],
+        title: &[u8],
+        unique_id: u32,
+        bits: u32,
+    ) -> io::Result<()> {
         let frame = self.begin_frame(1)?;
-        self.tobject()?;
+        self.tobject(unique_id, bits)?;
         self.string(name)?;
         self.string(title)?;
         self.end_frame(frame)
     }
     pub fn array(&mut self, count: usize) -> io::Result<u64> {
+        self.array_with_bits(count, 0)
+    }
+    pub fn array_with_bits(&mut self, count: usize, bits: u32) -> io::Result<u64> {
         let frame = self.begin_frame(3)?;
-        self.tobject()?;
+        self.tobject(0, bits)?;
         self.string(b"")?;
         self.u32(count as u32)?;
         self.u32(0)?;

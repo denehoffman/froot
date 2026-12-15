@@ -88,7 +88,8 @@ python3 -B tests/fixtures/qualify.py --output /tmp/froot-root-corpus.json
 
 The path writer check includes schema-based TTree and RNTuple skims,
 mixed object branches, UserInfo aliases, directories, named objects and
-historical trees and histograms. To rerun just these checks use
+historical trees and [histograms](../tests/fixtures/histogram/README.md#historical-releases).
+To rerun just these checks use
 `python3 -B tests/fixtures/path_writer/verify.py --skims` in the pinned shell.
 
 Each fixture directory documents how to regenerate or verify its own

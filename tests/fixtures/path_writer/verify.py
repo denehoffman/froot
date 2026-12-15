@@ -47,6 +47,7 @@ def verify_skims():
         ("path_writer/verify_directory.C", "directory-skim.root"),
         ("path_writer/verify_objects.C", "typed-objects.root"),
         ("histogram/verify.C", "histograms.root"),
+        ("histogram/verify_historical.C", None),
         ("ttree_legacy/verify_historical.C", None),
     )
     with tempfile.TemporaryDirectory(prefix="froot-skims-") as directory:

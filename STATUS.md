@@ -112,6 +112,13 @@ ROOT 6.40.00 read back the original files and the froot skims, including
 mixed physics branches, a UserInfo map, and weighted `TH1D` histograms.
 [Reproduction instructions](tests/fixtures/ttree_legacy/README.md)
 
+The dense histogram checks cover 108 objects in seven files from ROOT
+5.34.38, 6.08.06, 6.12.06, 6.16.00, 6.24.04 and 6.32.20. Both 6.24.04
+files exercise all 15 native classes, one with zlib and one uncompressed.
+The original producer releases and ROOT 6.40.04 independently compared
+each froot copy with its source, including flow bins, errors and statistics.
+[Histogram fixtures](tests/fixtures/histogram/README.md#historical-releases)
+
 The default codec profile supports 64-bit x86 and Arm on Linux, macOS, and
 Windows. The Linux suite passed with all codecs and with codecs disabled.
 Windows x86-64 GNU and Apple Silicon cross-checks passed with zlib and LZ4.

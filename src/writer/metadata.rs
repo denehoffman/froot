@@ -100,27 +100,54 @@ impl Profile {
     }
 }
 
+// Without a TTree, older readers should not have to resolve modern
+// TBranch, TLeaf or ROOT::TIOFeatures declarations just to open a file.
+pub(super) fn object_classes() -> impl Iterator<Item = &'static Class> + Clone {
+    CLASSES.iter().filter(|class| {
+        matches!(
+            class.name,
+            b"TNamed"
+                | b"TObject"
+                | b"TList"
+                | b"TSeqCollection"
+                | b"TCollection"
+                | b"TAttLine"
+                | b"TAttFill"
+                | b"TAttMarker"
+                | b"TString"
+                | b"TObjArray"
+        )
+    })
+}
+
 pub(super) fn emit_classes<'a, W: Write + Seek>(
     e: &mut Encoder<'_, W>,
     classes: impl Iterator<Item = &'a Class> + Clone,
 ) -> io::Result<()> {
+    // The histogram compatibility profile also covers the enclosing
+    // StreamerInfo list. Preserve existing output for other profiles.
+    let bits = if classes.clone().any(|class| class.name == b"TH1") {
+        crate::wire::K_NOT_DELETED
+    } else {
+        0
+    };
     let list = e.begin_frame(5)?;
-    e.tobject()?;
+    e.tobject(0, bits)?;
     e.string(b"")?;
     e.u32(classes.clone().count() as u32)?;
     for class in classes {
         let (object, _) = e.object(b"TStreamerInfo")?;
         let info = e.begin_frame(10)?;
-        e.named(class.name, b"")?;
+        e.named_with_status(class.name, b"", 0, bits)?;
         e.u32(class.checksum)?;
         e.u32(class.version)?;
         let (elements_object, _) = e.object(b"TObjArray")?;
-        let elements = e.array(class.elements.len())?;
+        let elements = e.array_with_bits(class.elements.len(), bits)?;
         for el in class.elements {
             let (object, _) = e.object(el.kind)?;
             let derived = e.begin_frame(el.version)?;
             let base = e.begin_frame(4)?;
-            e.named(el.name, el.title)?;
+            e.named_with_status(el.name, el.title, 0, bits)?;
             e.u32(el.type_code)?;
             e.u32(el.size)?;
             e.u32(el.array_len)?;

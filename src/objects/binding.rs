@@ -8,8 +8,8 @@ use crate::{
 };
 use std::io::{self, Seek, Write};
 
-// ROOT derives these two flags from the lifetime of the new object.
-pub(crate) const LIFETIME_BITS: u32 = (1 << 24) | (1 << 25);
+// Never inherit lifetime flags from the source object.
+pub(crate) const LIFETIME_BITS: u32 = (1 << 24) | crate::wire::K_NOT_DELETED;
 
 /// Persisted TObject properties for a named object, list or UserInfo entry.
 #[derive(Clone, Copy, Default)]
@@ -301,7 +301,5 @@ pub(crate) fn tobject<W: Write + Seek>(
     e: &mut Encoder<'_, W>,
     properties: UserInfoProperties,
 ) -> io::Result<()> {
-    e.u16(1)?;
-    e.u32(properties.unique_id)?;
-    e.u32(properties.status_bits)
+    e.tobject(properties.unique_id, properties.status_bits)
 }

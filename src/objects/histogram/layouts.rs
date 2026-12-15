@@ -1,6 +1,6 @@
 use crate::PrimitiveType::{Bool, F32, F64, I16, I32, U16};
 use crate::objects::declaration::{Class, Counter, Element};
-use crate::{SourceClass, SourceCounter};
+use crate::{SourceCatalog, SourceClass, SourceCounter};
 
 use super::{Dimension, Histogram};
 
@@ -8,6 +8,7 @@ use super::{Dimension, Histogram};
 // histogram base and its native bin type selects the TArray base.
 pub(super) trait Specification {
     const DECLARATION: &'static Class;
+    const TH1_V7_CHECKSUM: Option<u32> = None;
 }
 
 pub(super) trait Storage: Copy + Default {
@@ -129,7 +130,7 @@ const BASE_2: Element = base(&TH2, b"2-Dim histogram base class", 1008);
 const BASE_3: Element = base(&TH3, b"3-Dim histogram base class", 1040);
 
 macro_rules! histogram {
-    ($name:ident, $ty:ty, $dim:literal, $base:ident, $version:literal, $checksum:literal) => {
+    ($name:ident, $ty:ty, $dim:literal, $base:ident, $version:literal, $checksum:literal $(, $old:literal)?) => {
         #[doc = concat!("ROOT ", stringify!($dim), "D [histogram](Histogram) with native `", stringify!($ty), "` bins.")]
         pub type $name = Histogram<$ty, $dim>;
 
@@ -138,28 +139,31 @@ macro_rules! histogram {
                 stringify!($name).as_bytes(), $version, $checksum,
                 &[$base, <$ty as Storage>::BASE],
             );
+            $(const TH1_V7_CHECKSUM: Option<u32> = Some($old);)?
         }
     };
 }
 
-histogram!(TH1C, i8, 1, BASE_1, 3, 0x36f6e4ad);
-histogram!(TH1S, i16, 1, BASE_1, 3, 0x8c4d9dcb);
-histogram!(TH1I, i32, 1, BASE_1, 3, 0x627564f6);
+// The optional final checksum identifies the storage class over TH1 v7.
+// See tests/fixtures/histogram for the producer matrix. L only has v0.
+histogram!(TH1C, i8, 1, BASE_1, 3, 0x36f6e4ad, 0x2d7e0eec);
+histogram!(TH1S, i16, 1, BASE_1, 3, 0x8c4d9dcb, 0x82d4c80a);
+histogram!(TH1I, i32, 1, BASE_1, 3, 0x627564f6, 0x58fc8f35);
 histogram!(TH1L, i64, 1, BASE_1, 0, 0xe7618979);
-histogram!(TH1F, f32, 1, BASE_1, 3, 0xe2939644);
-histogram!(TH1D, f64, 1, BASE_1, 3, 0xf9b1569f);
-histogram!(TH2C, i8, 2, BASE_2, 4, 0xbd0010fe);
-histogram!(TH2S, i16, 2, BASE_2, 4, 0x1256ca1c);
-histogram!(TH2I, i32, 2, BASE_2, 4, 0xe87e9147);
+histogram!(TH1F, f32, 1, BASE_1, 3, 0xe2939644, 0xd91ac083);
+histogram!(TH1D, f64, 1, BASE_1, 3, 0xf9b1569f, 0xf03880de);
+histogram!(TH2C, i8, 2, BASE_2, 4, 0xbd0010fe, 0x0715e683);
+histogram!(TH2S, i16, 2, BASE_2, 4, 0x1256ca1c, 0x5c6c9fa1);
+histogram!(TH2I, i32, 2, BASE_2, 4, 0xe87e9147, 0x329466cc);
 histogram!(TH2L, i64, 2, BASE_2, 0, 0x9db41852);
-histogram!(TH2F, f32, 2, BASE_2, 4, 0x689cc295);
-histogram!(TH2D, f64, 2, BASE_2, 4, 0x7fba82f0);
-histogram!(TH3C, i8, 3, BASE_3, 4, 0xa1ff8d94);
-histogram!(TH3S, i16, 3, BASE_3, 4, 0xf75646b2);
-histogram!(TH3I, i32, 3, BASE_3, 4, 0xcd7e0ddd);
+histogram!(TH2F, f32, 2, BASE_2, 4, 0x689cc295, 0xb2b2981a);
+histogram!(TH2D, f64, 2, BASE_2, 4, 0x7fba82f0, 0xc9d05875);
+histogram!(TH3C, i8, 3, BASE_3, 4, 0xa1ff8d94, 0xa2300749);
+histogram!(TH3S, i16, 3, BASE_3, 4, 0xf75646b2, 0xf786c067);
+histogram!(TH3I, i32, 3, BASE_3, 4, 0xcd7e0ddd, 0xcdae8792);
 histogram!(TH3L, i64, 3, BASE_3, 0, 0xaaaf7998);
-histogram!(TH3F, f32, 3, BASE_3, 4, 0x4d9c3f2b);
-histogram!(TH3D, f64, 3, BASE_3, 4, 0x64b9ff86);
+histogram!(TH3F, f32, 3, BASE_3, 4, 0x4d9c3f2b, 0x4dccb8e0);
+histogram!(TH3D, f64, 3, BASE_3, 4, 0x64b9ff86, 0x64ea793b);
 
 static TH1: Class = Class::new(
     b"TH1",
@@ -226,25 +230,23 @@ const SUM_Y: Element = Element::scalar(b"fTsumwy", b"Total Sum of weight*Y", F64
 const SUM_Y2: Element = Element::scalar(b"fTsumwy2", b"Total Sum of weight*Y*Y", F64);
 const SUM_XY: Element = Element::scalar(b"fTsumwxy", b"Total Sum of weight*X*Y", F64);
 
-static TH2: Class = Class::new(
-    b"TH2",
-    5,
-    0x0182347f,
-    &[
-        BASE_1,
+static TH2: Class = Class::new(b"TH2", 5, 0x0182347f, &th2_fields(BASE_1));
+
+const fn th2_fields(th1: Element) -> [Element; 5] {
+    [
+        th1,
         Element::scalar(b"fScalefactor", b"Scale factor", F64),
         SUM_Y,
         SUM_Y2,
         SUM_XY,
-    ],
-);
+    ]
+}
 
-static TH3: Class = Class::new(
-    b"TH3",
-    6,
-    0x42d2445f,
-    &[
-        BASE_1,
+static TH3: Class = Class::new(b"TH3", 6, 0x42d2445f, &th3_fields(BASE_1));
+
+const fn th3_fields(th1: Element) -> [Element; 9] {
+    [
+        th1,
         Element::base(b"TAtt3D", b"3D attributes", 1, 0x757a, 8),
         SUM_Y,
         SUM_Y2,
@@ -253,8 +255,8 @@ static TH3: Class = Class::new(
         Element::scalar(b"fTsumwz2", b"Total Sum of weight*Z*Z", F64),
         Element::scalar(b"fTsumwxz", b"Total Sum of weight*X*Z", F64),
         Element::scalar(b"fTsumwyz", b"Total Sum of weight*Y*Z", F64),
-    ],
-);
+    ]
+}
 
 static T_ATT_3D: Class = Class::new(b"TAtt3D", 1, 0x757a, &[]);
 
@@ -337,24 +339,14 @@ pub(super) fn declarations(
         .try_for_each(visit)
 }
 
-// The same TH1D v2 was written with both TH1 v7 and v8. Select the
-// serialized base from the dictionary, never from the producer release.
-static OLD_TH1D: Class = Class::new(
-    b"TH1D",
-    2,
-    0xf03880de,
-    &[
-        Element::base(b"TH1", b"1-Dim histogram base class", 7, 0x3f5eb8a3, 0),
-        f64::BASE,
-    ],
-);
-
-/// A histogram class version can occur with different base dictionaries.
-/// Resolve both before processing any bin payload.
+// The same concrete class version can have two different chains of base
+// classes. These are the versions and checksums in the stored StreamerInfo,
+// independent of the file header (a file can contain several versions).
 #[derive(Clone, Copy)]
 pub(super) struct Base {
-    pub version: u16,
-    pub stat_overflows: bool,
+    pub th1: u16,
+    pub wrapper: Option<u16>,
+    pub marker: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -388,50 +380,88 @@ fn predecessor(
 }
 
 impl Layouts {
-    pub(super) fn qualify(
-        catalog: &crate::SourceCatalog,
-        class: &Class,
-        dimension: usize,
-    ) -> Option<Self> {
-        let matches = |class: &Class, version| {
-            catalog
-                .resolve(class.name, Some(version))
-                .is_ok_and(|source| qualified(&source, class))
-        };
-        match dimension {
-            1 => {}
-            2 if matches(&TH2, 5) => {}
-            3 if matches(&TH3, 6) && matches(&T_ATT_3D, 1) => {}
-            _ => return None,
-        }
+    pub(super) fn qualify<T: Storage, const D: usize>(catalog: &SourceCatalog) -> Option<Self>
+    where
+        Histogram<T, D>: Specification,
+    {
+        let class = Histogram::<T, D>::DECLARATION;
+        let old_checksum = Histogram::<T, D>::TH1_V7_CHECKSUM;
         let base7 = predecessor(&TH1, 7, 0x3f5eb8a3, b"fStatOverflows")?;
         let axis9 = predecessor(&T_AXIS, 9, 0xd9b23b36, b"fModLabs")?;
-        let legacy = class.name == b"TH1D";
-        let old = (legacy && matches(&base7, 7)).then_some(Base {
-            version: 7,
-            stat_overflows: false,
-        });
-        let current = matches(&TH1, 8).then_some(Base {
-            version: 8,
-            stat_overflows: true,
-        });
+
+        let matches = |class: &Class| {
+            qualified(
+                catalog,
+                class.name,
+                class.version as u16,
+                class.checksum,
+                class.elements,
+            )
+        };
+        if D == 3 {
+            matches(&T_ATT_3D)?;
+        }
+
+        // ROOT 6.12 and 6.16 use identical outer versions and the same
+        // TH2 v4 / TH3 v5, but the TH1 v7 -> v8 change affects every
+        // checksum in the chain. Qualify each complete chain together.
+        let resolve = |version: u16, checksum: Option<u32>, th1: &Class| {
+            let checksum = checksum?;
+            let marker = matches(th1)?
+                .members()
+                .find(|m| m.name == b"TAttMarker")?
+                .base_version?;
+            let first = base(th1, b"", 0);
+            let current = u32::from(version) == class.version;
+            let (parent, wrapper) = match D {
+                1 => (first, None),
+                2 => {
+                    let v = if current { 5 } else { 4 };
+                    let hash = if th1.version == 7 {
+                        0x8b2d4de4
+                    } else {
+                        TH2.checksum
+                    };
+                    qualified(catalog, TH2.name, v, hash, &th2_fields(first))?;
+                    (Element::base(TH2.name, b"", v, hash, 0), Some(v))
+                }
+                3 => {
+                    let v = if current { 6 } else { 5 };
+                    let hash = if th1.version == 7 {
+                        0xc91f73f4
+                    } else {
+                        TH3.checksum
+                    };
+                    qualified(catalog, TH3.name, v, hash, &th3_fields(first))?;
+                    (Element::base(TH3.name, b"", v, hash, 0), Some(v))
+                }
+                _ => return None,
+            };
+            qualified(catalog, class.name, version, checksum, &[parent, T::BASE])?;
+            Some(Base {
+                th1: th1.version as u16,
+                wrapper,
+                marker,
+            })
+        };
+        let previous = if D == 1 { 2 } else { 3 };
         let histograms = [
-            (1, &OLD_TH1D, old),
-            (2, &OLD_TH1D, old),
-            (2, class, current.filter(|_| legacy)),
-            (class.version as u16, class, current),
+            (1, old_checksum.filter(|_| D == 1), &base7),
+            (previous, old_checksum, &base7),
+            (previous, old_checksum.map(|_| class.checksum), &TH1),
+            (class.version as u16, Some(class.checksum), &TH1),
         ]
-        .map(|(version, class, base)| (version, base.filter(|_| matches(class, version))));
+        .map(|(version, checksum, th1)| (version, resolve(version, checksum, th1)));
         let axes = [
             (
                 9,
-                matches(&axis9, 9).then_some(Axis {
+                matches(&axis9).map(|_| Axis {
                     modified_labels: false,
                 }),
             ),
             (
                 10,
-                matches(&T_AXIS, 10).then_some(Axis {
+                matches(&T_AXIS).map(|_| Axis {
                     modified_labels: true,
                 }),
             ),
@@ -454,33 +484,42 @@ impl Layouts {
     }
 }
 
-fn qualified(source: &SourceClass, class: &Class) -> bool {
+fn qualified(
+    catalog: &SourceCatalog,
+    name: &[u8],
+    version: u16,
+    checksum: u32,
+    fields: &[Element],
+) -> Option<SourceClass> {
+    let source = catalog.resolve(name, Some(version)).ok()?;
     let members = source.members();
-    source.checksum() == Some(class.checksum)
-        && members.len() == class.elements.len()
-        && members.zip(class.elements).all(|(member, expected)| {
-            member.name == expected.name
-                && member.streamer_kind == expected.kind
-                && member.matches_type_name(expected.type_name)
-                && member.type_code == expected.type_code
-                && member.array_len == expected.array_len
-                && member.array_dim == expected.array_dim
-                && (member.base_version.map(u32::from) == expected.base_version
-                    || (class.name == b"TH1"
-                        && member.name == b"TAttMarker"
-                        && member.base_version == Some(2)))
-                && member.base_checksum == expected.base_version.map(|_| expected.max_index[1])
-                && member.counter
-                    == expected.counter.as_ref().map(|counter| SourceCounter {
-                        version: if class.name == b"TH1" {
-                            class.version
-                        } else {
-                            counter.version
-                        },
-                        name: counter.name,
-                        class: counter.class,
-                    })
-        })
+    if source.checksum() != Some(checksum) || members.len() != fields.len() {
+        return None;
+    }
+    let valid = members.zip(fields).all(|(member, expected)| {
+        member.name == expected.name
+            && member.streamer_kind == expected.kind
+            && member.matches_type_name(expected.type_name)
+            && member.type_code == expected.type_code
+            && member.array_len == expected.array_len
+            && member.array_dim == expected.array_dim
+            && (member.base_version.map(u32::from) == expected.base_version
+                || (name == b"TH1"
+                    && member.name == b"TAttMarker"
+                    && member.base_version == Some(2)))
+            && member.base_checksum == expected.base_version.map(|_| expected.max_index[1])
+            && member.counter
+                == expected.counter.as_ref().map(|counter| SourceCounter {
+                    version: if name == b"TH1" {
+                        u32::from(version)
+                    } else {
+                        counter.version
+                    },
+                    name: counter.name,
+                    class: counter.class,
+                })
+    });
+    valid.then_some(source)
 }
 
 const NAMED: Element = {

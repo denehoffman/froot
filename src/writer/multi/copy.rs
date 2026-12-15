@@ -124,11 +124,21 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             *slots.next().expect("counted declarations") = Some(class);
             Ok(())
         })?;
-        let catalogue = declarations(
-            &self.budget,
-            self.declarations.classes.as_slice(),
-            classes.as_slice().iter().flatten().copied(),
-        )?;
+        let incoming = classes.as_slice().iter().flatten().copied();
+        // The first standalone key can replace the initial tree profile.
+        // A subsequent dataset adds its full declarations when registered.
+        let catalogue = if self.target_count == 0
+            && self.ntuple_count == 0
+            && self.written_classes().next().is_none()
+        {
+            declarations(
+                &self.budget,
+                &[],
+                metadata::object_classes().chain(incoming),
+            )?
+        } else {
+            declarations(&self.budget, self.declarations.classes.as_slice(), incoming)?
+        };
         let offset = self.extent;
         let decoded = object
             .size()

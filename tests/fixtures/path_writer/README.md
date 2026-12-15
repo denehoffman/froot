@@ -27,7 +27,7 @@ The Linux Rust suite also runs filesystem race and error injection tests.
 
 ## Verify skims and object output
 
-The standard `--verify` command runs all seven ROOT readback macros. Run
+The standard `--verify` command runs all eight ROOT readback macros. Run
 just these checks from the repository root in the pinned shell with
 
 ```sh
@@ -36,6 +36,7 @@ python3 -B tests/fixtures/path_writer/verify.py --skims
 
 This creates fresh TTree, RNTuple, directory, histogram and historical
 outputs in temporary storage. The mixed-tree checks also compare
-UserInfo pointer identity and options. To keep outputs for inspection,
-set `FROOT_SKIM_OUTPUT` to an existing scratch directory and run
-`cargo test --locked --test path_writer` directly.
+UserInfo pointer identity and options. The [histogram checks](../histogram/README.md)
+compare historical files with fresh copies. To keep the skims and historical
+copies for inspection, set `FROOT_SKIM_OUTPUT` to an existing scratch directory
+and run `cargo test --locked --test path_writer --test histogram` directly.

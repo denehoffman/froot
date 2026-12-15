@@ -3,6 +3,10 @@ use crate::compression::StoredExtent;
 use crate::{BudgetBuffer, Error, ErrorKind};
 pub(crate) use encode::{Counter, Encoder};
 
+// Older ROOT readers take kNotDeleted from the stream when adding objects
+// to lists. Unlike kIsOnHeap, it must be set for every live list member.
+pub(crate) const K_NOT_DELETED: u32 = 1 << 25;
+
 #[derive(Clone)]
 pub(crate) struct Wire<'a> {
     pub bytes: &'a [u8],

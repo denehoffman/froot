@@ -1,42 +1,7 @@
+#include "compare.h"
 #include <TFile.h>
-#include <TH1.h>
-#include <TH2.h>
-#include <TH3.h>
 #include <TROOT.h>
-#undef NDEBUG
-#include <cassert>
-#include <cmath>
 #include <string_view>
-
-template <class H>
-void compare(TDirectory *original, TDirectory *copy) {
-    auto *a = original->Get<H>(H::Class_Name());
-    auto *b = copy->Get<H>(H::Class_Name());
-    assert(a && b && a->IsA() == b->IsA());
-    assert(a->GetNcells() == b->GetNcells());
-    assert(a->GetEntries() == b->GetEntries());
-    assert(a->GetSumw2N() == b->GetSumw2N());
-    for (int i = 0; i < a->GetNcells(); ++i) {
-        // Compare native arrays so that integer values above 2^53 stay exact.
-        assert(a->GetArray()[i] == b->GetArray()[i]);
-        assert(a->GetBinError(i) == b->GetBinError(i));
-    }
-    double left[TH1::kNstat] = {}, right[TH1::kNstat] = {};
-    a->GetStats(left);
-    b->GetStats(right);
-    for (int i = 0; i < TH1::kNstat; ++i)
-        assert(left[i] == right[i]);
-    auto axis = [](TAxis *x, TAxis *y) {
-        assert(x->GetNbins() == y->GetNbins());
-        assert(std::string_view(x->GetTitle()) == y->GetTitle());
-        assert(x->GetXbins()->GetSize() == y->GetXbins()->GetSize());
-        for (int i = 1; i <= x->GetNbins() + 1; ++i)
-            assert(x->GetBinLowEdge(i) == y->GetBinLowEdge(i));
-    };
-    axis(a->GetXaxis(), b->GetXaxis());
-    axis(a->GetYaxis(), b->GetYaxis());
-    axis(a->GetZaxis(), b->GetZaxis());
-}
 
 void verify(const char *path, const char *fixture = "tests/fixtures/histogram/histograms.root") {
     assert(gROOT->GetVersionInt() == 64004);
@@ -47,24 +12,7 @@ void verify(const char *path, const char *fixture = "tests/fixtures/histogram/hi
     TFile input(fixture);
     auto *original = input.GetDirectory("plots");
     assert(original);
-    compare<TH1C>(original, plots);
-    compare<TH1S>(original, plots);
-    compare<TH1I>(original, plots);
-    compare<TH1L>(original, plots);
-    compare<TH1F>(original, plots);
-    compare<TH1D>(original, plots);
-    compare<TH2C>(original, plots);
-    compare<TH2S>(original, plots);
-    compare<TH2I>(original, plots);
-    compare<TH2L>(original, plots);
-    compare<TH2F>(original, plots);
-    compare<TH2D>(original, plots);
-    compare<TH3C>(original, plots);
-    compare<TH3S>(original, plots);
-    compare<TH3I>(original, plots);
-    compare<TH3L>(original, plots);
-    compare<TH3F>(original, plots);
-    compare<TH3D>(original, plots);
+    compare_spectra(original, plots, true);
 
     auto *matrix = plots->Get<TH2F>("matrix");
     assert(matrix && matrix->GetSumw2N() == 16);

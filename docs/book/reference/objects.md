@@ -18,13 +18,18 @@ Both `froot` and `froot::objects` export the ROOT names. The earlier
 The requested histogram class must match the key. Contents retain their
 native precision. Edges, statistics, and stored squared errors use `f64`.
 The reader checks the class and base dictionaries against the serialized
-frames. The [ROOT 6.40.04 fixtures](../../../tests/fixtures/histogram/README.md)
-cover version 3 for one axis and version 4 for two and three axes, except
-the `L` classes, which use version 0. Output uses `TH1` v8, `TAxis` v10
-and, where applicable, `TH2` v5 or `TH3` v6.
+frames. The [historical fixtures](../../../tests/fixtures/histogram/README.md#historical-releases)
+cover all 15 `C`, `S`, `I`, `F` and `D` classes in ROOT 5.34.38, 6.08.06,
+6.12.06, 6.16.00 and 6.24.04. The 6.24.04 tests include both uncompressed
+and zlib files. ROOT 6.32.20 and 6.40.04 also cover the three `L` classes.
+Enable `zlib` to read the compressed class dictionaries in the three
+oldest fixtures. The default features include it.
 
-The reader also accepts [historical `TH1D` layouts](../../../tests/fixtures/ttree_legacy/README.md)
-v1 and v2, including both the v7 and v8 `TH1` bases found with `TH1D` v2.
+Copying writes the current layout even when the input uses an earlier one.
+Output uses `TH1` v8, `TAxis` v10 and, where applicable, `TH2` v5 or `TH3`
+v6. The concrete classes use v3 for one axis and v4 for two or three axes.
+The `L` classes use v0 in every dimension.
+
 Older histograms without a per-object overflow policy inherit ROOT's global
 setting. Copying preserves uniform or variable axes, titles, statistics,
 drawing properties and flow cells. Fill buffers, attached functions and

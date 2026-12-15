@@ -24,25 +24,15 @@ impl<T, const D: usize> Histogram<T, D> {
             .ok_or_else(|| object.unsupported("unqualified histogram frame version"))?;
         // The outer class stores one histogram base followed by its TArray.
         // TH2 and TH3 each wrap a TH1 and have distinct statistics suffixes.
-        let mut wrapper = match D {
-            1 => None,
-            2 => Some(object.frame(5)?),
-            3 => Some(object.frame(6)?),
-            _ => unreachable!("qualified dimension"),
-        };
-        let mut base = wrapper
-            .as_mut()
-            .unwrap_or(&mut object)
-            .frame(layout.version)?;
+        let mut wrapper = layout
+            .wrapper
+            .map(|version| object.frame(version))
+            .transpose()?;
+        let mut base = wrapper.as_mut().unwrap_or(&mut object).frame(layout.th1)?;
         let named = Name::read(&mut base, budget)?;
         let line = read_frame(&mut base, 2)?;
         let fill = read_frame(&mut base, 2)?;
-        let (marker_version, mut marker_frame) = base.frame_any()?;
-        if !matches!(marker_version, 2 | 3) {
-            return Err(marker_frame.unsupported("TAttMarker version in histogram"));
-        }
-        let marker = marker_frame.take(8)?.try_into().unwrap();
-        marker_frame.finish()?;
+        let marker = read_frame(&mut base, layout.marker)?;
         let cells = base.count()?;
         if cells == 0
             || cells
@@ -79,11 +69,7 @@ impl<T, const D: usize> Histogram<T, D> {
         }
         let error_option = base.u32()?;
         // TH1 v7 uses the global policy. kNeutral preserves that behavior in v8.
-        let stat_overflows = if layout.stat_overflows {
-            base.u32()?
-        } else {
-            2
-        };
+        let stat_overflows = if layout.th1 >= 8 { base.u32()? } else { 2 };
         if error_option > 2 || stat_overflows > 2 {
             return Err(base.unsupported("histogram error or overflow statistics mode"));
         }
@@ -201,11 +187,12 @@ impl Name {
     }
 
     fn write<W: Write + Seek>(&self, encoder: &mut Encoder<'_, W>) -> io::Result<()> {
-        let start = encoder.begin_frame(1)?;
-        binding::tobject(encoder, self.properties)?;
-        encoder.string(self.name.as_slice())?;
-        encoder.string(self.title.as_slice())?;
-        encoder.end_frame(start)
+        encoder.named_with_status(
+            self.name.as_slice(),
+            self.title.as_slice(),
+            self.properties.unique_id,
+            self.properties.status_bits | crate::wire::K_NOT_DELETED,
+        )
     }
 }
 
@@ -430,8 +417,7 @@ where
                 0,
             )
         };
-        let layouts =
-            Layouts::qualify(&catalog, Self::DECLARATION, D).ok_or_else(dictionary_error)?;
+        let layouts = Layouts::qualify::<T, D>(&catalog).ok_or_else(dictionary_error)?;
         drop(catalog);
         let payload = directory.named_object_payload(key, Self::CLASS)?;
         let mut wire = Wire::new(
