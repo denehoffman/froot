@@ -131,10 +131,12 @@ For each file it checked 48,000 entries in a TTree and an RNTuple, the
 compression settings and a labeled histogram.
 [Codec checks](tests/fixtures/codec_profiles/README.md#writer-readback)
 
-The default codec profile supports 64-bit x86 and Arm on Linux, macOS, and
-Windows. The Linux suite passed with all codecs and with codecs disabled.
-Windows x86-64 GNU and Apple Silicon cross-checks passed with zlib and LZ4.
-Native runs on those two operating systems remain pending.
+The [portable test workflow](.github/workflows/portable-tests.yml) covers
+64-bit x86 and Arm on Linux, macOS and Windows. Linux x86-64 passed native
+tests with all codecs and with codecs disabled. Cross-builds for Windows
+x86-64 GNU and Apple Silicon compiled the bundled C libraries and linked
+the Rust tests with all codecs enabled. Native results for the other five
+targets remain pending. Windows CI uses MSVC.
 
 ## Remaining work
 

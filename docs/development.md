@@ -60,6 +60,25 @@ cargo doc --no-deps --open
 specialist reference. Examples marked `ignore` illustrate partial
 workflows that depend on surrounding setup.
 
+## Platform checks
+
+[Portable tests](../.github/workflows/portable-tests.yml) run on native
+x86-64 and Arm64 hosts for Linux, macOS and Windows. Each job selects the
+matching stable Rust toolchain and prints its host triple. Windows jobs
+use MSVC. The default build includes the bundled Zstandard and XZ libraries.
+The other runs cover raw storage and the pure Rust compression backends.
+
+```sh
+cargo test --locked
+cargo test --locked --no-default-features
+cargo test --locked --no-default-features --features zlib,lz4 --test write_compression
+```
+
+The [codec matrix](../tests/fixtures/codec_profiles/README.md) exercises
+all sixteen feature combinations and the separate consumer crate on
+Linux x86-64. Cross-compilation checks the bindings and linker. Native runs
+exercise filesystem behavior, memory detection and codec execution.
+
 ## Edit the manual
 
 Edit the Markdown under `docs/book/guide/` and `docs/book/reference/`. The

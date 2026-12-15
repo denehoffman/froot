@@ -6,18 +6,38 @@ on:
     branches: [development, main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
+    name: Native tests on ${{ matrix.host }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            host: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            host: aarch64-unknown-linux-gnu
+          - os: macos-15-intel
+            host: x86_64-apple-darwin
+          - os: macos-latest
+            host: aarch64-apple-darwin
+          - os: windows-latest
+            host: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            host: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Select stable Rust
-        run: rustup default stable
+      - uses: actions/checkout@v6
+      - name: Select native stable Rust
+        run: |
+          rustup default stable-${{ matrix.host }}
+          rustc -vV
       - name: Test the default codec profile
         run: cargo test --locked
       - name: Test the uncompressed profile
         run: cargo test --locked --no-default-features
+      - name: Test writers with pure Rust codecs
+        run: cargo test --locked --no-default-features --features zlib,lz4 --test write_compression
