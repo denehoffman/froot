@@ -42,7 +42,7 @@ use crate::{
     Accounting, BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, ParallelOptions,
     Reservation,
 };
-use compressed::{KeyBody, KeyRecord, ZlibOutput};
+use compressed::{CompressedOutput, KeyBody, KeyRecord};
 use encode::{BasketIndex, Encoder, Names};
 use output::Output;
 use std::{
@@ -76,47 +76,20 @@ pub enum Durability {
     Published,
 }
 
-/// Physical compression preference for ROOT keys, TTree baskets, or RNTuple pages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WriteCompression {
-    Raw,
-    Zlib { level: u8 },
-}
-impl WriteCompression {
-    fn settings(self) -> u32 {
-        match self {
-            Self::Raw => 0,
-            Self::Zlib { level } => 100 + u32::from(level),
-        }
-    }
-}
-fn validate_compression(compression: WriteCompression) -> Result<(), Error> {
-    match compression {
-        WriteCompression::Raw => Ok(()),
-        WriteCompression::Zlib { level } if !(1..=9).contains(&level) => Err(Error::codec(
-            ErrorKind::InvalidRequest,
-            "invalid ROOT zlib compression level",
-        )),
-        WriteCompression::Zlib { .. } if !cfg!(feature = "zlib") => Err(Error::codec(
-            ErrorKind::Unsupported,
-            "ROOT zlib feature is disabled",
-        )),
-        WriteCompression::Zlib { .. } => Ok(()),
-    }
-}
+pub use crate::compression::WriteCompression;
+
 fn open_compression(
     budget: &MemoryBudget,
     compression: WriteCompression,
     parallel: Option<ParallelOptions>,
-) -> Result<Option<ZlibOutput>, Error> {
-    validate_compression(compression)?;
+) -> Result<Option<CompressedOutput>, Error> {
     match compression {
         WriteCompression::Raw if parallel.is_some() => Err(Error::codec(
             ErrorKind::Unsupported,
-            "parallel compression requires ROOT zlib output",
+            "parallel compression requires compressed output",
         )),
         WriteCompression::Raw => Ok(None),
-        WriteCompression::Zlib { level } => ZlibOutput::new(budget, level, parallel).map(Some),
+        setting => CompressedOutput::new(budget, setting, parallel).map(Some),
     }
 }
 impl WriteOptions {
@@ -145,7 +118,7 @@ impl WriteOptions {
         options.memory = crate::ReadOptions::default();
         Ok(options)
     }
-    /// Choose raw output or zlib with a ROOT compression level from 1 to 9.
+    /// Choose the ROOT compression algorithm. The default is raw storage.
     /// The constructor checks feature support before writing the destination.
     pub fn with_compression(mut self, compression: WriteCompression) -> Self {
         self.compression = compression;
@@ -163,7 +136,7 @@ impl WriteOptions {
         self
     }
 
-    /// Compress independently framed zlib blocks with bounded workers.
+    /// Compress independently framed ROOT blocks with bounded workers.
     /// Encoding records and writing the destination stay on the caller thread.
     pub fn with_parallel_compression(mut self, parallel: ParallelOptions) -> Self {
         self.parallel_compression = Some(parallel);
@@ -302,7 +275,7 @@ pub struct FileWriter<W> {
     pending_rows: usize,
     offsets: BudgetArray<u32>,
     plan: Plan,
-    compression: Option<ZlibOutput>,
+    compression: Option<CompressedOutput>,
     compression_settings: u32,
     user_info: Option<user_info::Snapshot>,
     index: BudgetArray<BasketIndex>,
@@ -538,7 +511,7 @@ impl<W: Write + Seek> FileWriter<W> {
             ));
         }
         let (plan, schema, title) = request.prepare(&budget, tree, field, config)?;
-        // Raw metadata streams with bounded framing. The zlib path also
+        // Raw metadata streams with bounded framing. The compressed path also
         // charges its explicit staging of each measured metadata unit.
         let finish = budget.reserve(256)?;
         // Reserve a conservative per-owner bound for shared read-only
@@ -584,7 +557,7 @@ impl<W: Write + Seek> FileWriter<W> {
         })
     }
     // Validate fixed leaf-list metadata before bootstrap, even for an empty raw tree.
-    // Zlib output also reserves its known initial finish buffers here.
+    // Compressed output also reserves its known initial finish buffers here.
     fn admit_initial_output(&mut self) -> Result<(), Error> {
         if let Some(target) = self.plan.skim() {
             return target.admit_empty(
@@ -609,7 +582,7 @@ impl<W: Write + Seek> FileWriter<W> {
             return Ok(());
         };
         let names = self.names();
-        let measure = |cause| Error::io("measuring initial zlib metadata", 0, 0, cause);
+        let measure = |cause| Error::io("measuring initial compressed metadata", 0, 0, cause);
         let info_body = self
             .plan
             .profile()
@@ -632,7 +605,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let growth = compression.reserve(&self.budget, output_body.max(info_body), metadata, 0)?;
         self.compression
             .as_mut()
-            .expect("zlib output")
+            .expect("compression output")
             .apply(growth);
         Ok(())
     }
@@ -935,7 +908,7 @@ impl<W: Write + Seek> FileWriter<W> {
         if let Some(growth) = compression_growth {
             self.compression
                 .as_mut()
-                .expect("zlib output")
+                .expect("compression output")
                 .apply(growth);
         }
         Ok(())
@@ -1110,7 +1083,7 @@ impl<W: Write + Seek> FileWriter<W> {
         if let Some(growth) = compression_growth {
             self.compression
                 .as_mut()
-                .expect("admitted zlib output")
+                .expect("admitted compression output")
                 .apply(growth);
         }
         self.pending = pending;

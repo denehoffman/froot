@@ -5,24 +5,24 @@ use super::{
 };
 use crate::{
     BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, ParallelOptions,
-    compression::ZlibEncoder,
+    compression::{BlockEncoder, WriteCompression},
 };
 use std::io::{self, Cursor, Seek, Write};
 
-pub(super) struct ZlibOutput {
-    codec: ZlibEncoder,
+pub(super) struct CompressedOutput {
+    codec: BlockEncoder,
     buffer: BudgetBuffer,
     metadata: BudgetBuffer,
     parallel: Option<ParallelOptions>,
 }
-impl ZlibOutput {
+impl CompressedOutput {
     pub(super) fn new(
         budget: &MemoryBudget,
-        level: u8,
+        setting: WriteCompression,
         parallel: Option<ParallelOptions>,
     ) -> Result<Self, Error> {
         Ok(Self {
-            codec: ZlibEncoder::new(budget, level)?,
+            codec: BlockEncoder::new(budget, setting)?,
             buffer: budget.allocate_buffer(0)?,
             metadata: budget.allocate_buffer(0)?,
             parallel,
@@ -37,10 +37,10 @@ impl ZlibOutput {
         offset: u64,
     ) -> Result<BufferGrowth, Error> {
         let buffer = (output > self.buffer.len())
-            .then(|| budget.allocate_at(output, "zlib output staging", offset))
+            .then(|| budget.allocate_at(output, "compression output staging", offset))
             .transpose()?;
         let metadata = (metadata > self.metadata.len())
-            .then(|| budget.allocate_at(metadata, "zlib metadata staging", offset))
+            .then(|| budget.allocate_at(metadata, "compression metadata staging", offset))
             .transpose()?;
         Ok(BufferGrowth { buffer, metadata })
     }
@@ -95,7 +95,7 @@ pub(super) struct BufferGrowth {
 }
 
 fn encode<'a>(
-    codec: &mut ZlibEncoder,
+    codec: &mut BlockEncoder,
     buffer: &'a mut BudgetBuffer,
     input: &'a [u8],
     offset: u64,
@@ -127,7 +127,7 @@ fn output_span(buffer: &mut BudgetBuffer, length: usize, offset: u64) -> Result<
     buffer.as_mut_slice().get_mut(..length).ok_or_else(|| {
         Error::new(
             ErrorKind::Configuration,
-            "zlib output exceeded its admitted capacity",
+            "compression output exceeded its admitted capacity",
             offset,
             length as u64,
         )
@@ -145,7 +145,7 @@ pub(super) fn write_basket<W: Write + Seek>(
     output: &mut Encoder<'_, Output<W>>,
     names: &Names<'_>,
     data: BasketData<'_>,
-    compression: Option<&mut ZlibOutput>,
+    compression: Option<&mut CompressedOutput>,
 ) -> Result<BasketIndex, Error> {
     let start = output.pos;
     let BasketData {
@@ -265,7 +265,7 @@ impl KeyRecord<'_> {
     pub(super) fn write<W: Write + Seek>(
         &self,
         destination: &mut Encoder<'_, Output<W>>,
-        compression: Option<&mut ZlibOutput>,
+        compression: Option<&mut CompressedOutput>,
     ) -> Result<PayloadSize, Error> {
         let location = KeyLocation {
             seek: destination.pos,
@@ -278,7 +278,7 @@ impl KeyRecord<'_> {
         &self,
         destination: &mut Encoder<'_, Output<W>>,
         location: KeyLocation,
-        compression: Option<&mut ZlibOutput>,
+        compression: Option<&mut CompressedOutput>,
     ) -> Result<PayloadSize, Error> {
         let offset = location.seek;
         destination.base = offset;
@@ -312,7 +312,7 @@ impl KeyRecord<'_> {
                         .ok_or_else(|| {
                             Error::new(
                                 ErrorKind::Configuration,
-                                "zlib metadata exceeded its admitted capacity",
+                                "compression metadata exceeded its admitted capacity",
                                 offset,
                                 size as u64,
                             )
@@ -370,7 +370,7 @@ pub(super) fn finalize<W: Write + Seek>(
     tree_offset: u64,
     key: &KeyRecord<'_>,
     catalogue: &KeyRecord<'_>,
-    mut compression: Option<&mut ZlibOutput>,
+    mut compression: Option<&mut CompressedOutput>,
     settings: u32,
 ) -> Result<u64, Error> {
     let mut e = Encoder {

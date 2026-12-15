@@ -440,7 +440,7 @@ impl<W: Write + Seek> FileWriter<W> {
         if let Some(growth) = growth {
             self.compression
                 .as_mut()
-                .expect("zlib workspace")
+                .expect("compression workspace")
                 .apply(growth);
         }
         Ok(())
@@ -473,7 +473,7 @@ impl<W: Write + Seek> FileWriter<W> {
     pub(super) fn admit_user_info(
         &self,
         snapshot: Option<&Snapshot>,
-        compression: Option<&compressed::ZlibOutput>,
+        compression: Option<&compressed::CompressedOutput>,
         info_body: usize,
         other_output: u64,
         extent: u64,

@@ -330,7 +330,7 @@ mod enabled {
         budget.set_limit(baseline + 26_000).unwrap();
         let failure = writer.append(&[7; 1000]).unwrap_err();
         assert_eq!(failure.kind, ErrorKind::ResourceLimit);
-        assert_eq!(failure.context, "zlib output staging");
+        assert_eq!(failure.context, "compression output staging");
         assert_eq!(writer.entries(), 0);
         assert_eq!(budget.snapshot().retained_bytes, baseline);
 

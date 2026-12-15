@@ -7,6 +7,19 @@ const NATIVE_VERSION: u32 = 10507;
 const OUTPUT_CHUNK: usize = 128 * 1024;
 const FRAME_MAGIC: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
 
+fn check_version(offset: u64) -> Result<(), Error> {
+    // SAFETY: This version query has no pointer arguments or side effects.
+    if unsafe { ffi::ZSTD_versionNumber() } != NATIVE_VERSION {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "unqualified ROOT Zstandard library version",
+            offset,
+            0,
+        ));
+    }
+    Ok(())
+}
+
 pub(super) struct Decoder {
     context: NonNull<ffi::ZSTD_DCtx>,
     allocator: native::Allocator,
@@ -14,15 +27,7 @@ pub(super) struct Decoder {
 
 impl Decoder {
     pub(super) fn new(budget: &MemoryBudget, offset: u64) -> Result<Self, Error> {
-        // SAFETY: This version query has no pointer arguments or side effects.
-        if unsafe { ffi::ZSTD_versionNumber() } != NATIVE_VERSION {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "unqualified ROOT Zstandard library version",
-                offset,
-                0,
-            ));
-        }
+        check_version(offset)?;
         let allocator = native::Allocator::new(
             budget,
             offset,
@@ -156,5 +161,72 @@ impl Drop for Decoder {
         // SAFETY: The context is valid and uniquely owned. Its allocator slot
         // remains live during this call and is released after native teardown.
         unsafe { ffi::ZSTD_freeDCtx(self.context.as_ptr()) };
+    }
+}
+
+// The pinned single-shot encoder selects parameters by source size. Bound
+// both tiers reached by a 65535-byte block, including a short final block.
+pub(super) fn encoder_size(level: u8, block: usize) -> Result<usize, Error> {
+    check_version(0)?;
+    let mut bytes = 0;
+    for limit in [16 * 1024, block] {
+        // SAFETY: Parameter and size queries use only numeric values. There
+        // is no dictionary and no streaming history across ROOT blocks.
+        let size = unsafe {
+            let params = ffi::ZSTD_getCParams(i32::from(level), limit as u64, 0);
+            ffi::ZSTD_estimateCCtxSize_usingCParams(params)
+        };
+        // SAFETY: The query classifies a size from this library.
+        if unsafe { ffi::ZSTD_isError(size) } != 0 {
+            return Err(Error::codec(
+                ErrorKind::Configuration,
+                "invalid ROOT Zstandard encoder bound",
+            ));
+        }
+        bytes = bytes.max(size);
+    }
+    // ZSTD_initStaticCCtx requires 8-byte alignment, including on platforms
+    // where the allocator supplies only byte alignment for Box<[u8]>.
+    bytes.checked_add(7).ok_or_else(|| {
+        Error::codec(
+            ErrorKind::ResourceLimit,
+            "ROOT Zstandard encoder bound overflow",
+        )
+    })
+}
+
+pub(super) fn encode(
+    level: u8,
+    scratch: &mut [u8],
+    input: &[u8],
+    output: &mut [u8],
+    offset: u64,
+) -> Result<Option<usize>, Error> {
+    let fail = |reason| Error::new(ErrorKind::Configuration, reason, offset, input.len() as u64);
+    let padding = scratch.as_ptr().align_offset(8);
+    let space = &mut scratch[padding..];
+    // SAFETY: The workspace is aligned, exclusively borrowed and valid for
+    // this call. A static context never allocates and must not be freed.
+    let context = unsafe { ffi::ZSTD_initStaticCCtx(space.as_mut_ptr().cast(), space.len()) };
+    if context.is_null() {
+        return Err(fail("initializing ROOT Zstandard encoder failed"));
+    }
+    // SAFETY: Input, output and context are disjoint and live for the whole
+    // single-threaded call. No pointer is retained across block encodes.
+    let status = unsafe {
+        ffi::ZSTD_compressCCtx(
+            context,
+            output.as_mut_ptr().cast(),
+            output.len(),
+            input.as_ptr().cast(),
+            input.len(),
+            i32::from(level),
+        )
+    };
+    // SAFETY: The query classifies a status from the bundled library.
+    match unsafe { ffi::ZSTD_getErrorCode(status) } {
+        ffi::ZSTD_ErrorCode::ZSTD_error_no_error => Ok(Some(status)),
+        ffi::ZSTD_ErrorCode::ZSTD_error_dstSize_tooSmall => Ok(None),
+        _ => Err(fail("ROOT Zstandard encoder did not complete a block")),
     }
 }

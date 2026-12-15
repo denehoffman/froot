@@ -47,14 +47,15 @@ to inspect its contents.
 | --- | --- | --- |
 | Raw, always available | Yes | Yes |
 | `zlib` | Yes | Yes |
-| `lz4` | Yes | No |
-| `zstd` | Yes | No |
-| `lzma` (ROOT's XZ blocks) | Yes | No |
+| `lz4` | Yes | Yes, fast LZ4 |
+| `zstd` | Yes | Yes |
+| `lzma` (ROOT's XZ blocks) | Yes | Yes |
 
 Cargo enables all four codec features by default. To build with raw and
 zlib support, use `default-features = false, features = ["zlib"]` in the
-dependency specification. With all codec features disabled, reading a
-compressed payload that needs one of them returns an unsupported error.
+dependency specification. Reading a payload or opening a writer that requires
+a disabled codec returns `ErrorKind::Unsupported`.
+[Select output compression](writing.md#select-output-compression)
 The bundled Zstandard and XZ libraries require a native C toolchain on the
 qualified platform. [Codec build profiles](../../../tests/fixtures/codec_profiles/README.md)
 

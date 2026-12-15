@@ -5,10 +5,10 @@ pub use ntuples::RNTupleHandle;
 
 use super::user_info::SnapshotInput;
 use super::{
-    Aborted, Durability, FileWriter, FixedLeaf, KeyBody, KeyRecord, RecordRequest, TargetRequest,
-    TreeBranchTarget, TreeBranchValues, UserInfoBuilder, WriteError, WriteFailure, WriteOptions,
-    WriteProgress, WriteStage, WriterConfig, WriterInput, WriterInputMapping, WriterState,
-    ZlibOutput, check_empty,
+    Aborted, CompressedOutput, Durability, FileWriter, FixedLeaf, KeyBody, KeyRecord,
+    RecordRequest, TargetRequest, TreeBranchTarget, TreeBranchValues, UserInfoBuilder, WriteError,
+    WriteFailure, WriteOptions, WriteProgress, WriteStage, WriterConfig, WriterInput,
+    WriterInputMapping, WriterState, check_empty,
     encode::{self, DirectoryHeader, Encoder, KeyLocation, PayloadSize},
     metadata, open_compression,
     output::Output,
@@ -163,7 +163,7 @@ pub struct MultiFileWriter<W> {
     budget: MemoryBudget,
     owner: Rc<Reservation>,
     config: WriterConfig,
-    compression: Option<ZlibOutput>,
+    compression: Option<CompressedOutput>,
     keys: BudgetArray<Option<Key>>,
     order: Option<BudgetArray<usize>>,
     key_count: usize,
@@ -821,7 +821,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         if let Some(growth) = growth {
             self.compression
                 .as_mut()
-                .expect("zlib workspace")
+                .expect("compression workspace")
                 .apply(growth);
         }
         Ok(())
@@ -1467,7 +1467,7 @@ fn write_deferred_key<W: Write + Seek>(
     keys: &mut [Option<Key>],
     position: usize,
     targets: &mut [Option<FileWriter<W>>],
-    compression: Option<&mut ZlibOutput>,
+    compression: Option<&mut CompressedOutput>,
 ) -> Result<(), Error> {
     let key = keys[position].as_ref().expect("registered key");
     let KeyTarget::Pending(index) = key.target else {

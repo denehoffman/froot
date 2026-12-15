@@ -29,13 +29,14 @@ unification run requests only LZ4 on the direct edge and adds a second edge
 using ordinary `froot` defaults. The resulting graph enables all four codecs
 on one `froot` package, and the consumer uses the same public types through
 both edges. Reading and writing are part of the same std library in every
-profile. The public writer exposes raw and zlib output.
+profile. The consumer writes with every enabled codec and verifies that
+unavailable codecs fail before writing any bytes.
 
 ## Bundled backends and guards
 
-The x86-64, 64-bit zlib workspace guard checks the compiled miniz inflate and
-deflate state sizes. The native decoder workspace guards require x86-64, 64-bit
-Linux GNU. On the qualified target, successful compressed fixture reads also
+The zlib workspace guard checks the compiled miniz inflate and deflate
+state sizes. The native codec guards cover little-endian 64-bit x86 and Arm
+on Linux, macOS and Windows. On Linux x86-64, successful compressed fixture reads also
 pass the runtime checks for Zstandard `10507` and XZ `50080042`. The runner
 checks each consumer test executable for the expected native version symbols
 and for the absence of dynamic dependencies on `libzstd` and `liblzma`.
@@ -69,5 +70,24 @@ direnv exec . python3 tests/fixtures/codec_profiles/verify.py --verify
 
 The first command checks the recorded hash and transport bytes without ROOT.
 The second uses the repository's ROOT 6.40.04 shell, independently reads the
-checked-in fixture, and verifies byte-for-byte reproduction. Use `--record`
-only when intentionally replacing the fixture and manifest.
+checked-in fixture, verifies byte-for-byte reproduction and checks fresh
+writer output. Use `--record` only when intentionally replacing the fixture
+and manifest.
+
+## Writer readback
+
+`--verify` runs the [Rust writer tests](../../write_compression.rs) and
+[ROOT verifier](verify_writers.C) in a temporary directory. Each file contains
+a TTree basket and RNTuple page spanning multiple compression blocks, plus
+a labeled histogram. ROOT checks the per-file, branch and column compression
+settings, the stored sizes, the page checksum flag and all 48,000 values in
+each dataset. Settings are 104 (zlib), 401 (fast LZ4), 505 (Zstandard)
+and 207 (XZ). The [ROOT compression settings](https://root.cern.ch/doc/v642/structROOT_1_1RCompressionSetting.html)
+identify an algorithm and level.
+
+The Rust tests also exercise every supported level, raw fallback, budget
+rejection, cancellation and byte-for-byte serial and parallel agreement.
+The writer uses the pinned `lz4_flex` safe encoder, the static Zstandard
+context API and a fixed allocation arena for the single-call XZ encoder.
+The XZ arena covers the raw LZMA2 estimate plus 64 KiB for stream state,
+alignment and the single index entry. Exhaustion fails the operation.

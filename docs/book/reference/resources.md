@@ -99,9 +99,18 @@ units report `Unsupported`. The zlib workspace checks cover little-endian
 64-bit x86 and Arm. Zstandard and XZ use statically linked Zstandard 1.5.7
 and liblzma from XZ Utils 5.8.4 on those architectures under Linux, macOS,
 and Windows. Building either native codec requires a C compiler. Their
-allocation callbacks charge workspace to
-the same file owner as the stored and decoded buffers. Writer compression
-supports raw and zlib output.
+decoder allocation callbacks charge workspace to the same file owner as
+the stored and decoded buffers.
+
+[Writer compression](../guide/writing.md#select-output-compression) uses the
+same feature switches. Each encoder owns its workspace before the first
+write. Independent blocks contain at most 65,535 decoded bytes. Fast LZ4
+uses a raw block and a big-endian XXH64 checksum. Zstandard uses a fixed
+context sized for these blocks and twice the ROOT level as its native
+level. XZ uses a single LZMA2 stream per block with CRC32 and a dictionary
+of at most 64 KiB. Each worker has its own workspace. The writer falls
+back to sequential compression when the byte limit cannot admit two
+workers.
 
 ## Writer failure and finalization
 
@@ -117,7 +126,7 @@ directory keys and free-tail bookkeeping, patches the header, then flushes. The
 writer reserves bounded finish framing workspace and conservatively accounts
 the shared immutable built-in declarations per owner. Growing indexes remain
 charged; this makes no constant-memory claim for unlimited basket counts.
-Raw metadata streams through seek patches in the destination. The zlib writer
+Raw metadata streams through seek patches in the destination. The compressed writer
 stages one metadata key at a time in charged memory. The declaration table
 contains class names, versions, members and checksums. Rust encodes all strings,
 object framing, references, indexes and file bookkeeping.
@@ -169,7 +178,7 @@ page bytes to bounded workers, which verify the stored checksums. Page
 decompression, custom class decoding, and ordered batch publication stay on
 the caller thread. Composite projections and linked attributes use `reader`.
 
-For zlib output, set `WriteOptions::with_parallel_compression` for TTree and
+For any compressed output, set `WriteOptions::with_parallel_compression` for TTree and
 coordinated files, or `RNTupleWriteOptions::with_parallel_compression` for a
 standalone RNTuple. Workers compress independently framed blocks. Record
 encoding, cursor writes, and file finalization stay on the caller thread, so

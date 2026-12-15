@@ -26,7 +26,7 @@ BACKENDS = {
         "adler2": ("2.0.1", set()),
         "simd-adler32": ("0.3.10", set()),
     },
-    "lz4": {"lz4_flex": ("0.14.0", {"safe-decode", "checked-decode"})},
+    "lz4": {"lz4_flex": ("0.14.0", {"safe-encode", "safe-decode", "checked-decode"})},
     "zstd": {"zstd-sys": ("2.1.1+zstd.1.5.7", {"std", "experimental", "vendored"})},
     "lzma": {"liblzma-sys": ("0.4.9", {"static"})},
 }

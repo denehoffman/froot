@@ -1,4 +1,4 @@
-use super::compressed::{self, KeyBody, KeyRecord, ZlibOutput};
+use super::compressed::{self, CompressedOutput, KeyBody, KeyRecord};
 use super::encode::{self, BasketIndex, CounterReference, Encoder, LeafSpec, Names};
 use super::metadata::Profile;
 use super::user_info::{Snapshot, SnapshotInput, UserInfoBuilder};
@@ -381,7 +381,7 @@ impl Branch {
         output: &mut Encoder<'_, Output<W>>,
         tree: &[u8],
         settings: u32,
-        compression: Option<&mut ZlibOutput>,
+        compression: Option<&mut CompressedOutput>,
         entries: u64,
     ) -> Result<(), Error> {
         if self.rows == 0 {
@@ -507,7 +507,7 @@ pub struct CountedTreeWriter<W> {
     schema: Schema,
     tree: BudgetBuffer,
     settings: u32,
-    compression: Option<ZlibOutput>,
+    compression: Option<CompressedOutput>,
     profile: Profile,
     user_info: Option<Snapshot>,
     info_bytes: usize,
@@ -897,7 +897,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         if let Some(growth) = compression_growth {
             self.compression
                 .as_mut()
-                .expect("zlib output")
+                .expect("compression output")
                 .apply(growth);
         }
         Ok(())
@@ -1043,7 +1043,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
         if let Some(growth) = growth {
             self.compression
                 .as_mut()
-                .expect("zlib output")
+                .expect("compression output")
                 .apply(growth);
         }
         Ok(())

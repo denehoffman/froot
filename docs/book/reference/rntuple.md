@@ -136,10 +136,13 @@ owner's footer. See the [pinned ROOT attribute readback](../../../tests/fixtures
 
 Consuming `finish()` writes the footer, anchor, and file directory, then
 returns the supplied destination with its completion receipt. Pages carry
-checksums and default to raw storage. With the `zlib` feature, choose
-`RNTupleWriteOptions::with_compression(WriteCompression::Zlib { level: 4 })`
-to compress pages with raw fallback. See the
-[pinned ROOT readback](../../../tests/fixtures/rntuple_write/README.md).
+checksums and default to raw storage. For a standalone writer, use
+`RNTupleWriteOptions::with_compression` with any supported
+[output codec](../guide/writing.md#select-output-compression). This setting
+applies to pages. The header, footer and page-list envelopes remain raw.
+When writing several datasets in one file, the file writer supplies the
+compression setting. See the [pinned ROOT readback](../../../tests/fixtures/rntuple_write/README.md)
+and [mixed-file compression checks](../../../tests/fixtures/codec_profiles/README.md#writer-readback).
 
 See the guide for everyday [field iteration](../guide/iteration.md#rntuple-fields)
 and [schema-based skimming](../guide/writing.md#keep-selected-rntuple-entries).

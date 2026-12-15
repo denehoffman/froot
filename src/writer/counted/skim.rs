@@ -3,7 +3,9 @@ use super::{
     overflow,
 };
 use crate::resources::BudgetArray;
-use crate::writer::compressed::{BufferGrowth, KeyBody, KeyRecord, ZlibOutput, metadata_stage};
+use crate::writer::compressed::{
+    BufferGrowth, CompressedOutput, KeyBody, KeyRecord, metadata_stage,
+};
 use crate::writer::encode::{self, Encoder};
 use crate::writer::multi::check_extent;
 use crate::writer::{FileWriter, WriteError, WriterConfig, user_info::Snapshot};
@@ -161,7 +163,7 @@ impl Target {
         &self,
         budget: &MemoryBudget,
         tree: &[u8],
-        compression: Option<&mut ZlibOutput>,
+        compression: Option<&mut CompressedOutput>,
     ) -> Result<(), Error> {
         if let Some(compression) = compression {
             let extent = self.output_extent(tree, None)?;
@@ -345,7 +347,7 @@ struct OutputContext<'a> {
     tree: &'a [u8],
     start: u64,
     tail: u64,
-    compression: Option<&'a mut ZlibOutput>,
+    compression: Option<&'a mut CompressedOutput>,
     user_info: Option<&'a Snapshot>,
 }
 

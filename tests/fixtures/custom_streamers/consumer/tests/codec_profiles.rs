@@ -18,30 +18,35 @@ struct Codec {
     tree: &'static [u8],
     label: &'static str,
     enabled: bool,
+    writer: WriteCompression,
     compressed_metadata: &'static [u8],
 }
 
 const CODECS: &[Codec] = &[
     Codec {
         tree: b"zlib",
+        writer: WriteCompression::Zlib { level: 5 },
         label: "zlib",
         enabled: ZLIB,
         compressed_metadata: include_bytes!("../../../ttree_zlib/events.root"),
     },
     Codec {
         tree: b"lz4",
+        writer: WriteCompression::Lz4,
         label: "LZ4",
         enabled: cfg!(feature = "lz4") || DEFAULT_EDGE,
         compressed_metadata: include_bytes!("../../../ttree_lz4/events.root"),
     },
     Codec {
         tree: b"zstd",
+        writer: WriteCompression::Zstd { level: 5 },
         label: "Zstandard",
         enabled: cfg!(feature = "zstd") || DEFAULT_EDGE,
         compressed_metadata: include_bytes!("../../../ttree_zstd/events.root"),
     },
     Codec {
         tree: b"lzma",
+        writer: WriteCompression::Xz { level: 7 },
         label: "XZ",
         enabled: cfg!(feature = "lzma") || DEFAULT_EDGE,
         compressed_metadata: include_bytes!("../../../ttree_xz/events.root"),
@@ -173,19 +178,16 @@ impl EventMapping for ApplicationMapping {
 #[test]
 fn manual_mappings_and_source_round_trip_the_public_writer_profiles() {
     let input: Vec<_> = (0..ROWS as i32).map(|row| row % 7).collect();
-    for compression in [WriteCompression::Raw, WriteCompression::Zlib { level: 5 }] {
-        let options = WriteOptions::new(2_000_000, input.len())
+    for codec in std::iter::once(None).chain(CODECS.iter().map(Some)) {
+        let compression = codec.map_or(WriteCompression::Raw, |codec| codec.writer);
+        let options = WriteOptions::new(8_000_000, input.len())
             .unwrap()
             .with_compression(compression);
         let destination = Cursor::new(Vec::new());
         let writer = FileWriter::new(destination, b"events", b"value", options);
-        let compressed = match compression {
-            WriteCompression::Raw => false,
-            WriteCompression::Zlib { .. } => true,
-        };
-        if compressed && !ZLIB {
+        if let Some(codec) = codec.filter(|codec| !codec.enabled) {
             let failure = writer.err().unwrap();
-            CODECS[0].assert_disabled(&failure.error);
+            codec.assert_disabled(&failure.error);
             assert!(failure.destination.into_inner().is_empty());
             continue;
         }
@@ -202,7 +204,7 @@ fn manual_mappings_and_source_round_trip_the_public_writer_profiles() {
         let key = keys.key_latest(b"events").unwrap().unwrap();
         assert_eq!(
             key.record_bytes() - u32::from(key.key_bytes()) < key.object_bytes(),
-            compressed
+            codec.is_some()
         );
         let tree = file.open_tree(&key).unwrap();
         let field = tree.schema().field_named(b"value").unwrap().unwrap();

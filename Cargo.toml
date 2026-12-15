@@ -16,8 +16,8 @@ lzma = ["dep:lzma-sys"]
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc", "simd"], optional = true }
 adler2 = { version = "=2.0.1", default-features = false, optional = true }
 simd-adler32 = { version = "=0.3.10", default-features = false, optional = true }
-# Audited caller-buffer block decoder and canonical ROOT checksum algorithm.
-lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-decode", "checked-decode"], optional = true }
+# Audited caller-buffer block codec and canonical ROOT checksum algorithm.
+lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"], optional = true }
 # RNTuple metadata checksums are required even in a build without codecs.
 xxhash-rust = { version = "=0.8.19", default-features = false, features = ["xxh3"] }
 # The experimental callbacks are qualified against bundled Zstandard 1.5.7.

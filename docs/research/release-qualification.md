@@ -43,7 +43,9 @@ and on-file encodings. [Scalar TTree fixture](../../tests/fixtures/ttree_i32/REA
 The verified platform is `x86_64-unknown-linux-gnu`. Older ROOT releases,
 arbitrary C++ streamer execution, unsupported historical physics layouts,
 sparse memberwise/split clones, existing-file modification, remote access,
-and LZ4/Zstandard/XZ writers are outside this corpus. The RNTuple exclusions
+and LZ4/Zstandard/XZ writers are outside this original corpus.
+[Subsequent writer checks](../../tests/fixtures/codec_profiles/README.md#writer-readback)
+cover all four compression algorithms. The RNTuple exclusions
 also cover bare/epoch-0 containers, unrecognized critical and nested-deferred
 features, reduced-precision fields, writer-side schema additions and aliases,
 and nested or streamed attribute payloads. See the detailed

@@ -55,13 +55,7 @@ pub(super) fn decode(
     if !block.body.starts_with(STREAM_MAGIC) {
         return Err(fail(ErrorKind::Malformed, "invalid ROOT XZ stream magic"));
     }
-    // SAFETY: This version query has no pointer arguments or side effects.
-    if unsafe { ffi::lzma_version_number() } != NATIVE_VERSION {
-        return Err(fail(
-            ErrorKind::Unsupported,
-            "unqualified ROOT XZ library version",
-        ));
-    }
+    check_version(block.offset)?;
     let owner = native::Allocator::new(
         budget,
         block.offset,
@@ -148,4 +142,142 @@ fn stream_error(stream: &Stream<'_>, status: ffi::lzma_ret, block: &Block<'_>) -
         ),
     };
     Error::new(kind, context, block.offset, block.body.len() as u64)
+}
+
+fn check_version(offset: u64) -> Result<(), Error> {
+    // SAFETY: This version query has no pointer arguments or side effects.
+    if unsafe { ffi::lzma_version_number() } != NATIVE_VERSION {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "unqualified ROOT XZ library version",
+            offset,
+            0,
+        ));
+    }
+    Ok(())
+}
+
+// A complete XZ stream per ROOT block. A larger dictionary cannot reference
+// bytes in an earlier block and would only inflate the encoder's working set.
+fn options(level: u8, block: usize) -> Result<ffi::lzma_options_lzma, Error> {
+    // SAFETY: The pinned manual binding contains only pointers and integers.
+    // The preset routine initializes the options used by the LZMA2 encoder.
+    let mut options = unsafe { std::mem::zeroed::<ffi::lzma_options_lzma>() };
+    // SAFETY: The options are live and exclusively borrowed.
+    if unsafe { ffi::lzma_lzma_preset(&mut options, u32::from(level)) } != 0 {
+        return Err(Error::codec(
+            ErrorKind::Configuration,
+            "unsupported ROOT XZ preset",
+        ));
+    }
+    options.dict_size = options
+        .dict_size
+        .min(block.next_power_of_two().max(4096) as u32);
+    Ok(options)
+}
+
+fn filters(options: &mut ffi::lzma_options_lzma) -> [ffi::lzma_filter; 2] {
+    [
+        ffi::lzma_filter {
+            id: ffi::LZMA_FILTER_LZMA2,
+            options: ptr::from_mut(options).cast(),
+        },
+        ffi::lzma_filter {
+            id: ffi::LZMA_VLI_UNKNOWN,
+            options: ptr::null_mut(),
+        },
+    ]
+}
+
+pub(super) fn encoder_size(level: u8, block: usize) -> Result<usize, Error> {
+    check_version(0)?;
+    let mut opts = options(level, block)?;
+    let chain = filters(&mut opts);
+    // SAFETY: The terminated filter chain and its options live for the query.
+    let bytes = unsafe { ffi::lzma_raw_encoder_memusage(chain.as_ptr()) };
+    // In addition to the raw encoder, allow space for one index record,
+    // the stream bookkeeping and alignment between allocations.
+    usize::try_from(bytes)
+        .ok()
+        .and_then(|n| n.checked_add(64 * 1024))
+        .ok_or_else(|| Error::codec(ErrorKind::ResourceLimit, "ROOT XZ encoder bound overflow"))
+}
+
+// liblzma's single-call encoder allocates synchronously. Give it the already
+// admitted workspace exclusively for one call. No file owner crosses threads.
+struct Arena {
+    next: *mut u8,
+    remaining: usize,
+}
+
+extern "C" fn reserve(opaque: *mut c_void, count: usize, bytes: usize) -> *mut c_void {
+    // SAFETY: encode supplies a live Arena to this synchronous callback.
+    let arena = unsafe { &mut *opaque.cast::<Arena>() };
+    let padding = arena.next.align_offset(16);
+    let Some(used) = count
+        .checked_mul(bytes)
+        .and_then(|n| padding.checked_add(n.max(1)))
+        .filter(|&n| n <= arena.remaining)
+    else {
+        return ptr::null_mut();
+    };
+    // SAFETY: Both offsets are within the unissued portion of the slice.
+    // The bump pointer keeps all returned regions disjoint until teardown.
+    let result = unsafe { arena.next.add(padding) };
+    arena.next = unsafe { arena.next.add(used) };
+    arena.remaining -= used;
+    result.cast()
+}
+
+extern "C" fn retain_until_return(_: *mut c_void, _: *mut c_void) {}
+
+pub(super) fn encode(
+    level: u8,
+    scratch: &mut [u8],
+    input: &[u8],
+    output: &mut [u8],
+    offset: u64,
+) -> Result<Option<usize>, Error> {
+    let mut opts = options(level, input.len())?;
+    let mut chain = filters(&mut opts);
+    let mut arena = Arena {
+        next: scratch.as_mut_ptr(),
+        remaining: scratch.len(),
+    };
+    let callbacks = ffi::lzma_allocator {
+        alloc: Some(reserve),
+        free: Some(retain_until_return),
+        opaque: ptr::from_mut(&mut arena).cast(),
+    };
+    let mut written = 0;
+    // SAFETY: All callbacks, filter options and disjoint buffers live for
+    // this synchronous call. The encoder retains no state on return.
+    let status = unsafe {
+        ffi::lzma_stream_buffer_encode(
+            chain.as_mut_ptr(),
+            ffi::LZMA_CHECK_CRC32,
+            &callbacks,
+            input.as_ptr(),
+            input.len(),
+            output.as_mut_ptr(),
+            &mut written,
+            output.len(),
+        )
+    };
+    match status {
+        ffi::LZMA_OK => Ok(Some(written)),
+        ffi::LZMA_BUF_ERROR => Ok(None),
+        ffi::LZMA_MEM_ERROR => Err(Error::new(
+            ErrorKind::Configuration,
+            "ROOT XZ encoder exceeded its admitted workspace",
+            offset,
+            scratch.len() as u64,
+        )),
+        _ => Err(Error::new(
+            ErrorKind::Configuration,
+            "ROOT XZ encoder did not complete a block",
+            offset,
+            input.len() as u64,
+        )),
+    }
 }

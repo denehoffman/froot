@@ -166,7 +166,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
         if let Some(growth) = growth {
             self.compression
                 .as_mut()
-                .expect("zlib workspace")
+                .expect("compression workspace")
                 .apply(growth);
         }
         let mut output = Encoder {

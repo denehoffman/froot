@@ -1,4 +1,4 @@
-use super::{ZLIB_BLOCK, ZLIB_WORKSPACE, ZlibEncoder, encode_zlib_block};
+use super::{BLOCK, BlockEncoder};
 use crate::{
     BudgetBuffer, CancellationToken, Error, MemoryBudget, ParallelOptions, cancellation, parallel,
     resources::BudgetArray,
@@ -6,15 +6,15 @@ use crate::{
 
 // The independent block slot allows expansion. The coordinator falls back to
 // the raw record if the assembled representation does not fit.
-const BLOCK_OUTPUT: usize = 2 * ZLIB_BLOCK + super::HEADER;
+const BLOCK_OUTPUT: usize = 2 * BLOCK + super::super::HEADER;
 
 struct BlockWorker {
-    encoder: ZlibEncoder,
+    encoder: BlockEncoder,
     output: BudgetBuffer,
     written: Option<usize>,
 }
 
-impl ZlibEncoder {
+impl BlockEncoder {
     pub(crate) fn encode_parallel(
         &mut self,
         input: &[u8],
@@ -27,45 +27,45 @@ impl ZlibEncoder {
         let (budget, options) = limits;
         let worker_bytes = size_of::<Option<BlockWorker>>()
             + parallel::HANDLE_BYTES
-            + ZLIB_WORKSPACE
+            + self.workspace.bytes() as usize
             + BLOCK_OUTPUT;
         let count = options
             .workers
-            .min(input.len().div_ceil(ZLIB_BLOCK))
+            .min(input.len().div_ceil(BLOCK))
             .min(options.available(budget) / worker_bytes);
         if count < 2 {
             return self.encode_unit(input, output, offset, token, require_shrinking_blocks);
         }
-        cancellation::check(token, "preparing zlib compression workers", offset)?;
+        cancellation::check(token, "preparing compression workers", offset)?;
         let mut workers = BudgetArray::empty_slots(budget, count)?;
         for worker in workers.as_mut_slice() {
             *worker = Some(BlockWorker {
-                encoder: ZlibEncoder::new(budget, self.level)?,
-                output: budget.allocate_at(BLOCK_OUTPUT, "parallel zlib block", offset)?,
+                encoder: BlockEncoder::new(budget, self.setting)?,
+                output: budget.allocate_at(BLOCK_OUTPUT, "parallel compression block", offset)?,
                 written: None,
             });
         }
         let mut used = 0usize;
         let smaller_than = input.len().min(output.len());
-        for wave in input.chunks(ZLIB_BLOCK * count) {
-            let active = &mut workers.as_mut_slice()[..wave.len().div_ceil(ZLIB_BLOCK)];
+        for wave in input.chunks(BLOCK * count) {
+            let active = &mut workers.as_mut_slice()[..wave.len().div_ceil(BLOCK)];
             let jobs = active
                 .iter_mut()
-                .zip(wave.chunks(ZLIB_BLOCK))
+                .zip(wave.chunks(BLOCK))
                 .map(|(slot, chunk)| {
-                    let worker = slot.as_mut().expect("admitted zlib worker");
-                    let state = worker.encoder.state.as_mut();
+                    let worker = slot.as_mut().expect("admitted compression worker");
+                    let state = &mut worker.encoder.state;
                     let output = worker.output.as_mut_slice();
                     let written = &mut worker.written;
                     move || {
-                        cancellation::check(token, "encoding ROOT zlib block", offset)?;
-                        *written = encode_zlib_block(state, chunk, output, offset)?;
+                        cancellation::check(token, "encoding ROOT compression block", offset)?;
+                        *written = state.encode(chunk, output, offset)?;
                         Ok(())
                     }
                 });
             parallel::run(budget, jobs, token, offset)?;
-            cancellation::check(token, "assembling ROOT zlib blocks", offset)?;
-            for (worker, chunk) in active.iter().flatten().zip(wave.chunks(ZLIB_BLOCK)) {
+            cancellation::check(token, "assembling ROOT compression blocks", offset)?;
+            for (worker, chunk) in active.iter().flatten().zip(wave.chunks(BLOCK)) {
                 let Some(written) = worker.written else {
                     return Ok(None);
                 };
@@ -78,6 +78,6 @@ impl ZlibEncoder {
                 used += written;
             }
         }
-        Ok(Some(used))
+        Ok((used < input.len()).then_some(used))
     }
 }

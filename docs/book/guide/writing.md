@@ -517,12 +517,36 @@ one file-owner scope. No calibrated default basket target is implied.
 
 ## Select output compression
 
-Output defaults to raw. Use `WriteOptions::with_compression(WriteCompression::Zlib { level: 1 })`
-to enable zlib for keys and baskets. Levels 1 through 9 are available with the
-`zlib` feature. Raw fallback applies when compression offers no size reduction.
-The owner charges the encoder workspace, basket compression buffers, and
-metadata staging. Each append admits known finish capacity before accepting
-entries.
+`froot::create` uses raw storage. To compress a new file, choose a codec
+once when you open its writer. The same setting applies to named objects,
+TTree baskets and RNTuple pages.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use froot::{PathWriter, WriteCompression, WriteOptions};
+
+let options = WriteOptions::automatic(1024)?
+    .with_compression(WriteCompression::Zstd { level: 5 });
+let mut file = PathWriter::create("summary.root", options)?;
+file.write_object("counts", &froot::TH1I::from_regular_bins(0., 2., [20, 12])?)?;
+file.finish()?;
+# Ok(())
+# }
+```
+
+| Setting | Cargo feature | ROOT setting |
+| --- | --- | --- |
+| `WriteCompression::Raw` | Always available | 0 |
+| `WriteCompression::Zlib { level: 1 }` | `zlib` | 101–109 |
+| `WriteCompression::Lz4` | `lz4` | 401 (fast LZ4) |
+| `WriteCompression::Zstd { level: 5 }` | `zstd` | 501–509 |
+| `WriteCompression::Xz { level: 7 }` | `lzma` | 201–209 |
+
+Choose a level from 1 to 9 for zlib, Zstandard or XZ. LZ4 uses its fast
+encoder and takes no level. Each key or basket stays raw if the compressed
+bytes and headers would take at least as much space. RNTuple pages stay
+raw if any block fails to shrink. The writer reserves codec workspace
+before starting the file and accounts for staging buffers as they grow.
 
 See [memory, I/O, and finalization](../reference/resources.md) for append
 failures, destination recovery, and parallel compression.

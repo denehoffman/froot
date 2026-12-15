@@ -273,7 +273,7 @@ fn owner_pressure_blocks_fetches_and_retry_starts_at_the_same_entry() {
 }
 
 #[test]
-fn parallel_compression_requests_require_zlib_before_any_output() {
+fn parallel_compression_requests_reject_raw_before_any_output() {
     let options = froot::WriteOptions::new(100_000, 2)
         .unwrap()
         .with_parallel_compression(ParallelOptions::new(2, 100_000).unwrap());

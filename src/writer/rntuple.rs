@@ -8,7 +8,7 @@ mod wire;
 use super::{
     Aborted, Durability, Finished, WriteCompression, WriteError, WriteFailure, WriteProgress,
     WriteStage, WriterState, check_empty, check_supplied_durability,
-    compressed::{self, KeyBody, KeyRecord, ZlibOutput},
+    compressed::{self, CompressedOutput, KeyBody, KeyRecord},
     encode::{self, Encoder},
     metadata,
     output::Output,
@@ -63,7 +63,7 @@ impl RNTupleWriteOptions {
         })
     }
 
-    /// Choose raw pages or zlib at a ROOT compression level from 1 to 9.
+    /// Choose page compression. The default is raw storage.
     /// A page uses raw storage if any compression block would fail to shrink.
     /// All pages carry a checksum.
     /// Header, footer, and page-list envelopes are written raw.
@@ -72,7 +72,7 @@ impl RNTupleWriteOptions {
         self
     }
 
-    /// Compress independently framed zlib page blocks with bounded workers.
+    /// Compress independently framed ROOT page blocks with bounded workers.
     /// Packing values and writing the destination stay on the caller thread.
     pub fn with_parallel_compression(mut self, options: ParallelOptions) -> Self {
         self.parallel_compression = Some(options);
@@ -327,7 +327,7 @@ pub struct RNTupleWriter<W> {
 
 struct PageCompression {
     settings: u32,
-    zlib: Option<ZlibOutput>,
+    encoder: Option<CompressedOutput>,
 }
 
 pub(super) struct PreparedRNTuple<W> {
@@ -533,7 +533,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             check_supplied_durability(options.durability, sync.is_some())?;
             check_empty(&mut destination)?;
             let budget = crate::capacity::resolve(options.memory)?;
-            let mut zlib = super::open_compression(
+            let mut encoder = super::open_compression(
                 &budget,
                 options.compression,
                 options.parallel_compression,
@@ -550,7 +550,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 },
                 registry,
             )?;
-            prepared.writer.admit_compression(zlib.as_mut(), 0)?;
+            prepared.writer.admit_compression(encoder.as_mut(), 0)?;
             if let Some(sync) = sync {
                 destination.sync(
                     sync,
@@ -558,9 +558,9 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                     0,
                 )?;
             }
-            Ok((prepared, zlib))
+            Ok((prepared, encoder))
         })();
-        let (prepared, zlib) = match open {
+        let (prepared, encoder) = match open {
             Ok(ready) => ready,
             Err(error) => return Err(open_failure(destination, error, WriteStage::Untouched)),
         };
@@ -581,7 +581,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
             }
         };
         writer.destination = Some(destination);
-        writer.page_compression.zlib = zlib;
+        writer.page_compression.encoder = encoder;
         writer.sync = sync;
         if let Err(error) = writer.check_open("completing RNTuple writer creation") {
             let progress = writer.progress(true);
@@ -661,7 +661,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
                 destination: None,
                 page_compression: PageCompression {
                     settings: config.compression.settings(),
-                    zlib: None,
+                    encoder: None,
                 },
                 main,
                 attributes,
@@ -680,7 +680,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
 
     pub(super) fn admit_compression(
         &self,
-        encoder: Option<&mut ZlibOutput>,
+        encoder: Option<&mut CompressedOutput>,
         position: u64,
     ) -> Result<(), Error> {
         if let Some(encoder) = encoder {
@@ -697,18 +697,18 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     pub(super) fn with_destination<T>(
         &mut self,
         destination: &mut Option<Output<W>>,
-        compression: &mut Option<ZlibOutput>,
+        compression: &mut Option<CompressedOutput>,
         extent: &mut u64,
         tail: u64,
         run: impl FnOnce(&mut Self) -> Result<T, WriteError>,
     ) -> Result<T, WriteError> {
         self.destination = destination.take();
-        self.page_compression.zlib = compression.take();
+        self.page_compression.encoder = compression.take();
         self.extent = *extent;
         self.coordinated_tail = Some(tail);
         let result = run(self);
         *destination = self.destination.take();
-        *compression = self.page_compression.zlib.take();
+        *compression = self.page_compression.encoder.take();
         *extent = self.extent;
         self.coordinated_tail = None;
         result
@@ -794,7 +794,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
     }
 
     pub(super) fn release_pending(&mut self) {
-        self.page_compression.zlib = None;
+        self.page_compression.encoder = None;
         self.main.release_work();
         self.attributes.release();
     }
@@ -1663,7 +1663,7 @@ impl ColumnOutput {
         if bits == 1 && !elements.is_multiple_of(8) {
             payload[size - 1] &= (1 << (elements % 8)) - 1;
         }
-        let stored = match &mut compression.zlib {
+        let stored = match &mut compression.encoder {
             Some(encoder) => encoder.encode_rntuple(payload, start, output.sink.cancellation())?,
             None => payload,
         };

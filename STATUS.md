@@ -25,8 +25,8 @@ Updated December 2026.
 - **Specialist I/O.** The lower-level APIs expose stored class metadata,
   projected readers, custom codecs, resource limits, and caller-provided I/O
   sources. The verified profile includes selected physics and streamed
-  layouts. Supported read codecs are raw, zlib, LZ4, Zstandard, and XZ.
-  Writers support raw and zlib. [Specialist reference](docs/book/reference/README.md)
+  layouts. Readers and writers support raw, zlib, LZ4, Zstandard and XZ.
+  The LZ4 writer uses fast mode. [Specialist reference](docs/book/reference/README.md)
 
 The README is the welcome page. mdBook holds the user guide and specialist
 reference, and rustdoc holds the API reference. Hosting is undecided. The
@@ -125,6 +125,11 @@ ROOT 6.24.04 and 6.40.04 both produced and read back labeled histograms,
 three profile dimensions and all three supported graph classes. Checks
 include raw and zlib output, errors, weights, flow cells, sparse labels
 and saved graph axes. [Plot fixtures](tests/fixtures/plots/README.md)
+
+ROOT 6.40.04 reopened files written with all four compression algorithms.
+For each file it checked 48,000 entries in a TTree and an RNTuple, the
+compression settings and a labeled histogram.
+[Codec checks](tests/fixtures/codec_profiles/README.md#writer-readback)
 
 The default codec profile supports 64-bit x86 and Arm on Linux, macOS, and
 Windows. The Linux suite passed with all codecs and with codecs disabled.

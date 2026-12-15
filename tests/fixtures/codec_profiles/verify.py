@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -74,6 +75,16 @@ def reproduce(mode):
             assert result == json.loads(MANIFEST.read_text())
 
 
+def verify_writers():
+    with tempfile.TemporaryDirectory(prefix="froot-codec-writers-") as directory:
+        root = DIRECTORY.parents[2]
+        subprocess.run(["cargo", "test", "--locked", "--test", "write_compression"],
+                       cwd=root, env={**os.environ, "FROOT_CODEC_OUTPUT": directory}, check=True)
+        macro = (DIRECTORY / "verify_writers.C").relative_to(root)
+        subprocess.run(["root", "-l", "-b", "-q", f"{macro}({json.dumps(directory)})"],
+                       cwd=root, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -88,6 +99,8 @@ def main():
         assert inventory(FIXTURE.read_bytes(), expected["root_records"]) == expected
     else:
         reproduce(mode)
+        if mode == "--verify":
+            verify_writers()
     print(f"Codec profile fixture {mode[2:]} passed")
 
 

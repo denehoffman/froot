@@ -65,7 +65,7 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         }
         let growth = self
             .page_compression
-            .zlib
+            .encoder
             .as_ref()
             .map(|encoder| {
                 encoder.reserve(&self.main.budget, data.max_page_bytes(), 0, self.extent)
@@ -75,7 +75,11 @@ impl<W: Write + Seek> RNTupleWriter<W> {
         self.reserve_attribute_slot()
             .map_err(|error| self.wrap_with_schema(error, false, data.schema.clone()))?;
         if let Some(growth) = growth {
-            self.page_compression.zlib.as_mut().unwrap().apply(growth);
+            self.page_compression
+                .encoder
+                .as_mut()
+                .unwrap()
+                .apply(growth);
         }
         let destination = self.destination.as_mut().expect("RNTuple destination");
         write_at_extent(destination, &mut self.extent, |output| {
