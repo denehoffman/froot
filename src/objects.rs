@@ -13,7 +13,9 @@
 //! | `f32` | [`TH1F`] | [`TH2F`] | [`TH3F`] |
 //! | `f64` | [`TH1D`] | [`TH2D`] | [`TH3D`] |
 //!
-//! See [`Histogram`] for construction and bin access. For metadata use
+//! See [`Histogram`] for bin contents and labels. Use [`TProfile`],
+//! [`TProfile2D`] or [`TProfile3D`] for weighted means. For ordered points
+//! use [`TGraph`], [`TGraphErrors`] or [`TGraphAsymmErrors`]. For metadata use
 //! [`TNamed`], [`TObjString`] or [`TParameter`].
 pub(crate) mod binding;
 pub(crate) mod declaration;
@@ -25,8 +27,11 @@ use crate::{
 };
 use binding::BoundObject;
 pub use binding::UserInfoProperties;
+mod graph;
 mod histogram;
+pub use graph::{Graph, TGraph, TGraphAsymmErrors, TGraphErrors};
 mod metadata;
+mod plots;
 pub use histogram::*;
 pub use metadata::{TNamed, TObjString, TParameter};
 

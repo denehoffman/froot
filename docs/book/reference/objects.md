@@ -32,8 +32,11 @@ The `L` classes use v0 in every dimension.
 
 Older histograms without a per-object overflow policy inherit ROOT's global
 setting. Copying preserves uniform or variable axes, titles, statistics,
-drawing properties and flow cells. Fill buffers, attached functions and
-axis labels return `ErrorKind::Unsupported`.
+drawing properties, flow cells and bin labels. Use `x_label(i)` or
+`x_labels()` for zero-based regular bins, with the same methods for Y and Z.
+Labels can be sparse. ROOT stores a bin number with each label, so their
+order in the file need not match bin order. Histogram fill buffers, custom
+label display overrides and attached functions return `ErrorKind::Unsupported`.
 
 | ROOT metadata class | Rust type | Accessors |
 | --- | --- | --- |
@@ -49,6 +52,43 @@ New `i64` parameters use `Long64_t`. Reading a 32-bit `long` widens the
 value to `i64`. Writing the loaded object preserves the source declaration,
 unique ID and persistent status bits. Construct a new parameter with
 `TParameter::new(name, value)` to choose a different type.
+
+## Profiles and graphs
+
+[Native ROOT 6.24.04 and 6.40.04 fixtures](../../../tests/fixtures/plots/README.md)
+cover all six classes below. Each type supports `object` and `write_object`.
+
+| Type | Construction | Stored class version |
+| --- | --- | --- |
+| `TProfile` | `new(x_edges)` | 7 |
+| `TProfile2D` | `new(x_edges, y_edges)` | 8 |
+| `TProfile3D` | `new(x_edges, y_edges, z_edges)` | 8 |
+| `TGraph` | `new(x, y)` | 4 or 5 |
+| `TGraphErrors` | `new(x, y, ex, ey)` | 3 |
+| `TGraphAsymmErrors` | `new(x, y, ex_low, ex_high, ey_low, ey_high)` | 3 |
+
+For a uniform profile, pass one `(count, min, max)` tuple per axis to
+`from_regular_bins`. Call `fill` with the coordinates and measured value.
+`fill_weighted` takes the weight last. A measurement outside stored value
+limits returns `Ok(false)`. Coordinates outside the axes fill flow bins.
+
+`entries()` counts fills. Each `ProfileBin` contains the mean, error, sum of
+weights (`entries`) and effective entry count. With stored squared weights
+this count is the square of the total weight divided by the sum of squared
+weights. `bin_stats` uses zero-based regular coordinates and
+`bin_stats_with_flow` uses ROOT bin numbers. The default error is the
+standard error on the mean. `with_error_mode` selects `ProfileError::Mean`,
+`Spread`, `Integer` or `Gaussian`, following the
+[ROOT profile error modes](https://root.cern.ch/doc/v640/classTProfile.html).
+Copying retains both the per-bin sums and the global moments.
+
+Graphs preserve duplicate coordinates and point order. `x()` and `y()`
+borrow the coordinate arrays. `points()` yields pairs. Symmetric errors
+use `x_errors()` and `y_errors()`. For asymmetric errors use
+`x_errors_low()`, `x_errors_high()` and the corresponding Y methods.
+`axis_histogram()` returns the optional `TH1F` that ROOT saved for drawing.
+Output uses `TGraph` v5, including inside the two error graph classes.
+Graph function lists must be empty or absent.
 
 ## Read standalone objects
 

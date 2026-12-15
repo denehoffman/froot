@@ -1,10 +1,12 @@
 //! Owned histogram contents, per-axis binning and regular-bin indexing.
-mod layouts;
+mod labels;
+pub(super) mod layouts;
 mod payload;
+pub(in crate::objects) mod profile;
+pub use profile::{Profile, ProfileBin, ProfileError, TProfile, TProfile2D, TProfile3D};
 
-use super::UserInfoProperties;
-use crate::resources::BudgetArray;
-use crate::{Error, ErrorKind, MemoryBudget};
+use super::plots::{EmptyList, Name, Style, Values};
+use crate::{Error, ErrorKind};
 pub use layouts::*;
 pub(super) use payload::View;
 
@@ -43,6 +45,7 @@ struct Header {
     sumw2: Values<f64>,
     contour: Values<f64>,
     style: Style,
+    bars: [u8; 4],
     statistics: [f64; 8],
     options: Values<u8>,
     functions: EmptyList,
@@ -58,54 +61,6 @@ enum Dimension {
     Three([f64; 7]),
 }
 
-enum Values<T> {
-    Owned(Vec<T>),
-    Loaded(BudgetArray<T>),
-}
-
-impl<T> Values<T> {
-    fn as_slice(&self) -> &[T] {
-        match self {
-            Self::Owned(values) => values,
-            Self::Loaded(values) => values.as_slice(),
-        }
-    }
-
-    fn as_mut_slice(&mut self) -> &mut [T] {
-        match self {
-            Self::Owned(values) => values,
-            Self::Loaded(values) => values.as_mut_slice(),
-        }
-    }
-}
-
-impl<T: Copy> Values<T> {
-    fn copy_from(values: &[T], budget: &MemoryBudget) -> Result<Self, Error> {
-        let Some(&first) = values.first() else {
-            return Ok(Self::Owned(Vec::new()));
-        };
-        let mut data = BudgetArray::filled(budget, values.len(), first, 0)?;
-        data.as_mut_slice().copy_from_slice(values);
-        Ok(Self::Loaded(data))
-    }
-}
-
-struct Name {
-    properties: UserInfoProperties,
-    name: Values<u8>,
-    title: Values<u8>,
-}
-
-impl Name {
-    fn new(name: &[u8]) -> Self {
-        Self {
-            properties: UserInfoProperties::default(),
-            name: Values::Owned(name.to_vec()),
-            title: Values::Owned(Vec::new()),
-        }
-    }
-}
-
 struct Axis {
     named: Name,
     bins: usize,
@@ -115,6 +70,7 @@ struct Axis {
     appearance: [u8; 34],
     display: [u8; 11],
     time_format: Values<u8>,
+    labels: Option<labels::Labels>,
 }
 
 // ROOT default axis divisions, colors, fonts, label and title sizing,
@@ -135,41 +91,7 @@ impl Axis {
             appearance: AXIS_APPEARANCE,
             display: [0; 11],
             time_format: Values::Owned(Vec::new()),
-        }
-    }
-}
-
-struct Style {
-    line: [u8; 6],
-    fill: [u8; 4],
-    marker: [u8; 8],
-    bars: [u8; 4],
-}
-
-impl Default for Style {
-    fn default() -> Self {
-        Self {
-            line: [2, 90, 0, 1, 0, 1],
-            fill: [0, 0, 3, 233],
-            marker: [0, 1, 0, 1, 63, 128, 0, 0],
-            bars: [0, 0, 3, 232],
-        }
-    }
-}
-
-struct EmptyList {
-    properties: UserInfoProperties,
-    name: Values<u8>,
-}
-
-impl Default for EmptyList {
-    fn default() -> Self {
-        Self {
-            properties: UserInfoProperties {
-                unique_id: 0,
-                status_bits: 0x4000,
-            },
-            name: Values::Owned(Vec::new()),
+            labels: None,
         }
     }
 }
@@ -337,8 +259,45 @@ impl<T: Copy + Default> Histogram<T, 3> {
     }
 }
 
+macro_rules! axis_labels {
+    ($axis:literal, $label:ident, $labels:ident, $with:ident) => {
+        /// Label of a zero-based regular bin, if present.
+        pub fn $label(&self, bin: usize) -> Option<&[u8]> {
+            self.axes()[$axis].label(bin)
+        }
+        /// One optional label per regular bin, in bin order.
+        pub fn $labels(&self) -> impl ExactSizeIterator<Item = Option<&[u8]>> + '_ {
+            let axis = &self.axes()[$axis];
+            (0..axis.bins).map(|i| axis.label(i))
+        }
+        /// Set one label per regular bin. Empty strings leave a bin unlabeled.
+        pub fn $with(
+            mut self,
+            labels: impl IntoIterator<Item = impl AsRef<[u8]>>,
+        ) -> Result<Self, Error> {
+            self.axes_mut()[$axis].set_labels(labels)?;
+            Ok(self)
+        }
+    };
+}
+use axis_labels;
+
 impl<T: Copy + Default, const D: usize> Histogram<T, D> {
+    fn axes(&self) -> &[Axis; 3] {
+        &self.header.axes
+    }
+    fn axes_mut(&mut self) -> &mut [Axis; 3] {
+        &mut self.header.axes
+    }
+    axis_labels!(0, x_label, x_labels, with_x_labels);
+    axis_labels!(1, y_label, y_labels, with_y_labels);
+    axis_labels!(2, z_label, z_labels, with_z_labels);
+
     fn build(input: [Binning<'_>; D], contents: &[T]) -> Result<Self, Error> {
+        Self::allocate(input, Some(contents))
+    }
+
+    fn allocate(input: [Binning<'_>; D], contents: Option<&[T]>) -> Result<Self, Error> {
         let invalid = || {
             Error::codec(
                 ErrorKind::InvalidRequest,
@@ -354,7 +313,7 @@ impl<T: Copy + Default, const D: usize> Histogram<T, D> {
             .try_fold(1usize, |cells, n| cells.checked_mul(n + 2))
             .filter(|&cells| cells <= i32::MAX as usize)
             .ok_or_else(invalid)?;
-        if shape.iter().product::<usize>() != contents.len() {
+        if contents.is_some_and(|bins| shape.iter().product::<usize>() != bins.len()) {
             return Err(invalid());
         }
         let mut input = input.into_iter();
@@ -366,8 +325,10 @@ impl<T: Copy + Default, const D: usize> Histogram<T, D> {
         };
         let axes = [axis(b"xaxis")?, axis(b"yaxis")?, axis(b"zaxis")?];
         let mut bins = vec![T::default(); cells];
-        for (row, values) in rows(shape).zip(contents.chunks_exact(shape[0])) {
-            bins[row].copy_from_slice(values);
+        if let Some(contents) = contents {
+            for (row, values) in rows(shape).zip(contents.chunks_exact(shape[0])) {
+                bins[row].copy_from_slice(values);
+            }
         }
         let dimension = match D {
             1 => Dimension::One,
@@ -384,6 +345,7 @@ impl<T: Copy + Default, const D: usize> Histogram<T, D> {
                 sumw2: Values::Owned(Vec::new()),
                 contour: Values::Owned(Vec::new()),
                 style: Style::default(),
+                bars: [0, 0, 3, 232],
                 statistics: [0., 0., 0., 0., 0., -1111., -1111., 0.],
                 options: Values::Owned(Vec::new()),
                 functions: EmptyList::default(),
@@ -399,27 +361,25 @@ impl<T: Copy + Default, const D: usize> Histogram<T, D> {
     }
 
     /// Read a regular bin by zero-based coordinates. Out-of-range coordinates return `None`.
-    pub fn bin(&self, mut indices: [usize; D]) -> Option<T> {
-        for (index, n) in indices.iter_mut().zip(self.shape()) {
-            if *index >= n {
-                return None;
-            }
-            *index += 1;
-        }
-        self.bin_with_flow(indices)
+    pub fn bin(&self, indices: [usize; D]) -> Option<T> {
+        Some(self.with_flow_bins()[self.offset(indices, false)?])
     }
 
     /// Read a bin by ROOT bin numbers. Each axis runs from 0 (underflow)
     /// through 1..=N (regular bins) to N + 1 (overflow).
     pub fn bin_with_flow(&self, indices: [usize; D]) -> Option<T> {
+        Some(self.with_flow_bins()[self.offset(indices, true)?])
+    }
+
+    fn offset(&self, indices: [usize; D], flow: bool) -> Option<usize> {
         let mut offset = 0;
         for (index, n) in indices.into_iter().zip(self.shape()).rev() {
-            if index >= n + 2 {
+            if index >= if flow { n + 2 } else { n } {
                 return None;
             }
-            offset = offset * (n + 2) + index;
+            offset = offset * (n + 2) + index + usize::from(!flow);
         }
-        Some(self.with_flow_bins()[offset])
+        Some(offset)
     }
 
     fn regular_bins(&self) -> impl Iterator<Item = T> + '_ {

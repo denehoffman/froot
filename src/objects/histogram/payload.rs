@@ -7,14 +7,22 @@ use super::{
 use crate::PrimitiveSlice;
 use crate::io::ByteSource;
 use crate::objects::declaration::Class;
-use crate::objects::{BoundObject, NamedObject, UserInfoProperties, binding, codec};
+use crate::objects::{
+    BoundObject, NamedObject, codec,
+    plots::{self, Pointers, doubles, read_frame, write_frame},
+};
 use crate::resources::BudgetArray;
 use crate::wire::{Encoder, Wire};
-use crate::{Directory, EncoderRegistry, Error, ErrorKind, KeyDescriptor, MemoryBudget};
+use crate::{Directory, EncoderRegistry, Error, KeyDescriptor, MemoryBudget};
 use std::io::{self, Seek, Write};
 
 impl<T, const D: usize> Histogram<T, D> {
-    fn parse(wire: &mut Wire<'_>, budget: &MemoryBudget, layouts: &Layouts) -> Result<Self, Error>
+    pub(in crate::objects) fn parse(
+        wire: &mut Wire<'_>,
+        budget: &MemoryBudget,
+        layouts: &Layouts,
+        pointers: &mut Pointers,
+    ) -> Result<Self, Error>
     where
         T: Storage,
     {
@@ -30,9 +38,7 @@ impl<T, const D: usize> Histogram<T, D> {
             .transpose()?;
         let mut base = wrapper.as_mut().unwrap_or(&mut object).frame(layout.th1)?;
         let named = Name::read(&mut base, budget)?;
-        let line = read_frame(&mut base, 2)?;
-        let fill = read_frame(&mut base, 2)?;
-        let marker = read_frame(&mut base, layout.marker)?;
+        let style = Style::read(&mut base, layout.marker)?;
         let cells = base.count()?;
         if cells == 0
             || cells
@@ -49,6 +55,7 @@ impl<T, const D: usize> Histogram<T, D> {
                 budget,
                 (i < D).then_some(&mut remaining),
                 layouts,
+                pointers,
             )
         };
         let axes = [axis(0)?, axis(1)?, axis(2)?];
@@ -100,12 +107,8 @@ impl<T, const D: usize> Histogram<T, D> {
                 dimension,
                 sumw2,
                 contour,
-                style: Style {
-                    line,
-                    fill,
-                    marker,
-                    bars,
-                },
+                style,
+                bars,
                 statistics,
                 options,
                 functions,
@@ -141,14 +144,12 @@ impl Header {
     ) -> io::Result<()> {
         let base = encoder.begin_frame(8)?;
         self.named.write(encoder)?;
-        write_frame(encoder, 2, &self.style.line)?;
-        write_frame(encoder, 2, &self.style.fill)?;
-        write_frame(encoder, 3, &self.style.marker)?;
+        self.style.write(encoder)?;
         encoder.u32(cells as u32)?;
         for axis in &self.axes {
             axis.write(encoder)?;
         }
-        encoder.bytes(&self.style.bars)?;
+        encoder.bytes(&self.bars)?;
         for statistic in self.statistics {
             encoder.u64(statistic.to_bits())?;
         }
@@ -164,44 +165,13 @@ impl Header {
     }
 }
 
-fn properties(wire: &mut Wire<'_>) -> Result<UserInfoProperties, Error> {
-    let (unique_id, bits) = wire.tobject_status()?;
-    Ok(UserInfoProperties {
-        unique_id,
-        status_bits: bits & !binding::LIFETIME_BITS,
-    })
-}
-
-impl Name {
-    fn read(wire: &mut Wire<'_>, budget: &MemoryBudget) -> Result<Self, Error> {
-        let mut wire = wire.frame(1)?;
-        let properties = properties(&mut wire)?;
-        let name = Values::copy_from(wire.string()?, budget)?;
-        let title = Values::copy_from(wire.string()?, budget)?;
-        wire.finish()?;
-        Ok(Self {
-            properties,
-            name,
-            title,
-        })
-    }
-
-    fn write<W: Write + Seek>(&self, encoder: &mut Encoder<'_, W>) -> io::Result<()> {
-        encoder.named_with_status(
-            self.name.as_slice(),
-            self.title.as_slice(),
-            self.properties.unique_id,
-            self.properties.status_bits | crate::wire::K_NOT_DELETED,
-        )
-    }
-}
-
 impl Axis {
     fn read(
         wire: &mut Wire<'_>,
         budget: &MemoryBudget,
         remaining_cells: Option<&mut usize>,
         layouts: &Layouts,
+        pointers: &mut Pointers,
     ) -> Result<Self, Error> {
         let (version, mut wire) = wire.frame_any()?;
         let layout = layouts
@@ -251,8 +221,9 @@ impl Axis {
             return Err(wire.bad("invalid histogram axis time-display flag"));
         }
         let time_format = Values::copy_from(wire.string()?, budget)?;
-        if wire.u32()? != 0 || (layout.modified_labels && wire.u32()? != 0) {
-            return Err(wire.unsupported("histogram axis labels or label overrides"));
+        let labels = super::labels::Labels::read(&mut wire, budget, pointers, bins)?;
+        if layout.modified_labels && wire.u32()? != 0 {
+            return Err(wire.unsupported("histogram axis label display overrides"));
         }
         wire.finish()?;
         Ok(Self {
@@ -264,6 +235,7 @@ impl Axis {
             appearance,
             display,
             time_format,
+            labels,
         })
     }
 
@@ -278,42 +250,20 @@ impl Axis {
         write_array(encoder, if self.uniform { &[] } else { edges })?;
         encoder.bytes(&self.display)?;
         encoder.string(self.time_format.as_slice())?;
-        encoder.u32(0)?;
-        encoder.u32(0)?;
-        encoder.end_frame(frame)
-    }
-}
-
-impl EmptyList {
-    fn read(wire: &mut Wire<'_>, budget: &MemoryBudget) -> Result<Self, Error> {
-        let mut wire = wire.frame(5)?;
-        let properties = properties(&mut wire)?;
-        let name = Values::copy_from(wire.string()?, budget)?;
-        if wire.count()? != 0 {
-            return Err(wire.unsupported("histogram functions or attachments"));
+        if let Some(labels) = &self.labels {
+            labels.write(encoder)?;
+        } else {
+            encoder.u32(0)?;
         }
-        wire.finish()?;
-        Ok(Self { properties, name })
-    }
-
-    fn write<W: Write + Seek>(&self, encoder: &mut Encoder<'_, W>) -> io::Result<()> {
-        let frame = encoder.begin_frame(5)?;
-        binding::tobject(encoder, self.properties)?;
-        encoder.string(self.name.as_slice())?;
         encoder.u32(0)?;
         encoder.end_frame(frame)
     }
 }
 
-fn doubles<const N: usize>(wire: &mut Wire<'_>) -> Result<[f64; N], Error> {
-    let mut values = [0.; N];
-    for value in &mut values {
-        *value = f64::from_bits(wire.u64()?);
-    }
-    Ok(values)
-}
-
-fn read_array<T: Storage>(wire: &mut Wire<'_>, budget: &MemoryBudget) -> Result<Values<T>, Error> {
+pub(super) fn read_array<T: Storage>(
+    wire: &mut Wire<'_>,
+    budget: &MemoryBudget,
+) -> Result<Values<T>, Error> {
     let len = wire.count()?;
     let extent = len
         .checked_mul(size_of::<T>())
@@ -327,29 +277,15 @@ fn read_array<T: Storage>(wire: &mut Wire<'_>, budget: &MemoryBudget) -> Result<
     Ok(Values::Loaded(values))
 }
 
-fn write_array<W: Write + Seek>(encoder: &mut Encoder<'_, W>, values: &[f64]) -> io::Result<()> {
+pub(super) fn write_array<W: Write + Seek>(
+    encoder: &mut Encoder<'_, W>,
+    values: &[f64],
+) -> io::Result<()> {
     encoder.u32(values.len() as u32)?;
     for &value in values {
         encoder.u64(value.to_bits())?;
     }
     Ok(())
-}
-
-fn read_frame<const N: usize>(wire: &mut Wire<'_>, version: u16) -> Result<[u8; N], Error> {
-    let mut frame = wire.frame(version)?;
-    let data = frame.take(N)?.try_into().unwrap();
-    frame.finish()?;
-    Ok(data)
-}
-
-fn write_frame<W: Write + Seek>(
-    encoder: &mut Encoder<'_, W>,
-    version: u16,
-    body: &[u8],
-) -> io::Result<()> {
-    let frame = encoder.begin_frame(version)?;
-    encoder.bytes(body)?;
-    encoder.end_frame(frame)
 }
 
 // Borrow the complete histogram for both measurement and emission. No
@@ -366,6 +302,9 @@ impl View<'_> {
         &self,
         visit: &mut dyn FnMut(&'static Class) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        if self.header.axes.iter().any(|axis| axis.labels.is_some()) {
+            super::labels::declarations(visit)?;
+        }
         layouts::declarations(self.class, self.array, &self.header.dimension, visit)
     }
 
@@ -408,26 +347,13 @@ where
         directory: &Directory<'_, S>,
         key: &KeyDescriptor<'_>,
     ) -> Result<Self, Error> {
-        let (catalog, budget) = directory.named_object_context()?;
-        let dictionary_error = || {
-            Error::new(
-                ErrorKind::Unsupported,
-                "unqualified histogram class dictionary",
-                key.offset(),
-                0,
-            )
-        };
-        let layouts = Layouts::qualify::<T, D>(&catalog).ok_or_else(dictionary_error)?;
-        drop(catalog);
-        let payload = directory.named_object_payload(key, Self::CLASS)?;
-        let mut wire = Wire::new(
-            payload.as_slice(),
-            key.offset() + u64::from(key.key_bytes()),
+        plots::read(
+            directory,
+            key,
+            Self::CLASS,
+            Layouts::qualify::<T, D>,
+            Self::parse,
         )
-        .in_compressed_unit(key.compressed_extent());
-        let histogram = Self::parse(&mut wire, &budget, &layouts)?;
-        wire.finish()?;
-        Ok(histogram)
     }
 
     fn bind<'a>(
@@ -435,11 +361,21 @@ where
         _budget: &MemoryBudget,
         _registry: &EncoderRegistry,
     ) -> Result<BoundObject<'a>, Error> {
-        Ok(BoundObject::bind_histogram(View {
+        Ok(BoundObject::bind_histogram(self.view()))
+    }
+}
+
+impl<T, const D: usize> Histogram<T, D> {
+    pub(in crate::objects) fn view(&self) -> View<'_>
+    where
+        T: Storage,
+        Self: Specification,
+    {
+        View {
             class: Self::DECLARATION,
             array: T::ARRAY,
             header: &self.header,
             bins: T::slice(self.bins.as_slice()),
-        }))
+        }
     }
 }

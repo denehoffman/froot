@@ -124,9 +124,12 @@ pub(super) fn emit_classes<'a, W: Write + Seek>(
     e: &mut Encoder<'_, W>,
     classes: impl Iterator<Item = &'a Class> + Clone,
 ) -> io::Result<()> {
-    // The histogram compatibility profile also covers the enclosing
+    // The plot compatibility profile also covers the enclosing
     // StreamerInfo list. Preserve existing output for other profiles.
-    let bits = if classes.clone().any(|class| class.name == b"TH1") {
+    let bits = if classes
+        .clone()
+        .any(|class| matches!(class.name, b"TH1" | b"TGraph"))
+    {
         crate::wire::K_NOT_DELETED
     } else {
         0

@@ -77,6 +77,32 @@ assert_eq!(plane.bin_with_flow([0, 1]), Some(-3.0));
 # }
 ```
 
+Labeled axes, profiles and graphs use the same object lookup. Label indices
+start at zero. A missing label returns `None`. A profile bin gives the
+weighted mean, and `bin_stats` also gives its error and weight information.
+
+```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use froot::{TH3I, TProfile, TGraphErrors};
+
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/plots/plots624.root");
+let file = froot::open(path)?;
+let cuts = file.object::<TH3I>("cuts")?;
+assert_eq!(cuts.x_label(2), Some("selected".as_bytes()));
+
+let response = file.object::<TProfile>("line")?;
+let bin = response.bin_stats([1]).unwrap();
+assert_eq!(bin.mean, 3.);
+assert_eq!(bin.entries, 3.);
+
+let fit = file.object::<TGraphErrors>("symmetric")?;
+for ((x, y), error) in fit.points().zip(fit.y_errors()) {
+    println!("{x}  {y} ± {error}");
+}
+# Ok(())
+# }
+```
+
 Read text with `object::<TObjString>`, a name and title with
 `object::<TNamed>`, and a named scalar with `object::<TParameter<f64>>`
 for a ROOT `TParameter<double>`. See the [named object reference](../reference/objects.md)

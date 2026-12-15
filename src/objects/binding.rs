@@ -1,6 +1,6 @@
 //! Bind named keys and UserInfo targets to the same checked object encoder.
 use super::declaration as metadata;
-use super::histogram;
+use super::{graph, histogram};
 use crate::wire::{Counter, Encoder};
 use crate::{
     BudgetBuffer, EncodeTarget, EncodeTransport, EncoderRegistry, Error, ErrorKind, LoadedObject,
@@ -36,6 +36,8 @@ pub(crate) struct BoundObject<'a> {
 }
 
 enum ObjectBody<'a> {
+    Graph(graph::View<'a>),
+    Profile(histogram::profile::View<'a>),
     Histogram(histogram::View<'a>),
     Standard {
         properties: UserInfoProperties,
@@ -112,6 +114,20 @@ impl<'a> Target<'a> {
 }
 
 impl<'a> BoundObject<'a> {
+    pub(super) fn bind_profile(profile: histogram::profile::View<'a>) -> Self {
+        Self {
+            class: profile.class,
+            body: ObjectBody::Profile(profile),
+        }
+    }
+
+    pub(super) fn bind_graph(graph: graph::View<'a>) -> Self {
+        Self {
+            class: graph.class,
+            body: ObjectBody::Graph(graph),
+        }
+    }
+
     pub(super) fn bind_histogram(histogram: histogram::View<'a>) -> Self {
         Self {
             class: histogram.class,
@@ -233,6 +249,8 @@ impl<'a> BoundObject<'a> {
 
     pub(crate) fn emit<W: Write + Seek>(&self, e: &mut Encoder<'_, W>) -> io::Result<()> {
         match &self.body {
+            ObjectBody::Profile(profile) => profile.emit(e),
+            ObjectBody::Graph(graph) => graph.emit(e),
             ObjectBody::Histogram(histogram) => histogram.emit(e),
             ObjectBody::Standard {
                 properties,
@@ -261,6 +279,8 @@ impl<'a> BoundObject<'a> {
         visit: &mut dyn FnMut(&'static metadata::Class) -> Result<(), Error>,
     ) -> Result<(), Error> {
         match &self.body {
+            ObjectBody::Profile(profile) => profile.visit_declarations(visit),
+            ObjectBody::Graph(graph) => graph.visit_declarations(visit),
             ObjectBody::Histogram(histogram) => histogram.visit_declarations(visit),
             ObjectBody::Standard { .. } => visit(self.class),
             ObjectBody::Record { encoder, .. } => encoder.visit_streamer_declarations(visit),

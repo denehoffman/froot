@@ -241,6 +241,43 @@ surround each row and plane. `with_flow_bins()` and `sumw2()` use the
 full ROOT cell order, including the flow cells on every axis.
 [Supported classes and layouts](../reference/objects.md#typed-named-objects)
 
+## Label bins and write profiles and graphs
+
+Use one label per regular bin. An empty string leaves that bin unlabeled.
+For a profile, specify the edges and fill individual measurements.
+A graph takes parallel arrays in point order.
+
+```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use froot::{TH1I, TProfile, TGraphErrors};
+
+let cuts = TH1I::from_regular_bins(0., 3., [100, 75, 42])?
+    .with_x_labels(["all", "trigger", "selected"])?;
+
+let mut response = TProfile::new([0., 1., 3.])?;
+response.fill(0.5, 4.)?;
+response.fill_weighted(0.5, 7., 2.)?;
+assert_eq!(response.bin([0]), Some(6.));
+
+let graph = TGraphErrors::new([1., 2.], [3., 5.], [0., 0.], [0.2, 0.3])?;
+let path = "plots.root";
+# let dir = std::env::temp_dir().join(format!("froot-book-{}-{path}", std::process::id()));
+# let path = dir.as_path();
+let mut file = froot::create(path)?;
+let mut plots = file.create_directory("plots")?;
+plots.write_object("cutflow", &cuts)?;
+plots.write_object("response", &response)?;
+plots.write_object("data", &graph)?;
+file.finish()?;
+# std::fs::remove_file(path)?;
+# Ok(())
+# }
+```
+
+The same `write_object` call copies a value read from another file.
+See [profiles and graphs](../reference/objects.md#profiles-and-graphs)
+for the other dimensions, uncertainty arrays, and supported ROOT versions.
+
 ## Declare a scalar TTree in a supplied destination
 
 The scalar writer creates one fixed-schema scalar TTree in an

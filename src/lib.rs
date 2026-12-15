@@ -22,7 +22,7 @@
 //! | Task | Start here |
 //! | --- | --- |
 //! | Iterate or skim events | [`tree`] for branches and UserInfo, [`rntuple`] for fields and attributes |
-//! | Browse keys or read a histogram | [`Directory`] and [`objects`] |
+//! | Browse keys or read histograms, profiles and graphs | [`Directory`] and [`objects`] |
 //! | Create a file or choose durability | [`writing`] |
 //! | Inspect types or build batches | [`schema`] |
 //! | Use application-specific Rust types | [`mapping`] |
@@ -86,8 +86,9 @@ pub use everyday::{Rows, Scalar, ScalarBatch, ScalarValues, ScanRow};
 pub use objects::Th1D;
 #[doc(inline)]
 pub use objects::{
-    TH1C, TH1D, TH1F, TH1I, TH1L, TH1S, TH2C, TH2D, TH2F, TH2I, TH2L, TH2S, TH3C, TH3D, TH3F, TH3I,
-    TH3L, TH3S, TNamed, TObjString, TParameter,
+    Graph, Profile, ProfileBin, ProfileError, TGraph, TGraphAsymmErrors, TGraphErrors, TH1C, TH1D,
+    TH1F, TH1I, TH1L, TH1S, TH2C, TH2D, TH2F, TH2I, TH2L, TH2S, TH3C, TH3D, TH3F, TH3I, TH3L, TH3S,
+    TNamed, TObjString, TParameter, TProfile, TProfile2D, TProfile3D,
 };
 #[doc(inline)]
 pub use rntuple::RNTuple;

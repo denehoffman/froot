@@ -1,17 +1,18 @@
 use crate::PrimitiveType::{Bool, F32, F64, I16, I32, U16};
-use crate::objects::declaration::{Class, Counter, Element};
-use crate::{SourceCatalog, SourceClass, SourceCounter};
+use crate::SourceCatalog;
+use crate::objects::declaration::{Class, Element};
+use crate::objects::plots::{NAMED, base, count, pointer, qualified};
 
 use super::{Dimension, Histogram};
 
 // Each concrete ROOT class has two bases. Its dimension selects the
 // histogram base and its native bin type selects the TArray base.
-pub(super) trait Specification {
+pub(in crate::objects) trait Specification {
     const DECLARATION: &'static Class;
     const TH1_V7_CHECKSUM: Option<u32> = None;
 }
 
-pub(super) trait Storage: Copy + Default {
+pub(in crate::objects) trait Storage: Copy + Default {
     const ARRAY: &'static Class;
     const BASE: Element;
 
@@ -114,16 +115,6 @@ storage!(
     b"double*",
     48
 );
-
-const fn base(class: &Class, title: &'static [u8], size: u32) -> Element {
-    Element::base(
-        class.name,
-        title,
-        class.version as u16,
-        class.checksum,
-        size,
-    )
-}
 
 const BASE_1: Element = base(&TH1, b"1-Dim histogram base class", 976);
 const BASE_2: Element = base(&TH2, b"2-Dim histogram base class", 1008);
@@ -354,7 +345,7 @@ pub(super) struct Axis {
     pub modified_labels: bool,
 }
 
-pub(super) struct Layouts {
+pub(in crate::objects) struct Layouts {
     histograms: [(u16, Option<Base>); 4],
     axes: [(u16, Option<Axis>); 2],
 }
@@ -380,7 +371,9 @@ fn predecessor(
 }
 
 impl Layouts {
-    pub(super) fn qualify<T: Storage, const D: usize>(catalog: &SourceCatalog) -> Option<Self>
+    pub(in crate::objects) fn qualify<T: Storage, const D: usize>(
+        catalog: &SourceCatalog,
+    ) -> Option<Self>
     where
         Histogram<T, D>: Specification,
     {
@@ -389,15 +382,7 @@ impl Layouts {
         let base7 = predecessor(&TH1, 7, 0x3f5eb8a3, b"fStatOverflows")?;
         let axis9 = predecessor(&T_AXIS, 9, 0xd9b23b36, b"fModLabs")?;
 
-        let matches = |class: &Class| {
-            qualified(
-                catalog,
-                class.name,
-                class.version as u16,
-                class.checksum,
-                class.elements,
-            )
-        };
+        let matches = |class: &Class| crate::objects::plots::matches(catalog, class);
         if D == 3 {
             matches(&T_ATT_3D)?;
         }
@@ -484,57 +469,7 @@ impl Layouts {
     }
 }
 
-fn qualified(
-    catalog: &SourceCatalog,
-    name: &[u8],
-    version: u16,
-    checksum: u32,
-    fields: &[Element],
-) -> Option<SourceClass> {
-    let source = catalog.resolve(name, Some(version)).ok()?;
-    let members = source.members();
-    if source.checksum() != Some(checksum) || members.len() != fields.len() {
-        return None;
-    }
-    let valid = members.zip(fields).all(|(member, expected)| {
-        member.name == expected.name
-            && member.streamer_kind == expected.kind
-            && member.matches_type_name(expected.type_name)
-            && member.type_code == expected.type_code
-            && member.array_len == expected.array_len
-            && member.array_dim == expected.array_dim
-            && (member.base_version.map(u32::from) == expected.base_version
-                || (name == b"TH1"
-                    && member.name == b"TAttMarker"
-                    && member.base_version == Some(2)))
-            && member.base_checksum == expected.base_version.map(|_| expected.max_index[1])
-            && member.counter
-                == expected.counter.as_ref().map(|counter| SourceCounter {
-                    version: if name == b"TH1" {
-                        u32::from(version)
-                    } else {
-                        counter.version
-                    },
-                    name: counter.name,
-                    class: counter.class,
-                })
-    });
-    valid.then_some(source)
-}
-
-const NAMED: Element = {
-    let mut element = Element::base(
-        b"TNamed",
-        b"The basis for a named object (name, title)",
-        1,
-        0xdfb74a3c,
-        64,
-    );
-    element.type_code = 67;
-    element
-};
-
-const fn array(name: &'static [u8], title: &'static [u8]) -> Element {
+pub(super) const fn array(name: &'static [u8], title: &'static [u8]) -> Element {
     Element::member(b"TStreamerObjectAny", name, title, b"TArrayD", 62, 24)
 }
 
@@ -544,26 +479,4 @@ const fn enumeration(
     type_name: &'static [u8],
 ) -> Element {
     Element::member(b"TStreamerBasicType", name, title, type_name, 3, 4)
-}
-
-const fn count(name: &'static [u8], title: &'static [u8]) -> Element {
-    Element::member(b"TStreamerBasicType", name, title, b"int", 6, 4)
-}
-
-const fn pointer(
-    name: &'static [u8],
-    title: &'static [u8],
-    type_name: &'static [u8],
-    code: u32,
-    version: u32,
-    count: &'static [u8],
-    class: &'static [u8],
-) -> Element {
-    let mut element = Element::member(b"TStreamerBasicPointer", name, title, type_name, code, 8);
-    element.counter = Some(Counter {
-        version,
-        name: count,
-        class,
-    });
-    element
 }

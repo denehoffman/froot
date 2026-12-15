@@ -18,7 +18,9 @@ Updated December 2026.
 - **Directories and named objects.** Navigate nested directories in an input
   file, declare and revisit directories in a new output file, and use typed
   I/O for `TObjString`, `TNamed`, numeric `TParameter` values and 18 dense
-  histogram classes across one, two and three dimensions.
+  histogram classes across one, two and three dimensions. Labeled axes,
+  weighted profiles and graphs with symmetric or asymmetric errors work
+  with the same object API.
   [Supported classes](docs/book/reference/objects.md#typed-named-objects)
 - **Specialist I/O.** The lower-level APIs expose stored class metadata,
   projected readers, custom codecs, resource limits, and caller-provided I/O
@@ -118,6 +120,11 @@ files exercise all 15 native classes, one with zlib and one uncompressed.
 The original producer releases and ROOT 6.40.04 independently compared
 each froot copy with its source, including flow bins, errors and statistics.
 [Histogram fixtures](tests/fixtures/histogram/README.md#historical-releases)
+
+ROOT 6.24.04 and 6.40.04 both produced and read back labeled histograms,
+three profile dimensions and all three supported graph classes. Checks
+include raw and zlib output, errors, weights, flow cells, sparse labels
+and saved graph axes. [Plot fixtures](tests/fixtures/plots/README.md)
 
 The default codec profile supports 64-bit x86 and Arm on Linux, macOS, and
 Windows. The Linux suite passed with all codecs and with codecs disabled.
