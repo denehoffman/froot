@@ -38,6 +38,10 @@ impl<'a, S: ByteSource> OrderedPages<'a, S> {
         }
     }
 
+    pub(super) fn exchange_buffer(&mut self, buffer: &mut PageBuffer) {
+        std::mem::swap(&mut self.packed, buffer);
+    }
+
     pub(super) fn read(&mut self, pages: &[Page]) -> Result<&[u8], Error> {
         let page = pages[0];
         self.packed.read_with(page, || {

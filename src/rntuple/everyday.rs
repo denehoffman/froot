@@ -1,4 +1,8 @@
-use super::{RNTuple, RNTupleBatchReader, RNTuplePreparedRead, read::Progress};
+use super::{
+    RNTuple, RNTupleBatchReader, RNTuplePreparedRead,
+    cache::{FieldCache, ScanCache},
+    read::Progress,
+};
 use crate::batch::fit_batch;
 use crate::everyday::{BATCH_BYTES, BATCH_ROWS, named_field};
 use crate::io::ByteSource;
@@ -37,6 +41,7 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
                     ntuple: self,
                     schema: self.schema().clone(),
                     readers: BudgetArray::empty_slots(&self.file.memory_budget(), 0)?,
+                    cache: None,
                     lead: 0,
                     next: 0,
                     cap: BATCH_ROWS,
@@ -196,6 +201,18 @@ impl<'r, 'a, S: ByteSource> RNTupleSelection<'r, 'a, S> {
             .flatten()
             .position(|field| field.read.cluster_bounded())
             .unwrap_or(0);
+        let cap = BATCH_ROWS.min(target / row_bytes);
+        let cache = if self.ntuple.entries() > cap as u64
+            && readers
+                .as_slice()
+                .iter()
+                .flatten()
+                .any(|r| r.read.is_fixed())
+        {
+            ScanCache::new(&budget, self.schema.len(), BATCH_BYTES)?
+        } else {
+            None
+        };
         Ok(RNTupleBatches {
             reader: Some(ProjectionReader {
                 ntuple: self.ntuple,
@@ -203,7 +220,8 @@ impl<'r, 'a, S: ByteSource> RNTupleSelection<'r, 'a, S> {
                 readers,
                 lead,
                 next: 0,
-                cap: BATCH_ROWS.min(target / row_bytes),
+                cap,
+                cache,
             }),
         })
     }
@@ -220,9 +238,13 @@ struct FieldReader<'r, 'a, S> {
 }
 
 impl<S: ByteSource> FieldReader<'_, '_, S> {
-    fn decode(&self, count: usize) -> Result<(EventBatch, Progress), Error> {
+    fn decode(
+        &self,
+        count: usize,
+        cache: Option<&mut FieldCache>,
+    ) -> Result<(EventBatch, Progress), Error> {
         self.read
-            .decode(count)
+            .decode(count, cache)
             .and_then(|(batch, progress)| {
                 let batch = match &self.compact {
                     Some(compact) => {
@@ -241,6 +263,7 @@ struct ProjectionReader<'r, 'a, S> {
     ntuple: &'r RNTuple<'a, S>,
     schema: Schema,
     readers: BudgetArray<Option<FieldReader<'r, 'a, S>>>,
+    cache: Option<ScanCache>,
     lead: usize,
     next: u64,
     cap: usize,
@@ -252,7 +275,16 @@ impl<S: ByteSource> ProjectionReader<'_, '_, S> {
             return Ok(None);
         }
         let (count, result) = fit_batch(self.next..self.ntuple.entries(), self.cap, |count| {
-            self.decode(count)
+            match self.decode(count) {
+                // Drop all optional storage before shortening the batch. No
+                // field advances until the complete projection is published.
+                Err(error)
+                    if error.kind == ErrorKind::ResourceLimit && self.cache.take().is_some() =>
+                {
+                    self.decode(count)
+                }
+                result => result,
+            }
         });
         let (batch, mut progress) = result.map_err(|mut error| {
             error.read_context.get_or_insert_with(|| ReadContext {
@@ -278,7 +310,10 @@ impl<S: ByteSource> ProjectionReader<'_, '_, S> {
         Ok(Some(batch))
     }
 
-    fn decode(&self, count: usize) -> Result<(EventBatch, BudgetArray<Option<Progress>>), Error> {
+    fn decode(
+        &mut self,
+        count: usize,
+    ) -> Result<(EventBatch, BudgetArray<Option<Progress>>), Error> {
         let ntuple = self.ntuple;
         let budget = ntuple.file.memory_budget();
         ntuple
@@ -297,7 +332,10 @@ impl<S: ByteSource> ProjectionReader<'_, '_, S> {
         let (first, step) = readers[self.lead]
             .as_ref()
             .expect("lead RNTuple field")
-            .decode(count)?;
+            .decode(
+                count,
+                self.cache.as_mut().map(|cache| cache.field(self.lead)),
+            )?;
         let entries = first.entry_range();
         let count = first.len();
         columns.as_mut_slice()[self.lead] = Some(first);
@@ -306,7 +344,8 @@ impl<S: ByteSource> ProjectionReader<'_, '_, S> {
             if index == self.lead {
                 continue;
             }
-            let (batch, step) = reader.decode(count)?;
+            let (batch, step) =
+                reader.decode(count, self.cache.as_mut().map(|cache| cache.field(index)))?;
             if batch.entry_range() != entries {
                 return Err(Error::new(
                     ErrorKind::Malformed,

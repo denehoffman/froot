@@ -448,3 +448,59 @@ fn reads_native_fixed_arrays_through_shared_rows_and_columns() {
         PrimitiveSlice::F32(&[2.5, -2.5])
     );
 }
+
+#[test]
+fn automatic_fixed_fields_share_a_budget_and_retry_before_shortening_batches() {
+    let x: Vec<_> = (0..5500_i32).map(|i| i - 3000).collect();
+    let pairs: Vec<_> = (0..11_000_u16).map(|i| i.wrapping_mul(19)).collect();
+    let fields = [
+        Case::scalar(b"x", 0x07, PrimitiveSlice::I32(&x)),
+        Case {
+            name: b"pairs",
+            code: 0x06,
+            axes: &[2],
+            values: PrimitiveSlice::U16(&pairs),
+        },
+    ];
+    let options = RNTupleWriteOptions::new(512_000, 2500, 3700).unwrap();
+    let mut writer = RNTupleWriter::new_native(
+        Cursor::new(Vec::new()),
+        b"events",
+        &fields.map(Case::target),
+        options,
+    )
+    .unwrap();
+    writer.append_fields(&fields.map(Case::input)).unwrap();
+    let output = writer.finish().unwrap().destination.into_inner();
+    for pressure in [false, true] {
+        let file = open(&output);
+        let ntuple = dataset(&file);
+        let baseline = file.accounting().retained_bytes;
+        let mut batches = ntuple.select(["pairs", "x"]).unwrap().batches().unwrap();
+        let start = file.accounting().retained_bytes;
+        if pressure {
+            // Two outputs leave room for just one 10,000-byte page.
+            file.memory_budget().set_limit(start + 22_000).unwrap();
+        }
+        for (i, expected) in x.chunks(1024).enumerate() {
+            let batch = batches.next().unwrap().unwrap();
+            assert_eq!(batch.field::<i32>("x").unwrap(), expected);
+            let first = i * 1024 * 2;
+            let actual = batch
+                .field_column("pairs")
+                .unwrap()
+                .as_fixed_array()
+                .unwrap();
+            assert_eq!(
+                actual.values(),
+                PrimitiveSlice::U16(&pairs[first..first + expected.len() * 2])
+            );
+            drop(batch);
+            if i == 0 {
+                assert_eq!(file.accounting().retained_bytes > start, !pressure);
+            }
+        }
+        assert!(batches.next().is_none());
+        assert_eq!(file.accounting().retained_bytes, baseline);
+    }
+}

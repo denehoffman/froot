@@ -289,12 +289,12 @@ fn failed_or_cancelled_page_waves_release_unpublished_work() {
     }
 }
 
-struct ObservedSource {
-    bytes: MemorySource<&'static [u8]>,
+struct ObservedSource<'a> {
+    bytes: MemorySource<&'a [u8]>,
     reads: RefCell<Vec<Range<u64>>>,
 }
 
-impl ByteSource for ObservedSource {
+impl ByteSource for ObservedSource<'_> {
     fn len(&self) -> u64 {
         self.bytes.len()
     }
@@ -305,6 +305,120 @@ impl ByteSource for ObservedSource {
             .push(offset..offset + buffer.len() as u64);
         self.bytes.read_exact_at(offset, buffer)
     }
+}
+
+fn scan_input(compression: froot::WriteCompression) -> Vec<u8> {
+    use froot::{RNTupleWriteOptions, RNTupleWriter};
+    let options = RNTupleWriteOptions::new(4_000_000, 2500, 5500)
+        .unwrap()
+        .with_compression(compression);
+    let mut writer =
+        RNTupleWriter::new(io::Cursor::new(Vec::new()), b"events", b"x", options).unwrap();
+    let values: Vec<i32> = (0..11_000).map(|i| i % 83 - 41).collect();
+    writer.append(&values).unwrap();
+    writer.finish().unwrap().destination.into_inner()
+}
+
+#[test]
+fn automatic_scans_read_each_page_and_cluster_index_once() {
+    for compression in [
+        froot::WriteCompression::Raw,
+        #[cfg(feature = "zlib")]
+        froot::WriteCompression::Zlib { level: 4 },
+    ] {
+        let bytes = scan_input(compression);
+        let file = RootFile::from_source(
+            ObservedSource {
+                bytes: MemorySource::new(&bytes),
+                reads: RefCell::default(),
+            },
+            ReadOptions::with_budget(2_000_000).unwrap(),
+        )
+        .unwrap();
+        let ntuple = file.rntuple("events").unwrap();
+        let baseline = file.accounting().retained_bytes;
+        file.source().reads.borrow_mut().clear();
+        let mut batches = ntuple.field::<i32>("x").unwrap().batches().unwrap();
+        let reader_bytes = file.accounting().retained_bytes;
+        let mut next = 0;
+        for group in 0..11 {
+            let batch = batches.next().unwrap().unwrap();
+            assert_eq!(batch.entry_range(), next..((group + 1) * 1024).min(11_000));
+            for &value in batch.as_slice() {
+                assert_eq!(value, (next % 83) as i32 - 41);
+                next += 1;
+            }
+        }
+        assert_eq!(next, ntuple.entries());
+        assert_eq!(file.accounting().retained_bytes, reader_bytes);
+        assert!(batches.next().is_none());
+        assert_eq!(file.accounting().retained_bytes, baseline);
+        // Two clusters, each with one page list, three payloads and three checksums.
+        let reads = file.source().reads.borrow();
+        assert_eq!(reads.len(), 2 * (1 + 3 * 2));
+        for (i, read) in reads.iter().enumerate() {
+            assert!(!reads[..i].contains(read), "repeated range {read:?}");
+        }
+    }
+}
+
+#[test]
+fn a_page_larger_than_the_scan_cache_is_read_on_demand() {
+    use froot::{RNTupleWriteOptions, RNTupleWriter};
+    let entries = (1 << 18) + 1;
+    let options = RNTupleWriteOptions::new(4_000_000, entries, entries).unwrap();
+    let mut writer =
+        RNTupleWriter::new(io::Cursor::new(Vec::new()), b"events", b"x", options).unwrap();
+    writer.append(&vec![42; entries]).unwrap();
+    let bytes = writer.finish().unwrap().destination.into_inner();
+    let file = RootFile::from_source(
+        ObservedSource {
+            bytes: MemorySource::new(&bytes),
+            reads: RefCell::default(),
+        },
+        ReadOptions::with_budget(2_000_000).unwrap(),
+    )
+    .unwrap();
+    let ntuple = file.rntuple("events").unwrap();
+    let mut batches = ntuple.field::<i32>("x").unwrap().batches().unwrap();
+    let start = file.accounting().retained_bytes;
+    file.source().reads.borrow_mut().clear();
+    for _ in 0..2 {
+        assert_eq!(batches.next().unwrap().unwrap().as_slice(), &[42; 1024]);
+        assert!(file.accounting().retained_bytes <= start + (1 << 20));
+    }
+    let reads = file.source().reads.borrow();
+    assert_eq!(
+        reads
+            .iter()
+            .filter(|r| r.end - r.start == entries as u64 * 4)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn cancellation_releases_a_cached_page_and_preserves_published_rows() {
+    let token = CancellationToken::new();
+    let options = ReadOptions::with_budget(64_000)
+        .unwrap()
+        .with_cancellation(token.clone());
+    let file = RootFile::from_source(
+        MemorySource::new(scan_input(froot::WriteCompression::Raw)),
+        options,
+    )
+    .unwrap();
+    let ntuple = file.rntuple("events").unwrap();
+    let baseline = file.accounting().retained_bytes;
+    let mut batches = ntuple.field::<i32>("x").unwrap().batches().unwrap();
+    let first = batches.next().unwrap().unwrap();
+    token.cancel();
+    let error = batches.next().unwrap().err().unwrap();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert!(batches.next().is_none());
+    assert_eq!(first.as_slice()[0], -41);
+    drop(first);
+    assert_eq!(file.accounting().retained_bytes, baseline);
 }
 
 #[test]

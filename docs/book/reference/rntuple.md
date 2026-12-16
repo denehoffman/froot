@@ -49,6 +49,15 @@ same entry so the caller can release retained batches or change the limit and
 retry. The [composite and pressure fixtures](../../../tests/fixtures/rntuple_composites/README.md)
 exercise these reads against pinned ROOT producer data.
 
+Automatic scans through `rows()`, `batches()` and scalar field iteration
+can reuse validated page locations from the current cluster and a page
+that spans batches. This applies to native scalar and fixed-array fields.
+The scan splits up to 1 MiB of optional storage across the selected fields,
+including bookkeeping, within the file budget. Under pressure it drops
+this storage and retries the same entries before shortening the batch.
+Explicit readers created through `prepare` keep their existing per-batch
+page lifetime.
+
 Stored projections retain their own field handles. `projection_source()` and
 `alias_columns()` expose the references that share the underlying physical
 storage. The reader selects the active representation independently in each cluster.

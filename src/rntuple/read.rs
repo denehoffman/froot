@@ -1,6 +1,7 @@
 use super::{
     RNTuple, RNTupleClusterGroup, RNTupleFieldId, RNTuplePhysicalColumn,
     attributes::AttributeRead,
+    cache::FieldCache,
     columns::belongs_to,
     composites::{self, ColumnTail},
     pages::{Page, PageList},
@@ -280,7 +281,9 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         if self.failed || self.next == self.end {
             return Ok(None);
         }
-        let (count, result) = fit_batch(self.next..self.end, self.cap, |count| self.decode(count));
+        let (count, result) = fit_batch(self.next..self.end, self.cap, |count| {
+            self.decode(count, None)
+        });
         match result {
             Ok((batch, progress)) => {
                 self.accept(batch.entry_range().end, progress);
@@ -314,6 +317,10 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         }
     }
 
+    pub(super) fn is_fixed(&self) -> bool {
+        matches!(self.selection, Selection::Fixed(_))
+    }
+
     pub(super) fn cluster_bounded(&self) -> bool {
         !matches!(
             self.selection,
@@ -321,7 +328,11 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         )
     }
 
-    pub(super) fn decode(&self, count: usize) -> Result<(EventBatch, Progress), Error> {
+    pub(super) fn decode(
+        &self,
+        count: usize,
+        cache: Option<&mut FieldCache>,
+    ) -> Result<(EventBatch, Progress), Error> {
         self.ntuple
             .file
             .check_cancelled("decoding RNTuple batch", self.ntuple.key_offset)?;
@@ -333,7 +344,12 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         source.fetch = self.fetch.as_ref();
         match self.selection {
             Selection::Fixed(fixed) => self
-                .decode_fixed(count, entries, fixed)
+                .decode_fixed(
+                    count,
+                    entries,
+                    fixed,
+                    cache.unwrap_or(&mut FieldCache::default()),
+                )
                 .map(|(batch, tails)| (batch, Progress::Leaf(tails))),
             Selection::Bytes(columns) => strings::decode(
                 &source,
@@ -384,6 +400,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         count: usize,
         entries: Range<u64>,
         fixed: FixedSelection,
+        cache: &mut FieldCache,
     ) -> Result<(EventBatch, PageTails), Error> {
         let file = self.ntuple.file;
         file.check_cancelled("reading RNTuple batch", self.ntuple.key_offset)?;
@@ -395,8 +412,25 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
             len: 0,
             max_pages: element_count,
         };
-        for group in self.ntuple.groups_for(entries.clone()) {
-            self.plan_group(group, entries.clone(), fixed, &mut plan, &budget)?;
+        // A cached cluster is already validated for this field. A batch can
+        // start in its tail and continue into one or more new clusters.
+        let mut remaining = entries;
+        if let Some((end, index)) = cache.index.take() {
+            plan.select(
+                index.as_slice(),
+                elements.clone(),
+                &budget,
+                self.ntuple.key_offset,
+            )?;
+            remaining.start = end.min(remaining.end);
+            if end > remaining.end {
+                cache.keep_index(end, index);
+            }
+        }
+        if !remaining.is_empty() {
+            for group in self.ntuple.groups_for(remaining.clone()) {
+                self.plan_group(group, remaining.clone(), fixed, &mut plan, cache)?;
+            }
         }
         let pages = plan.validated(self.previous_pages.bytes)?;
         let missing = || {
@@ -417,6 +451,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         let charge = EventBatch::reserve_control(&budget)?;
         let mut values = PrimitiveColumn::new(&budget, fixed.native.primitive, element_count)?;
         let mut packed = OrderedPages::new(file, self.fetch.as_ref());
+        packed.exchange_buffer(&mut cache.packed);
         for (index, &page) in pages.iter().enumerate() {
             if page.is_zero() {
                 continue;
@@ -436,6 +471,9 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                 (first - elements.start) as usize,
             );
         }
+        if last.end > elements.end && !last.is_zero() && last.decoded_size()? <= cache.available() {
+            packed.exchange_buffer(&mut cache.packed);
+        }
         drop(packed);
         file.check_cancelled("publishing RNTuple batch", self.ntuple.key_offset)?;
         Ok((
@@ -450,7 +488,7 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
         entries: Range<u64>,
         fixed: FixedSelection,
         plan: &mut PagePlan,
-        budget: &MemoryBudget,
+        cache: &mut FieldCache,
     ) -> Result<(), Error> {
         let extent = group.page_list;
         let file = self.ntuple.file;
@@ -490,10 +528,15 @@ impl<S: ByteSource> RNTupleBatchReader<'_, '_, S> {
                     "RNTuple page range differs from its cluster element range",
                 ));
             }
-            let pages = cluster_pages.pages.as_slice();
-            let start = pages.partition_point(|page| page.end <= elements.start);
-            let end = pages.partition_point(|page| page.first < elements.end);
-            plan.extend(&pages[start..end], budget, extent.offset)?;
+            plan.select(
+                cluster_pages.pages.as_slice(),
+                elements.clone(),
+                &file.memory_budget(),
+                extent.offset,
+            )?;
+            if cluster.entries.end > entries.end {
+                cache.keep_index(cluster.entries.end, cluster_pages.pages);
+            }
         }
         Ok(())
     }
@@ -504,8 +547,8 @@ pub(super) enum Progress {
     Composite(BudgetArray<Option<ColumnTail>>),
 }
 
-/// Retain only the necessary page locations across groups. The group envelopes
-/// and cluster locations are released before fetching the first page.
+/// Only the intersecting locations enter the batch plan. Any longer-lived
+/// locations belong to the automatic scan's optional cache.
 struct PagePlan {
     storage: Option<BudgetArray<Page>>,
     len: usize,
@@ -513,7 +556,16 @@ struct PagePlan {
 }
 
 impl PagePlan {
-    fn extend(&mut self, pages: &[Page], budget: &MemoryBudget, offset: u64) -> Result<(), Error> {
+    fn select(
+        &mut self,
+        pages: &[Page],
+        elements: Range<u64>,
+        budget: &MemoryBudget,
+        offset: u64,
+    ) -> Result<(), Error> {
+        let start = pages.partition_point(|page| page.end <= elements.start);
+        let end = pages.partition_point(|page| page.first < elements.end);
+        let pages = &pages[start..end];
         let end = self
             .len
             .checked_add(pages.len())
