@@ -249,12 +249,8 @@ impl Branch {
         limit: usize,
     ) -> Result<PendingSize, Error> {
         let target = self.target.min(limit);
-        let mut used = self.used;
-        let mut rows = self.rows;
-        let mut max_body = 0;
-        let mut payload_bytes = used as u64;
-        let pending_rows = rows.checked_add(counts.len()).ok_or_else(overflow)?;
-        let flush_pending = rows >= target;
+        let pending_rows = self.rows.checked_add(counts.len()).ok_or_else(overflow)?;
+        let flush_pending = self.rows >= target;
         let future = if flush_pending {
             1 + counts.len().div_ceil(target)
         } else {
@@ -266,17 +262,32 @@ impl Branch {
             .filter(|&count| count < 0x3fff_ffff / 20)
             .ok_or_else(overflow)?;
         let stride = self.elements * self.payload.stride();
+        if !self.has_offsets() {
+            // A smaller target may flush an existing, larger basket first.
+            // Fixed-width branches need only the row count, even for counters.
+            let largest = self.rows.max(pending_rows.min(target));
+            return Ok(PendingSize {
+                body: self.body_bytes(largest.saturating_mul(stride), largest)?,
+                offsets: 0,
+                baskets,
+                future,
+                payload_bytes: (pending_rows as u64)
+                    .checked_mul(stride as u64)
+                    .ok_or_else(overflow)?,
+            });
+        }
+
+        let mut used = self.used;
+        let mut rows = self.rows;
+        let mut max_body = 0;
+        let mut payload_bytes = used as u64;
         if flush_pending {
             max_body = self.body_bytes(used, rows)?;
             used = 0;
             rows = 0;
         }
         for count in counts {
-            let length = if self.has_offsets() {
-                stride.checked_mul(count as usize).ok_or_else(overflow)?
-            } else {
-                stride
-            };
+            let length = stride.checked_mul(count as usize).ok_or_else(overflow)?;
             used = used.checked_add(length).ok_or_else(overflow)?;
             payload_bytes = payload_bytes
                 .checked_add(length as u64)
@@ -291,19 +302,13 @@ impl Branch {
         if rows != 0 {
             max_body = max_body.max(self.body_bytes(used, rows)?);
         }
-        if self.has_offsets() {
-            payload_bytes = payload_bytes
-                .checked_add(4 * pending_rows as u64)
-                .and_then(|bytes| bytes.checked_add(8 * future as u64))
-                .ok_or_else(overflow)?;
-        }
+        payload_bytes = payload_bytes
+            .checked_add(4 * pending_rows as u64)
+            .and_then(|bytes| bytes.checked_add(8 * future as u64))
+            .ok_or_else(overflow)?;
         Ok(PendingSize {
             body: max_body,
-            offsets: if self.has_offsets() {
-                pending_rows.min(target)
-            } else {
-                0
-            },
+            offsets: pending_rows.min(target),
             baskets,
             future,
             payload_bytes,
@@ -1237,5 +1242,33 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 progress,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_width_sizing_keeps_an_oversized_pending_basket_without_visiting_rows() {
+        let budget = MemoryBudget::new(1 << 20).unwrap();
+        let mut branch = Branch::new(
+            &budget,
+            b"value",
+            Payload::Primitive(PrimitiveType::I32),
+            None,
+            &[],
+            16,
+        )
+        .unwrap();
+        branch.rows = 11;
+        branch.used = 44;
+        let counts = (0..9).map(|_| panic!("unexpected scalar count lookup"));
+        let size = branch.pending_size(counts, 4).unwrap();
+        assert_eq!(size.body, 44);
+        assert_eq!(size.payload_bytes, 80);
+        assert_eq!(size.offsets, 0);
+        assert_eq!(size.future, 4);
+        assert_eq!(size.baskets, 4);
     }
 }
