@@ -278,6 +278,7 @@ pub struct FileWriter<W> {
     compression: Option<CompressedOutput>,
     compression_settings: u32,
     user_info: Option<user_info::Snapshot>,
+    info_bytes: Option<usize>,
     index: BudgetArray<BasketIndex>,
     baskets: usize,
     entries: u64,
@@ -543,6 +544,7 @@ impl<W: Write + Seek> FileWriter<W> {
             compression: None,
             compression_settings: config.compression.settings(),
             user_info: None,
+            info_bytes: None,
             index,
             baskets: 0,
             entries: 0,
@@ -578,16 +580,12 @@ impl<W: Write + Seek> FileWriter<W> {
                 })
             })
             .transpose()?;
-        let Some(compression) = &self.compression else {
+        if self.compression.is_none() {
             return Ok(());
-        };
+        }
+        let info_body = self.streamer_info_bytes()?;
         let names = self.names();
         let measure = |cause| Error::io("measuring initial compressed metadata", 0, 0, cause);
-        let info_body = self
-            .plan
-            .profile()
-            .size(self.extra_declarations())
-            .map_err(measure)?;
         let standalone = self.plan.standalone();
         let (output_body, metadata) = if standalone.is_some() {
             (0, compressed::metadata_stage(0, 0, info_body))
@@ -602,11 +600,9 @@ impl<W: Write + Seek> FileWriter<W> {
                 compressed::metadata_stage(tree_key, tree_body, info_body),
             )
         };
+        let compression = self.compression.as_mut().expect("compression output");
         let growth = compression.reserve(&self.budget, output_body.max(info_body), metadata, 0)?;
-        self.compression
-            .as_mut()
-            .expect("compression output")
-            .apply(growth);
+        compression.apply(growth);
         Ok(())
     }
     pub fn state(&self) -> WriterState {
@@ -784,11 +780,7 @@ impl<W: Write + Seek> FileWriter<W> {
         let tree_body = encode::tree_size(&self.names(), &prospective[..baskets], entries)
             .map_err(|cause| Error::io("measuring final tree metadata", self.extent, 0, cause))?;
         let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
-        let info = self
-            .plan
-            .profile()
-            .size(self.extra_declarations())
-            .map_err(|cause| Error::io("measuring class metadata", self.extent, 0, cause))?;
+        let info = self.streamer_info_bytes()?;
         let other_output = self.coordinated_tail.unwrap_or_else(|| {
             (encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", true)
                 + info
@@ -1194,6 +1186,20 @@ impl<W: Write + Seek> FileWriter<W> {
         }
         self.check_cancelled("completing destination flush")
     }
+    // Appending entries changes the basket index, but the class declarations
+    // stay fixed until a UserInfo update is accepted.
+    fn streamer_info_bytes(&mut self) -> Result<usize, Error> {
+        if let Some(bytes) = self.info_bytes {
+            return Ok(bytes);
+        }
+        let bytes = self
+            .plan
+            .profile()
+            .size(self.extra_declarations())
+            .map_err(|cause| Error::io("measuring class metadata", self.extent, 0, cause))?;
+        self.info_bytes = Some(bytes);
+        Ok(bytes)
+    }
     fn extra_declarations(&self) -> &[Option<&'static metadata::Class>] {
         self.extra_declarations_for(self.user_info.as_ref())
     }
@@ -1316,12 +1322,10 @@ impl<W: Write + Seek> FileWriter<W> {
         let mut destination = self.destination.take().expect("writer destination");
         let mut compression = self.compression.take();
         let result = (|| {
+            let info_body = self.streamer_info_bytes()?;
             let key = self.final_key()?;
             let profile = self.plan.profile();
             let extra = self.extra_declarations();
-            let info_body = profile
-                .size(extra)
-                .map_err(|cause| Error::io("measuring StreamerInfo", tree_offset, 0, cause))?;
             let catalogue = KeyRecord {
                 class: b"TList",
                 name: b"StreamerInfo",

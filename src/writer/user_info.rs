@@ -410,7 +410,7 @@ impl<W: Write + Seek> FileWriter<W> {
         registry: &EncoderRegistry,
     ) -> Result<(), WriteError> {
         self.check_open()?;
-        let (snapshot, growth) = (|| {
+        let (snapshot, info_body, growth) = (|| {
             let snapshot = self.prepare_user_info(input, registry)?;
 
             let info_body = self
@@ -432,11 +432,11 @@ impl<W: Write + Seek> FileWriter<W> {
                 other,
                 self.extent,
             )?;
-            Ok((snapshot, growth))
+            Ok((snapshot, info_body, growth))
         })()
         .map_err(|error| self.preflight_error(error))?;
         self.check_cancelled("accepting TTree UserInfo")?;
-        self.user_info = snapshot;
+        self.accept_user_info(snapshot, info_body);
         if let Some(growth) = growth {
             self.compression
                 .as_mut()
@@ -444,6 +444,11 @@ impl<W: Write + Seek> FileWriter<W> {
                 .apply(growth);
         }
         Ok(())
+    }
+
+    pub(super) fn accept_user_info(&mut self, snapshot: Option<Snapshot>, info_body: usize) {
+        self.user_info = snapshot;
+        self.info_bytes = Some(info_body);
     }
 
     pub(super) fn prepare_user_info(

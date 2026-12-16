@@ -806,15 +806,15 @@ impl<W: Write + Seek> MultiFileWriter<W> {
                 tail,
                 self.extent,
             )?;
-            Ok((snapshot, catalogue, growth))
+            Ok((snapshot, info, catalogue, growth))
         })()
         .map_err(|error| self.with_progress(target.preflight_error(error)))?;
         self.check_cancelled("accepting coordinated TTree UserInfo")?;
-        let (snapshot, catalogue, growth) = prepared;
+        let (snapshot, info, catalogue, growth) = prepared;
         self.targets.as_mut_slice()[index]
             .as_mut()
             .expect("validated target")
-            .user_info = snapshot;
+            .accept_user_info(snapshot, info);
         if let Some(catalogue) = catalogue {
             self.declarations = catalogue;
         }

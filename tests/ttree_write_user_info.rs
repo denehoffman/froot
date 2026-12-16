@@ -82,6 +82,48 @@ fn attaching_after_an_append_freezes_ordered_links_and_rejects_a_bad_replacement
     oracle_output("single.root", &bytes);
 }
 
+#[test]
+fn streamer_info_follows_the_last_accepted_snapshot_across_appends() {
+    let mut info = UserInfoBuilder::new(b"metadata");
+    let parameter = info
+        .add_parameter(
+            EncodeTarget::objectwise(b"TParameter<int>", 2),
+            b"run",
+            ScalarValue::I32(42),
+        )
+        .unwrap();
+    info.push(&parameter, b"").unwrap();
+
+    for compression in [
+        WriteCompression::Raw,
+        #[cfg(feature = "zlib")]
+        WriteCompression::Zlib { level: 4 },
+    ] {
+        let write = |initial: bool, update: Option<bool>| {
+            let mut writer = FileWriter::new(
+                Cursor::new(Vec::new()),
+                b"events",
+                b"value",
+                options().with_compression(compression),
+            )
+            .unwrap();
+            if initial {
+                writer.set_user_info(Some(&info)).unwrap();
+            }
+            writer.append(&[1, 2, 3]).unwrap();
+            if let Some(keep) = update {
+                writer.set_user_info(keep.then_some(&info)).unwrap();
+            }
+            writer.append(&[4, 5]).unwrap();
+            writer.finish().unwrap().destination.into_inner()
+        };
+        for keep in [false, true] {
+            let bytes = write(!keep, Some(keep));
+            assert!(bytes == write(keep, None));
+        }
+    }
+}
+
 const PARAMETERS: &[(&[u8], &[u8], ScalarValue, u32)] = &[
     (
         b"TParameter<bool>",
