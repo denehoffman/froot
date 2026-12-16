@@ -53,3 +53,17 @@ counts match, or give both binaries the same file.
 Treat these as local timings. The
 [TTree](../ttree_matrix/README.md) and [RNTuple](../rntuple_matrix/README.md)
 matrices cover file-backed workloads and comparisons with other readers.
+
+## Schema-based skims
+
+Run `cargo bench --locked --bench skim` to time the complete row loop for a
+TTree and an RNTuple. Both inputs have 16,387 entries and either 2 or 32
+integer fields. The cut keeps every even value of `x`, including the final
+entry. Each sample opens the in-memory input, creates a new file in the
+system temporary directory, copies 8,194 complete rows by schema and calls
+`finish()` with the default publication policy. Both files use raw storage.
+
+The benchmark reopens each output, checks its width, order and values,
+then removes it. Verification, cleanup, fixture generation and one warm-up
+run per case are outside the timer. Set `FROOT_SAMPLES` as for the scan
+benchmark. Use the same temporary filesystem for both revisions.

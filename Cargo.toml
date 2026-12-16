@@ -45,3 +45,8 @@ harness = false
 name = "write"
 path = "benchmarks/write/main.rs"
 harness = false
+
+[[bench]]
+name = "skim"
+path = "benchmarks/scan/skim.rs"
+harness = false
