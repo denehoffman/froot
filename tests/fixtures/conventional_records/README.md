@@ -4,8 +4,14 @@ ROOT 6.40.04 generates ordinary class streamers for these declarations.
 `RunEvent` version 1 inherits `RunBase` version 2, which inherits `TObject`
 version 1. Each event embeds `HitPoint` version 3 and stores a mix of signed
 and unsigned 32-bit integers and double precision values. The producer uses
-the unsplit `TBranchObject` layout and includes an unrelated object with an
-unsupported float member.
+the unsplit `TBranchObject` layout and includes a standalone float member under
+the historical key `unsupported`. The reader now handles that member.
+
+`measurements.root` tests all eleven ordinary primitive types, signed zero,
+a singleton array, two-dimensional bins, boolean cuts and two `HitPoint`
+members below the same parent. The ROOT verifier compares the generated
+dictionary, all seven tree entries and the standalone object in both the
+producer file and the output from the Rust integration test.
 
 The Rust reader uses generic StreamerInfo interpretation. The Rust writer
 uses the dictionary declarations in `declarations.rs` with the generic

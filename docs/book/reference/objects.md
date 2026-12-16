@@ -156,11 +156,28 @@ println!("x = {x}");
 # }
 ```
 
-The conventional decoder handles up to 64 direct members per class. It
-recognizes `int`, `unsigned int`, `double`, supported primitive vectors,
-persisted bases and embedded records with an unambiguous catalog version.
-It checks versions again when reading the data. Recognizing a declaration
-in the catalog alone doesn't guarantee a decoder for its bytes.
+The conventional decoder handles up to 64 direct members per class.
+It reads booleans, signed and unsigned integers of 8, 16, 32 or 64 bits,
+`float` and `double`. The type code, spelling, byte width and array shape
+must agree. Use `get` for a scalar and `array` for a fixed C array, even
+when the array has just one element.
+
+```rust
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/conventional_records/measurements.root");
+let file = froot::open(path)?;
+let sample = file.record("sample")?;
+let bins = sample.array("bins")?;
+assert_eq!(bins.dimensions(), &[2, 3]);
+assert_eq!(bins.values(), froot::PrimitiveSlice::I32(&[1, 2, 3, 4, 5, 9]));
+# Ok(())
+# }
+```
+
+The decoder also accepts supported primitive vectors, persisted bases and
+embedded records with an unambiguous catalog version. It checks the version
+again in each frame. Pointer members, platform-dependent `long` and compact
+floating-point types such as `Double32_t` need a separate decoder.
 
 **Custom streamers can differ from the dictionary.** Use
 `require_registration` for classes that need a custom decoder. To limit
@@ -431,32 +448,30 @@ fails, the writer enters `Failed`. Use `finish` or `abort` to recover the
 destination and check how many entries it accepted. A standalone object
 requires exactly one `write_object` call. A TTree can be empty.
 
-External `EncoderFactory`/`EncoderPlan` implementations can independently
-replace admitted class encoders, including sequential implementations. Factory
-preparation declares framing, required input schema, capacities and exact child
-plans. Missing/conflicting children and foreign owner schemas fail before format
-writes. `EncodeContext` bounds output, encodes declared children and admits
-workspace under the writer's shared budget; retained plans freeze registration
-choices. Encoder errors retain target class/version, stage, current accounting
-and available event coordinates. Custom plans remain responsible for their wire
-contract and any additional allocations.
+Use `EncoderRegistry::register_declared` for a class with a custom streamer.
+Provide a static dictionary, the version of every embedded object and a
+factory that prepares an `EncoderPlan`. The factory declares the input
+schema, framing, maximum output size and child encoders. `EncodeContext`
+checks writes against that size. Use it to reserve temporary workspace
+against the writer's memory budget.
 
-Caller-owned registries can register an external class dictionary with
-`EncoderRegistry::register_declared` and can mark a decoder family as requiring
-exact registrations with `DecoderRegistry::require_registration`. The encoder
-accepts static declarations for scalar members, bases and embedded objects with
-explicit child versions. Prepared plans retain those declarations or the source
-catalog under the file owner's budget. The
-[external consumer](../../../tests/fixtures/custom_streamers/README.md) writes and reads a
-handwritten class whose two versions share a checksum but use different field
-orders. Each direction uses checked child dispatch and declares workspace
-through the context. Public codec traits support sequential `Rc` state.
+Call `DecoderRegistry::require_registration` when reading a class that
+always needs an explicit codec. The [two-version example](../../../tests/fixtures/custom_streamers/README.md)
+reads and writes a class whose two versions share a checksum but store
+their fields in different orders. Each version has its own registration.
+Changing a registry affects only future plans.
 
 For [conventional records](#classes-described-by-streamerinfo), use
 `EncoderRegistry::register_conventional` with the target class declarations
-and exact versions of embedded children. The writer resolves children before
-writing the file, then writes bases and members in declaration order. Each
-class can have up to two direct child plans, including bases. The
+and exact versions of embedded children. Declare a scalar with
+`MemberDeclaration::scalar`. For an inline `int bins[2][3]` use
+`MemberDeclaration::fixed_array(b"bins", b"", PrimitiveType::I32, &[2, 3])`.
+This constructor returns `None` if the shape or size is invalid. Arrays
+can have one to five positive dimensions.
+
+The writer binds each child separately, so two members of the same class
+can hold different values. Bases and embedded members count toward the
+64 direct members per class. The
 [conventional record fixture](../../../tests/fixtures/conventional_records/README.md)
 tests standalone objects and unsplit TTree events against ROOT.
 

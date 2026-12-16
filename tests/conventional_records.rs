@@ -166,15 +166,14 @@ fn registrations_and_custom_only_claims_preempt_conventional_interpretation() {
     let refusal = source.prepare_object(&key, &registry).err().unwrap();
     assert_eq!(refusal.kind, ErrorKind::Configuration);
     assert_eq!(refusal.context, "selected explicit test registration");
-    let unsupported = keys.key_latest(b"unsupported").unwrap().unwrap();
-    let refusal = source
-        .prepare_object(&unsupported, &DecoderRegistry::standard())
-        .err()
-        .unwrap();
-    assert_eq!(refusal.kind, ErrorKind::Unsupported);
+    // The original fixture used this float member to exercise unsupported types.
     assert_eq!(
-        refusal.object_context().unwrap().source.name(),
-        b"FloatRecord"
+        source
+            .record("unsupported")
+            .unwrap()
+            .get::<f32>("value")
+            .unwrap(),
+        1.25
     );
 }
 
@@ -310,5 +309,106 @@ fn read_record_members_by_literal_name_or_nested_path() -> Result<(), froot::Err
     }
     drop(file);
     assert_eq!(event.get::<f64>("energy")?.to_bits(), (-0.0f64).to_bits());
+    Ok(())
+}
+
+const MEASUREMENTS: &[u8] = include_bytes!("fixtures/conventional_records/measurements.root");
+
+fn check_measurements(sample: RecordView<'_>, row: i32) -> Result<(), froot::Error> {
+    use froot::PrimitiveSlice;
+    assert_eq!(sample.get::<bool>("valid")?, row % 2 == 0);
+    assert_eq!(sample.get::<i8>("sign")?, -7);
+    assert_eq!(sample.get::<u8>("mask")?, 215);
+    assert_eq!(sample.get::<i16>("charge")?, -12000);
+    assert_eq!(sample.get::<u16>("count")?, 52000);
+    assert_eq!(sample.get::<i32>("index")?, row - 123456);
+    assert_eq!(sample.get::<u32>("flags")?, 0x8000_0001);
+    assert_eq!(sample.get::<i64>("delta")?, -9_007_199_254_740_993);
+    assert_eq!(sample.get::<u64>("event")?, 0xf000_0000_0000_0001);
+    assert_eq!(sample.get::<f32>("weight")?.to_bits(), (-0.0f32).to_bits());
+    assert_eq!(sample.get::<f64>("energy")?, 10.125);
+    assert_eq!(sample.get::<f64>(["first", "x"])?, row as f64 + 0.25);
+    assert_eq!(sample.get::<f64>(["last", "x"])?, row as f64 + 0.75);
+    assert!(sample.get::<i16>("single").is_err());
+    assert_eq!(sample.array("single")?.dimensions(), &[1]);
+    assert_eq!(sample.array("single")?.values(), PrimitiveSlice::I16(&[-4]));
+    assert_eq!(sample.array("bins")?.dimensions(), &[2, 3]);
+    assert_eq!(
+        sample.array("bins")?.values(),
+        PrimitiveSlice::I32(&[1, 2, 3, 4, 5, 6 + row])
+    );
+    assert_eq!(
+        sample.array("edges")?.values(),
+        PrimitiveSlice::F64(&[-1.5, 0., 2.25])
+    );
+    assert_eq!(
+        sample.array("cuts")?.values(),
+        PrimitiveSlice::Bool(&[true, false, true])
+    );
+    Ok(())
+}
+
+#[test]
+fn ordinary_numeric_members_and_arrays_in_root_objects_and_entries() -> Result<(), froot::Error> {
+    let file = RootFile::from_source(
+        MemorySource::new(MEASUREMENTS),
+        ReadOptions::with_budget(500_000)?,
+    )?;
+    let sample = file.record("sample")?;
+    assert_eq!(sample.array("bins")?.dimensions(), &[2, 3]);
+    check_measurements(sample.record(), 3)?;
+    let tree = file.tree("events")?;
+    assert_eq!(tree.entries(), 7);
+    for (i, row) in tree.rows()?.enumerate() {
+        check_measurements(row?.record("sample")?, i as i32)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn write_conventional_scalars_arrays_and_repeated_children()
+-> Result<(), Box<dyn std::error::Error>> {
+    let file = RootFile::from_source(
+        MemorySource::new(MEASUREMENTS),
+        ReadOptions::with_budget(500_000)?,
+    )?;
+    let input = file.record("sample")?;
+    let tree = file.tree("events")?;
+    let encoders = declarations::encoders()?;
+    let mut writer = froot::MultiFileWriter::new(
+        std::io::Cursor::new(Vec::new()),
+        froot::WriteOptions::new(500_000, 3)?,
+    )
+    .map_err(|e| e.error)?;
+    let target = froot::EncodeTarget::objectwise(b"Measurements", 1);
+    let object = writer.add_object(&writer.root(), b"sample", target, &encoders)?;
+    writer.write_object(&object, input.record())?;
+    let dataset = writer.add_tree(
+        &writer.root(),
+        b"events",
+        b"sample",
+        froot::TreeWriteTarget::Record {
+            target,
+            registry: &encoders,
+        },
+    )?;
+    for batch in tree.batches()? {
+        writer.append_records(&dataset, batch?.branch_column("sample")?.as_record()?)?;
+    }
+    let bytes = writer
+        .finish()
+        .map_err(|e| e.error)?
+        .destination
+        .into_inner();
+    if let Some(path) = std::env::var_os("FROOT_MEASUREMENTS_OUTPUT") {
+        std::fs::write(path, &bytes)?;
+    }
+    let copy = RootFile::from_source(MemorySource::new(bytes), ReadOptions::with_budget(500_000)?)?;
+    check_measurements(copy.record("sample")?.record(), 3)?;
+    let events = copy.tree("events")?;
+    assert_eq!(events.entries(), 7);
+    for (i, row) in events.rows()?.enumerate() {
+        check_measurements(row?.record("sample")?, i as i32)?;
+    }
     Ok(())
 }

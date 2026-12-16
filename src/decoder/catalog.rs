@@ -123,17 +123,7 @@ impl SourceMember<'_> {
     /// Older ROOT dictionaries retain typedef spellings. This comparison
     /// does not change the recorded name or replace type-code checks.
     pub(crate) fn matches_type_name(&self, expected: &[u8]) -> bool {
-        self.type_name == expected
-            || matches!(
-                (self.type_name, expected),
-                (b"Double_t", b"double")
-                    | (b"Double_t*", b"double*")
-                    | (b"Float_t", b"float")
-                    | (b"Int_t", b"int")
-                    | (b"Bool_t", b"bool")
-                    | (b"Short_t", b"short")
-                    | (b"UShort_t", b"unsigned short")
-            )
+        crate::objects::matches_type_name(self.type_name, expected)
     }
 }
 

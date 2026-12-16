@@ -47,5 +47,45 @@ pub fn encoders() -> Result<EncoderRegistry, Error> {
         }],
         policy,
     )?;
+    registry.register_conventional(
+        &MEASUREMENTS,
+        &[
+            ObjectMemberVersion {
+                member: b"first",
+                version: 3,
+            },
+            ObjectMemberVersion {
+                member: b"last",
+                version: 3,
+            },
+        ],
+        policy,
+    )?;
     Ok(registry)
 }
+
+static MEASUREMENTS: ClassDeclaration = ClassDeclaration::new(
+    b"Measurements",
+    1,
+    3_567_052_566,
+    &[
+        MemberDeclaration::tobject_base(),
+        MemberDeclaration::scalar(b"valid", b"", PrimitiveType::Bool),
+        MemberDeclaration::scalar(b"sign", b"", PrimitiveType::I8),
+        MemberDeclaration::scalar(b"mask", b"", PrimitiveType::U8),
+        MemberDeclaration::scalar(b"charge", b"", PrimitiveType::I16),
+        MemberDeclaration::scalar(b"count", b"", PrimitiveType::U16),
+        MemberDeclaration::scalar(b"index", b"", PrimitiveType::I32),
+        MemberDeclaration::scalar(b"flags", b"", PrimitiveType::U32),
+        MemberDeclaration::scalar(b"delta", b"", PrimitiveType::I64),
+        MemberDeclaration::scalar(b"event", b"", PrimitiveType::U64),
+        MemberDeclaration::scalar(b"weight", b"", PrimitiveType::F32),
+        MemberDeclaration::scalar(b"energy", b"", PrimitiveType::F64),
+        MemberDeclaration::fixed_array(b"single", b"", PrimitiveType::I16, &[1]).unwrap(),
+        MemberDeclaration::fixed_array(b"bins", b"", PrimitiveType::I32, &[2, 3]).unwrap(),
+        MemberDeclaration::fixed_array(b"edges", b"", PrimitiveType::F64, &[3]).unwrap(),
+        MemberDeclaration::fixed_array(b"cuts", b"", PrimitiveType::Bool, &[3]).unwrap(),
+        MemberDeclaration::object(b"first", b"", b"HitPoint", 32),
+        MemberDeclaration::object(b"last", b"", b"HitPoint", 32),
+    ],
+);

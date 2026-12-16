@@ -128,6 +128,37 @@ impl Element {
         };
         Self::member(b"TStreamerBasicType", name, title, type_name, code, size)
     }
+    /// Declare an inline C array in row-major order, including singleton axes.
+    /// Returns `None` for invalid dimensions or a size outside ROOT's signed
+    /// 32-bit byte limit. ROOT stores one to five positive dimensions.
+    pub const fn fixed_array(
+        name: &'static [u8],
+        title: &'static [u8],
+        kind: PrimitiveType,
+        dimensions: &[u32],
+    ) -> Option<Self> {
+        let mut member = Self::scalar(name, title, kind);
+        if dimensions.is_empty() || dimensions.len() > member.max_index.len() {
+            return None;
+        }
+        let mut index = 0;
+        let mut count = 1;
+        while index < dimensions.len() {
+            let n = dimensions[index];
+            if n == 0 || n > i32::MAX as u32 / member.size {
+                return None;
+            }
+            member.max_index[index] = n;
+            member.size *= n;
+            count *= n;
+            index += 1;
+        }
+        member.type_code += super::numeric::ARRAY_OFFSET;
+        member.array_len = count;
+        member.array_dim = dimensions.len() as u32;
+        Some(member)
+    }
+
     /// Declare a persisted embedded TObject-derived member.
     pub const fn object(
         name: &'static [u8],

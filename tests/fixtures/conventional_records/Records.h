@@ -30,4 +30,26 @@ public:
     ClassDefOverride(FloatRecord, 1);
 };
 
+class Measurements : public TObject {
+public:
+    Bool_t valid = true;
+    Char_t sign = -7;
+    UChar_t mask = 215;
+    Short_t charge = -12000;
+    UShort_t count = 52000;
+    Int_t index = -123456;
+    UInt_t flags = 0x80000001u;
+    Long64_t delta = -9007199254740993LL;
+    ULong64_t event = 0xf000000000000001ULL;
+    Float_t weight = -0.0f;
+    Double_t energy = 10.125;
+    Short_t single[1] = {-4};
+    Int_t bins[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    Double_t edges[3] = {-1.5, 0., 2.25};
+    Bool_t cuts[3] = {true, false, true};
+    HitPoint first;
+    HitPoint last;
+    ClassDefOverride(Measurements, 1);
+};
+
 #endif

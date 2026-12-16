@@ -165,7 +165,7 @@ impl EncoderFactory for Clones {
             EncoderFraming::Counted,
             EncoderCapabilities::OBJECTWISE,
             capacity,
-            [Some(base), Some(element)],
+            request.collection_children([base, element])?,
             plan,
         )?;
         if self.skim {
@@ -289,8 +289,12 @@ impl PreparedEncoder {
     /// Upper bound for one preflighted object, including the counted frame.
     fn clone_entry_capacity(&self, input: RecordView<'_>) -> Result<usize, Error> {
         let input = input.rebind(self.schema());
-        let base = self.data.children[0].as_ref().expect("collection base");
-        let element = self.data.children[1].as_ref().expect("collection element");
+        let base = self.data.children.as_slice()[0]
+            .as_ref()
+            .expect("collection base");
+        let element = self.data.children.as_slice()[1]
+            .as_ref()
+            .expect("collection element");
         let slots = input.sequence(&element.field)?;
         let name = input.bytes(
             &self

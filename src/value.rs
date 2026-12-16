@@ -228,6 +228,10 @@ impl RecordStorage {
             .as_mut()
             .expect("primitive storage");
         let start = column.offset + row * column.per_row;
+        if column.per_row == 1 {
+            values.set(start, ScalarValue::from_wire(kind, bytes)?);
+            return Ok(());
+        }
         for (index, bytes) in bytes.chunks_exact(kind.width()).enumerate() {
             values.set(start + index, ScalarValue::from_wire(kind, bytes)?);
         }
@@ -321,6 +325,20 @@ impl<'a> RecordBuilder<'a> {
         }
         self.storage.set(field.index, self.row, value)
     }
+    /// The prepared layout uses local field indices. Translate into the enclosing
+    /// record's storage after the caller has checked schema compatibility.
+    pub(crate) fn set_wire_at(&mut self, position: usize, bytes: &[u8]) -> Result<(), Error> {
+        let field = self
+            .schema
+            .member_index(self.node, position)
+            .ok_or_else(|| invalid("missing record member"))?;
+        let (kind, _) = self
+            .schema
+            .primitive_extent(field)
+            .ok_or_else(|| invalid("expected a primitive or fixed array"))?;
+        self.storage.set_wire(field, self.row, kind, bytes)
+    }
+
     /// Assign one fixed array in row-major order.
     pub fn set_fixed_array(&mut self, name: &[u8], input: PrimitiveSlice<'_>) -> Result<(), Error> {
         let field = self.field_named(name)?;
@@ -334,14 +352,26 @@ impl<'a> RecordBuilder<'a> {
 
     pub fn record(&mut self, name: &[u8]) -> Result<RecordBuilder<'_>, Error> {
         let field = self.field_named(name)?;
-        if field.shape() != Some(crate::Shape::Record) {
+        self.child_builder(field.index)
+    }
+
+    pub(crate) fn record_at(&mut self, position: usize) -> Result<RecordBuilder<'_>, Error> {
+        let index = self
+            .schema
+            .member_index(self.node, position)
+            .ok_or_else(|| invalid("missing record member"))?;
+        self.child_builder(index)
+    }
+
+    fn child_builder(&mut self, index: usize) -> Result<RecordBuilder<'_>, Error> {
+        if self.schema.shape_at(index) != Some(crate::Shape::Record) {
             return Err(invalid("record builder requires a record field"));
         }
         let node = self
             .schema
-            .child(field.index)
+            .child(index)
             .ok_or_else(|| invalid("record builder requires a record field"))?;
-        self.storage.mark(field.index, self.row)?;
+        self.storage.mark(index, self.row)?;
         Ok(RecordBuilder {
             schema: self.schema,
             node,
@@ -500,6 +530,25 @@ impl<'a> RecordView<'a> {
             field_offset: self.field_offset,
         })
     }
+    /// Emit a prepared numeric member from one row of its backing column.
+    /// The column already records the extent, including singleton arrays.
+    pub(crate) fn write_wire(&self, field: &FieldHandle, dest: &mut [u8]) -> Result<(), Error> {
+        self.check(field)?;
+        let index = backing_index(field.index, self.field_offset);
+        let width = self.storage.columns.as_slice()[index].per_row;
+        let values = self.storage.primitive_column(index);
+        if width == 1 {
+            values
+                .get(self.row)
+                .expect("validated primitive row")
+                .write_wire(dest);
+        } else {
+            let start = self.row * width;
+            values.range(start..start + width).write_be(dest);
+        }
+        Ok(())
+    }
+
     pub fn scalar(&self, field: &FieldHandle) -> Result<ScalarValue, Error> {
         self.check(field)?;
         if self.schema.primitive_at(field.index).is_none() {

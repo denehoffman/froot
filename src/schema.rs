@@ -836,6 +836,10 @@ impl Schema {
             at: 0,
         }
     }
+    pub(crate) fn member_index(&self, node: usize, position: usize) -> Option<usize> {
+        let fields = self.data.records.as_slice()[node].fields;
+        (position < fields.len).then(|| fields.start + position)
+    }
     pub(crate) fn record_start(&self, node: usize) -> usize {
         self.data.records.as_slice()[node].fields.start
     }

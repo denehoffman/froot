@@ -423,6 +423,7 @@ impl DecodeRequest<'_> {
                 framing,
                 interpretation: self.interpretation,
                 transport: self.transport(),
+                embedded_vector: crate::vector::VectorProfile::named(self.source.name()).is_some(),
                 body: Box::new(plan),
                 budget: self.budget.clone(),
                 _charge: charge,
@@ -446,6 +447,7 @@ struct PreparedData {
     framing: DecoderFraming,
     interpretation: DecoderInterpretation,
     transport: DecodeTransport,
+    embedded_vector: bool,
     body: Box<dyn DecoderPlan>,
     budget: MemoryBudget,
     _charge: Reservation,
@@ -637,12 +639,22 @@ impl DecodeContext<'_> {
                 "nested decoder output schema mismatch",
             ));
         }
-        if crate::vector::VectorProfile::named(child.source_class().name()).is_some() {
+        self.run_child(child, &mut builder)
+    }
+
+    // Public factories supply a child and destination separately, so decode_child
+    // checks both. The conventional plan builds the field from that exact child.
+    fn run_child(
+        &mut self,
+        child: &PreparedDecoder,
+        builder: &mut RecordBuilder<'_>,
+    ) -> Result<(), Error> {
+        if child.data.embedded_vector {
             let mut frame = self.wire.frame(crate::vector::STREAMER_FRAME)?;
-            child.run(&mut frame, &mut builder, self.key_offset)?;
+            child.run(&mut frame, builder, self.key_offset)?;
             frame.finish()
         } else {
-            child.run(&mut self.wire, &mut builder, self.key_offset)
+            child.run(&mut self.wire, builder, self.key_offset)
         }
     }
     pub fn error(&self, kind: ErrorKind, context: &'static str) -> Error {

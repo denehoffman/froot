@@ -80,7 +80,7 @@ impl EncoderFactory for LorentzVectorEncoder {
             EncoderFraming::Unframed,
             EncoderCapabilities::OBJECTWISE,
             capacity,
-            [Some(element.clone()), None],
+            request.collection_children([element.clone()])?,
             LorentzVectorPlan {
                 element,
                 maximum: self.maximum,

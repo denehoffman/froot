@@ -1,16 +1,10 @@
 use super::*;
-use crate::resources::BudgetArray;
+use crate::objects::{
+    NumericMember,
+    conventional::{Bound, Member, Plan},
+};
 
-struct Conventional;
-enum Value {
-    Scalar(PrimitiveType),
-    Object(PreparedEncoder),
-}
-struct Plan {
-    values: BudgetArray<Option<Value>>,
-    schema: Schema,
-}
-
+pub(super) struct Conventional;
 impl EncoderRegistry {
     /// Install the conventional counted objectwise encoder for a declared
     /// class. The caller supplies an exact dictionary and embedded child
@@ -31,35 +25,32 @@ impl EncoderFactory for Conventional {
         let budget = request.memory_budget();
         let count = target.members().len();
         let mut values = BudgetArray::empty_slots(&budget, count)?;
-        let mut children = [None, None];
         let mut capacity = 0usize;
-        let mut next_child = 0;
         for (member, slot) in target.members().zip(values.as_mut_slice()) {
             let (value, width) = if let Some(target) = member.child_target() {
                 let child = request.prepare_child(target.name, target.version)?;
                 let width = child.embedded_capacity();
-                let bound = children.get_mut(next_child).ok_or_else(|| {
-                    request.error(
-                        ErrorKind::Unsupported,
-                        "too many conventional child targets",
-                    )
-                })?;
-                *bound = Some(child.clone());
-                next_child += 1;
-                (Value::Object(child), width)
+                (Member::Object(child), width)
             } else {
-                let (primitive, width) = match (member.type_code(), member.type_name()) {
-                    (3, b"int") => (PrimitiveType::I32, 4),
-                    (13, b"unsigned int") => (PrimitiveType::U32, 4),
-                    (8, b"double") => (PrimitiveType::F64, 8),
-                    _ => {
-                        return Err(request.error(
+                let e = member.element;
+                let number = NumericMember::from_dictionary(
+                    e.type_name,
+                    e.type_code,
+                    e.size,
+                    e.array_len,
+                    e.array_dim,
+                    e.max_index,
+                )
+                .filter(|_| e.kind == b"TStreamerBasicType")
+                .ok_or_else(|| {
+                    request
+                        .error(
                             ErrorKind::Unsupported,
-                            "unqualified conventional member target",
-                        ));
-                    }
-                };
-                (Value::Scalar(primitive), width)
+                            "unsupported conventional member target",
+                        )
+                        .with_field_name(e.name)
+                })?;
+                (Member::Numeric(number), number.bytes)
             };
             capacity = capacity.checked_add(width).ok_or_else(|| {
                 request.error(
@@ -69,73 +60,51 @@ impl EncoderFactory for Conventional {
             })?;
             *slot = Some(value);
         }
-        let mut fields = BudgetArray::filled(
+        let (schema, plan) = Plan::bind(
             &budget,
-            count,
-            RecordField {
-                name: b"",
-                value: FieldType::Bytes,
-            },
-            0,
-        )?;
-        for ((member, value), field) in target
-            .members()
-            .zip(values.as_slice())
-            .zip(fields.as_mut_slice())
-        {
-            let value = match value.as_ref().expect("prepared conventional target") {
-                Value::Scalar(primitive) => FieldType::Primitive(*primitive),
-                Value::Object(child) => FieldType::Record(child.schema()),
-            };
-            *field = RecordField {
-                name: member.name(),
-                value,
-            };
-        }
-        let schema = Schema::record(&budget, target.name(), fields.as_slice())?;
-        drop(fields);
-        let plan = Plan {
-            schema: schema.clone(),
+            target.name(),
+            target.members().map(|m| m.name()),
             values,
-        };
-        let framing = EncoderFraming::Counted;
-        let capabilities = EncoderCapabilities::OBJECTWISE;
-        match children {
-            [None, None] => request.finish(schema, framing, capabilities, capacity, &[], plan),
-            [Some(child), None] => {
-                request.finish(schema, framing, capabilities, capacity, &[child], plan)
-            }
-            [Some(first), Some(second)] => request.finish(
-                schema,
-                framing,
-                capabilities,
-                capacity,
-                &[first, second],
-                plan,
-            ),
-            [None, Some(_)] => unreachable!("child targets are prepared in declaration order"),
-        }
+            PreparedEncoder::schema,
+        )?;
+        let children = request.bind_children(
+            &schema,
+            plan.members().filter_map(|member| match member {
+                Bound::Object { codec, .. } => Some(codec),
+                _ => None,
+            }),
+        )?;
+        request.finish_bound(
+            schema,
+            EncoderFraming::Counted,
+            EncoderCapabilities::OBJECTWISE,
+            capacity,
+            children,
+            plan,
+        )
     }
 }
 
-impl EncoderPlan for Plan {
+impl EncoderPlan for Plan<PreparedEncoder> {
     fn preflight(&self, input: RecordView<'_>) -> Result<(), Error> {
-        for (field, value) in self.schema.fields().zip(self.values.as_slice()) {
-            if let Some(Value::Object(child)) = value {
-                child.preflight(input.record(&field)?)?;
+        for member in self.members() {
+            if let Bound::Object { field, codec } = member {
+                codec.preflight(input.record(field)?)?;
             }
         }
         Ok(())
     }
 
     fn encode(&self, input: RecordView<'_>, output: &mut EncodeContext<'_>) -> Result<(), Error> {
-        for (field, value) in self.schema.fields().zip(self.values.as_slice()) {
-            match value.as_ref().expect("prepared conventional target") {
-                Value::Object(child) => output.encode_child(child, &field, input)?,
-                Value::Scalar(PrimitiveType::I32) => output.write_u32(input.i32(&field)? as u32)?,
-                Value::Scalar(PrimitiveType::U32) => output.write_u32(input.u32(&field)?)?,
-                Value::Scalar(PrimitiveType::F64) => output.write_f64(input.f64(&field)?)?,
-                Value::Scalar(_) => unreachable!("qualified conventional scalar"),
+        for member in self.members() {
+            match member {
+                Bound::Object { field, codec } => {
+                    debug_assert!(output.check_child(codec, field).is_ok());
+                    output.run_child(codec, field, input)?;
+                }
+                Bound::Numeric { field, bytes } => {
+                    input.write_wire(field, output.take(*bytes)?)?;
+                }
             }
         }
         Ok(())

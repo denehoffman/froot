@@ -2,6 +2,7 @@
 """Qualify conventional StreamerInfo records with the pinned ROOT dictionary."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 directory = Path(__file__).resolve().parent
 root = directory.parents[2]
 fixture = directory / "records.root"
+measurements = directory / "measurements.root"
 manifest_path = directory / "manifest.json"
 
 
@@ -31,6 +33,7 @@ def main(mode):
     if mode == "--check":
         saved = json.loads(manifest_path.read_text())
         assert saved["producer_file"] == digest(fixture)
+        assert saved["measurements"] == digest(measurements)
         print("Conventional record producer hash verified without ROOT")
         return
     if mode not in ("--generate", "--producer-only", "--record-outputs", "--verify"):
@@ -46,6 +49,8 @@ def main(mode):
                  dictionary, "-o", executable, *shlex.split(config("--libs"))], build)
         if mode in ("--generate", "--producer-only"):
             command([executable, "generate", fixture, "both"], build)
+            command([executable, "generate", measurements, "measurements"], build)
+        layout = command([executable, "verify", measurements, "measurements"], build)
         declarations = command([executable, "verify", fixture, "both"], build)
         if mode == "--producer-only":
             print(declarations)
@@ -58,12 +63,21 @@ def main(mode):
             expected = "tree" if kind == "skim" else kind
             assert command([executable, "verify", output, expected], build) == declarations
             outputs.append(digest(output))
+        output = build / "measurements.root"
+        subprocess.run(
+            ["cargo", "test", "--locked", "--quiet", "--test", "conventional_records",
+             "write_conventional_scalars_arrays_and_repeated_children"],
+            cwd=root, env={**os.environ, "FROOT_MEASUREMENTS_OUTPUT": str(output)}, check=True,
+        )
+        assert command([executable, "verify", output, "measurements"], build) == layout
+        outputs.append(digest(output))
     result = {
         "root_version": config("--version"),
         "root_prefix": config("--prefix"),
         "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
         "environment": "repository flake.lock",
         "producer_file": digest(fixture),
+        "measurements": digest(measurements),
         "declarations": [line.split() for line in declarations.splitlines()],
         "rust_outputs": outputs,
     }

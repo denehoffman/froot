@@ -8,6 +8,11 @@
     "size": 18339,
     "sha256": "4f9825f7979553f83cd8a434bf2ac9ad047a88283134f40ac9ad1b97f70f9ef3"
   },
+  "measurements": {
+    "file": "measurements.root",
+    "size": 19796,
+    "sha256": "0bf52d00caafd35af141368b99b01f87c846ee4d1f259851710efe9894edb7f1"
+  },
   "declarations": [
     [
       "RunEvent",
@@ -43,6 +48,11 @@
       "file": "skim.root",
       "size": 19160,
       "sha256": "cd36caffd0f212a8dacc05399a8f04c2f6422b8b455542c0716344a41cd7bdcc"
+    },
+    {
+      "file": "measurements.root",
+      "size": 23081,
+      "sha256": "398ffef8176812592ac3fde5f6189264733443362fb34098a72823d34ea9a5d6"
     }
   ]
 }

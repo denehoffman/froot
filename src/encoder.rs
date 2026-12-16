@@ -1,3 +1,4 @@
+use crate::resources::BudgetArray;
 use crate::writer::metadata;
 use crate::{
     BudgetBuffer, Error, ErrorKind, FieldHandle, FieldType, MemoryBudget, PrimitiveType,
@@ -294,19 +295,10 @@ impl EncoderRegistry {
             .iter()
             .filter(|member| member.kind == b"TStreamerObject")
             .count();
-        let vectors = members
-            .iter()
-            .filter(|member| member.kind == b"TStreamerSTL")
-            .count();
-        let bases = members
-            .iter()
-            .filter(|member| member.base_version.is_some())
-            .count();
         if metadata::has_builtin_name(declaration.name)
             || declaration.name.len() > 254
             || !(1..0x4000).contains(&declaration.version)
             || members.len() > 64
-            || embedded + bases + vectors > 2
             || embedded != objects.len()
             || members.iter().enumerate().any(|(index, member)| {
                 !valid_name(member.name)
@@ -495,6 +487,24 @@ impl EncodeRequest<'_> {
         children: &[PreparedEncoder],
         plan: P,
     ) -> Result<PreparedEncoder, Error> {
+        let bound_children = self.bind_children(&schema, children.iter())?;
+        self.finish_bound(
+            schema,
+            framing,
+            capabilities,
+            body_capacity,
+            bound_children,
+            plan,
+        )
+    }
+
+    // An explicit factory may supply plans in any order. Each child must bind
+    // exactly once, even when several members have the same declared class.
+    fn bind_children<'a>(
+        &self,
+        schema: &Schema,
+        children: impl Iterator<Item = &'a PreparedEncoder> + Clone,
+    ) -> Result<BudgetArray<Option<PreparedChild>>, Error> {
         if matches!(
             self.target.name(),
             b"TClonesArray" | crate::vector::LORENTZ_NAME
@@ -504,13 +514,13 @@ impl EncodeRequest<'_> {
                 "collection encoding requires a bound element target",
             ));
         }
-        if children.len() > 2 {
+        let count = children.clone().count();
+        if count > self.target.members().len() {
             return Err(self.error(ErrorKind::InvalidRequest, "extra child encoder targets"));
         }
         let mut required = 0;
-        let mut used = [false; 2];
-        // The qualified inventory has at most two direct dependencies.
-        let mut bound_children = [None, None];
+        let mut used = BudgetArray::filled(self.budget, count, false, 0)?;
+        let mut bound_children = BudgetArray::empty_slots(self.budget, count)?;
         for member in self.target.members() {
             let Some(target) = member.child_target() else {
                 continue;
@@ -521,10 +531,10 @@ impl EncodeRequest<'_> {
                     self.error(ErrorKind::InvalidRequest, "missing child class declaration")
                 })?;
             let (index, child) = children
-                .iter()
+                .clone()
                 .enumerate()
                 .find(|(index, child)| {
-                    !used[*index]
+                    !used.as_slice()[*index]
                         && child.target().same_declaration(declared)
                         && std::ptr::eq(child.data.budget.identity(), self.budget.identity())
                 })
@@ -546,8 +556,7 @@ impl EncodeRequest<'_> {
             let field = schema.field_named(member.name())?.ok_or_else(|| {
                 self.error(ErrorKind::InvalidRequest, "missing child encoder input")
             })?;
-            if required >= bound_children.len()
-                || field.shape() != Some(crate::Shape::Record)
+            if field.shape() != Some(crate::Shape::Record)
                 || !field.children().is_some_and(|fields| {
                     crate::value::compatible(fields, child.schema().fields(), 0)
                 })
@@ -557,32 +566,37 @@ impl EncodeRequest<'_> {
                     "incompatible child encoder input",
                 ));
             }
-            bound_children[required] = Some(PreparedChild {
+            bound_children.as_mut_slice()[required] = Some(PreparedChild {
                 encoder: child.clone(),
                 field,
             });
-            used[index] = true;
+            used.as_mut_slice()[index] = true;
             required += 1;
         }
-        if children.len() != required {
+        if count != required {
             return Err(self.error(ErrorKind::InvalidRequest, "extra child encoder targets"));
         }
-        self.finish_bound(
-            schema,
-            framing,
-            capabilities,
-            body_capacity,
-            bound_children,
-            plan,
-        )
+        Ok(bound_children)
     }
+
+    fn collection_children<const N: usize>(
+        &self,
+        children: [PreparedChild; N],
+    ) -> Result<BudgetArray<Option<PreparedChild>>, Error> {
+        let mut result = BudgetArray::empty_slots(self.budget, N)?;
+        for (slot, child) in result.as_mut_slice().iter_mut().zip(children) {
+            *slot = Some(child);
+        }
+        Ok(result)
+    }
+
     fn finish_bound<P: EncoderPlan + 'static>(
         &self,
         schema: Schema,
         framing: EncoderFraming,
         capabilities: EncoderCapabilities,
         body_capacity: usize,
-        children: [Option<PreparedChild>; 2],
+        children: BudgetArray<Option<PreparedChild>>,
         plan: P,
     ) -> Result<PreparedEncoder, Error> {
         if !schema.has_budget(self.budget) {
@@ -591,10 +605,10 @@ impl EncodeRequest<'_> {
                 "encoder input schema belongs to another owner",
             ));
         }
-        let vector = crate::vector::VectorClass::named(self.target.name()).is_some();
+        let vector = crate::vector::VectorClass::named(self.target.name());
         let expected = if self.target.name() == b"TObject" {
             EncoderFraming::UncountedVersion
-        } else if vector || crate::StringEncoding::named(self.target.name()).is_some() {
+        } else if vector.is_some() || crate::StringEncoding::named(self.target.name()).is_some() {
             EncoderFraming::Unframed
         } else {
             EncoderFraming::Counted
@@ -612,7 +626,7 @@ impl EncodeRequest<'_> {
                 EncoderFraming::Unframed => 0,
             })
             .filter(|&size| {
-                let embedded_prefix = if vector { 6 } else { 0 };
+                let embedded_prefix = if vector.is_some() { 6 } else { 0 };
                 size < 0x4000_0000 - embedded_prefix
             })
             .ok_or_else(|| {
@@ -646,6 +660,7 @@ impl EncodeRequest<'_> {
                 framing,
                 capabilities,
                 capacity,
+                vector,
                 exact_string_size: false,
                 entry_capacity: None,
                 body: Box::new(plan),
@@ -674,10 +689,11 @@ struct PreparedData {
     framing: EncoderFraming,
     capabilities: EncoderCapabilities,
     capacity: usize,
+    vector: Option<crate::vector::VectorClass>,
     exact_string_size: bool,
     entry_capacity: Option<EntryCapacity>,
     body: Box<dyn EncoderPlan>,
-    children: [Option<PreparedChild>; 2],
+    children: BudgetArray<Option<PreparedChild>>,
     budget: MemoryBudget,
     _scope: Rc<Reservation>,
     _charge: Reservation,
@@ -702,7 +718,7 @@ impl PreparedEncoder {
         self.target().name() == b"TObject"
             || self.target().members().any(|member| {
                 member.element.base_version.is_some()
-                    && self.data.children.iter().flatten().any(|child| {
+                    && self.data.children.as_slice().iter().flatten().any(|child| {
                         child.field.name() == member.name() && child.encoder.derives_from_tobject()
                     })
             })
@@ -756,7 +772,7 @@ impl PreparedEncoder {
         }
         // A shared dictionary does not imply the same frozen child plans.
         // Visit dependencies for each binding, even when its declaration is present.
-        for child in self.data.children.iter().flatten() {
+        for child in self.data.children.as_slice().iter().flatten() {
             child.encoder.collect_declarations(inventory)?;
         }
         Ok(())
@@ -770,7 +786,7 @@ impl PreparedEncoder {
         if !self.is_vector() && self.string_encoding().is_none() {
             visit(self.target().declaration)?;
         }
-        for child in self.data.children.iter().flatten() {
+        for child in self.data.children.as_slice().iter().flatten() {
             // Ordinary TObject bases are described by their parent's base element.
             if child.encoder.target().name() != b"TObject" {
                 child.encoder.visit_streamer_declarations(visit)?;
@@ -821,6 +837,7 @@ impl PreparedEncoder {
     pub fn element_target(&self) -> Option<TargetClass> {
         self.data
             .children
+            .as_slice()
             .iter()
             .flatten()
             .find(|child| child.field.shape() == Some(crate::Shape::Sequence))
@@ -841,11 +858,14 @@ impl PreparedEncoder {
     }
 
     pub(crate) fn vector_profile(&self) -> Option<crate::vector::VectorProfile> {
-        crate::vector::VectorProfile::named(self.target().name())
+        match self.data.vector {
+            Some(crate::vector::VectorClass::Primitive(profile)) => Some(profile),
+            _ => None,
+        }
     }
 
     pub(crate) fn is_vector(&self) -> bool {
-        crate::vector::VectorClass::named(self.target().name()).is_some()
+        self.data.vector.is_some()
     }
 
     pub(crate) fn run_vector_entry(
@@ -901,10 +921,10 @@ impl EncodeContext<'_> {
     pub fn target(&self) -> TargetClass {
         self.prepared.target()
     }
-    pub fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    fn take(&mut self, len: usize) -> Result<&mut [u8], Error> {
         let end = self
             .at
-            .checked_add(bytes.len())
+            .checked_add(len)
             .filter(|&end| end <= self.bytes.len())
             .ok_or_else(|| {
                 Error::codec(
@@ -912,8 +932,12 @@ impl EncodeContext<'_> {
                     "encoder exceeded declared body capacity",
                 )
             })?;
-        self.bytes[self.at..end].copy_from_slice(bytes);
+        let dest = &mut self.bytes[self.at..end];
         self.at = end;
+        Ok(dest)
+    }
+    pub fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.take(bytes.len())?.copy_from_slice(bytes);
         Ok(())
     }
     pub fn write_u32(&mut self, value: u32) -> Result<(), Error> {
@@ -941,6 +965,17 @@ impl EncodeContext<'_> {
         input: RecordView<'_>,
     ) -> Result<(), Error> {
         self.check_child(child, field)?;
+        self.run_child(child, field, input)
+    }
+
+    // Conventional plans have already matched each child to its field in
+    // bind_children. External codecs must enter through encode_child.
+    fn run_child(
+        &mut self,
+        child: &PreparedEncoder,
+        field: &FieldHandle,
+        input: RecordView<'_>,
+    ) -> Result<(), Error> {
         let record = input.record(field)?;
         let bytes = &mut self.bytes[self.at..];
         self.at += if child.vector_profile().is_some() {
@@ -955,6 +990,7 @@ impl EncodeContext<'_> {
             .prepared
             .data
             .children
+            .as_slice()
             .iter()
             .flatten()
             .any(|declared| {
