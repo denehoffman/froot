@@ -92,15 +92,11 @@ impl DecoderRegistry {
     pub fn standard() -> Self {
         let mut registry = Self::empty();
         registry.metadata_policy = MetadataPolicy::Automatic;
-        for (name, version) in [
-            (b"TLorentzVector".as_slice(), 4),
-            (b"TVector3", 3),
-            (b"TObject", 1),
-        ] {
+        for &class in crate::physics::OBJECTWISE {
             registry.entries.push(Registration {
-                name: name.to_vec(),
-                version,
-                factory: Rc::new(Standard),
+                name: class.name.to_vec(),
+                version: class.version,
+                factory: Rc::new(class),
                 collection_header: false,
                 explicit: false,
             });
@@ -207,10 +203,9 @@ impl DecoderRegistry {
         Ok(())
     }
     pub fn requires_registration(&self, name: &[u8]) -> bool {
-        matches!(
-            name,
-            b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
-        ) || crate::vector::VectorClass::named(name).is_some()
+        crate::physics::known(name)
+            || name == b"TClonesArray"
+            || crate::vector::VectorClass::named(name).is_some()
             || crate::StringEncoding::named(name).is_some()
             || metadata_name_field(name).is_some()
             || self.custom_only.iter().any(|class| class == name)
@@ -960,185 +955,37 @@ impl<S: ByteSource> RootFile<S> {
     }
 }
 
-struct Standard;
-struct Physics {
-    base: Option<PreparedDecoder>,
-    momentum: Option<PreparedDecoder>,
-    dimensions: usize,
-}
-impl DecoderFactory for Standard {
+impl DecoderFactory for crate::physics::ClassVersion {
     fn prepare(&self, request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Error> {
-        let source = request.source();
-        let budget = request.memory_budget();
-        if source.name() == b"TObject" {
-            if source.checksum().is_some_and(|c| c != 0x901bc02d) {
-                return Err(
-                    request.error(ErrorKind::Unsupported, "unqualified TObject base checksum")
-                );
-            }
-            let schema = Schema::record(
-                &budget,
-                b"TObject",
-                &[
-                    RecordField {
-                        name: b"fUniqueID",
-                        value: FieldType::Primitive(PrimitiveType::U32),
-                    },
-                    RecordField {
-                        name: b"fBits",
-                        value: FieldType::Primitive(PrimitiveType::U32),
-                    },
-                ],
-            )?;
-            return request.finish(
-                schema,
-                DecoderFraming::UncountedVersion,
-                Physics {
-                    base: None,
-                    momentum: None,
-                    dimensions: 0,
-                },
-            );
-        }
-        let physics = PhysicsRecord::validate(source)
+        self.validate(request.source())
             .map_err(|message| request.error(ErrorKind::Unsupported, message))?;
-        let base = request.prepare_child(b"TObject", Some(1))?;
-        let momentum = if physics == PhysicsRecord::Lorentz {
-            Some(request.prepare_child(b"TVector3", None)?)
-        } else {
-            None
-        };
-        let dimensions = if momentum.is_some() { 4 } else { 3 };
-        let schema = PhysicsRecord::schema(source, &budget, &base, momentum.as_ref())?;
-        request.finish(
-            schema,
-            DecoderFraming::Counted,
-            Physics {
-                base: Some(base),
-                momentum,
-                dimensions,
-            },
-        )
-    }
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PhysicsRecord {
-    Lorentz,
-    Vector,
-}
-impl PhysicsRecord {
-    fn scalar_names(self) -> &'static [&'static [u8]] {
-        match self {
-            Self::Lorentz => &[b"fE"],
-            Self::Vector => &[b"fX", b"fY", b"fZ"],
-        }
-    }
-
-    fn validate(source: &SourceClass) -> Result<Self, &'static str> {
-        let (record, checksum) = match (source.name(), source.version()) {
-            (b"TLorentzVector", 4) => (Self::Lorentz, 0xe3dec1a1),
-            (b"TVector3", 3) => (Self::Vector, 0xabb6be1e),
-            _ => return Err("standard physics class"),
-        };
-        if source.checksum() != Some(checksum) {
-            return Err("physics source checksum is not qualified");
-        }
-        let mut members = source.members();
-        if !members.next().is_some_and(|member| {
-            member.name == b"TObject" && member.type_code == 66 && member.base_version == Some(1)
-        }) {
-            return Err("physics base declaration");
-        }
-        if record == Self::Lorentz
-            && !members.next().is_some_and(|member| {
-                member.name == b"fP" && member.type_name == b"TVector3" && member.type_code == 61
-            })
-        {
-            return Err("physics momentum declaration");
-        }
-        for name in record.scalar_names() {
-            if !members.next().is_some_and(|member| {
-                member.name == *name
-                    && member.matches_type_name(b"double")
-                    && member.type_code == 8
-                    && member.array_dim == 0
-                    && member.array_len == 0
-            }) {
-                return Err("physics scalar declaration");
+        match self.layout {
+            crate::physics::Layout::Object => request.finish(
+                crate::physics::object_schema(&request.memory_budget())?,
+                DecoderFraming::UncountedVersion,
+                ObjectBase,
+            ),
+            crate::physics::Layout::Vector3 | crate::physics::Layout::Lorentz => {
+                conventional::prepare(request)
             }
         }
-        if members.next().is_some() {
-            return Err("extra physics source members");
-        }
-        Ok(record)
-    }
-
-    fn schema(
-        source: &SourceClass,
-        budget: &MemoryBudget,
-        base: &PreparedDecoder,
-        momentum: Option<&PreparedDecoder>,
-    ) -> Result<Schema, Error> {
-        let base = RecordField {
-            name: b"TObject",
-            value: FieldType::Record(base.schema()),
-        };
-        let scalar = |name| RecordField {
-            name,
-            value: FieldType::Primitive(PrimitiveType::F64),
-        };
-        if let Some(momentum) = momentum {
-            Schema::record(
-                budget,
-                source.name(),
-                &[
-                    base,
-                    RecordField {
-                        name: b"fP",
-                        value: FieldType::Record(momentum.schema()),
-                    },
-                    scalar(b"fE"),
-                ],
-            )
-        } else {
-            Schema::record(
-                budget,
-                source.name(),
-                &[base, scalar(b"fX"), scalar(b"fY"), scalar(b"fZ")],
-            )
-        }
     }
 }
-impl DecoderPlan for Physics {
+
+struct ObjectBase;
+
+impl DecoderPlan for ObjectBase {
     fn decode(
         &self,
         input: &mut DecodeContext<'_>,
         output: &mut RecordBuilder<'_>,
     ) -> Result<(), Error> {
-        if let Some(base) = &self.base {
-            input.decode_child(base, b"TObject", output)?;
+        let id = input.read_u32()?;
+        let bits = input.read_u32()?;
+        if bits & (1 << 4) != 0 {
+            return Err(input.error(ErrorKind::Unsupported, "persistent TObject reference"));
         }
-        if let Some(momentum) = &self.momentum {
-            input.decode_child(momentum, b"fP", output)?;
-        }
-        match self.dimensions {
-            0 => {
-                let id = input.read_u32()?;
-                let bits = input.read_u32()?;
-                if bits & (1 << 4) != 0 {
-                    return Err(input.error(ErrorKind::Unsupported, "persistent TObject reference"));
-                }
-                output.set(b"fUniqueID", ScalarValue::U32(id))?;
-                output.set(b"fBits", ScalarValue::U32(bits))?;
-            }
-            3 => {
-                for name in [b"fX", b"fY", b"fZ"] {
-                    output.set(name, ScalarValue::F64(input.read_f64()?))?;
-                }
-            }
-            4 => output.set(b"fE", ScalarValue::F64(input.read_f64()?))?,
-            _ => unreachable!(),
-        }
-        Ok(())
+        output.set(b"fUniqueID", ScalarValue::U32(id))?;
+        output.set(b"fBits", ScalarValue::U32(bits))
     }
 }

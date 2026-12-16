@@ -61,7 +61,7 @@ struct LorentzVectorEncoder {
 
 impl EncoderFactory for LorentzVectorEncoder {
     fn prepare(&self, request: &EncodeRequest<'_>) -> Result<PreparedEncoder, Error> {
-        let encoder = request.prepare_target(EncodeTarget::objectwise(b"TLorentzVector", 4))?;
+        let encoder = request.prepare_target(crate::physics::LORENTZ_V4.target())?;
         let schema = Schema::record(
             &request.memory_budget(),
             LORENTZ_NAME,

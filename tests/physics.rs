@@ -21,6 +21,10 @@ fn load_a_retained_record_with_nested_physics_values_and_source_identity() {
     let plan = file
         .prepare_object(&key, &DecoderRegistry::standard())
         .unwrap();
+    assert_eq!(
+        plan.interpretation(),
+        froot::DecoderInterpretation::Registered
+    );
     assert_eq!(plan.source_class().name(), b"TLorentzVector");
     assert_eq!(plan.source_class().version(), 4);
     assert_eq!(plan.source_class().checksum(), Some(0xe3dec1a1));
@@ -219,6 +223,26 @@ fn external_nested_decoders_are_frozen_and_workspace_refusal_publishes_no_partia
             .unwrap(),
         10.5
     );
+}
+
+#[test]
+fn exact_physics_version_still_requires_its_dictionary_checksum() -> Result<(), Error> {
+    let mut bytes = PHYSICS.to_vec();
+    let checksum = 0xe3dec1a1_u32.to_be_bytes();
+    let index = bytes
+        .windows(checksum.len())
+        .position(|b| b == checksum)
+        .unwrap();
+    bytes[index] ^= 1;
+    let file = RootFile::from_source(MemorySource::new(bytes), ReadOptions::with_budget(100_000)?)?;
+    let error = file.record("p4").err().unwrap();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    let class = &error.object_context().unwrap().source;
+    assert_eq!(class.name(), b"TLorentzVector");
+    assert_eq!(class.version, Some(4));
+    assert_eq!(class.checksum, Some(0xe2dec1a1));
+    assert_eq!(file.record("v3")?.source_class().version(), 3);
+    Ok(())
 }
 
 #[test]

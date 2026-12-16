@@ -35,7 +35,9 @@ impl EncoderRegistry {
         let declaration = metadata::declaration(element.name, element.version)
             .filter(|class| {
                 element.transport == EncodeTransport::Objectwise
-                    && matches!(class.name, b"TLorentzVector" | b"TVector3")
+                    && [crate::physics::LORENTZ_V4, crate::physics::VECTOR3_V3]
+                        .iter()
+                        .any(|c| c.name == class.name && c.version == element.version)
             })
             .ok_or_else(|| {
                 Error::codec(
@@ -76,7 +78,7 @@ impl EncoderFactory for Clones {
         let budget = request.memory_budget();
         // The custom streamer writes TObject and individual element bodies.
         // The declared TObjArray base describes the C++ class hierarchy.
-        let base = request.prepare_target(EncodeTarget::objectwise(b"TObject", 1))?;
+        let base = request.prepare_target(crate::physics::OBJECT_V1.target())?;
         let element = request.prepare_target(EncodeTarget::objectwise(
             self.element.name(),
             self.element.version(),

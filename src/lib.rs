@@ -78,6 +78,7 @@ mod error;
 mod everyday;
 mod leaf;
 mod parallel;
+mod physics;
 mod primitive;
 mod strings;
 mod ttree;

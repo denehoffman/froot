@@ -27,11 +27,11 @@ pub(super) struct Registration {
 
 impl DecoderRegistry {
     pub(super) fn install_standard_memberwise(&mut self) {
-        for (name, version) in [(b"TLorentzVector".as_slice(), 4), (b"TVector3", 3)] {
+        for &class in crate::physics::MEMBERWISE {
             self.memberwise.push(Registration {
-                name: name.to_vec(),
-                version,
-                factory: Rc::new(Standard),
+                name: class.name.to_vec(),
+                version: class.version,
+                factory: Rc::new(class),
             });
         }
     }
@@ -389,29 +389,70 @@ impl<'a> MemberwiseDecodeContext<'a> {
     }
 }
 
-struct Standard;
 struct Physics {
     base: PreparedDecoder,
     momentum: Option<PreparedDecoder>,
 }
-impl MemberwiseDecoderFactory for Standard {
+impl MemberwiseDecoderFactory for crate::physics::ClassVersion {
     fn prepare(
         &self,
         request: &MemberwiseDecodeRequest<'_>,
     ) -> Result<PreparedMemberwiseDecoder, Error> {
         let source = request.source();
-        let physics = PhysicsRecord::validate(source)
+        self.validate(source)
             .map_err(|message| request.error(ErrorKind::Unsupported, message))?;
-        let base = request.prepare_object_child(b"TObject", 1)?;
-        let momentum = if physics == PhysicsRecord::Lorentz {
-            Some(request.prepare_object_child(b"TVector3", 3)?)
+        let base = request.prepare_object_child(
+            crate::physics::OBJECT_V1.name,
+            crate::physics::OBJECT_V1.version,
+        )?;
+        let momentum = if self.layout == crate::physics::Layout::Lorentz {
+            Some(request.prepare_object_child(
+                crate::physics::VECTOR3_V3.name,
+                crate::physics::VECTOR3_V3.version,
+            )?)
         } else {
             None
         };
-        let schema =
-            PhysicsRecord::schema(source, &request.memory_budget(), &base, momentum.as_ref())?;
+        let schema = Physics::schema(source, &request.memory_budget(), &base, momentum.as_ref())?;
         let width = 10 + if momentum.is_some() { 40 + 8 } else { 3 * 8 };
         request.finish(schema, width, Physics { base, momentum })
+    }
+}
+impl Physics {
+    fn schema(
+        source: &SourceClass,
+        budget: &MemoryBudget,
+        base: &PreparedDecoder,
+        momentum: Option<&PreparedDecoder>,
+    ) -> Result<Schema, Error> {
+        let base = RecordField {
+            name: b"TObject",
+            value: FieldType::Record(base.schema()),
+        };
+        let scalar = |name| RecordField {
+            name,
+            value: FieldType::Primitive(PrimitiveType::F64),
+        };
+        if let Some(momentum) = momentum {
+            Schema::record(
+                budget,
+                source.name(),
+                &[
+                    base,
+                    RecordField {
+                        name: b"fP",
+                        value: FieldType::Record(momentum.schema()),
+                    },
+                    scalar(b"fE"),
+                ],
+            )
+        } else {
+            Schema::record(
+                budget,
+                source.name(),
+                &[base, scalar(b"fX"), scalar(b"fY"), scalar(b"fZ")],
+            )
+        }
     }
 }
 impl MemberwiseDecoderPlan for Physics {

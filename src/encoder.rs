@@ -145,20 +145,20 @@ impl TargetClass {
     }
 
     pub fn members(&self) -> impl ExactSizeIterator<Item = TargetMember> {
+        let objects = self
+            .external_objects
+            .unwrap_or_else(|| crate::physics::embedded_versions(self.name(), self.version()));
         self.declaration
             .elements
             .iter()
-            .map(|element| TargetMember {
-                element,
-                external_objects: self.external_objects,
-            })
+            .map(move |element| TargetMember { element, objects })
     }
 }
 /// Source-style metadata describes the declared class, not arbitrary custom
 /// codec bytes. The selected encoder remains responsible for that wire body.
 pub struct TargetMember {
     element: &'static metadata::Element,
-    external_objects: Option<&'static [ObjectMemberVersion]>,
+    objects: &'static [ObjectMemberVersion],
 }
 impl TargetMember {
     pub fn name(&self) -> &'static [u8] {
@@ -188,13 +188,10 @@ impl TargetMember {
             self.element.type_name
         };
         let version = self.element.base_version.map(|v| v as u16).or_else(|| {
-            match self.external_objects {
-                Some(objects) => objects
-                    .iter()
-                    .find(|binding| binding.member == self.element.name)
-                    .map(|binding| binding.version),
-                None => (name == b"TVector3").then_some(3),
-            }
+            self.objects
+                .iter()
+                .find(|binding| binding.member == self.element.name)
+                .map(|binding| binding.version)
         })?;
         Some(EncodeTarget::objectwise(name, version))
     }
@@ -242,10 +239,9 @@ impl EncoderRegistry {
         registration.and_then(|entry| entry.external).or_else(|| {
             metadata::declaration(target.name, target.version)
                 .filter(|class| {
-                    matches!(
-                        class.name,
-                        b"TObject" | b"TVector3" | b"TLorentzVector" | b"TClonesArray"
-                    ) || crate::vector::VectorClass::named(class.name).is_some()
+                    crate::physics::known(class.name)
+                        || class.name == b"TClonesArray"
+                        || crate::vector::VectorClass::named(class.name).is_some()
                         || crate::StringEncoding::named(class.name).is_some()
                 })
                 .map(|declaration| TargetClass {
@@ -261,11 +257,11 @@ impl EncoderRegistry {
     }
     pub fn standard() -> Self {
         let mut registry = Self::empty();
-        for (name, version) in branch::STANDARD {
+        for &class in crate::physics::WRITABLE {
             registry.entries.push(Registration {
-                name: name.to_vec(),
-                version,
-                factory: Rc::new(Standard),
+                name: class.name.to_vec(),
+                version: class.version,
+                factory: Rc::new(class),
                 external: None,
             });
         }
@@ -1011,202 +1007,61 @@ impl EncodeContext<'_> {
     }
 }
 
-struct Standard;
-struct Physics {
-    base: Option<PreparedEncoder>,
-    momentum: Option<PreparedEncoder>,
-    dimensions: u8,
-    base_field: Option<FieldHandle>,
-    momentum_field: Option<FieldHandle>,
-    scalars: [Option<FieldHandle>; 3],
-}
-fn scalar_fields(schema: &Schema, names: &[&[u8]]) -> [Option<FieldHandle>; 3] {
-    std::array::from_fn(|index| {
-        names.get(index).map(|name| {
-            schema
-                .field_named(name)
-                .expect("validated field names")
-                .expect("declared scalar field")
-        })
-    })
-}
-impl EncoderFactory for Standard {
+impl EncoderFactory for crate::physics::ClassVersion {
     fn prepare(&self, request: &EncodeRequest<'_>) -> Result<PreparedEncoder, Error> {
-        let budget = request.memory_budget();
-        let name = request.target().name();
-        if name == b"TObject" {
-            let schema = Schema::record(
-                &budget,
-                name,
-                &[
-                    RecordField {
-                        name: b"fUniqueID",
-                        value: FieldType::Primitive(PrimitiveType::U32),
-                    },
-                    RecordField {
-                        name: b"fBits",
-                        value: FieldType::Primitive(PrimitiveType::U32),
-                    },
-                ],
-            )?;
-            let scalars = scalar_fields(&schema, &[b"fUniqueID", b"fBits"]);
-            return request.finish(
-                schema,
-                EncoderFraming::UncountedVersion,
-                EncoderCapabilities::OBJECTWISE,
-                8,
-                &[],
-                Physics {
-                    base: None,
-                    momentum: None,
-                    dimensions: 0,
-                    base_field: None,
-                    momentum_field: None,
-                    scalars,
-                },
-            );
+        let target = request.target();
+        if target.name() != self.name
+            || target.version() != self.version
+            || target.checksum() != self.checksum
+        {
+            return Err(request.error(ErrorKind::Unsupported, "physics target dictionary mismatch"));
         }
-        let base = request.prepare_child(b"TObject", 1)?;
-        if name == b"TVector3" {
-            let schema = Schema::record(
-                &budget,
-                name,
-                &[
-                    RecordField {
-                        name: b"TObject",
-                        value: FieldType::Record(base.schema()),
-                    },
-                    RecordField {
-                        name: b"fX",
-                        value: FieldType::Primitive(PrimitiveType::F64),
-                    },
-                    RecordField {
-                        name: b"fY",
-                        value: FieldType::Primitive(PrimitiveType::F64),
-                    },
-                    RecordField {
-                        name: b"fZ",
-                        value: FieldType::Primitive(PrimitiveType::F64),
-                    },
-                ],
-            )?;
-            let capacity = base.encoded_capacity() + 24;
-            let base_field = schema.field_named(b"TObject")?;
-            let scalars = scalar_fields(&schema, &[b"fX", b"fY", b"fZ"]);
-            return request.finish(
-                schema,
-                EncoderFraming::Counted,
-                EncoderCapabilities::OBJECTWISE,
-                capacity,
-                std::slice::from_ref(&base),
-                Physics {
-                    base: Some(base.clone()),
-                    momentum: None,
-                    dimensions: 3,
-                    base_field,
-                    momentum_field: None,
-                    scalars,
-                },
-            );
-        }
-        let momentum = request.prepare_child(b"TVector3", 3)?;
-        let schema = Schema::record(
-            &budget,
-            name,
-            &[
-                RecordField {
-                    name: b"TObject",
-                    value: FieldType::Record(base.schema()),
-                },
-                RecordField {
-                    name: b"fP",
-                    value: FieldType::Record(momentum.schema()),
-                },
-                RecordField {
-                    name: b"fE",
-                    value: FieldType::Primitive(PrimitiveType::F64),
-                },
-            ],
-        )?;
-        let capacity = base.encoded_capacity() + momentum.encoded_capacity() + 8;
-        let base_field = schema.field_named(b"TObject")?;
-        let momentum_field = schema.field_named(b"fP")?;
-        let scalars = scalar_fields(&schema, &[b"fE"]);
-        request.finish(
-            schema,
-            EncoderFraming::Counted,
-            EncoderCapabilities::OBJECTWISE,
-            capacity,
-            &[base.clone(), momentum.clone()],
-            Physics {
-                base: Some(base),
-                momentum: Some(momentum),
-                dimensions: 4,
-                base_field,
-                momentum_field,
-                scalars,
-            },
-        )
-    }
-}
-impl EncoderPlan for Physics {
-    fn preflight(&self, input: RecordView<'_>) -> Result<(), Error> {
-        if self.dimensions == 0 {
-            let bits = input.u32(self.scalars[1].as_ref().expect("prepared bits field"))?;
-            if bits & (1 << 4) != 0 {
-                return Err(Error::codec(
-                    ErrorKind::Unsupported,
-                    "persistent TObject reference",
-                ));
+        match self.layout {
+            crate::physics::Layout::Object => {
+                let schema = crate::physics::object_schema(&request.memory_budget())?;
+                let plan = ObjectBase {
+                    id: schema.field_at(0).expect("TObject ID"),
+                    bits: schema.field_at(1).expect("TObject status"),
+                };
+                request.finish(
+                    schema,
+                    EncoderFraming::UncountedVersion,
+                    EncoderCapabilities::OBJECTWISE,
+                    8,
+                    &[],
+                    plan,
+                )
+            }
+            crate::physics::Layout::Vector3 | crate::physics::Layout::Lorentz => {
+                conventional::Conventional.prepare(request)
             }
         }
-        if let Some(base) = &self.base {
-            base.preflight(input.record(self.base_field.as_ref().expect("prepared base field"))?)?;
+    }
+}
+
+struct ObjectBase {
+    id: FieldHandle,
+    bits: FieldHandle,
+}
+impl ObjectBase {
+    fn checked_bits(&self, input: RecordView<'_>) -> Result<u32, Error> {
+        let bits = input.u32(&self.bits)?;
+        if bits & (1 << 4) != 0 {
+            return Err(Error::codec(
+                ErrorKind::Unsupported,
+                "persistent TObject reference",
+            ));
         }
-        if let Some(momentum) = &self.momentum {
-            momentum.preflight(
-                input.record(
-                    self.momentum_field
-                        .as_ref()
-                        .expect("prepared momentum field"),
-                )?,
-            )?;
-        }
-        Ok(())
+        Ok(bits)
+    }
+}
+impl EncoderPlan for ObjectBase {
+    fn preflight(&self, input: RecordView<'_>) -> Result<(), Error> {
+        self.checked_bits(input).map(|_| ())
     }
     fn encode(&self, input: RecordView<'_>, output: &mut EncodeContext<'_>) -> Result<(), Error> {
-        if let Some(base) = &self.base {
-            output.encode_child(
-                base,
-                self.base_field.as_ref().expect("prepared base field"),
-                input,
-            )?;
-        }
-        if let Some(momentum) = &self.momentum {
-            output.encode_child(
-                momentum,
-                self.momentum_field
-                    .as_ref()
-                    .expect("prepared momentum field"),
-                input,
-            )?;
-        }
-        if self.dimensions == 0 {
-            let id = input.u32(self.scalars[0].as_ref().expect("prepared ID field"))?;
-            let bits = input.u32(self.scalars[1].as_ref().expect("prepared bits field"))?;
-            if bits & (1 << 4) != 0 {
-                return Err(Error::codec(
-                    ErrorKind::Unsupported,
-                    "persistent TObject reference",
-                ));
-            }
-            output.write_u32(id)?;
-            output.write_u32(bits)
-        } else {
-            for field in self.scalars.iter().flatten() {
-                output.write_f64(input.f64(field)?)?;
-            }
-            Ok(())
-        }
+        let bits = self.checked_bits(input)?;
+        output.write_u32(input.u32(&self.id)?)?;
+        output.write_u32(bits)
     }
 }

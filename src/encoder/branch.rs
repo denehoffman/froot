@@ -16,18 +16,12 @@ pub enum TreeObject {
 impl TreeObject {
     pub(crate) const fn class(self) -> &'static [u8] {
         match self {
-            Self::LorentzVector => b"TLorentzVector",
-            Self::Vector3 => b"TVector3",
+            Self::LorentzVector => crate::physics::LORENTZ_V4.name,
+            Self::Vector3 => crate::physics::VECTOR3_V3.name,
             Self::ClonesArray => b"TClonesArray",
         }
     }
 }
-
-pub(super) const STANDARD: [(&[u8], u16); 3] = [
-    (b"TObject", 1),
-    (TreeObject::Vector3.class(), 3),
-    (TreeObject::LorentzVector.class(), 4),
-];
 
 impl EncoderRegistry {
     pub(crate) fn prepare_branch(
@@ -35,7 +29,10 @@ impl EncoderRegistry {
         class: &[u8],
         budget: &MemoryBudget,
     ) -> Result<(PreparedEncoder, Option<PreparedEncoder>), Error> {
-        let mut targets = self.entries.iter().filter(|entry| entry.name == class);
+        let default = crate::physics::branch_default(class);
+        let mut targets = self.entries.iter().filter(|entry| {
+            entry.name == class && default.is_none_or(|d| entry.version == d.version)
+        });
         if let Some(entry) = targets.next() {
             if targets.next().is_some() {
                 return Err(Error::codec(
@@ -60,19 +57,14 @@ impl EncoderRegistry {
         }
         // No element dictionary is attached to an unprojected clone branch.
         // Keep the qualified alternatives until the first accepted row.
-        let clones = |element: TreeObject| {
+        let clones = |element: crate::physics::ClassVersion| {
             let mut registry = self.clone();
-            let (name, version) = STANDARD
-                .iter()
-                .copied()
-                .find(|(name, _)| *name == element.class())
-                .expect("standard clone element");
-            registry.register_skim_clones(EncodeTarget::objectwise(name, version))?;
+            registry.register_skim_clones(element.target())?;
             registry.prepare(EncodeTarget::objectwise(class, 4), budget)
         };
         Ok((
-            clones(TreeObject::LorentzVector)?,
-            Some(clones(TreeObject::Vector3)?),
+            clones(crate::physics::LORENTZ_V4)?,
+            Some(clones(crate::physics::VECTOR3_V3)?),
         ))
     }
 }

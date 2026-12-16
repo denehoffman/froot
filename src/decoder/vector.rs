@@ -18,7 +18,10 @@ impl DecoderFactory for LorentzVectorDecoder {
                 "unqualified Lorentz vector dictionary",
             ));
         }
-        let element = request.prepare_child(b"TLorentzVector", Some(4))?;
+        let element = request.prepare_child(
+            crate::physics::LORENTZ_V4.name,
+            Some(crate::physics::LORENTZ_V4.version),
+        )?;
         let schema = Schema::record(
             &request.memory_budget(),
             crate::vector::LORENTZ_NAME,

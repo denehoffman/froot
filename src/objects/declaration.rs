@@ -184,7 +184,14 @@ impl Element {
     }
     /// Declare ROOT's TObject 1 base.
     pub const fn tobject_base() -> Self {
-        let mut base = Self::base(b"TObject", b"Basic ROOT object", 1, 0x901bc02d, 16);
+        let class = crate::physics::OBJECT_V1;
+        let mut base = Self::base(
+            class.name,
+            b"Basic ROOT object",
+            class.version,
+            class.checksum,
+            16,
+        );
         base.type_code = 66;
         base
     }

@@ -198,24 +198,18 @@ enum Physics {
     Object,
 }
 impl Physics {
-    fn name(self) -> &'static [u8] {
+    fn class(self) -> crate::physics::ClassVersion {
         match self {
-            Self::Lorentz => b"TLorentzVector",
-            Self::Vector => b"TVector3",
-            Self::Object => b"TObject",
+            Self::Lorentz => crate::physics::LORENTZ_V4,
+            Self::Vector => crate::physics::VECTOR3_V3,
+            Self::Object => crate::physics::OBJECT_V1,
         }
     }
+    fn name(self) -> &'static [u8] {
+        self.class().name
+    }
     fn evidence(self) -> MetadataClass<'static> {
-        let (version, checksum) = match self {
-            Self::Lorentz => (4, 0xe3dec1a1),
-            Self::Vector => (3, 0xabb6be1e),
-            Self::Object => (1, 0x901bc02d),
-        };
-        MetadataClass {
-            name: self.name(),
-            version,
-            checksum: Some(checksum),
-        }
+        self.class().evidence()
     }
     fn source(self, catalog: &SourceCatalog) -> Option<SourceClass> {
         let expected = self.evidence();
@@ -273,11 +267,12 @@ fn catalog_agrees(member: Member, id: i32, source: &SourceClass) -> bool {
                 MemberValue::Base => {
                     entry.streamer_kind == b"TStreamerBase"
                         && entry.type_name == b"BASE"
-                        && entry.base_version == Some(1)
+                        && entry.base_version == Some(Physics::Object.class().version)
                         && entry.base_checksum == Physics::Object.evidence().checksum
                 }
                 MemberValue::Momentum => {
-                    entry.streamer_kind == b"TStreamerObject" && entry.type_name == b"TVector3"
+                    entry.streamer_kind == b"TStreamerObject"
+                        && entry.type_name == Physics::Vector.class().name
                 }
                 MemberValue::Scalar(PrimitiveType::F64) => {
                     entry.streamer_kind == b"TStreamerBasicType"

@@ -380,7 +380,8 @@ impl SourceCatalog {
         }
         // TObject is an uncounted standard base in this admitted profile. A
         // known base version is required; no absent catalog checksum is invented.
-        if name == b"TObject" && version == Some(1) {
+        let base = crate::physics::OBJECT_V1;
+        if name == base.name && version == Some(base.version) {
             let mut checksum = None;
             let mut found = false;
             for member in self
@@ -444,7 +445,7 @@ impl SourceClass {
                 self.collection
                     .map(CollectionClass::name)
                     .or_else(|| self.string.map(|kind| kind.evidence().name))
-                    .unwrap_or(b"TObject")
+                    .unwrap_or(crate::physics::OBJECT_V1.name)
             })
     }
     pub fn version(&self) -> u16 {
@@ -454,7 +455,7 @@ impl SourceClass {
             .unwrap_or(if self.string.is_some() {
                 crate::strings::VERSION
             } else {
-                1
+                crate::physics::OBJECT_V1.version
             })
     }
     pub fn checksum(&self) -> Option<u32> {

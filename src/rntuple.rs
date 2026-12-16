@@ -119,25 +119,23 @@ impl RNTupleStreamedClass {
         })
     }
 
-    pub(crate) const fn name(self) -> &'static [u8] {
+    const fn class(self) -> crate::physics::ClassVersion {
         match self {
-            Self::TLorentzVector => b"TLorentzVector",
-            Self::TVector3 => b"TVector3",
+            Self::TLorentzVector => crate::physics::LORENTZ_V4,
+            Self::TVector3 => crate::physics::VECTOR3_V3,
         }
+    }
+
+    pub(crate) const fn name(self) -> &'static [u8] {
+        self.class().name
     }
 
     pub(crate) const fn version(self) -> u16 {
-        match self {
-            Self::TLorentzVector => 4,
-            Self::TVector3 => 3,
-        }
+        self.class().version
     }
 
     pub(crate) const fn checksum(self) -> u32 {
-        match self {
-            Self::TLorentzVector => 0xe3dec1a1,
-            Self::TVector3 => 0xabb6be1e,
-        }
+        self.class().checksum
     }
 }
 

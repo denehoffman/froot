@@ -130,7 +130,10 @@ impl DecoderFactory for Clones {
                 );
             }
         };
-        let base = request.prepare_child(b"TObject", Some(1))?;
+        let base = request.prepare_child(
+            crate::physics::OBJECT_V1.name,
+            Some(crate::physics::OBJECT_V1.version),
+        )?;
         let schema = Schema::record(
             &request.memory_budget(),
             b"TClonesArray",

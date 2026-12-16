@@ -39,6 +39,42 @@ explains which interfaces callers can extend.
   workspace. Keep ROOT framing and the decision to store raw bytes outside
   the backend. Test with and without the `libdeflate` feature.
 
+## Add a version of a physics class
+
+Start with a file written by ROOT. Check the class version in the stored
+frame, the StreamerInfo checksum and the ordered members. The ROOT release
+number and the key cycle are separate from the class version. For example,
+[`src/physics.rs`](../src/physics.rs) describes the current four-vector as
+
+```rust
+pub(crate) const LORENTZ_V4: ClassVersion = ClassVersion {
+    name: b"TLorentzVector",
+    version: 4,
+    checksum: 0xe3dec1a1,
+    layout: Layout::Lorentz,
+};
+```
+
+1. Keep the old descriptor. For a new version, add a descriptor with its
+   own version and verified checksum. Reuse `Layout::Lorentz` only if the
+   base, `fP`, `fE` and their encoding still match. Give a changed layout
+   its own validation and child bindings. An ordinary counted object can
+   reuse the [field plan](../src/objects/conventional.rs).
+2. Add the descriptor to `OBJECTWISE` for reading. The registry selects
+   the exact class and version before checking the dictionary. Test both
+   versions and a file with the wrong checksum or child version. A
+   handwritten streamer may require its own factory even if the checksum
+   stays the same. See the [two-version example](../tests/fixtures/custom_streamers/README.md).
+3. To enable writing, export the matching [ROOT dictionary](../tests/fixtures/physics_write/README.md)
+   with `metadata.py`, retain the existing declarations and check
+   `embedded_versions`. Add the descriptor to `WRITABLE`. Callers select
+   a version with `EncodeTarget::objectwise(b"TLorentzVector", 4)`.
+   Reopen the output in ROOT. Change `BRANCH_DEFAULTS` only when a
+   class-name-only `TBranchObject` should start writing the new version.
+4. Test memberwise collections, split branches, `vector<TLorentzVector>`
+   and RNTuple fields separately before adding the version to those
+   readers. Each stores different evidence about the class layout.
+
 ## Changes and regression tests
 
 | Change | Implementation and evidence |

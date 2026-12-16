@@ -160,12 +160,13 @@ impl DecoderFactory for MetadataObject {
     fn prepare(&self, request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Error> {
         let source = request.source();
         let mut members = source.members();
+        let object = crate::physics::OBJECT_V1;
         let base_matches = members.next().is_some_and(|member| {
-            member.name == b"TObject"
+            member.name == object.name
                 && member.streamer_kind == b"TStreamerBase"
-                && member.base_version == Some(1)
+                && member.base_version == Some(object.version)
                 && member.type_code == 66
-                && member.base_checksum == Some(2417737773)
+                && member.base_checksum == Some(object.checksum)
         });
         let count_matches =
             members.len() == self.fields.len() + usize::from(self.parameter.is_some());
@@ -194,7 +195,7 @@ impl DecoderFactory for MetadataObject {
                 "unqualified metadata object dictionary",
             ));
         }
-        let base = request.prepare_child(b"TObject", Some(1))?;
+        let base = request.prepare_child(object.name, Some(object.version))?;
         let base_field = RecordField {
             name: b"TObject",
             value: FieldType::Record(base.schema()),
