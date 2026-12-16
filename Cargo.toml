@@ -37,3 +37,8 @@ required-features = ["zlib"]
 name = "scan"
 path = "benchmarks/scan/main.rs"
 harness = false
+
+[[bench]]
+name = "write"
+path = "benchmarks/write/main.rs"
+harness = false
