@@ -602,7 +602,7 @@ fn visit_entries<S: ByteSource>(
             })?;
             visited += 1;
         }
-        cache.keep(branch, i, layout, basket);
+        cache.keep(branch, i, layout, basket, bounds.end > range.end);
     }
     if visited as u64 != range.end - range.start {
         return Err(Error::new(

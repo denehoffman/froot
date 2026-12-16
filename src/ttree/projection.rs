@@ -270,6 +270,7 @@ impl<'a, S: ByteSource> PreparedProjection<'a, S> {
             &self.plan.file.memory_budget(),
             self.schema().len(),
             cache_bytes,
+            cache::Retention::Recent,
         )?;
         Ok(ProjectionReader {
             plan: self.plan.clone(),
@@ -294,6 +295,19 @@ pub struct ProjectionReader<'a, S> {
     _charge: Reservation,
 }
 impl<'a, S: ByteSource> ProjectionReader<'a, S> {
+    // An automatic scan needs only the baskets that straddle batch boundaries.
+    pub(super) fn reuse_spanning_baskets(&mut self, bytes: usize) -> Result<(), Error> {
+        if self.end - self.next > self.cap as u64 {
+            self.cache = BasketCache::new(
+                &self.plan.file.memory_budget(),
+                self.plan.schema.len(),
+                bytes,
+                cache::Retention::Spanning,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Entry at which the next projection batch would start.
     pub fn next_entry(&self) -> u64 {
         self.next

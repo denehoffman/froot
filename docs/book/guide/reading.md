@@ -186,11 +186,18 @@ read several prepared selections together and bind against the combined schema.
 The projection completes each branch in turn and keeps compact output while
 reading the next. Split collections stage only the member bytes for the
 requested entries, so their count and member baskets can be released in turn.
-`reader_with_cache` optionally retains recently used whole baskets within a
-caller-specified byte target and the same file-owner budget. Reused storage
-stays charged. Under pressure the reader releases the optional cache before
-reducing the interval. Results are published only after every selected field
-has been checked for the same entries.
+Results are published only after every selected field has been checked for
+the same entries.
+
+When a TTree basket spans batches, `rows()`, `batches()` and scalar branch
+iteration can reuse its decoded bytes. Each scan can retain up to 1 MiB
+of baskets and cache bookkeeping within the file's memory budget. This
+avoids fetching and decompressing the same basket for each batch.
+
+For explicit control, `PreparedProjection::reader` disables caching and
+`reader_with_cache` retains recently used baskets up to a caller-specified
+byte target. Under memory pressure the reader releases its cache and retries
+the same entries before reducing the batch size.
 
 Preparation resolves one exact field and validates its required index/layout.
 `explain()` describes the physical branch, basket count/index capacity, and

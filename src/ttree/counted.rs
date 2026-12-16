@@ -207,7 +207,7 @@ pub(super) fn visit<S: ByteSource>(
             entry(&basket, row, range)?;
             visited += 1;
         }
-        cache.keep(branch, i, layout, basket);
+        cache.keep(branch, i, layout, basket, bounds.end > end);
     }
     if visited != rows {
         return Err(Error::new(

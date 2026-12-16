@@ -215,7 +215,7 @@ pub(super) fn decode_selected<S: ByteSource>(
             }
             filled += 1;
         }
-        cache.keep(branch, i, layout, basket);
+        cache.keep(branch, i, layout, basket, bounds.end > end);
     }
     if filled != count {
         return Err(Error::new(

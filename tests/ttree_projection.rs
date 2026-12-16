@@ -1,5 +1,6 @@
-use froot::io::MemorySource;
+use froot::io::{ByteSource, MemorySource};
 use froot::{ReadOptions, RootFile};
+use std::cell::RefCell;
 
 const EVENTS: &[u8] = include_bytes!("fixtures/ttree_projection/events.root");
 
@@ -429,36 +430,126 @@ fn retained_output_refuses_promptly_and_retry_resumes_the_first_unpublished_entr
     );
 }
 
-#[test]
-fn an_optional_cache_reuses_whole_baskets_and_releases_them_before_shortening() {
-    use froot::{ErrorKind, io::ByteSource};
-    use std::cell::{Cell, RefCell};
+struct Counting<'a> {
+    bytes: &'a [u8],
+    reads: RefCell<Vec<(u64, usize)>>,
+}
 
-    struct Counting<'a> {
-        reads: &'a RefCell<Vec<(u64, usize)>>,
-        enabled: &'a Cell<bool>,
+impl ByteSource for Counting<'_> {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
     }
-    impl ByteSource for Counting<'_> {
-        fn len(&self) -> u64 {
-            EVENTS.len() as u64
-        }
-        fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> std::io::Result<()> {
-            if self.enabled.get() {
-                self.reads.borrow_mut().push((offset, dst.len()));
-            }
-            MemorySource::new(EVENTS).read_exact_at(offset, dst)
-        }
+    fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> std::io::Result<()> {
+        self.reads.borrow_mut().push((offset, dst.len()));
+        MemorySource::new(self.bytes).read_exact_at(offset, dst)
     }
-    let reads = RefCell::new(Vec::new());
-    let enabled = Cell::new(false);
+}
+
+#[test]
+fn automatic_scans_read_each_spanning_basket_once() {
+    use froot::{MultiFileWriter, PrimitiveSlice, PrimitiveType, WriteCompression, WriteOptions};
+    use std::io::Cursor;
+
+    // Both branches change baskets in the third batch. Moving x forward
+    // must not evict the tail of the first y basket.
+    let x: Vec<i32> = (0..5000).map(|i| i % 83).collect();
+    let y: Vec<i32> = (0..5000).map(|i| i % 97).collect();
+    for compression in [
+        WriteCompression::Raw,
+        #[cfg(feature = "zlib")]
+        WriteCompression::Zlib { level: 1 },
+    ] {
+        let options = WriteOptions::new(3_000_000, 2500)
+            .unwrap()
+            .with_compression(compression);
+        let mut writer = MultiFileWriter::new(Cursor::new(Vec::new()), options).unwrap();
+        let events = writer
+            .add_scalar_columns_tree(
+                &writer.root(),
+                b"events",
+                &[("x", PrimitiveType::I32), ("y", PrimitiveType::I32)],
+            )
+            .unwrap();
+        writer
+            .append_scalar_columns(&events, &[PrimitiveSlice::I32(&x), PrimitiveSlice::I32(&y)])
+            .unwrap();
+        let bytes = writer.finish().unwrap().destination.into_inner();
+        let source = Counting {
+            bytes: &bytes,
+            reads: RefCell::new(Vec::new()),
+        };
+        let file =
+            RootFile::from_source(&source, ReadOptions::with_budget(800_000).unwrap()).unwrap();
+        let tree = file.tree("events").unwrap();
+        let baseline = file.accounting().retained_bytes;
+        source.reads.borrow_mut().clear();
+        let mut batches = tree.branch::<i32>("x").unwrap().batches().unwrap();
+        let reader_bytes = file.accounting().retained_bytes;
+        for chunk in x.chunks(1024) {
+            assert_eq!(batches.next().unwrap().unwrap().as_slice(), chunk);
+        }
+        // Neither basket is needed by a later batch. Release both before EOF.
+        assert_eq!(file.accounting().retained_bytes, reader_bytes);
+        assert!(batches.next().is_none());
+        assert_eq!(file.accounting().retained_bytes, baseline);
+        assert_eq!(source.reads.borrow().len(), 2);
+
+        source.reads.borrow_mut().clear();
+        let mut rows = tree.rows().unwrap();
+        for (&x, &y) in x.iter().zip(&y) {
+            let row = rows.next().unwrap().unwrap();
+            assert_eq!(row.get::<i32>("x").unwrap(), x);
+            assert_eq!(row.get::<i32>("y").unwrap(), y);
+        }
+        assert!(rows.next().is_none());
+        assert_eq!(source.reads.borrow().len(), 4);
+        assert_eq!(file.accounting().retained_bytes, baseline);
+    }
+}
+
+#[test]
+fn automatic_scans_release_optional_storage_under_pressure() {
     let file = RootFile::from_source(
-        Counting {
-            reads: &reads,
-            enabled: &enabled,
-        },
+        MemorySource::new(EVENTS),
         ReadOptions::with_budget(800_000).unwrap(),
     )
     .unwrap();
+    let tree = file.tree("events").unwrap();
+    let baseline = file.accounting().retained_bytes;
+    let mut batches = tree.select(["x", "y"]).unwrap().batches().unwrap();
+    // Enough for the largest required basket (8262 bytes) and a short batch.
+    file.memory_budget()
+        .set_limit(file.accounting().retained_bytes + 12_000)
+        .unwrap();
+    let mut entry = 0;
+    for batch in &mut batches {
+        let batch = batch.unwrap();
+        assert_eq!(batch.entry_range().start, entry);
+        assert!(batch.len() < 1024);
+        for (&x, &y) in batch
+            .branch::<i32>("x")
+            .unwrap()
+            .iter()
+            .zip(batch.branch::<f64>("y").unwrap())
+        {
+            assert_eq!(x, 3 * entry as i32 - 10);
+            assert_eq!(y, entry as f64 + 0.25);
+            entry += 1;
+        }
+    }
+    assert_eq!(entry, tree.entries());
+    assert_eq!(file.accounting().retained_bytes, baseline);
+}
+
+#[test]
+fn an_optional_cache_reuses_whole_baskets_and_releases_them_before_shortening() {
+    use froot::ErrorKind;
+
+    let source = Counting {
+        bytes: EVENTS,
+        reads: RefCell::new(Vec::new()),
+    };
+    let file = RootFile::from_source(&source, ReadOptions::with_budget(800_000).unwrap()).unwrap();
     let keys = file.key_catalog();
     let tree = file
         .open_tree(&keys.key_latest(b"events").unwrap().unwrap())
@@ -469,7 +560,8 @@ fn an_optional_cache_reuses_whole_baskets_and_releases_them_before_shortening() 
     let mut reader = plan.reader_with_cache(0..12, 4, 48, 20_000).unwrap();
     let budget = file.memory_budget();
     let baseline = budget.snapshot().retained_bytes;
-    enabled.set(true);
+    let reads = &source.reads;
+    reads.borrow_mut().clear();
     let first = reader.try_next_batch().unwrap().unwrap();
     let second = reader.try_next_batch().unwrap().unwrap();
     assert_eq!(first.entry_range(), 0..4);

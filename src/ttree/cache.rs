@@ -10,7 +10,14 @@ struct CachedBasket {
     key: BasketKey,
     basket: LoadedBasket,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Retention {
+    Recent,
+    Spanning,
+}
+
 struct Store {
+    retention: Retention,
     slots: BudgetArray<Option<CachedBasket>>,
     next: usize,
     bytes: usize,
@@ -26,6 +33,7 @@ impl BasketCache {
         budget: &crate::MemoryBudget,
         selections: usize,
         bytes: usize,
+        retention: Retention,
     ) -> Result<Self, Error> {
         let descriptor_bytes = std::mem::size_of::<Option<CachedBasket>>();
         let slots = selections.min(bytes / descriptor_bytes);
@@ -34,6 +42,7 @@ impl BasketCache {
         }
         match BudgetArray::empty_slots(budget, slots) {
             Ok(storage) => Ok(Self(Some(Store {
+                retention,
                 slots: storage,
                 next: 0,
                 bytes: 0,
@@ -71,7 +80,9 @@ impl BasketCache {
             layout,
         };
         let mut reuse = None;
-        if let Some(store) = &mut self.0 {
+        if let Some(store) = &mut self.0
+            && store.bytes != 0
+        {
             if let Some(index) = store
                 .slots
                 .as_slice()
@@ -99,10 +110,14 @@ impl BasketCache {
         basket: usize,
         layout: BasketEntries,
         loaded: LoadedBasket,
+        spans_batch: bool,
     ) {
         let Some(store) = &mut self.0 else {
             return;
         };
+        if store.retention == Retention::Spanning && !spans_batch {
+            return;
+        }
         let bytes = loaded.raw.len();
         if bytes > store.limit {
             return;

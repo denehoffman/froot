@@ -128,11 +128,12 @@ impl<'a, S: ByteSource> TreeSelection<'a, S> {
     /// Scan selected branches together in original entry order.
     pub fn batches(&self) -> Result<TreeBatches<'a, S>, Error> {
         let target = BATCH_BYTES.max(self.projection.schema().row_bytes()?);
+        let mut reader = self
+            .projection
+            .reader(0..self.entries, BATCH_ROWS, target)?;
+        reader.reuse_spanning_baskets(BATCH_BYTES)?;
         Ok(TreeBatches {
-            reader: Some(
-                self.projection
-                    .reader(0..self.entries, BATCH_ROWS, target)?,
-            ),
+            reader: Some(reader),
         })
     }
 

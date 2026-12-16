@@ -1440,7 +1440,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                     })?;
                 filled += 1;
             }
-            cache.keep(branch, i, layout, basket);
+            cache.keep(branch, i, layout, basket, bounds.end > stop);
         }
         if filled != count {
             return Err(Error::new(

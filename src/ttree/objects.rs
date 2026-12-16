@@ -103,7 +103,7 @@ impl<S: ByteSource> BatchReader<'_, S> {
                 })?;
                 filled += 1;
             }
-            cache.keep(branch, i, BasketEntries::Offsets, basket);
+            cache.keep(branch, i, BasketEntries::Offsets, basket, bounds.end > stop);
         }
         if filled != count {
             return Err(Error::new(
