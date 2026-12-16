@@ -1,14 +1,15 @@
 //! A writer owns one admitted encoder. Optional workers own independent copies
 //! and borrow only the codec state, never the sequential accounting controller.
-#[cfg(feature = "libdeflate")]
-mod libdeflate;
 mod parallel;
+
+#[cfg(feature = "libdeflate")]
+use super::libdeflate;
 
 use super::{HEADER, require_lz4, require_xz, require_zlib, require_zstd};
 use crate::{CancellationToken, Error, ErrorKind, MemoryBudget, Reservation, cancellation};
 
 #[cfg(feature = "zlib")]
-const ZLIB_WORKSPACE: usize = 1 << 20;
+pub(super) const ZLIB_WORKSPACE: usize = 1 << 20;
 
 /// Compression for ROOT keys, TTree baskets and RNTuple pages.
 /// Each compressed setting needs the corresponding Cargo feature.

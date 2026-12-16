@@ -44,6 +44,12 @@ three counters.
 
 For comparisons, build both revisions with the same benchmark source, Rust
 toolchain and features. Alternate the release binaries on an idle machine
-and compare corresponding cases. Treat these as local timings. The
+and compare corresponding cases. The default build uses libdeflate for
+both fixture generation at zlib level 4 and decompression. Switching to
+`--no-default-features --features zlib` changes both paths. To isolate a
+decoder change, keep the encoder fixed and check that the source byte
+counts match, or give both binaries the same file.
+
+Treat these as local timings. The
 [TTree](../ttree_matrix/README.md) and [RNTuple](../rntuple_matrix/README.md)
 matrices cover file-backed workloads and comparisons with other readers.

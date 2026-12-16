@@ -102,13 +102,19 @@ and Windows. Building either native codec requires a C compiler. Their
 decoder allocation callbacks charge workspace to the same file owner as
 the stored and decoded buffers.
 
+A zlib decoder reserves 256 KiB before decoding its first block and reuses
+that workspace across blocks in the same unit. On the same native platforms,
+the default `libdeflate` feature accelerates zlib reads, including streams
+written at level 1. Other zlib builds use miniz. Both paths validate the
+Adler-32 checksum, exact output size and consumption of the whole stream.
+
 [Writer compression](../guide/writing.md#select-output-compression) uses the
 same feature switches. Each encoder owns its workspace before the first
 write. A zlib encoder reserves 1 MiB per instance. On the same native
 platforms, the default `libdeflate` feature uses statically linked
 libdeflate 1.27 at levels 2 through 9. The per-instance allocator limits
-its single workspace allocation to that reservation. Level 1, other zlib
-builds and all zlib reads use miniz.
+its single workspace allocation to that reservation. Level 1 writes and
+other zlib builds use miniz.
 
 Blocks hold up to 65,535 decoded bytes for classic ROOT keys and
 baskets, or 65,536 bytes for RNTuple pages. Fast LZ4 uses a raw block and

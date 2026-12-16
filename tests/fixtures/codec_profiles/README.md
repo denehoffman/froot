@@ -58,7 +58,15 @@ headers, and license texts from the archives named by the consumer lockfile.
 | `zstd-sys 2.1.1+zstd.1.5.7` with `std`, `experimental`, and `vendored` | `build.rs` builds the bundled library under `zstd/lib`; its sources offer BSD-3-Clause via `zstd/LICENSE` and GPLv2 via `zstd/COPYING`. The qualified library uses the BSD-3-Clause option. The runner clears `ZSTD_SYS_USE_PKG_CONFIG` because the build script honors it even with `vendored`. |
 | `liblzma-sys 0.4.9` with `static` | `build.rs` selects the bundled XZ 5.8.4 library and skips system discovery. The selected `xz/src/liblzma` sources and supporting `tuklib` C files are covered by `xz/COPYING.0BSD`. The build does not compile the separately licensed CLI helpers or use the bundled Autotools machinery. |
 
-### Zlib encoder workspace
+### Zlib workspaces
+
+For reads, the accelerated build uses `libdeflate_alloc_decompressor_ex`.
+In the pinned `libdeflate/lib/deflate_decompress.c` this requests one
+allocation for the decoder. Its paired callbacks use the 256 KiB layout
+charged to the file owner, separately from the encoder. The decoder reuses
+that workspace within a record. `libdeflate_zlib_decompress_ex` verifies
+Adler-32 in `lib/zlib_decompress.c`. The adapter also requires the exact
+input and output lengths so trailing bytes cannot hide behind a valid stream.
 
 For levels 2 through 9 the accelerated writer uses
 `libdeflate_alloc_compressor_ex`. In the pinned `libdeflate/lib/deflate_compress.c`

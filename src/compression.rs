@@ -4,6 +4,8 @@ use crate::{BudgetBuffer, CancellationToken, Error, ErrorKind, MemoryBudget, can
 pub(crate) use encode::BlockEncoder;
 pub use encode::WriteCompression;
 
+#[cfg(feature = "libdeflate")]
+mod libdeflate;
 #[cfg(any(feature = "zstd", feature = "lzma"))]
 mod native;
 #[cfg(feature = "lzma")]
@@ -11,6 +13,8 @@ mod xz;
 #[cfg(feature = "zstd")]
 mod zstd;
 
+#[cfg(feature = "zlib")]
+const ZLIB_DECODE_WORKSPACE: usize = 256 * 1024;
 const HEADER: usize = 9;
 const ZLIB: &[u8; 3] = b"ZL\x08";
 const LZ4: &[u8; 3] = b"L4\x01";
@@ -57,7 +61,8 @@ pub(crate) fn require_zlib(offset: u64) -> Result<(), Error> {
 
     #[cfg(feature = "zlib")]
     if CODEC_WORKSPACE_ARCH
-        && std::mem::size_of::<miniz_oxide::inflate::stream::InflateState>() <= 256 * 1024
+        && std::mem::size_of::<miniz_oxide::inflate::stream::InflateState>()
+            <= ZLIB_DECODE_WORKSPACE
         && std::mem::size_of::<miniz_oxide::deflate::core::CompressorOxide>() <= 128 * 1024
     {
         Ok(())
@@ -369,30 +374,55 @@ fn decode(
 }
 
 #[cfg(feature = "zlib")]
+enum ZlibState {
+    Miniz(Box<miniz_oxide::inflate::stream::InflateState>),
+    #[cfg(feature = "libdeflate")]
+    Native(libdeflate::Decoder),
+}
+
+#[cfg(feature = "zlib")]
 struct ZlibDecoder {
-    state: Box<miniz_oxide::inflate::stream::InflateState>,
+    state: ZlibState,
     _workspace: crate::Reservation,
 }
 
 #[cfg(feature = "zlib")]
 impl ZlibDecoder {
     fn new(budget: &MemoryBudget, offset: u64) -> Result<Self, Error> {
-        let workspace = budget.reserve_at(256 * 1024, "ROOT zlib decoder workspace", offset)?;
+        let workspace = budget.reserve_at(
+            ZLIB_DECODE_WORKSPACE as u64,
+            "ROOT zlib decoder workspace",
+            offset,
+        )?;
+        #[cfg(feature = "libdeflate")]
+        if NATIVE_CODEC_TARGET {
+            return Ok(Self {
+                state: ZlibState::Native(libdeflate::Decoder::new(offset)?),
+                _workspace: workspace,
+            });
+        }
         Ok(Self {
-            state: miniz_oxide::inflate::stream::InflateState::new_boxed(
+            state: ZlibState::Miniz(miniz_oxide::inflate::stream::InflateState::new_boxed(
                 miniz_oxide::DataFormat::Zlib,
-            ),
+            )),
             _workspace: workspace,
         })
     }
 
     fn decode(&mut self, block: Block<'_>, target: &mut [u8]) -> Result<(), Error> {
-        use miniz_oxide::{DataFormat, MZFlush, MZStatus, inflate::stream::inflate};
-        let result = inflate(&mut self.state, block.body, target, MZFlush::Finish);
-        if result.status != Ok(MZStatus::StreamEnd)
-            || result.bytes_consumed != block.body.len()
-            || result.bytes_written != target.len()
-        {
+        let complete = match &mut self.state {
+            #[cfg(feature = "libdeflate")]
+            ZlibState::Native(decoder) => decoder.decompress_exact(block.body, target),
+            ZlibState::Miniz(state) => {
+                use miniz_oxide::{DataFormat, MZFlush, MZStatus, inflate::stream::inflate};
+                let result = inflate(state, block.body, target, MZFlush::Finish);
+                state.reset(DataFormat::Zlib);
+                result.status == Ok(MZStatus::StreamEnd)
+                    && result.bytes_consumed == block.body.len()
+                    && result.bytes_written == target.len()
+            }
+        };
+        if !complete {
             return Err(Error::new(
                 ErrorKind::Malformed,
                 "incomplete ROOT zlib stream or invalid Adler-32",
@@ -400,7 +430,6 @@ impl ZlibDecoder {
                 block.body.len() as u64,
             ));
         }
-        self.state.reset(DataFormat::Zlib);
         Ok(())
     }
 }
@@ -448,6 +477,52 @@ fn decode_lz4(
 mod tests {
     use super::*;
     use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+
+    #[cfg(feature = "libdeflate")]
+    #[test]
+    fn native_zlib_decoder_uses_the_same_workspace_limit() {
+        let owner = MemoryBudget::new(1 << 20).unwrap();
+        let baseline = owner.snapshot().retained_bytes;
+        let one = baseline + ZLIB_DECODE_WORKSPACE as u64;
+        owner.set_limit(one).unwrap();
+        let decoder = ZlibDecoder::new(&owner, 31).unwrap();
+        assert_eq!(
+            matches!(decoder.state, ZlibState::Native(_)),
+            NATIVE_CODEC_TARGET
+        );
+        assert_eq!(owner.snapshot().retained_bytes, one);
+        let refused = ZlibDecoder::new(&owner, 32).err().unwrap();
+        assert_eq!(refused.kind, ErrorKind::ResourceLimit);
+        assert_eq!(refused.offset, 32);
+        drop(decoder);
+        assert_eq!(owner.snapshot().retained_bytes, baseline);
+    }
+
+    #[test]
+    fn zlib_rejects_incomplete_streams_and_incorrect_output_lengths() {
+        let owner = MemoryBudget::new(1 << 20).unwrap();
+        let mut decoder = ZlibDecoder::new(&owner, 0).unwrap();
+        let input = [b'x'; 128];
+        let mut compressed = miniz_oxide::deflate::compress_to_vec_zlib(&input, 4);
+        let mut reject = |body: &[u8], size| {
+            let block = Block {
+                algorithm: Algorithm::Zlib,
+                body,
+                offset: 89,
+                output: size,
+            };
+            let error = decoder.decode(block, &mut vec![0; size]).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Malformed);
+            assert_eq!(error.offset, 89);
+            assert_eq!(error.requested_bytes, body.len() as u64);
+        };
+        reject(&compressed, input.len() - 1);
+        reject(&compressed, input.len() + 1);
+        reject(&compressed[..compressed.len() - 1], input.len());
+        reject(&[compressed.as_slice(), &compressed].concat(), input.len());
+        *compressed.last_mut().unwrap() ^= 1;
+        reject(&compressed, input.len());
+    }
 
     #[test]
     fn qualified_flate2_streams_require_exact_zlib_consumption() {

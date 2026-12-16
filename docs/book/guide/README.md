@@ -51,7 +51,7 @@ to inspect its contents.
 | `zstd` | Yes | Yes |
 | `lzma` (ROOT's XZ blocks) | Yes | Yes |
 
-Cargo enables all four codecs and the `libdeflate` zlib writer accelerator
+Cargo enables all four codecs and the `libdeflate` zlib accelerator
 by default. Building libdeflate, Zstandard or XZ requires a native C toolchain.
 For pure Rust zlib support, use `default-features = false, features = ["zlib"]`.
 You can add `lz4` to that list. For accelerated zlib alone, use

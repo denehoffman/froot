@@ -17,7 +17,7 @@ lzma = ["dep:lzma-sys"]
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc", "simd"], optional = true }
 adler2 = { version = "=2.0.1", default-features = false, optional = true }
 simd-adler32 = { version = "=0.3.10", default-features = false, optional = true }
-# Static, one-shot zlib encoding with a per-compressor allocator.
+# Static, one-shot zlib coding with per-instance allocators.
 libdeflate-sys = { version = "=1.27.1", default-features = false, optional = true }
 # Audited caller-buffer block codec and canonical ROOT checksum algorithm.
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"], optional = true }

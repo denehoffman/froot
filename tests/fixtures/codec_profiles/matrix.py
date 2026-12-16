@@ -32,7 +32,7 @@ BACKENDS = {
     "lzma": {"liblzma-sys": ("0.4.9", {"static"})},
 }
 NATIVE_BACKENDS = {
-    "libdeflate-sys": ("static=deflate", "libdeflate_zlib_compress"),
+    "libdeflate-sys": ("static=deflate", "libdeflate_zlib_compress", "libdeflate_zlib_decompress_ex"),
     "zstd-sys": ("static=zstd", "ZSTD_versionNumber"),
     "liblzma-sys": ("static=lzma", "lzma_version_number"),
 }
@@ -173,13 +173,14 @@ def external_tests(target_flags, flags, nodes):
     symbols = set(re.findall(r"^\w+ \w (\w+)$", nm, re.MULTILINE))
     native_links = {}
     native_symbols = []
-    for package, (link, symbol) in NATIVE_BACKENDS.items():
-        assert (symbol in symbols) == (package in nodes), (package, symbol)
+    for package, (link, *required) in NATIVE_BACKENDS.items():
+        for symbol in required:
+            assert (symbol in symbols) == (package in nodes), (package, symbol)
         if package in nodes:
             linked = build_links[nodes[package][0]["id"]]
             assert link in linked, (package, linked)
             native_links[package] = linked
-            native_symbols.append(symbol)
+            native_symbols.extend(required)
     return {"native_version_symbols": sorted(native_symbols), "native_build_links": native_links,
             "dynamic_libraries": needed}
 
