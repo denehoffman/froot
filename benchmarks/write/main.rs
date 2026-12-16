@@ -148,12 +148,35 @@ fn main() {
         samples > 0 && samples % 2 == 1,
         "use an odd, positive sample count"
     );
-    let input = Input {
-        x: (0..ENTRIES).map(|i| (i * 53 % 1999) as i32 - 999).collect(),
-        y: (0..ENTRIES)
-            .map(|i| (i * 97 % 4093) as f32 * 0.25)
-            .collect(),
+    let input = match std::env::var("FROOT_INPUT").as_deref().unwrap_or("cyclic") {
+        "cyclic" => Input {
+            x: (0..ENTRIES).map(|i| (i * 53 % 1999) as i32 - 999).collect(),
+            y: (0..ENTRIES)
+                .map(|i| (i * 97 % 4093) as f32 * 0.25)
+                .collect(),
+        },
+        "mixed" => {
+            // A monotonic event number and a float with a noisy mantissa.
+            let mut state = 17u32;
+            Input {
+                x: (0..ENTRIES as i32).collect(),
+                y: (0..ENTRIES)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 17;
+                        state ^= state << 5;
+                        f32::from_bits(0x3f80_0000 | (state & 0x007f_ffff))
+                    })
+                    .collect(),
+            }
+        }
+        _ => panic!("FROOT_INPUT must be cyclic or mixed"),
     };
+    // Optional independent ROOT readback, always outside the timed region.
+    let export = std::env::var_os("FROOT_BENCH_OUTPUT").map(std::path::PathBuf::from);
+    if let Some(dir) = &export {
+        std::fs::create_dir(dir).unwrap();
+    }
     println!("dataset,codec,unit_entries,append_entries,median_us,file_bytes,peak_bytes");
     for dataset in [
         Dataset::ScalarTree,
@@ -168,8 +191,29 @@ fn main() {
             ("zlib", WriteCompression::Zlib { level: 4 }, 8192, ENTRIES),
             #[cfg(feature = "zlib")]
             ("zlib", WriteCompression::Zlib { level: 4 }, 16384, ENTRIES),
+            #[cfg(feature = "zlib")]
+            (
+                "zlib-1",
+                WriteCompression::Zlib { level: 1 },
+                16384,
+                ENTRIES,
+            ),
+            #[cfg(feature = "zlib")]
+            (
+                "zlib-9",
+                WriteCompression::Zlib { level: 9 },
+                16384,
+                ENTRIES,
+            ),
             #[cfg(feature = "lz4")]
             ("lz4", WriteCompression::Lz4, 16384, ENTRIES),
+            #[cfg(feature = "zstd")]
+            (
+                "zstd-5",
+                WriteCompression::Zstd { level: 5 },
+                16384,
+                ENTRIES,
+            ),
         ] {
             if matches!(dataset, Dataset::ScalarTreeWithToken)
                 && !matches!(compression, WriteCompression::Raw)
@@ -179,6 +223,10 @@ fn main() {
             let write = || input.write(dataset, compression, unit, batch);
             let warmup = write();
             input.check(dataset, &warmup);
+            if let Some(dir) = &export {
+                let name = format!("{dataset:?}-{codec}-{unit}-{batch}.root");
+                std::fs::write(dir.join(name), &warmup.bytes).unwrap();
+            }
             let mut times = Vec::with_capacity(samples);
             for _ in 0..samples {
                 let start = Instant::now();
