@@ -1,4 +1,4 @@
-use super::{BasketCache, BasketEntries, BatchReader, Branch, indexed_u64, split::Span};
+use super::{BasketCache, BasketEntries, BatchReader, Branch, overlapping_baskets, split::Span};
 use crate::io::ByteSource;
 use crate::{Error, ErrorKind, EventBatch, FieldHandle, PrimitiveType, Shape, value};
 
@@ -173,15 +173,10 @@ pub(super) fn decode_selected<S: ByteSource>(
     let end = reader.next + count as u64;
     let layout = BasketEntries::Fixed(width);
     let mut filled = 0;
-    for i in 0..branch.baskets {
-        let start = indexed_u64(metadata, branch.basket_entries, i);
-        let stop = indexed_u64(metadata, branch.basket_entries, i + 1);
-        if stop <= reader.next || end <= start {
-            continue;
-        }
+    for (i, bounds) in overlapping_baskets(metadata, branch, reader.next..end) {
         let basket = cache.load(reader.file, metadata, branch, i, layout)?;
-        for entry in reader.next.max(start)..end.min(stop) {
-            let at = basket.view.key_bytes + (entry - start) as usize * width;
+        for entry in reader.next.max(bounds.start)..end.min(bounds.end) {
+            let at = basket.view.key_bytes + (entry - bounds.start) as usize * width;
             let bytes = &basket.raw.as_slice()[at..at + width];
             let row = (entry - reader.next) as usize;
             let mut assign = |field, leaf: Leaf| {

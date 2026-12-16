@@ -103,6 +103,39 @@ fn read_real_i32_baskets_as_retained_batches_with_original_coordinates() {
 }
 
 #[test]
+fn subranges_read_only_intersecting_baskets() {
+    let reads = Rc::new(Cell::new(0));
+    let file = RootFile::from_source(
+        ControlledSource {
+            bytes: EVENTS,
+            reads: reads.clone(),
+            fail_from: Rc::new(Cell::new(u64::MAX)),
+        },
+        ReadOptions::with_budget(1_000_000).unwrap(),
+    )
+    .unwrap();
+    let tree = file.tree("events").unwrap();
+    let field = tree.schema().field_named(b"value.I").unwrap().unwrap();
+    let plan = tree.prepare(&field).unwrap();
+    // ROOT's fixture inventory gives the three ranges 0..7, 7..14 and 14..19.
+    for (range, baskets) in [(0..7, 1), (7..14, 1), (13..15, 2), (18..19, 1), (6..15, 3)] {
+        reads.set(0);
+        let batch = plan
+            .reader(range.clone(), 19, 76)
+            .unwrap()
+            .try_next_batch()
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.entry_range(), range);
+        assert_eq!(
+            batch.column(&field).unwrap().as_i32().unwrap(),
+            &VALUES[range.start as usize..range.end as usize]
+        );
+        assert_eq!(reads.get(), baskets);
+    }
+}
+
+#[test]
 fn empty_tree_and_checked_subranges_preserve_schema_and_entry_positions() {
     let file = RootFile::from_source(
         MemorySource::new(include_bytes!("fixtures/ttree_i32/empty.root").as_slice()),

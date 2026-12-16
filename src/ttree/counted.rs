@@ -1,5 +1,5 @@
 use super::{BasketCache, BasketEntries, BatchReader, Error, ErrorKind, EventBatch, PrimitiveType};
-use super::{Branch, fixed, indexed_u64, split};
+use super::{Branch, fixed, overlapping_baskets, split};
 use crate::ScalarValue;
 use crate::io::ByteSource;
 use crate::primitive::PrimitiveColumn;
@@ -194,15 +194,10 @@ pub(super) fn visit<S: ByteSource>(
     let end = reader.next + rows as u64;
     let metadata = &reader.metadata;
     let mut visited = 0;
-    for i in 0..branch.baskets {
-        let start = indexed_u64(metadata, branch.basket_entries, i);
-        let stop = indexed_u64(metadata, branch.basket_entries, i + 1);
-        if stop <= reader.next || end <= start {
-            continue;
-        }
+    for (i, bounds) in overlapping_baskets(metadata, branch, reader.next..end) {
         let basket = cache.load(reader.file, metadata, branch, i, layout)?;
-        for row in start.max(reader.next)..stop.min(end) {
-            let index = (row - start) as usize;
+        for row in bounds.start.max(reader.next)..bounds.end.min(end) {
+            let index = (row - bounds.start) as usize;
             let range = if let BasketEntries::Fixed(width) = layout {
                 let start = basket.view.key_bytes + index * width;
                 start..start + width

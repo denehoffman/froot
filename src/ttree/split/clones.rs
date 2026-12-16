@@ -585,17 +585,12 @@ fn visit_entries<S: ByteSource>(
 ) -> Result<(), Error> {
     let branch = reader.metadata.branches.as_slice()[index];
     let mut visited = 0;
-    for i in 0..branch.baskets {
-        let start = indexed_u64(&reader.metadata, branch.basket_entries, i);
-        let end = indexed_u64(&reader.metadata, branch.basket_entries, i + 1);
-        if end <= range.start || start >= range.end {
-            continue;
-        }
+    for (i, bounds) in overlapping_baskets(&reader.metadata, branch, range.clone()) {
         let basket = cache.load(reader.file, &reader.metadata, branch, i, layout)?;
-        for entry in start.max(range.start)..end.min(range.end) {
+        for entry in bounds.start.max(range.start)..bounds.end.min(range.end) {
             let bytes = basket
                 .view
-                .entry(basket.raw.as_slice(), (entry - start) as usize);
+                .entry(basket.raw.as_slice(), (entry - bounds.start) as usize);
             visit((entry - range.start) as usize, basket.wire(bytes)).map_err(|mut error| {
                 error.read_context = Some(crate::ReadContext {
                     dataset_key_offset: reader.metadata.key_offset,

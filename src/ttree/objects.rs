@@ -38,20 +38,15 @@ impl<S: ByteSource> BatchReader<'_, S> {
         let branch = self.metadata.branches.as_slice()[self.physical.index];
         let stop = self.next + count as u64;
         let mut filled = 0;
-        for i in 0..branch.baskets {
-            let start = indexed_u64(&self.metadata, branch.basket_entries, i);
-            let end = indexed_u64(&self.metadata, branch.basket_entries, i + 1);
-            if end <= self.next || start >= stop {
-                continue;
-            }
+        for (i, bounds) in overlapping_baskets(&self.metadata, branch, self.next..stop) {
             let basket =
                 cache.load(self.file, &self.metadata, branch, i, BasketEntries::Offsets)?;
-            for entry in start.max(self.next)..end.min(stop) {
+            for entry in bounds.start.max(self.next)..bounds.end.min(stop) {
                 self.file
                     .check_cancelled("decoding event record", basket.offset)?;
                 let range = basket
                     .view
-                    .entry(basket.raw.as_slice(), (entry - start) as usize);
+                    .entry(basket.raw.as_slice(), (entry - bounds.start) as usize);
                 let mut wire = basket.wire(range);
                 let result = (|| {
                     let row_index = (entry - self.next) as usize;
