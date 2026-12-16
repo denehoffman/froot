@@ -9,7 +9,7 @@ use super::{
 use crate::resources::BudgetArray;
 use crate::{
     Accounting, BudgetBuffer, EncoderRegistry, Error, ErrorKind, MemoryBudget, PrimitiveSlice,
-    PrimitiveType, Reservation, ScalarValue, Schema, Shape, UserInfo,
+    PrimitiveType, Reservation, Schema, Shape, UserInfo,
 };
 use std::cell::Cell;
 use std::io::{self, Seek, SeekFrom, Write};
@@ -370,10 +370,10 @@ impl Branch {
         }
     }
 
-    fn append(&mut self, value: ScalarValue) {
-        let width = self.payload.stride();
-        value.write_wire(&mut self.pending.as_mut_slice()[self.used..self.used + width]);
-        self.used += width;
+    fn append_values(&mut self, values: PrimitiveSlice<'_>) {
+        let end = self.used + values.len() * self.payload.stride();
+        values.write_be(&mut self.pending.as_mut_slice()[self.used..end]);
+        self.used = end;
     }
 
     fn flush<W: Write + Seek>(
@@ -1075,15 +1075,13 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
                 .split_first_mut()
                 .expect("declared counter");
             let counter = counter.as_mut().expect("declared counter");
-            counter.append(ScalarValue::I32(count));
+            counter.append_values(PrimitiveSlice::I32(&[count]));
             counter.rows += 1;
             for (branch, input) in branches.iter_mut().flatten().zip(columns) {
                 branch.offsets.as_mut_slice()[branch.rows] = branch.used as u32;
                 let start = input.offsets[row] * branch.elements;
                 let stop = input.offsets[row + 1] * branch.elements;
-                for index in start..stop {
-                    branch.append(input.values.get(index).expect("validated counted value"));
-                }
+                branch.append_values(input.values.range(start..stop));
                 branch.rows += 1;
             }
             self.entries += 1;

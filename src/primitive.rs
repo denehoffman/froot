@@ -109,7 +109,46 @@ pub enum PrimitiveSlice<'a> {
     F32(&'a [f32]),
     F64(&'a [f64]),
 }
+pub(crate) fn encode_words<T: Copy, const WIDTH: usize>(
+    values: &[T],
+    bytes: &mut [u8],
+    encode: impl Fn(T) -> [u8; WIDTH],
+) {
+    let (words, tail) = bytes.as_chunks_mut::<WIDTH>();
+    debug_assert!(tail.is_empty());
+    debug_assert_eq!(words.len(), values.len());
+    for (word, &value) in words.iter_mut().zip(values) {
+        *word = encode(value);
+    }
+}
+
+// Dispatch on the column type once per contiguous output range. TTree
+// baskets use big-endian words and direct RNTuple pages use little-endian
+// words. RNTuple handles its bit-packed booleans separately.
+macro_rules! slice_encoder {
+    ($name:ident, $to_bytes:ident) => {
+        pub(crate) fn $name(self, bytes: &mut [u8]) {
+            match self {
+                Self::Bool(v) => encode_words(v, bytes, |x| [u8::from(x)]),
+                Self::I8(v) => encode_words(v, bytes, i8::$to_bytes),
+                Self::U8(v) => bytes.copy_from_slice(v),
+                Self::I16(v) => encode_words(v, bytes, i16::$to_bytes),
+                Self::U16(v) => encode_words(v, bytes, u16::$to_bytes),
+                Self::I32(v) => encode_words(v, bytes, i32::$to_bytes),
+                Self::U32(v) => encode_words(v, bytes, u32::$to_bytes),
+                Self::I64(v) => encode_words(v, bytes, i64::$to_bytes),
+                Self::U64(v) => encode_words(v, bytes, u64::$to_bytes),
+                Self::F32(v) => encode_words(v, bytes, f32::$to_bytes),
+                Self::F64(v) => encode_words(v, bytes, f64::$to_bytes),
+            }
+        }
+    };
+}
+
 impl<'a> PrimitiveSlice<'a> {
+    slice_encoder!(write_be, to_be_bytes);
+    slice_encoder!(write_le, to_le_bytes);
+
     pub fn kind(self) -> PrimitiveType {
         match self {
             Self::Bool(_) => PrimitiveType::Bool,

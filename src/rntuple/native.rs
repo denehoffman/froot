@@ -158,16 +158,7 @@ impl Native {
         }
         let width = self.primitive.width();
         let end = first + values.len();
-        for (at, chunk) in bytes[first * width..end * width]
-            .chunks_exact_mut(width)
-            .enumerate()
-        {
-            values
-                .get(at)
-                .expect("validated native input")
-                .write_wire(chunk);
-            chunk.reverse();
-        }
+        values.write_le(&mut bytes[first * width..end * width]);
     }
 }
 

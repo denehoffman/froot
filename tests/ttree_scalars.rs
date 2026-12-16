@@ -2,8 +2,8 @@ use std::io::Cursor;
 
 use froot::io::{ByteSource, MemorySource};
 use froot::{
-    ErrorKind, FileWriter, MemoryBudget, PrimitiveSlice, ReadOptions, RootFile, ScalarValue, Shape,
-    WriteOptions,
+    ErrorKind, FileWriter, MemoryBudget, MultiFileWriter, PrimitiveSlice, ReadOptions, RootFile,
+    ScalarValue, Shape, WriteOptions,
 };
 
 const EVENTS: &[u8] = include_bytes!("fixtures/ttree_scalars/events.root");
@@ -121,6 +121,33 @@ fn assert_branch<S: ByteSource>(file: &RootFile<S>, name: &[u8], expected: Primi
 fn reads_exact_scalar_widths_and_float_bits_from_pinned_root() {
     let file = RootFile::from_source(
         MemorySource::new(EVENTS),
+        ReadOptions::with_budget(800_000).unwrap(),
+    )
+    .unwrap();
+    for &(name, expected) in SCALARS {
+        assert_branch(&file, name, expected);
+    }
+}
+
+#[test]
+fn scalar_columns_preserve_exact_bits_across_baskets() {
+    let mut writer = MultiFileWriter::new(
+        Cursor::new(Vec::new()),
+        WriteOptions::new(800_000, 3).unwrap(),
+    )
+    .unwrap();
+    let branches: Vec<_> = SCALARS
+        .iter()
+        .map(|&(name, values)| (name, values.kind()))
+        .collect();
+    let columns: Vec<_> = SCALARS.iter().map(|&(_, values)| values).collect();
+    let tree = writer
+        .add_scalar_columns_tree(&writer.root(), b"events", &branches)
+        .unwrap();
+    writer.append_scalar_columns(&tree, &columns).unwrap();
+    let bytes = writer.finish().unwrap().destination.into_inner();
+    let file = RootFile::from_source(
+        MemorySource::new(&bytes),
         ReadOptions::with_budget(800_000).unwrap(),
     )
     .unwrap();

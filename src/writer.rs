@@ -952,17 +952,33 @@ impl<W: Write + Seek> FileWriter<W> {
     }
     fn append_native<T: Copy, const WIDTH: usize>(
         &mut self,
-        values: &[T],
+        mut values: &[T],
         target: usize,
-        encode: fn(T) -> [u8; WIDTH],
+        encode: impl Fn(T) -> [u8; WIDTH],
     ) -> Result<(), WriteError> {
-        for &value in values {
-            self.check_cancelled("accepting scalar entry")?;
-            self.pending.as_mut_slice()[self.used..self.used + WIDTH]
-                .copy_from_slice(&encode(value));
-            self.used += WIDTH;
-            self.pending_rows += 1;
-            self.entries += 1;
+        while !values.is_empty() {
+            let count = (target - self.pending_rows).min(values.len());
+            let end = self.used + count * WIDTH;
+            let bytes = &mut self.pending.as_mut_slice()[self.used..end];
+            let destination = self.destination.as_ref().expect("writer destination");
+            if let Some(token) = destination.cancellation() {
+                let (words, _) = bytes.as_chunks_mut::<WIDTH>();
+                for (i, (word, &value)) in words.iter_mut().zip(values).enumerate() {
+                    if token.is_cancelled() {
+                        // Cancellation releases the basket, but progress includes
+                        // every entry accepted before the cancellation check.
+                        self.entries += i as u64;
+                        return self.check_cancelled("accepting scalar entry");
+                    }
+                    *word = encode(value);
+                }
+            } else {
+                crate::primitive::encode_words(&values[..count], bytes, &encode);
+            }
+            self.used = end;
+            self.pending_rows += count;
+            self.entries += count as u64;
+            values = &values[count..];
             if self.pending_rows == target {
                 self.flush_basket()?;
             }

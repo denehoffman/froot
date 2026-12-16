@@ -325,9 +325,7 @@ impl Target {
             if branch.counter.is_some() {
                 branch.offsets.as_mut_slice()[branch.rows] = branch.used as u32;
             }
-            for index in 0..values.len() {
-                branch.append(values.get(index).expect("validated branch input"));
-            }
+            branch.append_values(*values);
             branch.rows += 1;
             if let Some(prior) = &mut branch.maximum {
                 *prior = (*prior).max(*count as u32);
@@ -714,24 +712,22 @@ fn append_column(branch: &mut Branch, column: TreeBranchValues<'_>, rows: std::o
     match column {
         TreeBranchValues::Object(_) => unreachable!("staged object branch"),
         TreeBranchValues::Scalar(values) => {
-            for row in rows {
-                let value = values.get(row).expect("validated scalar column");
-                if let Some(maximum) = &mut branch.maximum {
+            if let Some(maximum) = &mut branch.maximum {
+                for row in rows.clone() {
+                    let value = values.get(row).expect("validated scalar column");
                     *maximum =
                         (*maximum).max(counter_value(value).expect("validated counter") as u32);
                 }
-                branch.append(value);
-                branch.rows += 1;
             }
+            branch.rows += rows.len();
+            branch.append_values(values.range(rows));
         }
         TreeBranchValues::Counted(input) => {
             for row in rows {
                 branch.offsets.as_mut_slice()[branch.rows] = branch.used as u32;
                 let start = input.offsets[row] * branch.elements;
                 let end = input.offsets[row + 1] * branch.elements;
-                for index in start..end {
-                    branch.append(input.values.get(index).expect("validated counted column"));
-                }
+                branch.append_values(input.values.range(start..end));
                 branch.rows += 1;
             }
         }
