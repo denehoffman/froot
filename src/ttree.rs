@@ -1594,7 +1594,10 @@ impl BasketView {
         if !matches!(b.u16()?, 2 | 3) {
             return Err(b.unsupported("TBasket version"));
         }
-        let buffer_size = b.count()?;
+        // TBasket::Streamer grows fBufferSize to fLast on read. The stored
+        // hint can be smaller than the data in uproot and oxyroot baskets.
+        // Bound reads by the key and logical payload extents below.
+        let _buffer_size = b.count()?;
         let entry_size = b.count()?;
         let rows = b.count()?;
         if rows as u64 != entries {
@@ -1612,7 +1615,6 @@ impl BasketView {
             || key_bytes > record
             || last < key_bytes
             || last > logical
-            || buffer_size < last
         {
             return Err(b.bad("inconsistent basket framing or payload size"));
         }

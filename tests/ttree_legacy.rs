@@ -96,6 +96,33 @@ fn reads_uproot_tree_with_reserved_directory_capacity() {
 }
 
 #[test]
+fn basket_buffer_hint_does_not_bound_the_entry_data() {
+    let mut bytes = include_bytes!("fixtures/ttree_legacy/uproot-original.root").to_vec();
+    // The first event_id basket has a 77-byte key and two u64 entries.
+    // Its final 17 header bytes are the four counts and one flag.
+    let header = 236 + 77 - 17;
+    assert_eq!(&bytes[header..header + 4], &32_000_i32.to_be_bytes());
+    let read = |data: &[u8]| {
+        open(data)
+            .tree("events")?
+            .branch::<u64>("event_id")?
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+    };
+    bytes[header..header + 4].copy_from_slice(&80_i32.to_be_bytes());
+    assert_eq!(read(&bytes).unwrap(), [1_u64 << 63, (1_u64 << 63) + 1]);
+
+    // fLast still has to match the actual entry extent.
+    for last in [76_i32, 92, 94] {
+        bytes[header + 12..header + 16].copy_from_slice(&last.to_be_bytes());
+        assert_eq!(read(&bytes).unwrap_err().kind, froot::ErrorKind::Malformed);
+    }
+    bytes[header + 12..header + 16].copy_from_slice(&93_i32.to_be_bytes());
+    bytes[header..header + 4].copy_from_slice(&(-1_i32).to_be_bytes());
+    assert_eq!(read(&bytes).unwrap_err().kind, froot::ErrorKind::Malformed);
+}
+
+#[test]
 fn historical_container_releases_still_validate_position_widths() {
     let source = include_bytes!("fixtures/ttree_legacy/native608.root");
     for release in [53_400_u32, 60_000, 61_804, 62_208, 62_810, 63_410] {
