@@ -74,8 +74,8 @@ int main(int argc, char **argv)
          const auto &locator = page.GetLocator();
          const auto stored = locator.GetNBytesOnStorage();
          require(page.HasChecksum());
-         if (zlib && page.GetNElements() == compressedElements) {
-            require(stored < static_cast<unsigned>(compressedElements) * 4);
+         if (zlib && (multiblock || page.GetNElements() == compressedElements)) {
+            require(stored < page.GetNElements() * 4);
             std::ifstream input(argv[1], std::ios::binary);
             unsigned blocks = 0;
             for (std::uint64_t offset = 0; offset < stored; ++blocks) {
@@ -90,7 +90,7 @@ int main(int argc, char **argv)
                require(framed < size(6) && offset + framed <= stored);
                offset += framed;
             }
-            require(blocks >= (multiblock ? 2u : 1u));
+            require(blocks == (multiblock && page.GetNElements() == compressedElements ? 2u : 1u));
          } else {
             require(page.GetNElements() * 4 == stored);
          }

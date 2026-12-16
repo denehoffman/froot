@@ -9,7 +9,7 @@ empty dataset and nine signed values, including both extrema. The incremental
 case has two cluster groups and four checksummed pages, including two short
 pages. The zlib case has one compressed 256-entry page and a four-entry raw
 fallback. The larger case uses two compression workers and exercises multiple
-zlib blocks in one page and raw fallback when a final short block cannot shrink.
+zlib blocks in one page followed by a 64 KiB page in one compressed block.
 The Rust test checks the values after parallel compression, serial compression,
 and fallback under a tight owner budget. The corresponding
 ROOT-produced inputs are the [native i32 page fixtures](../rntuple_i32/README.md)

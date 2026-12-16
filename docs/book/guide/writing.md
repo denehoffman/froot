@@ -544,9 +544,13 @@ file.finish()?;
 
 Choose a level from 1 to 9 for zlib, Zstandard or XZ. LZ4 uses its fast
 encoder and takes no level. Each key or basket stays raw if the compressed
-bytes and headers would take at least as much space. RNTuple pages stay
-raw if any block fails to shrink. The writer reserves codec workspace
-before starting the file and accounts for staging buffers as they grow.
+bytes and headers would take at least as much space.
+
+A 64 KiB RNTuple page fits in a single compression block. froot divides
+larger pages into roughly equal blocks to avoid a tiny final block. If
+any block fails to shrink, the whole page stays raw. The writer reserves
+codec workspace before starting the file and accounts for staging buffers
+as they grow.
 
 See [memory, I/O, and finalization](../reference/resources.md) for append
 failures, destination recovery, and parallel compression.

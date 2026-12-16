@@ -25,10 +25,10 @@ basket or RNTuple page. RNTuple clusters hold up to 65,536 entries.
 | Raw | 8,191 | 8,191 | Reuse as storage and batch boundaries drift apart |
 | zlib level 4 | 16,384 | 8,192 | Repeated decompression across batches |
 
-The zlib RNTuple case keeps each full page inside one compression block.
-A 16,384-entry i32 page would leave a single byte after the writer's first
-65,535-byte block and trigger raw fallback. The benchmark checks that each
-compressed file is smaller than the original value arrays.
+The zlib RNTuple case keeps the original 8,192-entry pages for comparisons
+with earlier runs. The [write benchmark](../write/README.md) also covers
+16,384-entry pages. The scan benchmark checks that each compressed file is
+smaller than the original value arrays.
 
 Fixture generation and one warm-up scan per case happen outside the timer.
 Each timed scan opens a fresh reader over the same in-memory bytes, discovers

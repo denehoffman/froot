@@ -78,6 +78,10 @@ fn writes_zlib_pages_with_multiple_shrinking_blocks() {
     assert!(parallel_peak > serial_peak);
     assert!(parallel_peak <= budget);
     assert_eq!(tight_peak, serial_peak);
+    // Both the multiblock page and the final 64 KiB page should shrink.
+    assert!(serial.len() < 64 * 1024);
+    assert_eq!(serial, bytes);
+    assert_eq!(serial, tight);
     for output in [&serial, &bytes, &tight] {
         let file = RootFile::from_source(
             MemorySource::new(output),
@@ -128,7 +132,7 @@ fn writes_zlib_pages_with_multiple_shrinking_blocks() {
     assert_eq!(batch.column(&field).unwrap().as_i32().unwrap(), &[17; 4]);
 
     // The serial peak includes workspace for the first compressed page. An
-    // optional fetch of the next raw page must yield before reducing the batch.
+    // optional fetch of the next page must yield before reducing the batch.
     let account = file.memory_budget();
     let serial_read_peak = account.snapshot().peak_bytes;
     drop(batch);

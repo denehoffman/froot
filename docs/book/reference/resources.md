@@ -104,8 +104,9 @@ the stored and decoded buffers.
 
 [Writer compression](../guide/writing.md#select-output-compression) uses the
 same feature switches. Each encoder owns its workspace before the first
-write. Independent blocks contain at most 65,535 decoded bytes. Fast LZ4
-uses a raw block and a big-endian XXH64 checksum. Zstandard uses a fixed
+write. Blocks hold up to 65,535 decoded bytes for classic ROOT keys and
+baskets, or 65,536 bytes for RNTuple pages. Fast LZ4 uses a raw block and
+a big-endian XXH64 checksum. Zstandard uses a fixed
 context sized for these blocks and twice the ROOT level as its native
 level. XZ uses a single LZMA2 stream per block with CRC32 and a dictionary
 of at most 64 KiB. Each worker has its own workspace. The writer falls

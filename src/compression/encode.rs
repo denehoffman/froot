@@ -55,9 +55,21 @@ impl WriteCompression {
     }
 }
 
-// Preserve the original zlib block boundaries. Every codec stays far below
-// the limit of the two 24-bit extents in a ROOT block header.
-const BLOCK: usize = 64 * 1024 - 1;
+// Keys and baskets retain their original block boundaries.
+const MAX_BLOCK: usize = 64 * 1024;
+const BLOCK: usize = MAX_BLOCK - 1;
+
+// Each RNTuple block must shrink on its own. Distribute a page over the
+// minimum number of blocks so a short tail cannot force the entire page raw.
+fn block_size(bytes: usize, require_shrinking_blocks: bool) -> usize {
+    if !require_shrinking_blocks {
+        BLOCK
+    } else if bytes <= MAX_BLOCK {
+        MAX_BLOCK
+    } else {
+        bytes.div_ceil(bytes.div_ceil(MAX_BLOCK))
+    }
+}
 
 pub(crate) struct BlockEncoder {
     setting: WriteCompression,
@@ -116,7 +128,7 @@ impl BlockEncoder {
         require_shrinking_blocks: bool,
     ) -> Result<Option<usize>, Error> {
         let mut used = 0;
-        for chunk in input.chunks(BLOCK) {
+        for chunk in input.chunks(block_size(input.len(), require_shrinking_blocks)) {
             cancellation::check(token, "encoding ROOT compression block", offset)?;
             let Some(written) = self.state.encode(chunk, &mut output[used..], offset)? else {
                 return Ok(None);
@@ -152,7 +164,7 @@ impl State {
             WriteCompression::Lz4 => {
                 // compress_into requires the worst-case bound even for a short
                 // output. Also charge the largest possible 4096-entry hash table.
-                let bytes = lz4_flex::block::get_maximum_output_size(BLOCK);
+                let bytes = lz4_flex::block::get_maximum_output_size(MAX_BLOCK);
                 let workspace = budget.reserve_at(
                     (bytes + 4096 * 4) as u64,
                     "ROOT LZ4 encoder workspace",
@@ -167,7 +179,7 @@ impl State {
             WriteCompression::Zstd { level } => {
                 // ROOT scales its nine settings to native Zstandard levels.
                 let level = 2 * level;
-                let bytes = super::zstd::encoder_size(level, BLOCK)?;
+                let bytes = super::zstd::encoder_size(level, MAX_BLOCK)?;
                 let workspace =
                     budget.reserve_at(bytes as u64, "ROOT Zstandard encoder workspace", 0)?;
                 Ok((
@@ -177,7 +189,7 @@ impl State {
             }
             #[cfg(feature = "lzma")]
             WriteCompression::Xz { level } => {
-                let bytes = super::xz::encoder_size(level, BLOCK)?;
+                let bytes = super::xz::encoder_size(level, MAX_BLOCK)?;
                 let workspace = budget.reserve_at(bytes as u64, "ROOT XZ encoder workspace", 0)?;
                 Ok((
                     Self::Xz(level, crate::resources::zeroed_bytes(bytes, 0)?),

@@ -199,8 +199,6 @@ fn main() {
             ("raw", 8191, 2, WriteCompression::Raw),
             ("raw", 1024, 32, WriteCompression::Raw),
             #[cfg(feature = "zlib")]
-            // Keep a full i32 page in one ROOT compression block. A 64 KiB
-            // page would leave a one-byte tail and fall back to raw storage.
             (
                 "zlib",
                 match dataset {

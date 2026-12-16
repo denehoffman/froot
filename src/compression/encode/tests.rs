@@ -137,3 +137,34 @@ fn raw_fallback_and_cancellation_are_independent_of_worker_count() {
         );
     }
 }
+
+#[test]
+fn compressible_pages_shrink_at_and_around_64_kib() {
+    let budget = MemoryBudget::new(64 * 1024 * 1024).unwrap();
+    let parallel = ParallelOptions::new(2, 32 * 1024 * 1024).unwrap();
+    let page = 64 * 1024;
+    let input: Vec<u8> = (0..3 * page + 1).map(|n| (n % 31) as u8).collect();
+    let mut output = vec![0; input.len()];
+    let mut other = vec![0; input.len()];
+    for setting in settings() {
+        let mut encoder = BlockEncoder::new(&budget, setting).unwrap();
+        for len in [page - 1, page, page + 1, 2 * page, input.len()] {
+            let value = &input[..len];
+            let n = encoder
+                .encode_rntuple(value, &mut output[..len], 0, None)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{setting:?} stored {len} compressible bytes raw"));
+            let size = encoder
+                .encode_parallel(value, &mut other[..len], 0, None, (&budget, parallel), true)
+                .unwrap();
+            assert_eq!(size, Some(n));
+            assert_eq!(output[..n], other[..n]);
+            let mut stored = budget.allocate_buffer(n).unwrap();
+            stored.as_mut_slice().copy_from_slice(&output[..n]);
+            let decoded = expand_rntuple(&stored, len, &budget, 0, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(decoded.as_slice(), value);
+        }
+    }
+}

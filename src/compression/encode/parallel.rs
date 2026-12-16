@@ -1,4 +1,4 @@
-use super::{BLOCK, BlockEncoder};
+use super::{BlockEncoder, MAX_BLOCK, block_size};
 use crate::{
     BudgetBuffer, CancellationToken, Error, MemoryBudget, ParallelOptions, cancellation, parallel,
     resources::BudgetArray,
@@ -6,7 +6,7 @@ use crate::{
 
 // The independent block slot allows expansion. The coordinator falls back to
 // the raw record if the assembled representation does not fit.
-const BLOCK_OUTPUT: usize = 2 * BLOCK + super::super::HEADER;
+const BLOCK_OUTPUT: usize = 2 * MAX_BLOCK + super::super::HEADER;
 
 struct BlockWorker {
     encoder: BlockEncoder,
@@ -29,9 +29,10 @@ impl BlockEncoder {
             + parallel::HANDLE_BYTES
             + self.workspace.bytes() as usize
             + BLOCK_OUTPUT;
+        let block = block_size(input.len(), require_shrinking_blocks);
         let count = options
             .workers
-            .min(input.len().div_ceil(BLOCK))
+            .min(input.len().div_ceil(block))
             .min(options.available(budget) / worker_bytes);
         if count < 2 {
             return self.encode_unit(input, output, offset, token, require_shrinking_blocks);
@@ -47,11 +48,11 @@ impl BlockEncoder {
         }
         let mut used = 0usize;
         let smaller_than = input.len().min(output.len());
-        for wave in input.chunks(BLOCK * count) {
-            let active = &mut workers.as_mut_slice()[..wave.len().div_ceil(BLOCK)];
+        for wave in input.chunks(block * count) {
+            let active = &mut workers.as_mut_slice()[..wave.len().div_ceil(block)];
             let jobs = active
                 .iter_mut()
-                .zip(wave.chunks(BLOCK))
+                .zip(wave.chunks(block))
                 .map(|(slot, chunk)| {
                     let worker = slot.as_mut().expect("admitted compression worker");
                     let state = &mut worker.encoder.state;
@@ -65,7 +66,7 @@ impl BlockEncoder {
                 });
             parallel::run(budget, jobs, token, offset)?;
             cancellation::check(token, "assembling ROOT compression blocks", offset)?;
-            for (worker, chunk) in active.iter().flatten().zip(wave.chunks(BLOCK)) {
+            for (worker, chunk) in active.iter().flatten().zip(wave.chunks(block)) {
                 let Some(written) = worker.written else {
                     return Ok(None);
                 };

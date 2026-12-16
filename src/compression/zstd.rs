@@ -165,7 +165,7 @@ impl Drop for Decoder {
 }
 
 // The pinned single-shot encoder selects parameters by source size. Bound
-// both tiers reached by a 65535-byte block, including a short final block.
+// both tiers reached by a 64 KiB block, including a short final block.
 pub(super) fn encoder_size(level: u8, block: usize) -> Result<usize, Error> {
     check_version(0)?;
     let mut bytes = 0;
