@@ -135,7 +135,7 @@ for project terminology and public interface boundaries.
 
 ## Benchmarks
 
-- [Local TTree scan benchmark](../benchmarks/scan/README.md)
+- [Local TTree and RNTuple scan benchmark](../benchmarks/scan/README.md)
 - [Primitive TTree benchmark](../benchmarks/ttree_primitives/README.md)
 - [Extended TTree matrix](../benchmarks/ttree_matrix/README.md)
 - [RNTuple benchmark matrix](../benchmarks/rntuple_matrix/README.md)
