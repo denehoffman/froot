@@ -127,18 +127,23 @@ impl Native {
             }
             return;
         }
-        let mut be = [0; 8];
-        for (at, chunk) in bytes[elements.start * width..elements.end * width]
-            .chunks_exact(width)
-            .enumerate()
-        {
-            let value = &mut be[..width];
-            value.copy_from_slice(chunk);
-            value.reverse();
-            output.set(
-                start + at,
-                ScalarValue::from_wire(self.primitive, value).expect("native full-width scalar"),
-            );
+        // Dispatch once per page slice. Direct pages store little-endian
+        // words, including the exact bit patterns of floating-point values.
+        let target = start..start + elements.len();
+        let bytes = &bytes[elements.start * width..elements.end * width];
+        use PrimitiveColumn::*;
+        match output {
+            I8(v) => decode_le(bytes, &mut v.as_mut_slice()[target], i8::from_le_bytes),
+            U8(v) => v.as_mut_slice()[target].copy_from_slice(bytes),
+            I16(v) => decode_le(bytes, &mut v.as_mut_slice()[target], i16::from_le_bytes),
+            U16(v) => decode_le(bytes, &mut v.as_mut_slice()[target], u16::from_le_bytes),
+            I32(v) => decode_le(bytes, &mut v.as_mut_slice()[target], i32::from_le_bytes),
+            U32(v) => decode_le(bytes, &mut v.as_mut_slice()[target], u32::from_le_bytes),
+            I64(v) => decode_le(bytes, &mut v.as_mut_slice()[target], i64::from_le_bytes),
+            U64(v) => decode_le(bytes, &mut v.as_mut_slice()[target], u64::from_le_bytes),
+            F32(v) => decode_le(bytes, &mut v.as_mut_slice()[target], f32::from_le_bytes),
+            F64(v) => decode_le(bytes, &mut v.as_mut_slice()[target], f64::from_le_bytes),
+            Bool(_) => unreachable!("Boolean pages are bit-packed"),
         }
     }
 
@@ -163,5 +168,18 @@ impl Native {
                 .write_wire(chunk);
             chunk.reverse();
         }
+    }
+}
+
+fn decode_le<T, const WIDTH: usize>(
+    bytes: &[u8],
+    output: &mut [T],
+    decode: impl Fn([u8; WIDTH]) -> T,
+) {
+    let (words, tail) = bytes.as_chunks::<WIDTH>();
+    debug_assert!(tail.is_empty());
+    debug_assert_eq!(words.len(), output.len());
+    for (slot, &word) in output.iter_mut().zip(words) {
+        *slot = decode(word);
     }
 }
