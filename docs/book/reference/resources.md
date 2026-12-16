@@ -104,7 +104,13 @@ the stored and decoded buffers.
 
 [Writer compression](../guide/writing.md#select-output-compression) uses the
 same feature switches. Each encoder owns its workspace before the first
-write. Blocks hold up to 65,535 decoded bytes for classic ROOT keys and
+write. A zlib encoder reserves 1 MiB per instance. On the same native
+platforms, the default `libdeflate` feature uses statically linked
+libdeflate 1.27 at levels 2 through 9. The per-instance allocator limits
+its single workspace allocation to that reservation. Level 1, other zlib
+builds and all zlib reads use miniz.
+
+Blocks hold up to 65,535 decoded bytes for classic ROOT keys and
 baskets, or 65,536 bytes for RNTuple pages. Fast LZ4 uses a raw block and
 a big-endian XXH64 checksum. Zstandard uses a fixed
 context sized for these blocks and twice the ROOT level as its native

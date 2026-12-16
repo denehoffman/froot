@@ -20,8 +20,9 @@ froot = { path = "../froot" }
 
 Rust 1.88 or later is required. Local file I/O supports Linux, macOS, and
 Windows. The release qualification corpus was run on x86-64 GNU/Linux.
-The default features enable all four supported read codecs. The bundled
-Zstandard and XZ builds need a native C toolchain.
+The default features enable all four codecs. The bundled libdeflate,
+Zstandard and XZ builds need a native C toolchain. For a pure Rust build
+with zlib and LZ4, use `default-features = false, features = ["zlib", "lz4"]`.
 [Git dependencies, codec features, and source packaging](docs/book/guide/README.md#installation)
 
 ## Quick example

@@ -13,9 +13,11 @@ python3 -B tests/fixtures/codec_profiles/matrix.py --report /tmp/froot-codecs.js
 The `--compile-only` mode is the [MSRV discovery predicate](../../../docs/research/rntuple-linux-qualification.md).
 It type-checks the repository and consumer targets with the same feature selections.
 
-The sixteen explicit feature sets run the full repository test suite, including
-doctests, the external consumer suites, and the four writer examples. The
-consumer exercises `ByteSource`, `EventMapping`, `WriterInputMapping`, and
+The matrix covers the 16 combinations of the four codecs, plus the eight
+zlib combinations with `libdeflate` enabled. Each of these 24 profiles runs
+the full repository test suite, including doctests, the external consumer
+suites, and the four writer examples. The consumer exercises `ByteSource`,
+`EventMapping`, `WriterInputMapping`, and
 registered encoders and decoders. It checks native RNTuple data with a linked
 attribute set and transcodes a ROOT-streamed RNTuple from one registered class
 version to another. The matrix checks disabled-codec errors at TTree metadata,
@@ -24,9 +26,9 @@ the enabled codecs.
 
 Cargo metadata is checked for every set. The empty set resolves `xxhash-rust`
 with `xxh3` for required RNTuple checksums. `lz4` adds `xxh64` for required ROOT
-LZ4 checksums. The consumer's default run forwards all four codecs. The
-unification run requests only LZ4 on the direct edge and adds a second edge
-using ordinary `froot` defaults. The resulting graph enables all four codecs
+LZ4 checksums. The consumer's default run forwards all four codecs and
+the `libdeflate` accelerator. The unification run requests only LZ4 on
+the direct edge and adds a second edge using ordinary `froot` defaults. The resulting graph enables all four codecs
 on one `froot` package, and the consumer uses the same public types through
 both edges. Reading and writing are part of the same std library in every
 profile. The consumer writes with every enabled codec and verifies that
@@ -38,8 +40,8 @@ The zlib workspace guard checks the compiled miniz inflate and deflate
 state sizes. The native codec guards cover little-endian 64-bit x86 and Arm
 on Linux, macOS and Windows. On Linux x86-64, successful compressed fixture reads also
 pass the runtime checks for Zstandard `10507` and XZ `50080042`. The runner
-checks each consumer test executable for the expected native version symbols
-and for the absence of dynamic dependencies on `libzstd` and `liblzma`.
+checks each consumer test executable for the expected native symbols and
+for the absence of dynamic dependencies on `libdeflate`, `libzstd` and `liblzma`.
 The froot build script also requires each wrapper's bundled build metadata
 before compiling its adapter.
 
@@ -52,8 +54,29 @@ headers, and license texts from the archives named by the consumer lockfile.
 
 | Locked wrapper and build path | Native source audit |
 | --- | --- |
+| `libdeflate-sys 1.27.1` without `dynamic` | `build.rs` compiles the bundled libdeflate 1.27 sources under `libdeflate/lib`. The native library uses the MIT license in `libdeflate/COPYING`. |
 | `zstd-sys 2.1.1+zstd.1.5.7` with `std`, `experimental`, and `vendored` | `build.rs` builds the bundled library under `zstd/lib`; its sources offer BSD-3-Clause via `zstd/LICENSE` and GPLv2 via `zstd/COPYING`. The qualified library uses the BSD-3-Clause option. The runner clears `ZSTD_SYS_USE_PKG_CONFIG` because the build script honors it even with `vendored`. |
 | `liblzma-sys 0.4.9` with `static` | `build.rs` selects the bundled XZ 5.8.4 library and skips system discovery. The selected `xz/src/liblzma` sources and supporting `tuklib` C files are covered by `xz/COPYING.0BSD`. The build does not compile the separately licensed CLI helpers or use the bundled Autotools machinery. |
+
+### Zlib encoder workspace
+
+For levels 2 through 9 the accelerated writer uses
+`libdeflate_alloc_compressor_ex`. In the pinned `libdeflate/lib/deflate_compress.c`
+this constructor asks `libdeflate_aligned_malloc` for one region containing
+the compressor and its level-specific match finder. The allocation callback
+receives the full request, including alignment space. It rejects anything
+larger than the 1 MiB reserved by the writer and supplies a single fixed
+layout. Each block uses this same region and the caller's output slice.
+`libdeflate_free_compressor` returns the original allocation to its paired
+callback. Each worker owns its own compressor. The adapter does not set a
+process-wide allocator.
+
+Level 1 retains the miniz fast parser. A `zlib` build without `libdeflate`
+uses miniz throughout. Both paths keep ROOT framing and raw fallback.
+The tests exercise the workspace limit, all nine levels, short output
+buffers and serial versus parallel compression. The
+[RNTuple writer verifier](../rntuple_write/README.md) checks both encoders
+against ROOT. Recheck the allocation path before changing the pinned version.
 
 ## ROOT fixture
 

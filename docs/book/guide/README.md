@@ -51,13 +51,16 @@ to inspect its contents.
 | `zstd` | Yes | Yes |
 | `lzma` (ROOT's XZ blocks) | Yes | Yes |
 
-Cargo enables all four codec features by default. To build with raw and
-zlib support, use `default-features = false, features = ["zlib"]` in the
-dependency specification. Reading a payload or opening a writer that requires
-a disabled codec returns `ErrorKind::Unsupported`.
-[Select output compression](writing.md#select-output-compression)
-The bundled Zstandard and XZ libraries require a native C toolchain on the
-qualified platform. [Codec build profiles](../../../tests/fixtures/codec_profiles/README.md)
+Cargo enables all four codecs and the `libdeflate` zlib writer accelerator
+by default. Building libdeflate, Zstandard or XZ requires a native C toolchain.
+For pure Rust zlib support, use `default-features = false, features = ["zlib"]`.
+You can add `lz4` to that list. For accelerated zlib alone, use
+`default-features = false, features = ["libdeflate"]`. The `libdeflate` feature
+enables `zlib` automatically.
+
+Reading a payload or opening a writer that requires a disabled codec returns
+`ErrorKind::Unsupported`. See [output compression](writing.md#select-output-compression)
+and [codec build profiles](../../../tests/fixtures/codec_profiles/README.md).
 
 ### Nix
 

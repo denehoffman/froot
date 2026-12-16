@@ -26,11 +26,13 @@ BACKENDS = {
         "adler2": ("2.0.1", set()),
         "simd-adler32": ("0.3.10", set()),
     },
+    "libdeflate": {"libdeflate-sys": ("1.27.1", set())},
     "lz4": {"lz4_flex": ("0.14.0", {"safe-encode", "safe-decode", "checked-decode"})},
     "zstd": {"zstd-sys": ("2.1.1+zstd.1.5.7", {"std", "experimental", "vendored"})},
     "lzma": {"liblzma-sys": ("0.4.9", {"static"})},
 }
 NATIVE_BACKENDS = {
+    "libdeflate-sys": ("static=deflate", "libdeflate_zlib_compress"),
     "zstd-sys": ("static=zstd", "ZSTD_versionNumber"),
     "liblzma-sys": ("static=lzma", "lzma_version_number"),
 }
@@ -104,6 +106,8 @@ def graph(flags, codecs, default_edge):
 def native_provenance(nodes):
     libraries = {}
     for name, version_prefix, patch, expected, header, license_file, license_id in (
+        ("libdeflate-sys", "LIBDEFLATE", None, (1, 27), "libdeflate/libdeflate.h",
+         "libdeflate/COPYING", "MIT"),
         ("zstd-sys", "ZSTD", "RELEASE", (1, 5, 7), "zstd/lib/zstd.h",
          "zstd/LICENSE", "BSD-3-Clause"),
         ("liblzma-sys", "LZMA", "PATCH", (5, 8, 4), "xz/src/liblzma/api/lzma/version.h",
@@ -113,7 +117,7 @@ def native_provenance(nodes):
         definitions = dict(re.findall(r"^#define\s+(\w+)\s+(\d+)\s*$",
                                       (source / header).read_text(), re.MULTILINE))
         version = tuple(int(definitions[f"{version_prefix}_VERSION_{part}"])
-                        for part in ("MAJOR", "MINOR", patch))
+                        for part in ("MAJOR", "MINOR", patch) if part)
         assert version == expected
         libraries[name] = {
             "version": ".".join(map(str, version)), "compiled_library_license": license_id,
@@ -164,7 +168,7 @@ def external_tests(target_flags, flags, nodes):
     binary = tests["codec_profiles"]
     dynamic = command("readelf", "-d", binary, capture=True)
     needed = re.findall(r"\(NEEDED\).*?\[([^]]+)\]", dynamic)
-    assert not any(name.startswith(("libzstd.", "liblzma.")) for name in needed), needed
+    assert not any(name.startswith(("libdeflate.", "libzstd.", "liblzma.")) for name in needed), needed
     nm = command("nm", "--defined-only", binary, capture=True)
     symbols = set(re.findall(r"^\w+ \w (\w+)$", nm, re.MULTILINE))
     native_links = {}
@@ -241,9 +245,13 @@ def main():
         for features in combinations(CODECS, count):
             profiles.append(("+".join(features) or "none", feature_flags(features),
                              set(features), False, True))
+            if "zlib" in features:
+                accelerated = tuple("libdeflate" if f == "zlib" else f for f in features)
+                profiles.append(("+".join(accelerated), feature_flags(accelerated),
+                                 set(features) | {"libdeflate"}, False, True))
     profiles.extend((
-        ("consumer-default", [], set(CODECS), False, False),
-        ("unified-default-edge", feature_flags(("lz4", "default-edge")), set(CODECS), True, False),
+        ("consumer-default", [], set(BACKENDS), False, False),
+        ("unified-default-edge", feature_flags(("lz4", "default-edge")), set(BACKENDS), True, False),
     ))
     for name, flags, codecs, default_edge, check_repository in profiles:
         print(f"\n== {name} ==", flush=True)
@@ -259,7 +267,7 @@ def main():
             repository_tests(target_flags, flags, target_dir)
 
     if args.compile_only:
-        print("Compiled 16 codec profiles, consumer defaults, and a unified default dependency edge.")
+        print("Compiled 24 codec profiles, consumer defaults, and a unified default dependency edge.")
         return
 
     lock_path = CONSUMER / "Cargo.lock"
@@ -271,7 +279,7 @@ def main():
               "cases": cases}
     if args.report:
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    print("Verified 16 codec profiles, consumer defaults, and a unified default dependency edge.")
+    print("Verified 24 codec profiles, consumer defaults, and a unified default dependency edge.")
 
 
 if __name__ == "__main__":

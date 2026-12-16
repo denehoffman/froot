@@ -4,6 +4,28 @@ use crate::{
     compression::{expand, expand_rntuple},
 };
 
+#[cfg(feature = "libdeflate")]
+#[test]
+fn zlib_selects_the_encoder_after_workspace_admission() {
+    let budget = MemoryBudget::new(2 * ZLIB_WORKSPACE as u64).unwrap();
+    let baseline = budget.snapshot().retained_bytes;
+    let one_encoder = baseline + ZLIB_WORKSPACE as u64;
+    budget.set_limit(one_encoder).unwrap();
+    for level in 1..=9 {
+        let setting = WriteCompression::Zlib { level };
+        let encoder = BlockEncoder::new(&budget, setting).unwrap();
+        assert_eq!(
+            matches!(encoder.state, State::NativeZlib(_)),
+            level > 1 && crate::compression::NATIVE_CODEC_TARGET
+        );
+        assert_eq!(budget.snapshot().retained_bytes, one_encoder);
+        let refused = BlockEncoder::new(&budget, setting).err().unwrap();
+        assert_eq!(refused.kind, ErrorKind::ResourceLimit);
+        drop(encoder);
+        assert_eq!(budget.snapshot().retained_bytes, baseline);
+    }
+}
+
 fn settings() -> impl Iterator<Item = WriteCompression> {
     let mut codecs = Vec::new();
     if cfg!(feature = "lz4") {
@@ -81,7 +103,7 @@ fn raw_fallback_and_cancellation_are_independent_of_worker_count() {
     let parallel = ParallelOptions::new(2, 32 * 1024 * 1024).unwrap();
     let cancelled = CancellationToken::new();
     cancelled.cancel();
-    for setting in settings().take(4) {
+    for setting in settings() {
         let mut encoder = BlockEncoder::new(&budget, setting).unwrap();
         assert_eq!(
             encoder

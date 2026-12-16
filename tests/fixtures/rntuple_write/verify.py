@@ -43,6 +43,16 @@ def main(mode):
             pages = sorted(lines[2:], key=lambda line: (int(line.split()[1]), int(line.split()[3])))
             profiles[profile] = {"size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                                  "layout": lines[:2] + pages}
+        # The accelerated encoder can produce different zlib bytes. Check
+        # the same page boundaries, block counts and values through ROOT.
+        accelerated = temporary / "libdeflate"
+        accelerated.mkdir()
+        subprocess.run(["cargo", "test", "--locked", "--offline", "--no-default-features",
+                        "--features", "libdeflate", "--test", "rntuple_write", "writes_"],
+                       cwd=REPOSITORY, env={**os.environ, "FROOT_RNTUPLE_WRITE_OUTPUT": str(accelerated)},
+                       check=True)
+        for profile in ("zlib", "zlib-multiblock"):
+            subprocess.run([oracle, accelerated / f"{profile}.root", profile], check=True)
     result = {"root_version": VERSION, "environment": "repository flake.lock",
               "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)", "output": profiles}
     if mode == "--record-layout":

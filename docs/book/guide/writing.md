@@ -546,6 +546,11 @@ Choose a level from 1 to 9 for zlib, Zstandard or XZ. LZ4 uses its fast
 encoder and takes no level. Each key or basket stays raw if the compressed
 bytes and headers would take at least as much space.
 
+With the default features, froot uses libdeflate for zlib levels 2 through 9
+on supported native platforms. Level 1 uses miniz. Without `libdeflate`,
+miniz handles all nine levels. Both produce ROOT zlib streams. Output size
+and compressed bytes can vary with the encoder, even at the same level.
+
 A 64 KiB RNTuple page fits in a single compression block. froot divides
 larger pages into roughly equal blocks to avoid a tiny final block. If
 any block fails to shrink, the whole page stays raw. The writer reserves

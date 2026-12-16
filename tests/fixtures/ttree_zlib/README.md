@@ -14,22 +14,24 @@ The object-branch output has a block boundary inside the offset table. ROOT's
 reported stored and decoded basket totals are checked against physical framing.
 Python checks each declared zlib stream and block extent separately. The
 manifest records the actual Cargo runtime, test-oracle, and raw-only feature
-graphs. The normal raw-only dependency graph contains only `froot`.
+graphs. The raw-only build still uses xxhash-rust for RNTuple checksums.
 
 The verifier also writes the multi-block object branch with two compression
 workers. Pinned ROOT opens the fresh file and checks the basket and entries.
 The manifest records its worker limits and fingerprint. The sequential and
 parallel runs produce identical bytes for this fixture.
 
-The runtime uses the audited `miniz_oxide` 0.9.1 states used by the flate2
-1.1.10 miniz backend. Direct state construction keeps Cargo feature unification
+This fixture exercises `zlib` without the optional `libdeflate` accelerator.
+It uses the audited `miniz_oxide` 0.9.1 states used by the flate2 1.1.10
+miniz backend. Direct state construction keeps Cargo feature unification
 from replacing the qualified backend when another dependency enables a
 different flate2 backend. A Rust test verifies interoperability in both
 directions against the pinned flate2 profile. The adapter reserves 256 KiB
 before creating the decoder and 1 MiB before creating the encoder, with the
 guard held until state destruction. Compressed source and decoded output,
 basket buffers and writer metadata staging charge the same file owner.
-See the [workspace audit](../../../docs/research/compression-workspace-audit.md).
+See the [workspace audit](../../../docs/research/compression-workspace-audit.md)
+and [accelerated writer checks](../codec_profiles/README.md#bundled-backends-and-guards).
 
 ```sh
 cargo test --locked --test ttree_zlib

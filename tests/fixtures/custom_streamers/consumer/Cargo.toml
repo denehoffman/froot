@@ -5,8 +5,9 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["zlib", "lz4", "zstd", "lzma"]
+default = ["zlib", "libdeflate", "lz4", "zstd", "lzma"]
 zlib = ["froot/zlib"]
+libdeflate = ["zlib", "froot/libdeflate"]
 lz4 = ["froot/lz4"]
 zstd = ["froot/zstd"]
 lzma = ["froot/lzma"]

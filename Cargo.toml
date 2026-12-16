@@ -5,8 +5,9 @@ edition = "2024"
 rust-version = "1.88"
 
 [features]
-default = ["zlib", "lz4", "zstd", "lzma"]
+default = ["zlib", "libdeflate", "lz4", "zstd", "lzma"]
 zlib = ["dep:miniz_oxide", "dep:adler2", "dep:simd-adler32"]
+libdeflate = ["zlib", "dep:libdeflate-sys"]
 lz4 = ["dep:lz4_flex", "xxhash-rust/xxh64"]
 zstd = ["dep:zstd-sys"]
 lzma = ["dep:lzma-sys"]
@@ -16,6 +17,8 @@ lzma = ["dep:lzma-sys"]
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc", "simd"], optional = true }
 adler2 = { version = "=2.0.1", default-features = false, optional = true }
 simd-adler32 = { version = "=0.3.10", default-features = false, optional = true }
+# Static, one-shot zlib encoding with a per-compressor allocator.
+libdeflate-sys = { version = "=1.27.1", default-features = false, optional = true }
 # Audited caller-buffer block codec and canonical ROOT checksum algorithm.
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"], optional = true }
 # RNTuple metadata checksums are required even in a build without codecs.

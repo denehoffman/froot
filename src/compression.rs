@@ -478,24 +478,26 @@ mod tests {
             }
         }
 
-        let mut encoder = BlockEncoder::new(&owner, WriteCompression::Zlib { level: 1 }).unwrap();
-        let length = encoder
-            .encode(&expected, &mut compressed, 0, None)
-            .unwrap()
-            .unwrap();
-        let mut decoded = [0; 128];
-        let mut inflater = Decompress::new(true);
-        assert_eq!(
-            inflater
-                .decompress(
-                    &compressed[HEADER..length],
-                    &mut decoded,
-                    FlushDecompress::Finish
-                )
-                .unwrap(),
-            Status::StreamEnd
-        );
-        assert_eq!(inflater.total_in() as usize, length - HEADER);
-        assert_eq!(decoded, expected);
+        for level in 1..=9 {
+            let mut encoder = BlockEncoder::new(&owner, WriteCompression::Zlib { level }).unwrap();
+            let length = encoder
+                .encode(&expected, &mut compressed, 0, None)
+                .unwrap()
+                .unwrap();
+            let mut decoded = [0; 128];
+            let mut inflater = Decompress::new(true);
+            assert_eq!(
+                inflater
+                    .decompress(
+                        &compressed[HEADER..length],
+                        &mut decoded,
+                        FlushDecompress::Finish
+                    )
+                    .unwrap(),
+                Status::StreamEnd
+            );
+            assert_eq!(inflater.total_in() as usize, length - HEADER);
+            assert_eq!(decoded, expected);
+        }
     }
 }
