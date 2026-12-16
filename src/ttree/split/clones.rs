@@ -459,13 +459,11 @@ impl Plan {
             .element
             .expect("count branch")
             .maximum;
-        let stop = reader.next + count as u64;
-        let range = reader.next..stop;
-        visit_entries(
+        visit_wire_entries(
             reader,
             cache,
             self.master,
-            range.clone(),
+            count,
             BasketEntries::Offsets,
             |row, mut input| {
                 let slots = input.u32()?;
@@ -501,11 +499,11 @@ impl Plan {
         for (index, binding) in self.members.iter().flatten().enumerate() {
             starts[index] = at;
             let width = binding.spec.width();
-            visit_entries(
+            visit_wire_entries(
                 reader,
                 cache,
                 binding.branch,
-                range.clone(),
+                count,
                 BasketEntries::PossiblyEmpty,
                 |row, mut input| {
                     let begin = at + offsets[row] * width;
@@ -575,23 +573,23 @@ impl Plan {
     }
 }
 
-fn visit_entries<S: ByteSource>(
+fn visit_wire_entries<S: ByteSource>(
     reader: &BatchReader<'_, S>,
     cache: &mut BasketCache,
     index: usize,
-    range: Range<u64>,
+    count: usize,
     layout: BasketEntries,
     mut visit: impl FnMut(usize, Wire<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let branch = reader.metadata.branches.as_slice()[index];
-    let mut visited = 0;
-    for (i, bounds) in overlapping_baskets(&reader.metadata, branch, range.clone()) {
-        let basket = cache.load(reader.file, &reader.metadata, branch, i, layout)?;
-        for entry in bounds.start.max(range.start)..bounds.end.min(range.end) {
-            let bytes = basket
-                .view
-                .entry(basket.raw.as_slice(), (entry - bounds.start) as usize);
-            visit((entry - range.start) as usize, basket.wire(bytes)).map_err(|mut error| {
+    reader.visit_entries(
+        branch,
+        layout,
+        count,
+        cache,
+        None,
+        |basket, entry, bytes| {
+            visit((entry - reader.next) as usize, basket.wire(bytes)).map_err(|mut error| {
                 error.read_context = Some(crate::ReadContext {
                     dataset_key_offset: reader.metadata.key_offset,
                     field_index: Some(reader.physical.index),
@@ -599,20 +597,9 @@ fn visit_entries<S: ByteSource>(
                     accounting: reader.file.accounting(),
                 });
                 error
-            })?;
-            visited += 1;
-        }
-        cache.keep(branch, i, layout, basket, bounds.end > range.end);
-    }
-    if visited as u64 != range.end - range.start {
-        return Err(Error::new(
-            ErrorKind::Malformed,
-            "incomplete split clones basket coverage",
-            reader.metadata.key_offset,
-            0,
-        ));
-    }
-    Ok(())
+            })
+        },
+    )
 }
 
 fn qualified(inventory: &Inventory, index: usize) -> Qualified {

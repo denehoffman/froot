@@ -12,12 +12,12 @@ pub(super) fn decode<S: ByteSource>(
     let budget = reader.file.memory_budget();
     let charge = EventBatch::reserve_control(&budget)?;
     let mut storage = RecordStorage::new(&budget, reader.field.schema(), rows)?;
-    counted::visit(
-        reader,
+    reader.visit_entries(
         branch,
         BasketEntries::PossiblyEmpty,
         rows,
         cache,
+        None,
         |basket, entry, range| {
             let mut wire = basket.wire(range);
             let result = (|| {

@@ -36,17 +36,15 @@ impl<S: ByteSource> BatchReader<'_, S> {
         let charge = EventBatch::reserve_control(&budget)?;
         let mut storage = RecordStorage::new(&budget, self.field.schema(), count)?;
         let branch = self.metadata.branches.as_slice()[self.physical.index];
-        let stop = self.next + count as u64;
-        let mut filled = 0;
-        for (i, bounds) in overlapping_baskets(&self.metadata, branch, self.next..stop) {
-            let basket =
-                cache.load(self.file, &self.metadata, branch, i, BasketEntries::Offsets)?;
-            for entry in bounds.start.max(self.next)..bounds.end.min(stop) {
+        self.visit_entries(
+            branch,
+            BasketEntries::Offsets,
+            count,
+            cache,
+            None,
+            |basket, entry, range| {
                 self.file
                     .check_cancelled("decoding event record", basket.offset)?;
-                let range = basket
-                    .view
-                    .entry(basket.raw.as_slice(), (entry - bounds.start) as usize);
                 let mut wire = basket.wire(range);
                 let result = (|| {
                     let row_index = (entry - self.next) as usize;
@@ -100,19 +98,9 @@ impl<S: ByteSource> BatchReader<'_, S> {
                         accounting: self.file.accounting(),
                     });
                     error
-                })?;
-                filled += 1;
-            }
-            cache.keep(branch, i, BasketEntries::Offsets, basket, bounds.end > stop);
-        }
-        if filled != count {
-            return Err(Error::new(
-                ErrorKind::Malformed,
-                "incomplete record batch coverage",
-                self.metadata.key_offset,
-                count as u64,
-            ));
-        }
+                })
+            },
+        )?;
         crate::value::validate(&mut storage)?;
         Ok(EventBatch::records(
             self.field.clone(),

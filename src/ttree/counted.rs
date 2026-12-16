@@ -1,5 +1,5 @@
 use super::{BasketCache, BasketEntries, BatchReader, Error, ErrorKind, EventBatch, PrimitiveType};
-use super::{Branch, fixed, overlapping_baskets, split};
+use super::{fixed, split};
 use crate::ScalarValue;
 use crate::io::ByteSource;
 use crate::primitive::PrimitiveColumn;
@@ -95,12 +95,12 @@ pub(super) fn decode<S: ByteSource>(
     let stride = leaf.elements * width;
     let mut total = 0usize;
 
-    visit(
-        reader,
+    reader.visit_entries(
         counter,
         BasketEntries::Fixed(4),
         rows,
         cache,
+        None,
         |basket, entry, range| {
             let bytes = &basket.raw.as_slice()[range.clone()];
             // A signed counter has a nonnegative stored maximum. Negative
@@ -133,12 +133,12 @@ pub(super) fn decode<S: ByteSource>(
     )?;
 
     let mut values = PrimitiveColumn::new(&budget, leaf.kind, total * leaf.elements)?;
-    visit(
-        reader,
+    reader.visit_entries(
         data,
         BasketEntries::PossiblyEmpty,
         rows,
         cache,
+        None,
         |basket, entry, range| {
             let row = (entry - reader.next) as usize;
             let start = offsets.as_slice()[row];
@@ -181,43 +181,6 @@ pub(super) fn decode<S: ByteSource>(
         values,
         charge,
     ))
-}
-
-pub(super) fn visit<S: ByteSource>(
-    reader: &BatchReader<'_, S>,
-    branch: Branch,
-    layout: BasketEntries,
-    rows: usize,
-    cache: &mut BasketCache,
-    mut entry: impl FnMut(&super::LoadedBasket, u64, Range<usize>) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let end = reader.next + rows as u64;
-    let metadata = &reader.metadata;
-    let mut visited = 0;
-    for (i, bounds) in overlapping_baskets(metadata, branch, reader.next..end) {
-        let basket = cache.load(reader.file, metadata, branch, i, layout)?;
-        for row in bounds.start.max(reader.next)..bounds.end.min(end) {
-            let index = (row - bounds.start) as usize;
-            let range = if let BasketEntries::Fixed(width) = layout {
-                let start = basket.view.key_bytes + index * width;
-                start..start + width
-            } else {
-                basket.view.entry(basket.raw.as_slice(), index)
-            };
-            entry(&basket, row, range)?;
-            visited += 1;
-        }
-        cache.keep(branch, i, layout, basket, bounds.end > end);
-    }
-    if visited != rows {
-        return Err(Error::new(
-            ErrorKind::Malformed,
-            "incomplete basket entry coverage",
-            metadata.key_offset,
-            rows as u64,
-        ));
-    }
-    Ok(())
 }
 
 fn entry_error<S: ByteSource>(

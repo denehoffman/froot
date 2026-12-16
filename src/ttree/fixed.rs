@@ -1,6 +1,6 @@
-use super::{BasketCache, BasketEntries, BatchReader, Branch, overlapping_baskets, split::Span};
+use super::{BasketCache, BasketEntries, BatchReader, Branch, split::Span};
 use crate::io::ByteSource;
-use crate::{Error, ErrorKind, EventBatch, FieldHandle, PrimitiveType, Shape, value};
+use crate::{Error, EventBatch, FieldHandle, PrimitiveType, Shape, value};
 
 #[derive(Clone, Copy)]
 pub(super) struct Leaf {
@@ -170,14 +170,15 @@ pub(super) fn decode_selected<S: ByteSource>(
     let budget = reader.file.memory_budget();
     let charge = EventBatch::reserve_control(&budget)?;
     let mut storage = value::RecordStorage::new(&budget, field.schema(), count)?;
-    let end = reader.next + count as u64;
-    let layout = BasketEntries::Fixed(width);
-    let mut filled = 0;
-    for (i, bounds) in overlapping_baskets(metadata, branch, reader.next..end) {
-        let basket = cache.load(reader.file, metadata, branch, i, layout)?;
-        for entry in reader.next.max(bounds.start)..end.min(bounds.end) {
-            let at = basket.view.key_bytes + (entry - bounds.start) as usize * width;
-            let bytes = &basket.raw.as_slice()[at..at + width];
+    reader.visit_entries(
+        branch,
+        BasketEntries::Fixed(width),
+        count,
+        cache,
+        None,
+        |basket, entry, range| {
+            let at = range.start;
+            let bytes = &basket.raw.as_slice()[range];
             let row = (entry - reader.next) as usize;
             let mut assign = |field, leaf: Leaf| {
                 let range = leaf.offset..leaf.offset + leaf.bytes;
@@ -213,18 +214,9 @@ pub(super) fn decode_selected<S: ByteSource>(
                     storage.mark_record(0, row)?;
                 }
             }
-            filled += 1;
-        }
-        cache.keep(branch, i, layout, basket, bounds.end > end);
-    }
-    if filled != count {
-        return Err(Error::new(
-            ErrorKind::Malformed,
-            "incomplete fixed branch entry coverage",
-            metadata.key_offset,
-            count as u64,
-        ));
-    }
+            Ok(())
+        },
+    )?;
     value::validate(&mut storage)?;
     Ok(EventBatch::structural(
         field.clone(),

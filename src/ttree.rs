@@ -1,3 +1,4 @@
+mod baskets;
 mod cache;
 mod counted;
 mod layout;
@@ -907,33 +908,6 @@ fn indexed_u32(m: &Metadata, start: usize, index: usize) -> u32 {
     )
 }
 
-/// Yield the physical index and entry bounds of each intersecting basket.
-/// Preparation validated the strictly increasing starts and final sentinel.
-/// Search the stored big-endian index directly, without a per-reader copy.
-fn overlapping_baskets(
-    metadata: &Metadata,
-    branch: Branch,
-    entries: Range<u64>,
-) -> impl Iterator<Item = (usize, Range<u64>)> + '_ {
-    let (index, _) = metadata.bytes.as_slice()[branch.basket_entries..].as_chunks::<8>();
-    let bounds = &index[..=branch.baskets];
-    let first = if entries.is_empty() {
-        branch.baskets
-    } else {
-        bounds[1..].partition_point(|&end| u64::from_be_bytes(end) <= entries.start)
-    };
-    bounds[first..]
-        .windows(2)
-        .enumerate()
-        .map(move |(i, pair)| {
-            (
-                first + i,
-                u64::from_be_bytes(pair[0])..u64::from_be_bytes(pair[1]),
-            )
-        })
-        .take_while(move |(_, range)| range.start < entries.end)
-}
-
 fn validate_index(
     m: &Metadata,
     b: Branch,
@@ -1380,35 +1354,19 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         let mut values = BudgetArray::filled(&budget, count, initial, self.metadata.key_offset)?;
         let branch = self.metadata.branches.as_slice()[self.physical.index];
         let has_offsets = branch.element.is_some_and(|element| element.offset_table);
-        let stop = self.next + count as u64;
-        let mut filled = 0;
-        let mut queue = None;
-        for (i, bounds) in overlapping_baskets(&self.metadata, branch, self.next..stop) {
-            let layout = if has_offsets {
-                BasketEntries::Offsets
-            } else {
-                BasketEntries::Fixed(WIDTH)
-            };
-            let fetched = match fetch {
-                Some(plan) => plan.load(&mut queue, self.file, &self.metadata, branch, i, stop)?,
-                None => None,
-            };
-            let basket = match fetched {
-                Some(data) => {
-                    BasketView::validate(self.file, &self.metadata, branch, i, layout, data)?
-                }
-                None => cache.load(self.file, &self.metadata, branch, i, layout)?,
-            };
-            let view = &basket.view;
-            let raw = basket.raw.as_slice();
-            for entry in bounds.start.max(self.next)..bounds.end.min(stop) {
-                let row = (entry - bounds.start) as usize;
-                let range = if has_offsets {
-                    view.entry(raw, row)
-                } else {
-                    let from = view.key_bytes + row * WIDTH;
-                    from..from + WIDTH
-                };
+        let layout = if has_offsets {
+            BasketEntries::Offsets
+        } else {
+            BasketEntries::Fixed(WIDTH)
+        };
+        self.visit_entries(
+            branch,
+            layout,
+            count,
+            cache,
+            fetch,
+            |basket, entry, range| {
+                let raw = basket.raw.as_slice();
                 let bad_value = |kind, reason| {
                     let mut error = basket.attribute(Error::new(
                         kind,
@@ -1438,18 +1396,9 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                     convert(bytes).ok_or_else(|| {
                         bad_value(ErrorKind::Malformed, "invalid Boolean scalar byte")
                     })?;
-                filled += 1;
-            }
-            cache.keep(branch, i, layout, basket, bounds.end > stop);
-        }
-        if filled != count {
-            return Err(Error::new(
-                ErrorKind::Malformed,
-                "incomplete batch entry coverage",
-                self.metadata.key_offset,
-                count as u64,
-            ));
-        }
+                Ok(())
+            },
+        )?;
         Ok(values)
     }
 }
