@@ -515,8 +515,7 @@ impl Schema {
             indices.map(|index| {
                 let descriptor = self.data.fields.as_slice()[index];
                 (
-                    &self.data.names.as_slice()
-                        [descriptor.start..descriptor.start + descriptor.len],
+                    self.data.field_name(&descriptor),
                     descriptor.shape,
                     self.data.class_evidence(descriptor.classes),
                     descriptor.child.map(|_| 1),
@@ -806,7 +805,7 @@ impl Schema {
             dataset_classes.as_slice(),
             fields.clone().map(|(data, field, child)| {
                 (
-                    &data.names.as_slice()[field.start..field.start + field.len],
+                    data.field_name(&field),
                     field.shape,
                     data.class_evidence(field.classes),
                     child,
@@ -1029,7 +1028,7 @@ impl Schema {
                 .enumerate()
                 .map(|(index, field)| {
                     (
-                        &source.names.as_slice()[field.start..field.start + field.len],
+                        source.field_name(field),
                         field.shape,
                         source.class_evidence(field.classes),
                         field.child,
@@ -1083,11 +1082,12 @@ impl Schema {
             index,
         })
     }
+    #[inline]
     pub fn field_named(&self, name: &[u8]) -> Result<Option<FieldHandle>, Error> {
         let mut selected = None;
-        for index in 0..self.len() {
-            let field = self.field_at(index).expect("validated field index");
-            if field.name() == name {
+        let fields = &self.data.fields.as_slice()[..self.len()];
+        for (index, field) in fields.iter().enumerate() {
+            if self.data.field_name(field) == name {
                 if selected.is_some() {
                     return Err(Error::new(
                         ErrorKind::InvalidRequest,
@@ -1096,10 +1096,10 @@ impl Schema {
                         0,
                     ));
                 }
-                selected = Some(field);
+                selected = Some(index);
             }
         }
-        Ok(selected)
+        Ok(selected.and_then(|index| self.field_at(index)))
     }
     pub(crate) fn owns(&self, field: &FieldHandle) -> bool {
         Rc::ptr_eq(&self.data, &field.schema.data)
@@ -1130,8 +1130,8 @@ impl FieldHandle {
         &self.schema
     }
     pub fn name(&self) -> &[u8] {
-        let field = self.schema.data.fields.as_slice()[self.index];
-        &self.schema.data.names.as_slice()[field.start..field.start + field.len]
+        let data = &self.schema.data;
+        data.field_name(&data.fields.as_slice()[self.index])
     }
     pub fn shape(&self) -> Option<Shape> {
         self.schema.data.fields.as_slice()[self.index].shape
@@ -1236,6 +1236,10 @@ impl DimensionArena {
 }
 
 impl SchemaData {
+    fn field_name(&self, field: &Field) -> &[u8] {
+        &self.names.as_slice()[field.start..field.start + field.len]
+    }
+
     fn dimensions(&self, span: Span) -> &[usize] {
         &self.dimensions.as_slice()[span.start..span.start + span.len]
     }

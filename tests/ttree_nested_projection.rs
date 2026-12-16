@@ -77,6 +77,9 @@ fn unsplit_members_keep_the_record_path_and_report_the_parent_decode() {
     let field = plan.field().clone();
     let momentum = child(&field, b"fP");
     let x = child(&momentum, b"fX");
+    // Exact top-level lookup must not expose fields from nested records.
+    assert!(batch.schema().field_named(b"fP").unwrap().is_none());
+    assert!(batch.schema().field_named(b"fX").unwrap().is_none());
     let foreign = child(&tree.prepare(&root).unwrap().field().clone(), b"fE");
     drop(plan);
     drop(keys);
