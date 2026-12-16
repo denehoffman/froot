@@ -31,13 +31,6 @@ fn reads_root_histogram_edges_flow_bins_errors_and_payload_names() {
     );
 }
 
-#[test]
-fn original_spelling_still_names_the_same_type() {
-    let h: froot::Th1D = froot::objects::Th1D::from_bins([0., 1.], [2.]).unwrap();
-    let h: froot::objects::TH1D = h;
-    assert_eq!(h.bins(), &[2.]);
-}
-
 fn check_spectra<S: froot::io::ByteSource>(plots: &froot::Directory<'_, S>, has_long: bool) {
     macro_rules! check {
         ($h1:ident, $h2:ident, $h3:ident, $ty:ty, $overflow:expr) => {{

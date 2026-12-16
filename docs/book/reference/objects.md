@@ -3,8 +3,7 @@
 ## Typed named objects
 
 Use the same type with `object::<T>`, `object_at::<T>` and `write_object`.
-Both `froot` and `froot::objects` export the ROOT names. The earlier
-`Th1D` spelling remains an alias for `TH1D`.
+Both `froot` and `froot::objects` export the ROOT names.
 
 | Native bin type | One axis | Two axes | Three axes |
 | --- | --- | --- | --- |

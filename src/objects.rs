@@ -38,10 +38,6 @@ mod plots;
 pub use histogram::*;
 pub use metadata::{TNamed, TObjString, TParameter};
 
-// Preserve the original Rust spelling for existing callers.
-#[doc(hidden)]
-pub use TH1D as Th1D;
-
 /// A type supported by the everyday named-object reader and writer.
 #[allow(private_bounds)]
 pub trait NamedObject: codec::Codec {}

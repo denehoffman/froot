@@ -91,8 +91,6 @@ pub use batch::Scalar;
 pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile, open};
 pub use error::{Error, ErrorKind, ReadContext};
 pub use everyday::{Rows, ScalarBatch, ScalarValues, ScanRow};
-#[doc(hidden)]
-pub use objects::Th1D;
 #[doc(inline)]
 pub use objects::{
     Graph, Profile, ProfileBin, ProfileError, TGraph, TGraphAsymmErrors, TGraphErrors, TH1C, TH1D,
