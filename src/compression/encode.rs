@@ -2,14 +2,8 @@
 //! and borrow only the codec state, never the sequential accounting controller.
 mod parallel;
 
-#[cfg(feature = "libdeflate")]
-use super::libdeflate;
-
 use super::{HEADER, require_lz4, require_xz, require_zlib, require_zstd};
 use crate::{CancellationToken, Error, ErrorKind, MemoryBudget, Reservation, cancellation};
-
-#[cfg(feature = "zlib")]
-pub(super) const ZLIB_WORKSPACE: usize = 1 << 20;
 
 /// Compression for ROOT keys, TTree baskets and RNTuple pages.
 /// Each compressed setting needs the corresponding Cargo feature.
@@ -85,10 +79,8 @@ pub(crate) struct BlockEncoder {
 }
 
 enum State {
-    #[cfg(feature = "libdeflate")]
-    NativeZlib(libdeflate::Encoder),
     #[cfg(feature = "zlib")]
-    Zlib(Box<miniz_oxide::deflate::core::CompressorOxide>),
+    Zlib(super::zlib::Encoder),
     #[cfg(feature = "lz4")]
     Lz4(Box<[u8]>),
     #[cfg(feature = "zstd")]
@@ -164,19 +156,8 @@ impl State {
         match setting {
             #[cfg(feature = "zlib")]
             WriteCompression::Zlib { level } => {
-                let workspace =
-                    budget.reserve_at(ZLIB_WORKSPACE as u64, "ROOT zlib encoder workspace", 0)?;
-                #[cfg(feature = "libdeflate")]
-                // Miniz's fast parser is cheaper on noisy level-one input.
-                if level > 1 && super::NATIVE_CODEC_TARGET {
-                    return Ok((
-                        Self::NativeZlib(libdeflate::Encoder::new(level)?),
-                        workspace,
-                    ));
-                }
-                let mut state = Box::<miniz_oxide::deflate::core::CompressorOxide>::default();
-                state.set_format_and_level(miniz_oxide::DataFormat::Zlib, level);
-                Ok((Self::Zlib(state), workspace))
+                let (encoder, workspace) = super::zlib::Encoder::new(budget, level)?;
+                Ok((Self::Zlib(encoder), workspace))
             }
             #[cfg(feature = "lz4")]
             WriteCompression::Lz4 => {
@@ -243,10 +224,10 @@ impl State {
         offset: u64,
     ) -> Result<(&'static [u8; 3], Option<usize>), Error> {
         match *self {
-            #[cfg(feature = "libdeflate")]
-            Self::NativeZlib(ref mut encoder) => Ok((super::ZLIB, encoder.compress(input, output))),
             #[cfg(feature = "zlib")]
-            Self::Zlib(ref mut state) => Ok((super::ZLIB, zlib(state, input, output, offset)?)),
+            Self::Zlib(ref mut encoder) => {
+                Ok((super::ZLIB, encoder.compress(input, output, offset)?))
+            }
             #[cfg(feature = "lz4")]
             Self::Lz4(ref mut scratch) => Ok((super::LZ4, lz4(scratch, input, output, offset)?)),
             #[cfg(feature = "zstd")]
@@ -260,31 +241,6 @@ impl State {
                 super::xz::encode(level, scratch, input, output, offset)?,
             )),
         }
-    }
-}
-
-#[cfg(feature = "zlib")]
-fn zlib(
-    state: &mut miniz_oxide::deflate::core::CompressorOxide,
-    input: &[u8],
-    target: &mut [u8],
-    offset: u64,
-) -> Result<Option<usize>, Error> {
-    use miniz_oxide::{MZError, MZFlush, MZStatus, deflate::stream::deflate};
-    state.reset();
-    let result = deflate(state, input, target, MZFlush::Finish);
-    match result.status {
-        Ok(MZStatus::StreamEnd) if result.bytes_consumed == input.len() => {
-            Ok(Some(result.bytes_written))
-        }
-        Ok(MZStatus::Ok) if result.bytes_written == target.len() => Ok(None),
-        Err(MZError::Buf) => Ok(None),
-        _ => Err(Error::new(
-            ErrorKind::Configuration,
-            "ROOT zlib encoder did not complete a block",
-            offset,
-            input.len() as u64,
-        )),
     }
 }
 

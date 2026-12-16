@@ -1,5 +1,5 @@
 //! Independently owned zlib contexts for complete ROOT blocks.
-use super::{ZLIB_DECODE_WORKSPACE, encode::ZLIB_WORKSPACE};
+use super::{DECODE_WORKSPACE, ENCODE_WORKSPACE};
 use crate::{Error, ErrorKind};
 use libdeflate_sys as ffi;
 use std::alloc::{Layout, alloc, dealloc};
@@ -36,7 +36,7 @@ fn options<const SIZE: usize>() -> ffi::libdeflate_options {
     }
 }
 
-pub(super) struct Encoder(NonNull<ffi::libdeflate_compressor>);
+pub(in crate::compression) struct Encoder(NonNull<ffi::libdeflate_compressor>);
 
 // SAFETY: Each worker owns a separate compressor. Moving it transfers
 // ownership, and compression requires exclusive access to that instance.
@@ -44,7 +44,7 @@ unsafe impl Send for Encoder {}
 
 impl Encoder {
     pub(super) fn new(level: u8) -> Result<Self, Error> {
-        let options = options::<ZLIB_WORKSPACE>();
+        let options = options::<ENCODE_WORKSPACE>();
         // SAFETY: Construction consumes the options synchronously. The paired
         // callbacks remain valid for the entire lifetime of the compressor.
         let compressor = unsafe { ffi::libdeflate_alloc_compressor_ex(level.into(), &options) };
@@ -83,7 +83,7 @@ pub(super) struct Decoder(NonNull<ffi::libdeflate_decompressor>);
 
 impl Decoder {
     pub(super) fn new(offset: u64) -> Result<Self, Error> {
-        let options = options::<ZLIB_DECODE_WORKSPACE>();
+        let options = options::<DECODE_WORKSPACE>();
         // SAFETY: The constructor copies the paired, static callbacks and
         // does not retain the options pointer.
         let decoder = unsafe { ffi::libdeflate_alloc_decompressor_ex(&options) };
@@ -92,7 +92,7 @@ impl Decoder {
                 ErrorKind::Allocation,
                 "ROOT libdeflate decoder allocation failed",
                 offset,
-                ZLIB_DECODE_WORKSPACE as u64,
+                DECODE_WORKSPACE as u64,
             )
         })
     }
