@@ -123,16 +123,17 @@ def coverage():
     mark("base", "TAttBBox2D TArray TF1AbsComposition TMatrixTBase<double> TMatrixTBase<float>")
     mark("base", "TVirtualPad TVirtualPaveStats TQObject")
     mark("Julia name for TAttBBox2D base", "TAttBox2D")
-    mark("base 3 (Geant4), 7, 8", "TH1")
-    mark("base 3 (Geant4), 4, 5", "TH2")
-    mark("base 4 (Geant4), 5, 6", "TH3")
-    mark("base 6 (Geant4), 9, 10", "TAxis")
-    mark("tree 5 (partial), 16–20", "TTree")
+    mark("base 3 (Geant4), 4–8", "TH1")
+    mark("base 3–5", "TH2")
+    mark("base 3–6", "TH3")
+    mark("base 6 (Geant4), 7–10", "TAxis")
+    mark("tree 5, 9, 12, 15–20", "TTree")
     mark("tree 8–13", "TBranch")
-    mark("tree 1 (metadata), 8–10", "TBranchElement")
+    mark("tree 2–3, external and resident", "TBasket")
+    mark("tree 1 (Geant4 primitive vectors), 8–10", "TBranchElement")
     mark("tree, preserves class on skim", "TNtuple TNtupleD")
     mark("tree", """
-        ROOT::TIOFeatures TBasket TBranchObject TLeaf TLeafObject TLeafElement
+        ROOT::TIOFeatures TBranchObject TLeaf TLeafObject TLeafElement
         TLeafO TLeafB TLeafS TLeafI TLeafL TLeafC TLeafF TLeafD
     """)
     mark("tree reader, ordinary primitive output", "TLeafG TLeafD32 TLeafF16")
@@ -194,8 +195,11 @@ the `StIOEvent` envelope. RooFit support covers real-valued snapshots with unifo
 arbitrary C++ dictionaries and process-wide object identity are outside those
 profiles. `TChain` support covers file and branch manifests without opening
 the named files. `TBranchRef` covers standalone metadata without disk baskets.
-Some historical versions have no qualified dictionary yet, including `TH1`
-v4–6, `TAxis` v7–8 and `TH3` v3.
+The [histogram fixtures](../../tests/fixtures/histogram/README.md) include
+early dictionaries with nonrecursive checksums. [Tree fixtures](../../tests/fixtures/ttree_resident/README.md)
+cover resident baskets and autosaves with both external and resident data.
+Generated offsets, displacement tables and arbitrary split objects remain
+outside these tests.
 
 | Class | uproot | UnROOT.jl | groot | froot |
 | --- | --- | --- | --- | --- |""")

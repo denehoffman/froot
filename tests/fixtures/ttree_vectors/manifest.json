@@ -1417,8 +1417,8 @@
     },
     "i32": {
       "tree": {
-        "size": 5856,
-        "sha256": "b7bc2b91a2b69844392da5cb646e1df62a16bab569538c20152755be92af476f",
+        "size": 5749,
+        "sha256": "8d248be26a049a3da4f617d6c127677a9d91d9bcfb7b55d06efa2c3ff3429a57",
         "branches": {
           "i32": {
             "class": "vector<int>",
@@ -1432,7 +1432,7 @@
             "baskets": [
               {
                 "seek": 216,
-                "stored": 158,
+                "stored": 153,
                 "first": 0,
                 "stop": 4,
                 "offset_capacity": 5,
@@ -1440,8 +1440,8 @@
                 "body_sha256": "9b65726cd385645c0b4e7ea40322db6fd9599683e5ade52f0a95a751827ccc25"
               },
               {
-                "seek": 374,
-                "stored": 157,
+                "seek": 369,
+                "stored": 152,
                 "first": 4,
                 "stop": 8,
                 "offset_capacity": 5,
@@ -1449,8 +1449,8 @@
                 "body_sha256": "2df6273f76e5681d43a0fce92b95c625f1e762069dd65b1066d2e445961a40bc"
               },
               {
-                "seek": 531,
-                "stored": 162,
+                "seek": 521,
+                "stored": 157,
                 "first": 8,
                 "stop": 12,
                 "offset_capacity": 5,
@@ -1458,7 +1458,7 @@
                 "body_sha256": "10dc8aaade577f9b9b636d82491a5db74895da097f300a3ffaeaea31614fca50"
               },
               {
-                "seek": 693,
+                "seek": 678,
                 "stored": 98,
                 "first": 12,
                 "stop": 13,

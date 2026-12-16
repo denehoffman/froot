@@ -2,6 +2,7 @@ mod baskets;
 mod cache;
 mod counted;
 mod layout;
+mod resident;
 pub(crate) use layout::TreeClass;
 use layout::{TreeClasses, metadata_class};
 mod fixed;
@@ -47,6 +48,8 @@ struct Branch {
     basket_entries: layout::Index,
     basket_seeks: layout::Index,
     baskets: usize,
+    resident: resident::Span,
+    leaf_offsets: bool,
     capacity: usize,
     readable: bool,
     leaf_classes: u16,
@@ -166,17 +169,24 @@ impl<S: ByteSource> RootFile<S> {
         }
         marker.take(8)?;
         marker.finish()?;
-        let entries = layout::entry_count(&mut tree, tree_version == 5)?;
+        let header = layout::TreeHeader::read(tree_version, &mut tree)?;
+        let entries = header.entries;
         let versions = layout::Versions {
             class,
             tree: tree_version,
             line,
             fill,
             marker: marker_version,
-            io: layout::tree_header(tree_version, &mut tree)?,
+            io: header.io,
         };
         let (mut branch_array, count) = tree.array()?;
-        let mut branches = split::Inventory::new(&budget, count, origin)?;
+        let mut branches = split::Inventory::new(
+            &budget,
+            count,
+            origin,
+            split::Span::of(name, bytes.as_slice()),
+            key.compressed_extent(),
+        )?;
         for index in 0..count {
             let branch = parse_node(
                 &mut branch_array,
@@ -201,73 +211,7 @@ impl<S: ByteSource> RootFile<S> {
             }
         }
         leaves.finish()?;
-        let mut index = None;
-        let user_info = if tree_version == 5 {
-            let values = tree.count()?;
-            tree.take(
-                values
-                    .checked_mul(8)
-                    .ok_or_else(|| tree.bad("tree index extent"))?,
-            )?;
-            let indices = tree.count()?;
-            tree.take(
-                indices
-                    .checked_mul(4)
-                    .ok_or_else(|| tree.bad("tree index extent"))?,
-            )?;
-            None
-        } else {
-            // Aliases are expressions, independent of positional branch reads.
-            match tree.pointer(&mut map)? {
-                Pointer::Null
-                | Pointer::Object {
-                    class: b"TList", ..
-                } => {}
-                _ => return Err(tree.unsupported("tree alias class")),
-            }
-            if tree.u32()? != 0 || tree.u32()? != 0 {
-                return Err(tree.unsupported("legacy tree entry index"));
-            }
-            // Defer the index arrays until requested. They can be much
-            // larger than all the branch descriptions combined.
-            match tree.pointer(&mut map)? {
-                Pointer::Null => {}
-                Pointer::Object {
-                    class: b"TTreeIndex",
-                    body,
-                } => {
-                    index = Some(IndexLocation {
-                        bytes: split::Span {
-                            start: body.at,
-                            len: body.remaining(),
-                        },
-                        origin: origin + body.at as u64,
-                        stored: key.compressed_extent(),
-                    });
-                }
-                _ => return Err(tree.unsupported("TTree index class")),
-            }
-            // Friend trees are separate datasets. Reading the local branches
-            // never follows a file name stored in an untrusted tree.
-            match tree.pointer(&mut map)? {
-                Pointer::Null
-                | Pointer::Object {
-                    class: b"TList", ..
-                } => {}
-                _ => return Err(tree.unsupported("tree friends class")),
-            }
-            let user_info_at = tree.at;
-            let user_info_present = !matches!(tree.pointer(&mut map)?, Pointer::Null);
-            if tree.u32()? != 0 {
-                return Err(tree.unsupported("tree auxiliary object"));
-            }
-            user_info_present.then_some(user_info::Location {
-                at: user_info_at,
-                origin,
-                stored: key.compressed_extent(),
-                map,
-            })
-        };
+        let (index, user_info) = header.tail.read(&mut tree, map, key.compressed_extent())?;
         tree.finish()?;
         if let Some(mut tuple) = tuple {
             if tuple.count()? != count {
@@ -644,26 +588,24 @@ fn parse_branch(
         body.finish()?;
     }
     leaves.finish()?;
-    let (mut resident, resident_count) = b.array()?;
-    let mut persisted = true;
-    for _ in 0..resident_count {
-        if resident.u32()? != 0 {
-            persisted = false;
-            break;
-        }
-    }
-    if persisted {
-        resident.finish()?;
-    }
+    let resident_array = b.array()?;
     let basket_bytes = b.numeric_array(capacity, 4)?;
     let (basket_entries, basket_seeks) = header.index(&mut b, capacity)?;
     let local = b.string()?.is_empty();
     b.finish()?;
     let coordinates = branch_entries == entries && first == 0;
-    // A branch with baskets embedded in its metadata can have no external
-    // baskets. Keep it visible without advertising a disk-backed reader.
-    if baskets >= capacity
-        || (persisted && element.is_none() && branch_entries != 0 && baskets == 0)
+    if baskets >= capacity {
+        return Err(body.bad("missing terminal basket entry slot"));
+    }
+    let (resident, supported) =
+        branches
+            .resident
+            .parse(resident_array, map, name, capacity, basket_entries)?;
+    // For a detached tree, fWriteBasket counts completed in-memory
+    // baskets as well. Only the prefix before the first resident slot
+    // has external records to fetch.
+    let baskets = branches.resident.external_count(resident, baskets, body)?;
+    if supported && element.is_none() && branch_entries != 0 && baskets == 0 && resident.is_empty()
     {
         return Err(body.bad("missing terminal basket entry slot"));
     }
@@ -673,7 +615,7 @@ fn parse_branch(
         element.branch_offset = offset;
         element.layout_ok = features
             && local
-            && persisted
+            && supported
             && coordinates
             && (entry_number == entries || (baskets == 0 && entry_number == 0));
     }
@@ -685,7 +627,7 @@ fn parse_branch(
         && split == 0
         && child_count == 0
         && local
-        && persisted;
+        && supported;
     let mut fixed = None;
     if let Some(bytes) = fixed_width.filter(|_| common && offset_len == 0) {
         if let Some((leaf_name, leaf, classes)) = single {
@@ -724,6 +666,8 @@ fn parse_branch(
         basket_entries,
         basket_seeks,
         baskets,
+        resident,
+        leaf_offsets: offset_len != 0 && element.is_none(),
         capacity,
         leaf_classes,
         branch_version,
@@ -740,7 +684,7 @@ fn parse_branch(
         counted: counted.filter(|_| common && offset_len != 0),
         readable: fixed.is_some()
             || cstring.is_some()
-            || (common && scalar && ((object && offset_len > 0) || (!object && offset_len == 0))),
+            || (common && scalar && (!object || offset_len > 0)),
     })
 }
 
@@ -985,15 +929,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
     }
 }
 fn indexed_u64(m: &Metadata, table: layout::Index, index: usize) -> u64 {
-    let start = table.start as usize;
-    if table.narrow {
-        return u64::from(indexed_u32(m, start, index));
-    }
-    u64::from_be_bytes(
-        m.bytes.as_slice()[start + index * 8..start + (index + 1) * 8]
-            .try_into()
-            .unwrap(),
-    )
+    table.get(m.bytes.as_slice(), index)
 }
 fn indexed_u32(m: &Metadata, start: usize, index: usize) -> u32 {
     u32::from_be_bytes(
@@ -1018,9 +954,7 @@ fn validate_index(
             0,
         )
     };
-    if indexed_u64(m, b.basket_entries, 0) != 0
-        || indexed_u64(m, b.basket_entries, b.baskets) != m.entries
-    {
+    if indexed_u64(m, b.basket_entries, 0) != 0 || !b.resident.covers_tail(m, b) {
         return Err(bad());
     }
     let mut extents = BudgetArray::filled(budget, b.baskets, (0u64, 0u64), m.key_offset)?;
@@ -1114,12 +1048,9 @@ impl<'a> ReadExplanation<'a> {
                 let branch = self.metadata.branches.as_slice()[index];
                 ReadBranch {
                     name: branch.physical_name(self.metadata.bytes.as_slice()),
-                    basket_count: branch.baskets,
+                    basket_count: branch.basket_count(),
                     basket_index_capacity: branch.capacity,
-                    uses_entry_offsets: branch.object
-                        || branch.counted.is_some()
-                        || branch.cstring.is_some()
-                        || branch.element.is_some_and(|element| element.offset_table),
+                    uses_entry_offsets: branch.uses_entry_offsets(),
                     is_count,
                 }
             })
@@ -1202,7 +1133,7 @@ impl<'a, S: ByteSource> PreparedRead<'a, S> {
         let branch = self.metadata.branches.as_slice()[index];
         ReadExplanation {
             physical_branch: branch.physical_name(self.metadata.bytes.as_slice()),
-            basket_count: branch.baskets,
+            basket_count: branch.basket_count(),
             basket_index_capacity: branch.capacity,
             reads_complete_baskets: true,
             decodes_enclosing_object: self.member_projection.is_some() && self.decoder.is_some(),
@@ -1464,12 +1395,8 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         let budget = self.file.memory_budget();
         let mut values = BudgetArray::filled(&budget, count, initial, self.metadata.key_offset)?;
         let branch = self.metadata.branches.as_slice()[self.physical.index];
-        let has_offsets = branch.element.is_some_and(|element| element.offset_table);
-        let layout = if has_offsets {
-            BasketEntries::Offsets
-        } else {
-            BasketEntries::Fixed(WIDTH)
-        };
+        let layout = branch.scalar_layout(WIDTH);
+        let split_bits = branch.element.is_some_and(|element| element.offset_table);
         self.visit_entries(
             branch,
             layout,
@@ -1477,7 +1404,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             cache,
             fetch,
             |basket, entry, range| {
-                let raw = basket.raw.as_slice();
+                let raw = basket.raw;
                 let bad_value = |kind, reason| {
                     let mut error = basket.attribute(Error::new(
                         kind,
@@ -1494,7 +1421,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                     error
                 };
                 let value = &raw[range.clone()];
-                if has_offsets && value.get(3).is_some_and(|byte| byte & 16 != 0) {
+                if split_bits && value.get(3).is_some_and(|byte| byte & 16 != 0) {
                     return Err(bad_value(
                         ErrorKind::Unsupported,
                         "persistent reference in split TObject status",
@@ -1502,7 +1429,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                 }
                 let bytes = value
                     .try_into()
-                    .map_err(|_| bad_value(ErrorKind::Malformed, "split member byte width"))?;
+                    .map_err(|_| bad_value(ErrorKind::Malformed, "scalar entry byte width"))?;
                 values.as_mut_slice()[(entry - self.next) as usize] =
                     convert(bytes).ok_or_else(|| {
                         bad_value(ErrorKind::Malformed, "invalid Boolean scalar byte")
@@ -1542,12 +1469,29 @@ impl<S: ByteSource> Iterator for Batches<'_, '_, S> {
 }
 impl<S: ByteSource> std::iter::FusedIterator for Batches<'_, '_, S> {}
 
+impl Branch {
+    fn uses_entry_offsets(&self) -> bool {
+        self.leaf_offsets || self.element.is_some_and(|element| element.offset_table)
+    }
+
+    // A fixed-width value can still have an entry table. This applies
+    // to a count leaf both on its own and as an array dependency.
+    fn scalar_layout(&self, width: usize) -> BasketEntries {
+        if self.uses_entry_offsets() {
+            BasketEntries::Offsets
+        } else {
+            BasketEntries::Fixed(width)
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BasketEntries {
     Fixed(usize),
     Offsets,
     PossiblyEmpty,
 }
+#[derive(Clone, Copy, Default)]
 struct BasketView {
     key_bytes: usize,
     last: usize,
@@ -1560,7 +1504,27 @@ struct LoadedBasket {
     stored: Option<crate::compression::StoredExtent>,
     view: BasketView,
 }
+/// A borrowed view over either a decoded TKey or data inside a TTree.
+struct BasketRef<'a> {
+    raw: &'a [u8],
+    offset: u64,
+    stored: Option<crate::compression::StoredExtent>,
+    view: BasketView,
+    offsets: Option<&'a [u8]>,
+}
 impl LoadedBasket {
+    fn as_ref(&self) -> BasketRef<'_> {
+        let raw = self.raw.as_slice();
+        BasketRef {
+            raw,
+            offset: self.offset,
+            stored: self.stored,
+            view: self.view,
+            offsets: self.view.table.map(|at| &raw[at..]),
+        }
+    }
+}
+impl BasketRef<'_> {
     fn attribute(&self, error: Error) -> Error {
         match self.stored {
             Some(stored) => stored.attribute(error),
@@ -1569,8 +1533,94 @@ impl LoadedBasket {
     }
     fn wire(&self, range: Range<usize>) -> Wire<'_> {
         let origin = self.offset + range.start as u64;
-        Wire::new(&self.raw.as_slice()[range], origin).in_compressed_unit(self.stored)
+        Wire::new(&self.raw[range], origin).in_compressed_unit(self.stored)
     }
+}
+struct BasketHeader {
+    record: usize,
+    object_bytes: usize,
+    key_bytes: usize,
+    position: u64,
+    parent: u64,
+    entry_size: usize,
+    rows: usize,
+    last: usize,
+    flag: u8,
+}
+impl BasketHeader {
+    fn read(b: &mut Wire<'_>, branch: &[u8], tree: &[u8]) -> Result<Self, Error> {
+        let start = b.at;
+        let record = b.u32()? as usize;
+        let wide = match b.u16()? {
+            2..=4 => false,
+            1002..=1004 => true,
+            _ => return Err(b.unsupported("basket key version")),
+        };
+        let object_bytes = b.u32()? as usize;
+        b.take(4)?;
+        let key_bytes = b.u16()? as usize;
+        b.take(2)?;
+        let position = |wire: &mut Wire<'_>| {
+            if wide {
+                wire.u64()
+            } else {
+                wire.u32().map(u64::from)
+            }
+        };
+        let self_position = position(b)?;
+        let parent = position(b)?;
+        if b.string()? != b"TBasket" || b.string()? != branch || b.string()? != tree {
+            return Err(b.bad("basket class or branch identity"));
+        }
+        if !matches!(b.u16()?, 2 | 3) {
+            return Err(b.unsupported("TBasket version"));
+        }
+        // TBasket::Streamer grows fBufferSize to fLast on read. The stored
+        // hint can be smaller than the data in uproot and oxyroot baskets.
+        // Bound reads by the key and logical payload extents below.
+        let _buffer_size = b.count()?;
+        let entry_size = b.count()?;
+        let rows = b.count()?;
+        let last = b.count()?;
+        let flag = b.u8()?;
+        if b.at - start != key_bytes || last < key_bytes {
+            return Err(b.bad("inconsistent basket framing or payload size"));
+        }
+        Ok(Self {
+            record,
+            object_bytes,
+            key_bytes,
+            position: self_position,
+            parent,
+            entry_size,
+            rows,
+            last,
+            flag,
+        })
+    }
+}
+
+// Only counted leaves and some character leaves allow adjacent equal offsets.
+// Disk tables have one extra terminal slot, resident tables end at the last start.
+fn check_offsets(
+    offsets: &mut Wire<'_>,
+    rows: usize,
+    key_bytes: usize,
+    last: usize,
+) -> Result<bool, Error> {
+    let mut previous = key_bytes;
+    let mut empty = false;
+    for i in 0..rows {
+        let at = offsets.count()?;
+        if (i == 0 && at != key_bytes) || at < previous || at > last {
+            return Err(
+                offsets.bad("basket entry offsets are outside data or not strictly ordered")
+            );
+        }
+        empty |= (i > 0 && at == previous) || at == last;
+        previous = at;
+    }
+    Ok(empty)
 }
 impl BasketView {
     fn load<S: ByteSource>(
@@ -1621,61 +1671,36 @@ impl BasketView {
             &names[metadata.tree_name_start..metadata.tree_name_start + metadata.tree_name_len];
         let branch = branch.physical_name(names);
         let mut b = Wire::new(raw, offset);
-        let record = b.u32()? as usize;
-        let wide = match b.u16()? {
-            2 | 4 => false,
-            1002 | 1004 => true,
-            _ => return Err(b.unsupported("basket key version")),
-        };
-        let object_bytes = b.u32()? as usize;
-        b.take(4)?;
-        let key_bytes = b.u16()? as usize;
-        b.take(2)?;
-        let position = |wire: &mut Wire<'_>| {
-            if wide {
-                wire.u64()
-            } else {
-                wire.u32().map(u64::from)
-            }
-        };
-        if position(&mut b)? != offset {
+        let BasketHeader {
+            record,
+            object_bytes,
+            key_bytes,
+            position,
+            parent,
+            entry_size,
+            rows,
+            last,
+            flag,
+        } = BasketHeader::read(&mut b, branch, tree)?;
+        if position != offset {
             return Err(b.bad("basket key self position"));
         }
-        let parent = position(&mut b)?;
         if parent >= crate::container::KEY_PARENT_LIMIT {
             return Err(b.unsupported("basket key process-ID offset"));
         }
         if parent != file.source_begin() {
             return Err(b.bad("basket parent directory identity"));
         }
-        if b.string()? != b"TBasket" || b.string()? != branch || b.string()? != tree {
-            return Err(b.bad("basket class or branch identity"));
-        }
-        if !matches!(b.u16()?, 2 | 3) {
-            return Err(b.unsupported("TBasket version"));
-        }
-        // TBasket::Streamer grows fBufferSize to fLast on read. The stored
-        // hint can be smaller than the data in uproot and oxyroot baskets.
-        // Bound reads by the key and logical payload extents below.
-        let _buffer_size = b.count()?;
-        let entry_size = b.count()?;
-        let rows = b.count()?;
         if rows as u64 != entries {
             return Err(b.bad("basket entry count differs from index"));
         }
-        let last = b.count()?;
-        if b.u8()? != 0 {
+        if flag != 0 {
             return Err(b.unsupported("basket flags or embedded representation"));
         }
         let logical = key_bytes
             .checked_add(object_bytes)
             .ok_or_else(|| b.bad("ROOT basket logical extent overflow"))?;
-        if b.at != key_bytes
-            || record != size
-            || key_bytes > record
-            || last < key_bytes
-            || last > logical
-        {
+        if record != size || key_bytes > record || last > logical {
             return Err(b.bad("inconsistent basket framing or payload size"));
         }
         let fixed = if let BasketEntries::Fixed(width) = layout {
@@ -1718,19 +1743,11 @@ impl BasketView {
             if offsets.count()? != rows + 1 || rows == 0 {
                 return Err(offsets.bad("basket offset table length"));
             }
-            let allow_empty = matches!(layout, BasketEntries::PossiblyEmpty);
-            let mut previous = key_bytes;
-            for i in 0..rows {
-                let at = offsets.count()?;
-                if (i == 0 && at != key_bytes)
-                    || at < previous
-                    || at > last
-                    || (!allow_empty && ((i > 0 && at == previous) || at == last))
-                {
-                    return Err(offsets
-                        .bad("basket entry offsets are outside data or not strictly ordered"));
-                }
-                previous = at;
+            let empty = check_offsets(&mut offsets, rows, key_bytes, last)?;
+            if empty && layout != BasketEntries::PossiblyEmpty {
+                return Err(
+                    offsets.bad("basket entry offsets are outside data or not strictly ordered")
+                );
             }
             if offsets.u32()? != 0 {
                 return Err(offsets.unsupported("basket terminal offset slot"));
@@ -1750,13 +1767,15 @@ impl BasketView {
             },
         })
     }
-    fn entry(&self, raw: &[u8], row: usize) -> std::ops::Range<usize> {
+}
+impl BasketRef<'_> {
+    fn entry(&self, row: usize) -> std::ops::Range<usize> {
         let at = |i: usize| -> usize {
-            let table = self.table.expect("object entry table");
-            u32::from_be_bytes(raw[table + i * 4..table + (i + 1) * 4].try_into().unwrap()) as usize
+            let table = self.offsets.expect("object entry table");
+            u32::from_be_bytes(table[i * 4..(i + 1) * 4].try_into().unwrap()) as usize
         };
-        at(row)..if row + 1 == self.rows {
-            self.last
+        at(row)..if row + 1 == self.view.rows {
+            self.view.last
         } else {
             at(row + 1)
         }

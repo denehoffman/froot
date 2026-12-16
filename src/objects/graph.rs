@@ -202,7 +202,7 @@ impl Data {
             .marker(version)
             .ok_or_else(|| base.unsupported("unqualified TGraph base version"))?;
         let named = Name::read(&mut base, budget)?;
-        let style = Style::read(&mut base, marker)?;
+        let style = Style::read(&mut base, 2, marker)?;
         let n = base.count()?;
         let x = read_series(&mut base, n, budget)?;
         let y = read_series(&mut base, n, budget)?;

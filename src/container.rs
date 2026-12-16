@@ -65,7 +65,7 @@ impl<S: ByteSource> RootFile<S> {
         let release = if wide { version - 1_000_000 } else { version };
         // The producer release is a container boundary. Embedded classes
         // carry their own versions and must qualify independently.
-        if !matches!(release, 40_000 | 52_302..=53_438 | 60_000..=64_004) {
+        if !matches!(release, 30_505 | 40_000..=40_402 | 51_000..=53_438 | 60_000..=64_004) {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "unsupported ROOT file version",
@@ -126,12 +126,8 @@ impl<S: ByteSource> RootFile<S> {
         )?;
         // Before TDirectory acquired its UUID, the record ended after
         // the three 32-bit or 64-bit file positions.
-        let length = match u16::from_be_bytes([directory[0], directory[1]]) {
-            1 => 30,
-            1001 => 42,
-            _ => 60,
-        };
-        if u64::from(numbers.record_bytes) != name_bytes + length {
+        let length = directory_bytes(&directory);
+        if u64::from(numbers.record_bytes) != name_bytes + length as u64 {
             return Err(bootstrap.bad("inconsistent root TFile record"));
         }
         let mut wire = Wire::new(&directory, directory_offset, "root directory header");
@@ -650,7 +646,9 @@ impl<'a, S: ByteSource> Directory<'a, S> {
                 u64::from(key.record_bytes),
             ));
         }
-        if key.object_bytes != 60 || key.record_bytes - u32::from(key.key_bytes) != 60 {
+        if !matches!(key.object_bytes, 30 | 42 | 48 | 60)
+            || key.record_bytes - u32::from(key.key_bytes) != key.object_bytes
+        {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "directory header layout or compression",
@@ -700,14 +698,13 @@ impl<'a, S: ByteSource> Directory<'a, S> {
                     60,
                 )
             })?;
-        let mut body = [0; 60];
-        read(
-            &self.file.source,
-            body_offset,
-            &mut body,
-            "directory header",
-        )?;
-        let mut wire = Wire::new(&body, body_offset, "directory header");
+        let mut storage = [0; 60];
+        let body = &mut storage[..key.object_bytes as usize];
+        read(&self.file.source, body_offset, body, "directory header")?;
+        let mut wire = Wire::new(body, body_offset, "directory header");
+        if body.len() != directory_bytes(body) {
+            return Err(wire.bad("inconsistent directory record size"));
+        }
         let directory = parse_directory(&mut wire)?;
         if directory.name_bytes != u32::from(key.key_bytes)
             || directory.seek != key.offset
@@ -1134,10 +1131,21 @@ struct DirectoryNumbers {
     list: u64,
 }
 
+// The directory version determines the position width and the space
+// reserved after those positions for the UUID and future wide offsets.
+fn directory_bytes(bytes: &[u8]) -> usize {
+    match u16::from_be_bytes([bytes[0], bytes[1]]) {
+        1 => 30,
+        1001 => 42,
+        3 => 48,
+        _ => 60,
+    }
+}
+
 fn parse_directory(wire: &mut Wire<'_>) -> Result<DirectoryNumbers, Error> {
     let wide = match wire.u16()? {
-        1 | 5 => false,
-        1001 | 1005 => true,
+        1 | 3..=5 => false,
+        1001 | 1004 | 1005 => true,
         _ => {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -1168,8 +1176,8 @@ fn parse_key_numbers(wire: &mut Wire<'_>, allow_zero_cycle: bool) -> Result<KeyN
     let start = wire.position;
     let record_bytes = wire.u32()?;
     let wide = match wire.u16()? {
-        2 | 4 => false,
-        1002 | 1004 => true,
+        2..=4 => false,
+        1002..=1004 => true,
         _ => {
             return Err(Error::new(
                 ErrorKind::Unsupported,

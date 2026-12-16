@@ -57,6 +57,10 @@ impl Target {
                 let plan = object::Plan::new(budget, class, registry, &field)
                     .map_err(|error| error.with_field_name(field.name()))?;
                 (Payload::Object(plan), &[][..], None)
+            } else if schema.tree_counter(field.index).is_none()
+                && let Some(profile) = crate::vector::VectorProfile::skim(&field)
+            {
+                (Payload::Vector(profile), &[][..], None)
             } else {
                 let (kind, dimensions, counter) = match field.shape() {
                     Some(Shape::Primitive(kind)) => (kind, &[][..], None),
@@ -139,6 +143,16 @@ impl Target {
             crate::writer::multi::bind_declarations(budget, profile, &[], |visit| {
                 if let Some((wrapper, _)) = class.tuple() {
                     visit(wrapper)?;
+                }
+                if branches
+                    .as_slice()
+                    .iter()
+                    .flatten()
+                    .any(|branch| matches!(branch.payload, Payload::Vector(_)))
+                {
+                    for class in crate::writer::vector_metadata::CLASSES {
+                        visit(class)?;
+                    }
                 }
                 let mut objects = branches
                     .as_slice()
@@ -332,6 +346,17 @@ impl Target {
         {
             let (values, count) = match input {
                 Input::Primitive { values, count } => (values, count),
+                Input::Vector { values, bytes } => {
+                    branch.offsets.as_mut_slice()[branch.rows] = branch.used as u32;
+                    let end = branch.used + *bytes as usize;
+                    let entry = &mut branch.pending.as_mut_slice()[branch.used..end];
+                    crate::vector::write_frame_header(entry, *bytes as usize - 6);
+                    entry[6..10].copy_from_slice(&(values.len() as u32).to_be_bytes());
+                    values.write_be(&mut entry[10..]);
+                    branch.used = end;
+                    branch.rows += 1;
+                    continue;
+                }
                 Input::Object(object) => {
                     object.append(branch);
                     continue;
@@ -369,6 +394,10 @@ enum Input<'a> {
         values: PrimitiveSlice<'a>,
         count: i32,
     },
+    Vector {
+        values: PrimitiveSlice<'a>,
+        bytes: i32,
+    },
     Object(object::Encoded),
 }
 
@@ -376,6 +405,7 @@ impl Input<'_> {
     fn count(&self) -> i32 {
         match self {
             Self::Primitive { count, .. } => *count,
+            Self::Vector { bytes, .. } => *bytes,
             Self::Object(encoded) => encoded.size(),
         }
     }
@@ -656,6 +686,18 @@ impl<W: Write + Seek> FileWriter<W> {
                 || source.inner_dimensions() != field.inner_dimensions()
             {
                 return Err(incompatible(field.name()));
+            }
+            if let Payload::Vector(profile) = branch.payload {
+                let values = view.primitive_sequence(&source)?.values();
+                let bytes = profile
+                    .body_bytes(values.len())
+                    .map_err(|e| e.with_field_name(field.name()))?
+                    + 6;
+                *slot = Some(Input::Vector {
+                    values,
+                    bytes: bytes as i32,
+                });
+                continue;
             }
             let (values, count) = match field.shape() {
                 Some(Shape::Primitive(_)) => {

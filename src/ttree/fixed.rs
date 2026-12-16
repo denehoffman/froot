@@ -181,7 +181,7 @@ pub(super) fn decode_selected<S: ByteSource>(
         None,
         |basket, entry, range| {
             let at = range.start;
-            let bytes = &basket.raw.as_slice()[range];
+            let bytes = &basket.raw[range];
             let row = (entry - reader.next) as usize;
             let mut assign = |field, leaf: Leaf| {
                 let range = leaf.offset..leaf.offset + leaf.bytes;

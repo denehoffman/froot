@@ -99,15 +99,24 @@ pub(super) fn decode<S: ByteSource>(
 
     reader.visit_entries(
         counter,
-        BasketEntries::Fixed(4),
+        counter.scalar_layout(4),
         rows,
         cache,
         None,
         |basket, entry, range| {
-            let bytes = &basket.raw.as_slice()[range.clone()];
+            let bytes = &basket.raw[range.clone()];
             // A signed counter has a nonnegative stored maximum. Negative
             // signed values decode above that maximum as unsigned words.
-            let count = u32::from_be_bytes(bytes.try_into().expect("validated counter width"));
+            let count = u32::from_be_bytes(bytes.try_into().map_err(|_| {
+                entry_error(
+                    reader,
+                    basket,
+                    counter_index,
+                    entry,
+                    range.clone(),
+                    "invalid counted leaf counter width",
+                )
+            })?);
             let next = usize::try_from(count)
                 .ok()
                 .filter(|&count| count <= maximum as usize)
@@ -155,10 +164,7 @@ pub(super) fn decode<S: ByteSource>(
                     "counted leaf byte extent differs from counter",
                 ));
             }
-            for (index, raw) in basket.raw.as_slice()[range.clone()]
-                .chunks_exact(width)
-                .enumerate()
-            {
+            for (index, raw) in basket.raw[range.clone()].chunks_exact(width).enumerate() {
                 let value = leaf.encoding.decode(leaf.kind, raw).map_err(|error| {
                     entry_error(
                         reader,
@@ -187,7 +193,7 @@ pub(super) fn decode<S: ByteSource>(
 
 fn entry_error<S: ByteSource>(
     reader: &BatchReader<'_, S>,
-    basket: &super::LoadedBasket,
+    basket: &super::BasketRef<'_>,
     field_index: usize,
     entry: u64,
     range: Range<usize>,

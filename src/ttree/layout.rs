@@ -51,39 +51,134 @@ impl TreeClass {
     }
 }
 
-// The numeric fields between fEntries and fBranches changed independently
-// of the drawing attributes. Only v19+ stores cluster range arrays.
-pub(super) fn tree_header(version: u16, w: &mut Wire<'_>) -> Result<Option<u16>, Error> {
-    match version {
-        5 => {
-            w.take(3 * 8 + 7 * 4)?;
-        }
-        16 => {
-            w.take(4 * 8 + 3 * 4 + 5 * 8)?;
-        }
-        17 => {
-            w.take(4 * 8 + 4 * 4 + 5 * 8)?;
-        }
-        18 => {
-            w.take(5 * 8 + 4 * 4 + 6 * 8)?;
-        }
-        19 | 20 => {
-            w.take(5 * 8 + 4 * 4)?;
+// Header counters and the trailing pointer inventory evolved separately.
+// The version numbers are TTree class versions, independent of TFile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TreeTail {
+    IndexArrays,
+    Friends,
+    UserInfo,
+    BranchRef,
+}
+
+pub(super) struct TreeHeader {
+    pub entries: u64,
+    pub io: Option<u16>,
+    pub tail: TreeTail,
+}
+
+impl TreeHeader {
+    pub(super) fn read(version: u16, w: &mut Wire<'_>) -> Result<Self, Error> {
+        use TreeTail::*;
+        // Skip the fixed counters after fEntries and before any cluster ranges.
+        let (floating, bytes, tail) = match version {
+            5 => (true, 3 * 8 + 7 * 4, IndexArrays),
+            9 => (true, 4 * 8 + 7 * 4, Friends),
+            12 => (true, 4 * 8 + 7 * 4, UserInfo),
+            15 | 16 => (false, 4 * 8 + 3 * 4 + 5 * 8, BranchRef),
+            17 => (false, 4 * 8 + 4 * 4 + 5 * 8, BranchRef),
+            18 => (false, 5 * 8 + 4 * 4 + 6 * 8, BranchRef),
+            19 | 20 => (false, 5 * 8 + 4 * 4, BranchRef),
+            _ => return Err(w.unsupported("ROOT metadata class version")),
+        };
+        let entries = entry_count(w, floating)?;
+        w.take(bytes)?;
+        if version >= 19 {
             let clusters = w.count()?;
             w.take(6 * 8)?;
             w.numeric_array(clusters, 8)?;
             w.numeric_array(clusters, 8)?;
-            if version == 20 {
-                let (io, supported) = w.io_features()?;
-                if !supported {
-                    return Err(w.unsupported("TTree I/O feature bits"));
-                }
-                return Ok(Some(io));
-            }
         }
-        _ => return Err(w.unsupported("ROOT metadata class version")),
+        let io = if version == 20 {
+            let (io, supported) = w.io_features()?;
+            if !supported {
+                return Err(w.unsupported("TTree I/O feature bits"));
+            }
+            Some(io)
+        } else {
+            None
+        };
+        Ok(Self { entries, io, tail })
     }
-    Ok(None)
+}
+
+impl TreeTail {
+    pub(super) fn read(
+        self,
+        tree: &mut Wire<'_>,
+        mut map: ObjectMap,
+        stored: Option<crate::compression::StoredExtent>,
+    ) -> Result<(Option<IndexLocation>, Option<user_info::Location>), Error> {
+        let origin = tree.origin();
+        let has_index = matches!(self, Self::UserInfo | Self::BranchRef);
+        if has_index {
+            skip_list(tree, &mut map, "tree alias class")?;
+        }
+        // Legacy TArrayD/TArrayI indices do not change positional reads.
+        for width in [8, 4] {
+            let n = tree.count()?;
+            if has_index && n != 0 {
+                return Err(tree.unsupported("legacy tree entry index"));
+            }
+            tree.take(
+                n.checked_mul(width)
+                    .ok_or_else(|| tree.bad("tree index extent"))?,
+            )?;
+        }
+        if self == Self::IndexArrays {
+            return Ok((None, None));
+        }
+        // Defer the index arrays until requested. They can be much
+        // larger than all the branch descriptions combined.
+        let index = if has_index {
+            match tree.pointer(&mut map)? {
+                Pointer::Null => None,
+                Pointer::Object {
+                    class: b"TTreeIndex",
+                    body,
+                } => Some(IndexLocation {
+                    bytes: split::Span {
+                        start: body.at,
+                        len: body.remaining(),
+                    },
+                    origin: origin + body.at as u64,
+                    stored,
+                }),
+                _ => return Err(tree.unsupported("TTree index class")),
+            }
+        } else {
+            None
+        };
+        // Never follow a friend file name stored in an untrusted tree.
+        skip_list(tree, &mut map, "tree friends class")?;
+        if self == Self::Friends {
+            return Ok((index, None));
+        }
+        let at = tree.at;
+        let present = !matches!(tree.pointer(&mut map)?, Pointer::Null);
+        if self == Self::BranchRef && tree.u32()? != 0 {
+            return Err(tree.unsupported("tree auxiliary object"));
+        }
+        Ok((
+            index,
+            present.then_some(user_info::Location {
+                at,
+                origin,
+                stored,
+                map,
+            }),
+        ))
+    }
+}
+
+fn skip_list(tree: &mut Wire<'_>, map: &mut ObjectMap, context: &'static str) -> Result<(), Error> {
+    match tree.pointer(map)? {
+        Pointer::Null
+        | Pointer::Object {
+            class: b"TList", ..
+        } => Ok(()),
+        _ => Err(tree.unsupported(context)),
+    }
 }
 
 pub(super) fn entry_count(w: &mut Wire<'_>, floating: bool) -> Result<u64, Error> {
@@ -148,6 +243,15 @@ pub(super) struct Index {
 }
 
 impl Index {
+    pub(super) fn get(self, bytes: &[u8], i: usize) -> u64 {
+        let data = &bytes[self.start as usize..];
+        if self.narrow {
+            u64::from(u32::from_be_bytes(data.as_chunks::<4>().0[i]))
+        } else {
+            u64::from_be_bytes(data.as_chunks::<8>().0[i])
+        }
+    }
+
     fn read(w: &mut Wire<'_>, count: usize, narrow: bool) -> Result<Self, Error> {
         let start = w.numeric_array(count, if narrow { 4 } else { 8 })?;
         Ok(Self {

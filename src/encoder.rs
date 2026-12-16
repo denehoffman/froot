@@ -855,7 +855,9 @@ impl PreparedEncoder {
 
     pub(crate) fn vector_profile(&self) -> Option<crate::vector::VectorProfile> {
         match self.data.vector {
-            Some(crate::vector::VectorClass::Primitive(profile)) => Some(profile),
+            Some(crate::vector::VectorClass::Primitive(kind)) => {
+                Some(crate::vector::VectorProfile::for_kind(kind))
+            }
             _ => None,
         }
     }
@@ -878,8 +880,7 @@ impl PreparedEncoder {
             )
         })?;
         let used = self.run(input, body)?;
-        header[..4].copy_from_slice(&((used as u32 + 2) | 0x4000_0000).to_be_bytes());
-        header[4..].copy_from_slice(&crate::vector::STREAMER_FRAME.to_be_bytes());
+        crate::vector::write_frame_header(header, used);
         Ok(6 + used)
     }
     fn run_inner(&self, input: RecordView<'_>, bytes: &mut [u8]) -> Result<usize, Error> {

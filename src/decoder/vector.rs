@@ -59,11 +59,16 @@ impl DecoderPlan for LorentzVectorPlan {
 impl DecoderFactory for VectorDecoder {
     fn prepare(&self, request: &DecodeRequest<'_>) -> Result<PreparedDecoder, Error> {
         let source = request.source();
-        if source.name() != self.0.name
-            || source.version() != CLASS_VERSION
-            || source
+        let modern = source.name() == self.0.name
+            && source.version() == CLASS_VERSION
+            && source
                 .checksum()
-                .is_some_and(|checksum| checksum != self.0.checksum)
+                .is_none_or(|checksum| checksum == self.0.checksum);
+        if !modern
+            && !self
+                .0
+                .geant4()
+                .is_some_and(|profile| source.matches_vector(profile))
         {
             return Err(request.error(
                 ErrorKind::Unsupported,

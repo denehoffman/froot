@@ -148,7 +148,7 @@ impl SourceCatalog {
         profile: VectorProfile,
         checksum: Option<u32>,
     ) -> Result<SourceClass, Error> {
-        self.vector_class(VectorClass::Primitive(profile), checksum)
+        self.vector_class(VectorClass::Primitive(profile.kind), checksum)
     }
 
     pub(crate) fn vector_class(
@@ -163,7 +163,9 @@ impl SourceCatalog {
                 "vector branch checksum",
             ));
         }
-        if self.classes().any(|class| class.name() == evidence.name) {
+        if matches!(vector, VectorClass::Geant4(_))
+            || self.classes().any(|class| class.name() == evidence.name)
+        {
             if !self
                 .classes()
                 .any(|class| class.name() == evidence.name && class.version() == evidence.version)
@@ -174,14 +176,7 @@ impl SourceCatalog {
                 ));
             }
             let class = self.resolve(evidence.name, Some(evidence.version))?;
-            if class.checksum() != evidence.checksum
-                || class.members().len() != 1
-                || !class.members().all(|member| {
-                    member.name == b"This"
-                        && member.streamer_kind == b"TStreamerSTL"
-                        && vector.qualified_member(member.type_name, member.type_code, member.stl)
-                })
-            {
+            if !class.matches_vector(vector) {
                 return Err(Error::codec(
                     ErrorKind::Unsupported,
                     "contradictory vector StreamerInfo",
@@ -428,6 +423,19 @@ impl SourceCatalog {
     }
 }
 impl SourceClass {
+    pub(super) fn matches_vector(&self, vector: VectorClass) -> bool {
+        let evidence = vector.evidence();
+        self.name() == evidence.name
+            && self.version() == evidence.version
+            && self.checksum() == evidence.checksum
+            && self.members().len() == 1
+            && self.members().all(|member| {
+                member.name == b"This"
+                    && member.streamer_kind == b"TStreamerSTL"
+                    && vector.qualified_member(member.type_name, member.type_code, member.stl)
+            })
+    }
+
     pub(crate) fn same_definition(&self, other: &Self) -> bool {
         self.name() == other.name()
             && self.version() == other.version()
@@ -605,7 +613,7 @@ fn scan(
             return Err(body.unsupported("StreamerInfo list element class"));
         }
         let (info_version, mut info) = body.frame_any()?;
-        if !matches!((list_version, info_version), (4, 2) | (5, 9 | 10)) {
+        if !matches!((list_version, info_version), (4, 2 | 4) | (5, 4 | 8..=10)) {
             return Err(info.unsupported("TStreamerInfo record version"));
         }
         let name = info.named()?;

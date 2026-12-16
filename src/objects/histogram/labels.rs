@@ -56,7 +56,10 @@ impl Labels {
         let Some(mut object) = pointers.next(axis, budget, b"THashList")? else {
             return Ok(None);
         };
-        let mut list = object.frame(5)?;
+        let (version, mut list) = object.frame_any()?;
+        if !matches!(version, 4 | 5) {
+            return Err(list.unsupported("axis label list version"));
+        }
         object.finish()?;
         let status = properties(&mut list)?;
         let name = Values::copy_from(list.string()?, budget)?;

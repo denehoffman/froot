@@ -438,7 +438,94 @@ fn upstream_samples() -> Result<(), Box<dyn std::error::Error>> {
         10
     );
     let g4like = froot::open(data.join("g4-like.root"))?;
-    assert_eq!(g4like.tree("mytree")?.entries(), 5);
+    // Geant4 stores an explicit offset for each scalar in TTree v5.
+    let tree = g4like.tree("mytree")?;
+    assert_eq!(tree.entries(), 5);
+    let scalar = tree.schema().field_named(b"i32")?.unwrap();
+    assert!(
+        tree.prepare(&scalar)?
+            .explain()
+            .branches()
+            .next()
+            .unwrap()
+            .uses_entry_offsets
+    );
+    assert_eq!(
+        tree.branch::<i32>("i32")?
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?,
+        [1, 2, 3, 4, 5]
+    );
+    let rows = tree.rows()?.collect::<Result<Vec<_>, _>>()?;
+    let field = rows[0].schema().field_named(b"slif64")?.unwrap();
+    for (i, row) in rows.iter().enumerate() {
+        let expected = (i..i * 2).map(|n| n as f64).collect::<Vec<_>>();
+        assert_eq!(
+            row.view().primitive_sequence(&field)?.values(),
+            PrimitiveSlice::F64(&expected)
+        );
+    }
+    let path = temporary("g4-skim");
+    let mut copy = froot::create(&path)?;
+    let mut target = copy.create_tree("events", tree.schema())?;
+    for row in &rows {
+        target.append(row)?;
+    }
+    copy.finish()?;
+    {
+        let saved = froot::open(&path)?;
+        let reread = saved
+            .tree("events")?
+            .rows()?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(rows.len(), reread.len());
+        let output = reread[0].schema().field_named(b"slif64")?.unwrap();
+        for (old, new) in rows.iter().zip(&reread) {
+            assert_eq!(old.get::<f64>("f64")?, new.get::<f64>("f64")?);
+            assert_eq!(
+                old.view().primitive_sequence(&field)?.values(),
+                new.view().primitive_sequence(&output)?.values()
+            );
+        }
+    }
+    std::fs::remove_file(path)?;
+
+    // Every Geant4 vector has the same checksum. A contradictory
+    // TStreamerSTL element code must still prevent decoding.
+    let mut bytes = std::fs::read(data.join("g4-like.root"))?;
+    let tag = b"vector<double>\x00\x00\x00\x01\x00\x00\x00\x08";
+    let at = bytes.windows(tag.len()).position(|v| v == tag).unwrap();
+    bytes[at + tag.len() - 1] = 5;
+    let invalid =
+        RootFile::from_source(froot::io::MemorySource::new(bytes), ReadOptions::default())?;
+    let other = invalid.tree("mytree")?;
+    assert_eq!(
+        other
+            .prepare(&other.schema().field_named(b"slif64")?.unwrap())
+            .err()
+            .unwrap()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    assert_eq!(other.branch::<i32>("i32")?.into_iter().next().unwrap()?, 1);
+
+    let merged = froot::open(data.join("g4-merge.root"))?;
+    let entries = merged
+        .tree("Photons")?
+        .branch::<f64>("fX")?
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(entries.len(), 2865);
+    assert_eq!(entries[0], 0.12123017145693009);
+    assert_eq!(entries[2864], 0.12064045978318419);
+
+    let scan = froot::open(data.join("uproot/issue21.root"))?;
+    let mass = scan
+        .tree("nllscan")?
+        .branch::<f64>("mH")?
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!((mass.len(), mass[0], mass[60]), (61, 124., 126.));
     let g4 = froot::open(data.join("g4-hist.root"))?;
     for key in g4.keys() {
         let key = key?;
@@ -518,6 +605,13 @@ fn upstream_samples() -> Result<(), Box<dyn std::error::Error>> {
     froot::open(data.join("embedded-tbox.root"))?.object::<TH1F>("h1")?;
 
     let data = root.join("UnROOT.jl/test/samples");
+    let nano = froot::open(data.join("nanoAOD_2015_CMS_Open_Data_ttbar.root"))?;
+    let lumis = nano
+        .tree("Events")?
+        .branch::<u32>("luminosityBlock")?
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!((lumis.len(), lumis[0], lumis[199]), (200, 2272915, 2272920));
     let vector = froot::open(data.join("TVectorT-double_on_top_level.root"))?
         .object::<TVectorD>("vector_double")?;
     assert_eq!(vector.values(), &[1.1, 2.2, 3.3]);

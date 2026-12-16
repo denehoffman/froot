@@ -48,13 +48,18 @@ impl Decoder {
     }
 
     pub(super) fn decode(&mut self, block: Block<'_>, target: &mut [u8]) -> Result<(), Error> {
+        let raw = matches!(block.algorithm, super::Algorithm::Deflate);
         let complete = match &mut self.state {
             #[cfg(feature = "libdeflate")]
-            DecodeState::Native(decoder) => decoder.decompress_exact(block.body, target),
+            DecodeState::Native(decoder) => decoder.decompress_exact(block.body, target, raw),
             DecodeState::Miniz(state) => {
                 use miniz_oxide::{DataFormat, MZFlush, MZStatus, inflate::stream::inflate};
+                state.reset(if raw {
+                    DataFormat::Raw
+                } else {
+                    DataFormat::Zlib
+                });
                 let result = inflate(state, block.body, target, MZFlush::Finish);
-                state.reset(DataFormat::Zlib);
                 result.status == Ok(MZStatus::StreamEnd)
                     && result.bytes_consumed == block.body.len()
                     && result.bytes_written == target.len()
@@ -63,7 +68,11 @@ impl Decoder {
         if !complete {
             return Err(Error::new(
                 ErrorKind::Malformed,
-                "incomplete ROOT zlib stream or invalid Adler-32",
+                if raw {
+                    "incomplete ROOT DEFLATE stream"
+                } else {
+                    "incomplete ROOT zlib stream or invalid Adler-32"
+                },
                 block.offset,
                 block.body.len() as u64,
             ));

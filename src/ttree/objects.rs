@@ -7,12 +7,18 @@ impl<S: ByteSource> TTree<'_, S> {
         branch: Branch,
         class: &[u8],
     ) -> Result<Option<crate::decoder::clones::Selector>, Error> {
-        if class != b"TClonesArray" || branch.baskets == 0 {
+        if class != b"TClonesArray" || branch.basket_count() == 0 {
             return Ok(None);
         }
-        let basket =
-            BasketView::load(self.file, &self.metadata, branch, 0, BasketEntries::Offsets)?;
-        let range = basket.view.entry(basket.raw.as_slice(), 0);
+        let disk;
+        let basket = if branch.baskets == 0 {
+            branch.resident.records(&self.metadata)[0]
+                .borrow(&self.metadata, BasketEntries::Offsets)?
+        } else {
+            disk = BasketView::load(self.file, &self.metadata, branch, 0, BasketEntries::Offsets)?;
+            disk.as_ref()
+        };
+        let range = basket.entry(0);
         (|| {
             let mut wire = basket.wire(range);
             let len = wire.u8()? as usize;
@@ -68,8 +74,8 @@ impl<S: ByteSource> BatchReader<'_, S> {
                             )
                         }
                     };
-                    if branch.element.and_then(|element| element.vector).is_some() {
-                        let mut body = wire.frame(crate::vector::STREAMER_FRAME)?;
+                    if let Some(vector) = branch.element.and_then(|element| element.vector) {
+                        let mut body = wire.frame(vector.streamer_frame())?;
                         decode(&mut body)?;
                         body.finish()?;
                     } else if branch.element.and_then(|element| element.text).is_some() {

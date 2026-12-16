@@ -97,14 +97,19 @@ impl Decoder {
         })
     }
 
-    pub(super) fn decompress_exact(&mut self, input: &[u8], output: &mut [u8]) -> bool {
+    pub(super) fn decompress_exact(&mut self, input: &[u8], output: &mut [u8], raw: bool) -> bool {
         let mut consumed = 0;
         let mut written = 0;
+        let decompress = if raw {
+            ffi::libdeflate_deflate_decompress_ex
+        } else {
+            ffi::libdeflate_zlib_decompress_ex
+        };
         // SAFETY: The live decoder is exclusively borrowed. Both slices are
         // disjoint and the lengths and result slots remain valid for the call.
-        // The zlib entry point checks Adler-32, but accepts trailing bytes.
+        // Both entry points can accept trailing bytes. ZL also checks Adler-32.
         let status = unsafe {
-            ffi::libdeflate_zlib_decompress_ex(
+            decompress(
                 self.0.as_ptr(),
                 input.as_ptr().cast(),
                 input.len(),

@@ -81,6 +81,7 @@ impl<'a> From<crate::PrimitiveSequenceColumns<'a>> for CountedValues<'a> {
 
 enum Payload {
     Primitive(PrimitiveType),
+    Vector(crate::vector::VectorProfile),
     Object(object::Plan),
 }
 
@@ -88,15 +89,15 @@ impl Payload {
     fn object(&self) -> Option<&object::Plan> {
         match self {
             Self::Object(plan) => Some(plan),
-            Self::Primitive(_) => None,
+            Self::Primitive(_) | Self::Vector(_) => None,
         }
     }
 
     fn stride(&self) -> usize {
         match self {
             Self::Primitive(kind) => kind.width(),
-            // Object counts measure staged bytes, not elements.
-            Self::Object(_) => 1,
+            // Objects and vectors reserve the full framed byte length.
+            Self::Object(_) | Self::Vector(_) => 1,
         }
     }
 
@@ -110,6 +111,7 @@ impl Payload {
         let (leaf_title, layout) = match self {
             Self::Primitive(kind) => (title, encode::Layout::Scalar(*kind)),
             Self::Object(plan) => (plan.class(), encode::Layout::Object(plan.class())),
+            Self::Vector(profile) => (profile.name, encode::Layout::Object(profile.name)),
         };
         Names {
             tree,
@@ -174,7 +176,7 @@ impl Branch {
             .ok_or_else(overflow)?;
         let suffix = match payload {
             Payload::Primitive(kind) => Some(kind.leaf().code),
-            Payload::Object(_) => None,
+            Payload::Object(_) | Payload::Vector(_) => None,
         };
         let mut title = budget.allocate_buffer(length + if suffix.is_some() { 2 } else { 0 })?;
         let raw = title.as_mut_slice();
@@ -215,7 +217,7 @@ impl Branch {
     }
 
     fn has_offsets(&self) -> bool {
-        self.counter.is_some() || self.payload.object().is_some()
+        self.counter.is_some() || !matches!(self.payload, Payload::Primitive(_))
     }
 
     fn names<'a>(&'a self, tree: &'a [u8], compression: u32) -> Names<'a> {

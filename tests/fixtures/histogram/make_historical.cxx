@@ -17,6 +17,8 @@ int main(int argc, char **argv) {
     write_spectra(plots);
 #ifdef FROOT_HAS_LONG_HISTOGRAMS
     assert(plots->GetNkeys() == 18);
+#elif ROOT_VERSION_CODE < ROOT_VERSION(4,0,0)
+    assert(plots->GetNkeys() == 12);
 #else
     assert(plots->GetNkeys() == 15);
 #endif

@@ -129,6 +129,9 @@ def main(mode):
         assert len(producer["branches"]) == len(TYPES) * 2 and list(producer["objects"]) == TYPES
         subprocess.run(["cargo", "test", "--locked", "--offline", "--all-features", "--test", "ttree_vectors"],
                        cwd=REPO, env={**os.environ, "FROOT_VECTOR_FIXTURE_OUTPUT": str(build)}, check=True)
+        skim = inspect(binary, build / "skim.root", "tree")
+        assert skim["classes"] == producer["classes"]
+        assert list(skim["branches"]) == TYPES
         outputs = {}
         for name in TYPES:
             tree = inspect(binary, build / f"{name}-tree.root", "tree", name)

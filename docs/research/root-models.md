@@ -31,8 +31,11 @@ the `StIOEvent` envelope. RooFit support covers real-valued snapshots with unifo
 arbitrary C++ dictionaries and process-wide object identity are outside those
 profiles. `TChain` support covers file and branch manifests without opening
 the named files. `TBranchRef` covers standalone metadata without disk baskets.
-Some historical versions have no qualified dictionary yet, including `TH1`
-v4–6, `TAxis` v7–8 and `TH3` v3.
+The [histogram fixtures](../../tests/fixtures/histogram/README.md) include
+early dictionaries with nonrecursive checksums. [Tree fixtures](../../tests/fixtures/ttree_resident/README.md)
+cover resident baskets and autosaves with both external and resident data.
+Generated offsets, displacement tables and arbitrary split objects remain
+outside these tests.
 
 | Class | uproot | UnROOT.jl | groot | froot |
 | --- | --- | --- | --- | --- |
@@ -70,12 +73,12 @@ v4–6, `TAxis` v7–8 and `TH3` v3.
 | `TAttMarker` | 2 W | 1, 2, 3 | 3 FD | key |
 | `TAttPad` | — | — | 4 FD | key |
 | `TAttText` | — | 2 | — | key |
-| `TAxis` | 10 W | 6, 7, 8, 9, 10 | 10 FD | base 6 (Geant4), 9, 10 |
-| `TBasket` | model | — | 3 FD | tree |
+| `TAxis` | 10 W | 6, 7, 8, 9, 10 | 10 FD | base 6 (Geant4), 7–10 |
+| `TBasket` | model | — | 3 FD | tree 2–3, external and resident |
 | `TBits` | — | — | 1 D | key |
 | `TBox` | — | — | 3 FD | key |
 | `TBranch` | 10, 11, 12, 13 | 8, 12, 13 | 13 FD | tree 8–13 |
-| `TBranchElement` | 8, 9, 10 | 9, 10 | 10 FD | tree 1 (metadata), 8–10 |
+| `TBranchElement` | 8, 9, 10 | 9, 10 | 10 FD | tree 1 (Geant4 primitive vectors), 8–10 |
 | `TBranchObject` | 1 | — | 1 FD | tree |
 | `TBranchRef` | — | — | 1 D | key, no external baskets |
 | `TCanvas` | — | — | 8 FD | key |
@@ -102,14 +105,14 @@ v4–6, `TAxis` v7–8 and `TH3` v3.
 | `TGraphAsymmErrors` | 3 W | — | 3 FD | key |
 | `TGraphErrors` | 3 W | — | 3 FD | key |
 | `TGraphMultiErrors` | — | — | 1 FD | key |
-| `TH1` | 8 W | 3, 4, 5, 6, 7, 8 | 8 FD | base 3 (Geant4), 7, 8 |
+| `TH1` | 8 W | 3, 4, 5, 6, 7, 8 | 8 FD | base 3 (Geant4), 4–8 |
 | `TH1C` | 3 W | — | 3 D | key |
 | `TH1D` | 3 W | model | 3 FD | key |
 | `TH1F` | 3 W | model | 3 FD | key |
 | `TH1I` | 3 W | model | 3 FD | key |
 | `TH1L` | 0 W | — | — | key |
 | `TH1S` | 3 W | — | 3 D | key |
-| `TH2` | 5 W | 3, 4, 5 | 5 FD | base 3 (Geant4), 4, 5 |
+| `TH2` | 5 W | 3, 4, 5 | 5 FD | base 3–5 |
 | `TH2C` | 4 W | — | 4 D | key |
 | `TH2D` | 4 W | model | 4 FD | key |
 | `TH2F` | 4 W | model | 4 FD | key |
@@ -118,7 +121,7 @@ v4–6, `TAxis` v7–8 and `TH3` v3.
 | `TH2Poly` | — | — | 3 D | key |
 | `TH2PolyBin` | — | — | 1 D | key |
 | `TH2S` | 4 W | — | 4 D | key |
-| `TH3` | 6 W | 3, 4, 5, 6 | — | base 4 (Geant4), 5, 6 |
+| `TH3` | 6 W | 3, 4, 5, 6 | — | base 3–6 |
 | `TH3C` | 4 W | — | — | key |
 | `TH3D` | 4 W | model | — | key |
 | `TH3F` | 4 W | model | — | key |
@@ -190,7 +193,7 @@ v4–6, `TAxis` v7–8 and `TH3` v3.
 | `TTableDescriptor` | 4 | — | — | key |
 | `TText` | — | 3 | — | key |
 | `TTime` | 2 | — | — | key |
-| `TTree` | 16, 17, 18, 19, 20 | model, 5 | 20 FD | tree 5 (partial), 16–20 |
+| `TTree` | 16, 17, 18, 19, 20 | model, 5 | 20 FD | tree 5, 9, 12, 15–20 |
 | `TTreeIndex` | — | 1, 2 | — | key |
 | `TUUID` | — | — | 1 FD | key |
 | `TVector2` | — | — | 3 FD | key |

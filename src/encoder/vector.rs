@@ -29,7 +29,7 @@ impl EncoderRegistry {
         max_elements: usize,
     ) -> Result<(), Error> {
         let profile = VectorProfile::for_kind(kind);
-        capacity(profile, max_elements)?;
+        profile.body_bytes(max_elements)?;
         self.register(
             profile.name,
             crate::vector::CLASS_VERSION,
@@ -146,19 +146,6 @@ impl EncoderPlan for LorentzVectorPlan {
     }
 }
 
-fn capacity(profile: VectorProfile, maximum: usize) -> Result<usize, Error> {
-    maximum
-        .checked_mul(profile.kind.width())
-        .and_then(|bytes| bytes.checked_add(4))
-        .filter(|&bytes| bytes < 0x4000_0000 - 6)
-        .ok_or_else(|| {
-            Error::codec(
-                ErrorKind::InvalidRequest,
-                "primitive vector capacity exceeds ROOT framing",
-            )
-        })
-}
-
 impl EncoderFactory for VectorEncoder {
     fn prepare(&self, request: &EncodeRequest<'_>) -> Result<PreparedEncoder, Error> {
         let schema = Schema::record(
@@ -174,7 +161,7 @@ impl EncoderFactory for VectorEncoder {
             schema,
             EncoderFraming::Unframed,
             EncoderCapabilities::OBJECTWISE,
-            capacity(self.profile, self.maximum)?,
+            self.profile.body_bytes(self.maximum)?,
             &[],
             Plan {
                 field,

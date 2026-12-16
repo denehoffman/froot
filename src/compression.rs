@@ -78,6 +78,7 @@ struct Blocks<'a> {
 #[derive(Clone, Copy)]
 enum Algorithm {
     Zlib,
+    Deflate,
     Lz4,
     Zstd,
     Xz,
@@ -106,6 +107,20 @@ impl<'a> Blocks<'a> {
             .get(..HEADER)
             .ok_or_else(|| bad("truncated ROOT compression header"))?;
         let (algorithm, minimum, invalid_lengths, outside_extent) = match &header[..2] {
+            // Older ROOT "CS" blocks contain raw DEFLATE. They have the
+            // same method byte as ZL, without a zlib header or Adler-32.
+            b"CS" => {
+                if header[2] != ZLIB[2] {
+                    return Err(bad("invalid ROOT DEFLATE method"));
+                }
+                require_zlib(self.offset)?;
+                (
+                    Algorithm::Deflate,
+                    2,
+                    "invalid ROOT DEFLATE block lengths",
+                    "ROOT DEFLATE block exceeds stored extent",
+                )
+            }
             b"ZL" => {
                 if header[2] != ZLIB[2] {
                     return Err(bad("invalid ROOT zlib compression method"));
@@ -328,7 +343,7 @@ fn decode(
         cancellation::check(token, "decoding ROOT compression block", block.offset)?;
         let (target, rest) = output.split_at_mut(block.output);
         match block.algorithm {
-            Algorithm::Zlib => {
+            Algorithm::Zlib | Algorithm::Deflate => {
                 #[cfg(feature = "zlib")]
                 {
                     let decoder = match &mut zlib {

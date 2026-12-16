@@ -18,11 +18,12 @@ The requested histogram class must match the key. Contents retain their
 native precision. Edges, statistics, and stored squared errors use `f64`.
 The reader checks the class and base dictionaries against the serialized
 frames. The [historical fixtures](../../../tests/fixtures/histogram/README.md#historical-releases)
-cover all 15 `C`, `S`, `I`, `F` and `D` classes in ROOT 5.34.38, 6.08.06,
-6.12.06, 6.16.00 and 6.24.04. The 6.24.04 tests include both uncompressed
-and zlib files. ROOT 6.32.20 and 6.40.04 also cover the three `L` classes.
-Enable `zlib` to read the compressed class dictionaries in the three
-oldest fixtures. The default features include it.
+cover `C`, `S`, `F` and `D` in ROOT 3.05.05, add `I` from 4.04.02
+and include `L` in 6.32.20 and 6.40.04. The oldest `TH3` base (v3)
+omits seven Y and Z statistics. froot fills these with zeros, as ROOT
+does when reading into the current class. Enable the default `zlib`
+feature for older `CS` and `ZL` dictionaries. Some producers compressed
+the dictionary even when the histograms themselves were uncompressed.
 
 Copying writes the current layout even when the input uses an earlier one.
 Output uses `TH1` v8, `TAxis` v10 and, where applicable, `TH2` v5 or `TH3`

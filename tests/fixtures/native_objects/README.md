@@ -54,7 +54,8 @@ cargo test --locked --test native_objects upstream_samples -- --ignored
 ```
 
 The optional test checks branch values from 17 historical ROOT 5 files,
-tree indexes, Geant4 histograms, two ntuple layouts and various compound
+tree indexes, Geant4 histograms and trees, embedded baskets in `issue21.root`
+and the CMS NanoAOD sample, two ntuple layouts and various compound
 objects. It rewrites the 389-parameter RooFit result and compares its
 covariance matrix and global correlations. Opening tree metadata alone
 does not establish that all the branches are readable.

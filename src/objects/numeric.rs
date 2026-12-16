@@ -21,7 +21,7 @@ pub(crate) fn matches_type_name(stored: &[u8], expected: &[u8]) -> bool {
                 | (b"long long", b"Long64_t")
                 | (b"unsigned long long", b"ULong64_t")
                 | (b"Float_t", b"float")
-                | (b"Double_t", b"double")
+                | (b"Double_t" | b"Stat_t" | b"Axis_t", b"double")
                 | (b"Double_t*", b"double*")
         )
 }

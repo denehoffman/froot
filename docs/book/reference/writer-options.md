@@ -8,7 +8,8 @@ durability. For an in-memory file or a custom destination, supply a
 ## TTree skims
 
 A skim can mix primitive scalars, fixed-size primitive arrays, counted arrays
-with stored `i32` or `u32` counters, and unsplit `TBranchObject` branches for
+with stored `i32` or `u32` counters, primitive `std::vector` branches,
+and unsplit `TBranchObject` branches for
 `TLorentzVector`, `TVector3`, and `TClonesArray` of either vector class.
 Clone arrays keep their slot positions, holes, and lower bounds. froot writes
 them objectwise, including when the input used memberwise streaming.
@@ -267,7 +268,12 @@ pinned dictionary covers Boolean, signed and unsigned 8-, 16-, 32- and 64-bit
 elements and both floating-point widths. The Linux producer uses
 `vector<char>` for signed 8-bit values.
 
-To write vectors, use `EncodeTarget::primitive_vector` and register the
+For a skim, pass the input schema to `create_tree` and append rows as usual.
+The writer keeps primitive vector branches as vectors, including when
+reading Geant4's `TBranchElement` v1 and vector v4 dictionaries. Output uses
+`TBranchElement` v10 and vector v6. No separate counter is needed.
+
+To declare a vector from scratch, use `EncodeTarget::primitive_vector` and register the
 element type and a maximum row length with
 `EncoderRegistry::register_primitive_vector`. A standard `FileWriter`
 can append native slices using `append_primitive_vectors`, or accept a

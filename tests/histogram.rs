@@ -80,7 +80,9 @@ fn check_spectra<S: froot::io::ByteSource>(plots: &froot::Directory<'_, S>, has_
     }
     check!(TH1C, TH2C, TH3C, i8, 6);
     check!(TH1S, TH2S, TH3S, i16, 6);
-    check!(TH1I, TH2I, TH3I, i32, 6);
+    if plots.key_latest(b"TH1I").unwrap().is_some() {
+        check!(TH1I, TH2I, TH3I, i32, 6);
+    }
     if has_long {
         check!(TH1L, TH2L, TH3L, i64, (1_i64 << 53) + 1);
     } else {
@@ -105,8 +107,11 @@ fn copy_spectra<S: froot::io::ByteSource>(
         )+};
     }
     copy!(
-        TH1C, TH1S, TH1I, TH1F, TH1D, TH2C, TH2S, TH2I, TH2F, TH2D, TH3C, TH3S, TH3I, TH3F, TH3D
+        TH1C, TH1S, TH1F, TH1D, TH2C, TH2S, TH2F, TH2D, TH3C, TH3S, TH3F, TH3D
     );
+    if input.key_latest(b"TH1I").unwrap().is_some() {
+        copy!(TH1I, TH2I, TH3I);
+    }
     if has_long {
         copy!(TH1L, TH2L, TH3L);
     }
@@ -171,7 +176,17 @@ macro_rules! historical_spectra {
             .unwrap();
             assert_eq!(file.version(), $version);
             let plots = file.directory("plots").unwrap();
+            assert_eq!(
+                plots.key_latest(b"TH1I").unwrap().is_some(),
+                $version != 30505
+            );
             check_spectra(&plots, $long);
+            if $version <= 52200 {
+                let line = plots.object::<TH1D>("TH1D").unwrap();
+                assert_eq!(line.x_label(0), Some(b"low".as_slice()));
+                assert_eq!(line.x_label(1), None);
+                assert_eq!(line.x_label(2), Some(b"high".as_slice()));
+            }
             #[cfg(any(unix, windows))]
             roundtrip_spectra(&plots, $path, $long);
         }
@@ -179,6 +194,16 @@ macro_rules! historical_spectra {
 }
 
 // These ROOT releases compress StreamerInfo even for an uncompressed TFile.
+#[cfg(feature = "zlib")]
+historical_spectra!(reads_root_30505, "spectra305.root", 30505, false);
+#[cfg(feature = "zlib")]
+historical_spectra!(reads_root_40402, "spectra404.root", 40402, false);
+#[cfg(feature = "zlib")]
+historical_spectra!(reads_root_40402_cs, "spectra404-cs.root", 40402, false);
+#[cfg(feature = "zlib")]
+historical_spectra!(reads_root_51000, "spectra510.root", 51000, false);
+#[cfg(feature = "zlib")]
+historical_spectra!(reads_root_52200, "spectra522.root", 52200, false);
 #[cfg(feature = "zlib")]
 historical_spectra!(reads_root_53438, "spectra534.root", 53438, false);
 #[cfg(feature = "zlib")]
@@ -204,6 +229,48 @@ fn reads_native_root_histograms_and_checks_class_identity() {
     );
     assert_eq!(
         plots.object::<TH2D>("TH3D").err().unwrap().kind,
+        froot::ErrorKind::Unsupported
+    );
+}
+
+#[cfg(feature = "zlib")]
+#[test]
+fn identical_legacy_concrete_checksums_do_not_make_bases_interchangeable() {
+    let source = include_bytes!("fixtures/histogram/spectra305.root");
+    let open = |data| {
+        froot::RootFile::from_source(MemorySource::new(data), froot::ReadOptions::default())
+            .unwrap()
+    };
+    let file = open(source.to_vec());
+    let plots = file.directory("plots").unwrap();
+    let key = plots.key_latest(b"TH3D").unwrap().unwrap();
+    let start = key.offset() as usize + key.key_bytes() as usize;
+    // ROOT 3.05 and 4.04 share TH3D v3. Only the latter stores TH3 v4.
+    let mut bytes = source.to_vec();
+    assert_eq!(&bytes[start + 10..start + 12], &3_u16.to_be_bytes());
+    bytes[start + 11] = 4;
+    let corrupt = open(bytes);
+    let plots = corrupt.directory("plots").unwrap();
+    assert_eq!(
+        plots.object::<TH3D>("TH3D").err().unwrap().kind,
+        froot::ErrorKind::Unsupported
+    );
+    assert!(plots.object::<TH1D>("TH1D").is_ok());
+}
+
+#[cfg(not(feature = "zlib"))]
+#[test]
+fn legacy_compression_needs_the_zlib_feature() {
+    let bytes = include_bytes!("fixtures/histogram/spectra404-cs.root");
+    let file = froot::RootFile::from_source(
+        MemorySource::new(bytes.as_slice()),
+        froot::ReadOptions::default(),
+    )
+    .unwrap();
+    let plots = file.directory("plots").unwrap();
+    assert!(plots.key_latest(b"TH1D").unwrap().is_some());
+    assert_eq!(
+        plots.object::<TH1D>("TH1D").err().unwrap().kind,
         froot::ErrorKind::Unsupported
     );
 }

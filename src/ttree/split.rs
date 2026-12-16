@@ -5,13 +5,21 @@ use crate::{MemoryBudget, MetadataClass, SourceCatalog, SourceClass};
 
 pub(super) struct Inventory {
     storage: BudgetArray<Branch>,
+    pub(super) resident: resident::Catalog,
     len: usize,
     budget: MemoryBudget,
     origin: u64,
 }
 impl Inventory {
-    pub(super) fn new(budget: &MemoryBudget, len: usize, origin: u64) -> Result<Self, Error> {
+    pub(super) fn new(
+        budget: &MemoryBudget,
+        len: usize,
+        origin: u64,
+        tree: Span,
+        stored: Option<crate::compression::StoredExtent>,
+    ) -> Result<Self, Error> {
         Ok(Self {
+            resident: resident::Catalog::new(budget, origin, tree, stored)?,
             storage: BudgetArray::filled(budget, len, Branch::default(), origin)?,
             len,
             budget: budget.clone(),
@@ -188,7 +196,10 @@ pub(super) fn parse_element(
     element.class = Span::of(wire.string()?, wire.bytes);
     if layout_version == 1 {
         element.layout_version = layout_version;
-        element.layout_ok = false;
+        // This layout has no checksum or parent fields. Only the Geant4
+        // primitive vectors below can supply the missing class identity.
+        element.layout_ok &=
+            crate::vector::VectorProfile::named(element.class.name(wire.bytes)).is_some();
         element.position = position;
         element.version = u16::try_from(wire.u32()?)
             .map_err(|_| wire.unsupported("wide TBranchElement class version"))?;
@@ -317,21 +328,38 @@ pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) -> 
             continue;
         };
         if let Some(vector) = crate::vector::VectorClass::named(element.class.name(bytes)) {
-            let evidence = vector.evidence();
             let leaf = element.leaf;
+            let vector = match (element.layout_version, vector) {
+                (1, crate::vector::VectorClass::Primitive(kind))
+                    if branch.branch_version == 8
+                        && element.version == 0
+                        && leaf.kind == 0
+                        && leaf.len == 0 =>
+                {
+                    let Some(vector) = crate::vector::VectorProfile::for_kind(kind).geant4() else {
+                        continue;
+                    };
+                    vector
+                }
+                (8..=10, vector)
+                    if element.version == vector.evidence().version
+                        && Some(element.checksum) == vector.evidence().checksum
+                        && leaf.kind == -1
+                        && leaf.len == 1 =>
+                {
+                    vector
+                }
+                _ => continue,
+            };
             if element.ordinary()
                 && element.offset_table
                 && element.parent.len == 0
                 && element.children.len == 0
                 && element.leaf_count == 1
-                && element.version == evidence.version
-                && Some(element.checksum) == evidence.checksum
                 && element.id == -1
                 && element.kind == 0
                 && element.streamer_type == -1
                 && leaf.id == -1
-                && leaf.kind == -1
-                && leaf.len == 1
                 && leaf.width == 0
                 && leaf.scalar
                 && !leaf.unsigned
@@ -391,7 +419,7 @@ pub(super) fn qualify(inventory: &mut Inventory, roots: usize, bytes: &[u8]) -> 
             && element.kind == -1
             && element.streamer_type == -1
             && element.parent.len == 0
-            && branch.baskets == 0
+            && branch.basket_count() == 0
             && element.children.len > 0
             && element.leaf_count == 1
             && element.leaf.id == -2
@@ -469,7 +497,7 @@ fn qualify_children(
                 if element.kind != kind
                     || element.children.len == 0
                     || element.leaf_count != 0
-                    || branch.baskets != 0
+                    || branch.basket_count() != 0
                 {
                     continue;
                 }

@@ -50,10 +50,12 @@ def verify_skims():
         ("plots/verify.C", None),
         ("histogram/verify_historical.C", None),
         ("ttree_legacy/verify_historical.C", None),
+        ("ttree_resident/verify_resident.C", None),
     )
     with tempfile.TemporaryDirectory(prefix="froot-skims-") as directory:
         subprocess.run(
-            ["cargo", "test", "--locked", "--test", "path_writer", "--test", "histogram", "--test", "plots"],
+            ["cargo", "test", "--locked", "--test", "path_writer", "--test", "histogram",
+             "--test", "plots", "--test", "ttree_resident"],
             cwd=REPOSITORY,
             env={**os.environ, "FROOT_SKIM_OUTPUT": directory,
                  "FROOT_HISTOGRAM_OUTPUT": str(Path(directory) / "histograms.root")},

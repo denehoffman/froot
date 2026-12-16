@@ -13,7 +13,9 @@ each exact C++ vector type, and checks ordering, changing and empty lengths,
 integer boundaries, float bit patterns, and emitted metadata. It checks the
 counted version-10 frames and offset tables in the baskets, and the bare
 count-plus-values bodies in standalone keys. The manifest records writer file
-and payload hashes. Rust tests use committed source bytes and write to memory.
+and payload hashes. The schema skim test copies all 22 branches through
+`create_tree`. ROOT binds each of the eleven vector types in the same
+output tree and verifies the contents and dictionary versions.
 
 ```sh
 cargo test --locked --test ttree_vectors

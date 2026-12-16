@@ -109,13 +109,22 @@ impl DecoderRegistry {
             explicit: false,
         });
         for profile in crate::vector::VectorProfile::ALL {
-            registry.entries.push(Registration {
-                name: profile.name.to_vec(),
-                version: crate::vector::CLASS_VERSION,
-                factory: Rc::new(vector::VectorDecoder(profile)),
-                collection_header: false,
-                explicit: false,
-            });
+            let factory = Rc::new(vector::VectorDecoder(profile));
+            for class in [
+                Some(crate::vector::VectorClass::Primitive(profile.kind)),
+                profile.geant4(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                registry.entries.push(Registration {
+                    name: profile.name.to_vec(),
+                    version: class.evidence().version,
+                    factory: factory.clone(),
+                    collection_header: false,
+                    explicit: false,
+                });
+            }
         }
         registry.entries.push(Registration {
             name: crate::vector::LORENTZ_NAME.to_vec(),

@@ -11,11 +11,26 @@ impl<S: ByteSource> BatchReader<'_, S> {
         count: usize,
         cache: &mut BasketCache,
         fetch: Option<&parallel::FetchPlan<S>>,
-        mut visit: impl FnMut(&LoadedBasket, u64, Range<usize>) -> Result<(), Error>,
+        mut visit: impl FnMut(&BasketRef<'_>, u64, Range<usize>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let stop = self.next + count as u64;
         let mut queue = None;
         let mut visited = 0;
+        let mut consume = |basket: BasketRef<'_>, bounds: Range<u64>| -> Result<(), Error> {
+            for entry in bounds.start.max(self.next)..bounds.end.min(stop) {
+                let row = (entry - bounds.start) as usize;
+                let bytes = match layout {
+                    BasketEntries::Fixed(width) => {
+                        let start = basket.view.key_bytes + row * width;
+                        start..start + width
+                    }
+                    BasketEntries::Offsets | BasketEntries::PossiblyEmpty => basket.entry(row),
+                };
+                visit(&basket, entry, bytes)?;
+                visited += 1;
+            }
+            Ok(())
+        };
         for (i, bounds) in overlapping_baskets(&self.metadata, branch, self.next..stop) {
             let fetched = match fetch {
                 Some(plan) => plan.load(&mut queue, self.file, &self.metadata, branch, i, stop)?,
@@ -27,21 +42,13 @@ impl<S: ByteSource> BatchReader<'_, S> {
                 }
                 None => cache.load(self.file, &self.metadata, branch, i, layout)?,
             };
-            for entry in bounds.start.max(self.next)..bounds.end.min(stop) {
-                let row = (entry - bounds.start) as usize;
-                let bytes = match layout {
-                    BasketEntries::Fixed(width) => {
-                        let start = basket.view.key_bytes + row * width;
-                        start..start + width
-                    }
-                    BasketEntries::Offsets | BasketEntries::PossiblyEmpty => {
-                        basket.view.entry(basket.raw.as_slice(), row)
-                    }
-                };
-                visit(&basket, entry, bytes)?;
-                visited += 1;
-            }
+            consume(basket.as_ref(), bounds.clone())?;
             cache.keep(branch, i, layout, basket, bounds.end > stop);
+        }
+        for resident in branch.resident.overlapping(&self.metadata, self.next..stop) {
+            self.file
+                .check_cancelled("reading resident TTree basket", self.metadata.key_offset)?;
+            consume(resident.borrow(&self.metadata, layout)?, resident.bounds())?;
         }
         if visited != count {
             return Err(Error::new(

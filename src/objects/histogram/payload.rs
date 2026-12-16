@@ -58,7 +58,7 @@ impl<T, const D: usize> Histogram<T, D> {
                 layout,
                 Some(wire.remaining()),
             )?;
-            header.dimension = Self::dimension(wire)?;
+            header.dimension = Self::dimension(wire, layout.wrapper)?;
             return Self::read_bins(wire, budget, header, cells);
         }
         let (version, mut object) = wire.frame_any()?;
@@ -82,7 +82,7 @@ impl<T, const D: usize> Histogram<T, D> {
         )?;
         base.finish()?;
         if let Some(mut frame) = wrapper {
-            header.dimension = Self::dimension(&mut frame)?;
+            header.dimension = Self::dimension(&mut frame, layout.wrapper)?;
             frame.finish()?;
         }
         let result = Self::read_bins(&mut object, budget, header, cells)?;
@@ -90,13 +90,19 @@ impl<T, const D: usize> Histogram<T, D> {
         Ok(result)
     }
 
-    fn dimension(frame: &mut Wire<'_>) -> Result<Dimension, Error> {
+    fn dimension(frame: &mut Wire<'_>, wrapper: Option<u16>) -> Result<Dimension, Error> {
         Ok(match D {
             1 => Dimension::One,
             2 => Dimension::Two(doubles(frame)?),
             _ => {
                 frame.frame(1)?.finish()?;
-                Dimension::Three(doubles(frame)?)
+                // TH3 v3 predates the seven Y and Z accumulators. ROOT
+                // initializes those missing members to zero on evolution.
+                Dimension::Three(if wrapper == Some(3) {
+                    [0.; 7]
+                } else {
+                    doubles(frame)?
+                })
             }
         })
     }
@@ -113,7 +119,7 @@ impl<T, const D: usize> Histogram<T, D> {
         T: Storage,
     {
         let named = Name::read(base, budget)?;
-        let style = Style::read(base, layout.marker)?;
+        let style = Style::read(base, layout.style, layout.marker)?;
         let cells = base.count()?;
         if cells == 0
             || available.is_some_and(|available| {
@@ -160,7 +166,7 @@ impl<T, const D: usize> Histogram<T, D> {
             return Err(base.unsupported("histogram fill buffer"));
         }
         let error_option = if layout.th1 >= 7 { base.u32()? } else { 0 };
-        // TH1 v7 uses the global policy. kNeutral preserves that behavior in v8.
+        // TH1 through v7 uses the global policy. kNeutral preserves that behavior in v8.
         let stat_overflows = if layout.th1 >= 8 { base.u32()? } else { 2 };
         if error_option > 2 || stat_overflows > 2 {
             return Err(base.unsupported("histogram error or overflow statistics mode"));
@@ -300,7 +306,7 @@ impl Axis {
         }
         let mut display = [0; 11];
         display[..8].copy_from_slice(wire.take(8)?);
-        if version >= 9 {
+        if layout.bits2 {
             display[8..10].copy_from_slice(wire.take(2)?);
         }
         display[10] = wire.u8()?;
@@ -308,7 +314,7 @@ impl Axis {
             return Err(wire.bad("invalid histogram axis time-display flag"));
         }
         let time_format = Values::copy_from(wire.string()?, budget)?;
-        let labels = if version >= 9 {
+        let labels = if layout.labels {
             super::labels::Labels::read(&mut wire, budget, pointers, bins)?
         } else {
             None
@@ -505,12 +511,13 @@ impl PolygonHeader {
         let layout = layouts::Base {
             th1: 8,
             wrapper: Some(5),
+            style: 2,
             marker: 3,
         };
         let (mut header, cells) =
             Histogram::<f64, 2>::read_header(&mut base, budget, &layouts, pointers, layout, None)?;
         base.finish()?;
-        header.dimension = Histogram::<f64, 2>::dimension(&mut th2)?;
+        header.dimension = Histogram::<f64, 2>::dimension(&mut th2, layout.wrapper)?;
         th2.finish()?;
         Ok(Self { header, cells })
     }

@@ -228,8 +228,7 @@ impl Style {
         }
     }
 
-    pub fn read(wire: &mut Wire<'_>, marker: u16) -> Result<Self, Error> {
-        let style = if marker == 1 { 1 } else { 2 };
+    pub fn read(wire: &mut Wire<'_>, style: u16, marker: u16) -> Result<Self, Error> {
         Ok(Self {
             line: read_frame(wire, style)?,
             fill: read_frame(wire, style)?,
@@ -276,29 +275,37 @@ pub(super) fn qualified(
         return None;
     }
     let valid = members.zip(fields).all(|(member, expected)| {
-        member.name == expected.name
-            && member.streamer_kind == expected.kind
-            && member.matches_type_name(expected.type_name)
-            && member.type_code == expected.type_code
-            && member.array_len == expected.array_len
-            && member.array_dim == expected.array_dim
+        same_field(&member, expected, version)
             && (member.base_version.map(u32::from) == expected.base_version
                 || (matches!(name, b"TH1" | b"TGraph")
                     && member.name == b"TAttMarker"
                     && member.base_version == Some(2)))
             && member.base_checksum == expected.base_version.map(|_| expected.max_index[1])
-            && member.counter
-                == expected.counter.as_ref().map(|counter| SourceCounter {
-                    version: if counter.class == name {
-                        u32::from(version)
-                    } else {
-                        counter.version
-                    },
-                    name: counter.name,
-                    class: counter.class,
-                })
     });
     valid.then_some(source)
+}
+
+pub(super) fn same_field(
+    member: &crate::decoder::SourceMember<'_>,
+    expected: &Element,
+    version: u16,
+) -> bool {
+    member.name == expected.name
+        && member.streamer_kind == expected.kind
+        && member.matches_type_name(expected.type_name)
+        && member.type_code == expected.type_code
+        && member.array_len == expected.array_len
+        && member.array_dim == expected.array_dim
+        && member.counter
+            == expected.counter.as_ref().map(|counter| SourceCounter {
+                version: if counter.class == member.declaring_class {
+                    u32::from(version)
+                } else {
+                    counter.version
+                },
+                name: counter.name,
+                class: counter.class,
+            })
 }
 
 pub(super) const NAMED: Element = {

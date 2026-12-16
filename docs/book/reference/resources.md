@@ -86,8 +86,9 @@ The default `zlib`, `lz4`, `zstd`, and `lzma` features read compressed key
 payloads, `StreamerInfo`, TTree baskets, and RNTuple pages and envelopes.
 RNTuple metadata associations and present page checksums are verified before
 publishing selected values. See the [RNTuple codec corpus](../../../tests/fixtures/rntuple_codecs/README.md).
-ROOT `ZL` blocks finish a zlib stream with
-Adler-32 integrity. ROOT `L4` blocks verify the stored big-endian XXH64 over the
+The `zlib` feature reads both legacy `CS` blocks (raw DEFLATE) and `ZL`
+blocks (zlib with an Adler-32 checksum). The zlib writer emits `ZL`.
+ROOT `L4` blocks verify the stored big-endian XXH64 over the
 compressed bytes before raw-block decoding. ROOT `ZS` blocks verify a Zstandard
 frame and its checksum when present. ROOT `XZ` blocks validate an XZ stream
 through its data checks, index, and footer. Each block consumes its full input

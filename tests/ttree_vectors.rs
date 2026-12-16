@@ -483,3 +483,31 @@ fn embedded_vector_codecs_resolve_the_child_through_the_registry() {
         std::fs::write(std::path::PathBuf::from(output).join("record.root"), bytes).unwrap();
     }
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn skim_primitive_vector_branches_without_declaring_element_types()
+-> Result<(), Box<dyn std::error::Error>> {
+    let output = std::env::var_os("FROOT_VECTOR_FIXTURE_OUTPUT");
+    let path = match &output {
+        Some(dir) => std::path::PathBuf::from(dir).join("skim.root"),
+        None => std::env::temp_dir().join(format!("froot-{}-vector-skim.root", std::process::id())),
+    };
+    let source = open(EVENTS);
+    let tree = source.tree("events")?;
+    let mut writer = froot::PathWriter::create(&path, WriteOptions::new(4_000_000, 4)?)?;
+    let mut skim = writer.create_tree("events", tree.schema())?;
+    for row in tree.rows()? {
+        skim.append(&row?)?;
+    }
+    writer.finish()?;
+    let bytes = std::fs::read(&path)?;
+    if output.is_none() {
+        std::fs::remove_file(&path)?;
+    }
+    for &(name, kind) in PROFILES {
+        verify_tree(&bytes, name.as_bytes(), kind);
+        verify_tree(&bytes, format!("{name}_default").as_bytes(), kind);
+    }
+    Ok(())
+}

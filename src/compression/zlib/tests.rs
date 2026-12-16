@@ -23,6 +23,42 @@ fn native_zlib_decoder_uses_the_same_workspace_limit() {
 }
 
 #[test]
+fn one_decoder_switches_between_cs_and_zl_with_exact_consumption() {
+    let owner = MemoryBudget::new(1 << 20).unwrap();
+    let mut decoder = Decoder::new(&owner, 0).unwrap();
+    let expected = [0xa9; 137];
+    let raw = miniz_oxide::deflate::compress_to_vec(&expected, 4);
+    let wrapped = miniz_oxide::deflate::compress_to_vec_zlib(&expected, 4);
+    let extra = [raw.as_slice(), &[0]].concat();
+    for (algorithm, body, valid) in [
+        (Algorithm::Zlib, wrapped.as_slice(), true),
+        (Algorithm::Deflate, raw.as_slice(), true),
+        (Algorithm::Deflate, &raw[..raw.len() - 1], false),
+        (Algorithm::Deflate, extra.as_slice(), false),
+        (Algorithm::Zlib, wrapped.as_slice(), true),
+        (Algorithm::Deflate, wrapped.as_slice(), false),
+        (Algorithm::Deflate, raw.as_slice(), true),
+    ] {
+        let block = Block {
+            algorithm,
+            body,
+            offset: 31,
+            output: expected.len(),
+        };
+        let mut output = [0; 137];
+        let result = decoder.decode(block, &mut output);
+        if valid {
+            result.unwrap();
+            assert_eq!(output, expected);
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Malformed);
+            assert_eq!(error.offset, 31);
+        }
+    }
+}
+
+#[test]
 fn zlib_rejects_incomplete_streams_and_incorrect_output_lengths() {
     let owner = MemoryBudget::new(1 << 20).unwrap();
     let mut decoder = Decoder::new(&owner, 0).unwrap();

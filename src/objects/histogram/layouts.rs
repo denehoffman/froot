@@ -5,6 +5,8 @@ use crate::objects::plots::{NAMED, base, count, pointer, qualified};
 
 use super::{Dimension, Histogram};
 
+mod legacy;
+
 // Each concrete ROOT class has two bases. Its dimension selects the
 // histogram base and its native bin type selects the TArray base.
 pub(in crate::objects) trait Specification {
@@ -337,18 +339,24 @@ pub(super) fn declarations(
 pub(super) struct Base {
     pub th1: u16,
     pub wrapper: Option<u16>,
+    pub style: u16,
     pub marker: u16,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Axis {
+    pub bits2: bool,
+    pub labels: bool,
     pub modified_labels: bool,
 }
 
+#[derive(Default)]
 pub(in crate::objects) struct Layouts {
     pub(super) bare: Option<(u16, Base)>,
-    histograms: [(u16, Option<Base>); 4],
-    axes: [(u16, Option<Axis>); 2],
+    // Index by the version carried by the payload frame. Version 0 is
+    // used by the 64-bit integer histograms.
+    histograms: [Option<Base>; 5],
+    axes: [bool; 11],
 }
 
 /// The historical layout ends before the indicated field. A new suffix in
@@ -382,14 +390,12 @@ impl Layouts {
         if let Some(bare) = Self::geant4(catalog, class) {
             return Some(bare);
         }
+        let mut layouts = legacy::qualify(catalog, class).unwrap_or_default();
         let old_checksum = Histogram::<T, D>::TH1_V7_CHECKSUM;
         let base7 = predecessor(&TH1, 7, 0x3f5eb8a3, b"fStatOverflows")?;
         let axis9 = predecessor(&T_AXIS, 9, 0xd9b23b36, b"fModLabs")?;
 
         let matches = |class: &Class| crate::objects::plots::matches(catalog, class);
-        if D == 3 {
-            matches(&T_ATT_3D)?;
-        }
 
         // ROOT 6.12 and 6.16 use identical outer versions and the same
         // TH2 v4 / TH3 v5, but the TH1 v7 -> v8 change affects every
@@ -415,6 +421,7 @@ impl Layouts {
                     (Element::base(TH2.name, b"", v, hash, 0), Some(v))
                 }
                 3 => {
+                    matches(&T_ATT_3D)?;
                     let v = if current { 6 } else { 5 };
                     let hash = if th1.version == 7 {
                         0xc91f73f4
@@ -430,70 +437,45 @@ impl Layouts {
             Some(Base {
                 th1: th1.version as u16,
                 wrapper,
+                style: 2,
                 marker,
             })
         };
         let previous = if D == 1 { 2 } else { 3 };
-        let histograms = [
+        for (version, checksum, th1) in [
             (1, old_checksum.filter(|_| D == 1), &base7),
             (previous, old_checksum, &base7),
             (previous, old_checksum.map(|_| class.checksum), &TH1),
             (class.version as u16, Some(class.checksum), &TH1),
-        ]
-        .map(|(version, checksum, th1)| (version, resolve(version, checksum, th1)));
-        let axes = [
-            (
-                9,
-                matches(&axis9).map(|_| Axis {
-                    modified_labels: false,
-                }),
-            ),
-            (
-                10,
-                matches(&T_AXIS).map(|_| Axis {
-                    modified_labels: true,
-                }),
-            ),
-        ];
-        (histograms.iter().any(|(_, base)| base.is_some())
-            && axes.iter().any(|(_, axis)| axis.is_some()))
-        .then_some(Self {
-            bare: None,
-            histograms,
-            axes,
-        })
+        ] {
+            if let Some(base) = resolve(version, checksum, th1) {
+                layouts.histograms[usize::from(version)] = Some(base);
+            }
+        }
+        layouts.axes[9] |= matches(&axis9).is_some();
+        layouts.axes[10] = matches(&T_AXIS).is_some();
+        (layouts.histograms.iter().any(Option::is_some) && layouts.axes.contains(&true))
+            .then_some(layouts)
     }
 
     pub(super) fn polygon(catalog: &SourceCatalog) -> Option<Self> {
         crate::objects::plots::matches(catalog, &TH2)?;
         crate::objects::plots::matches(catalog, &TH1)?;
         crate::objects::plots::matches(catalog, &T_AXIS)?;
-        Some(Self {
-            bare: None,
-            histograms: [(0, None); 4],
-            axes: [
-                (
-                    10,
-                    Some(Axis {
-                        modified_labels: true,
-                    }),
-                ),
-                (0, None),
-            ],
-        })
+        let mut layouts = Self::default();
+        layouts.axes[10] = true;
+        Some(layouts)
     }
 
     // The Geant4 writer uses bare version headers for the histogram and
     // its bases, counted frames for the attributes and axes, and a v4 list.
     // Require its dictionary chain before selecting the uncounted transport.
     fn geant4(catalog: &SourceCatalog, class: &Class) -> Option<Self> {
-        let (version, checksum, wrapper) = match class.name {
-            b"TH1D" => (1, 0x0b288969, None),
-            b"TH1F" => (1, 0x0b2a56bd, None),
-            b"TH2D" => (3, 0x0b2b45ef, Some(3)),
-            b"TH2F" => (3, 0x0b2d1343, Some(3)),
-            b"TH3D" => (3, 0x0b2e0275, Some(4)),
-            b"TH3F" => (3, 0x0b2fcfc9, Some(4)),
+        let (version, checksum, _) = legacy::storage(class.name)?;
+        let wrapper = match class.name {
+            b"TH1D" | b"TH1F" => None,
+            b"TH2D" | b"TH2F" => Some(3),
+            b"TH3D" | b"TH3F" => Some(4),
             _ => return None,
         };
         let require = |name: &[u8], version, checksum| {
@@ -521,38 +503,30 @@ impl Layouts {
         require(b"TAttLine", 1, 0x51a23e92)?;
         require(b"TAttFill", 1, 0x47c56358)?;
         require(b"TAttMarker", 1, 0xfacd2184)?;
-        Some(Self {
-            bare: Some((
-                version,
-                Base {
-                    th1: 3,
-                    wrapper,
-                    marker: 1,
-                },
-            )),
-            histograms: [(0, None); 4],
-            axes: [
-                (
-                    6,
-                    Some(Axis {
-                        modified_labels: false,
-                    }),
-                ),
-                (0, None),
-            ],
-        })
+        let mut layouts = Self::default();
+        layouts.axes[6] = true;
+        layouts.bare = Some((
+            version,
+            Base {
+                th1: 3,
+                wrapper,
+                style: 1,
+                marker: 1,
+            },
+        ));
+        Some(layouts)
     }
 
     pub(super) fn base(&self, version: u16) -> Option<Base> {
-        self.histograms
-            .iter()
-            .find_map(|&(v, base)| base.filter(|_| v == version))
+        *self.histograms.get(usize::from(version))?
     }
 
     pub(super) fn axis(&self, version: u16) -> Option<Axis> {
-        self.axes
-            .iter()
-            .find_map(|&(v, axis)| axis.filter(|_| v == version))
+        self.axes.get(usize::from(version))?.then_some(Axis {
+            labels: version >= 7,
+            bits2: version >= 8,
+            modified_labels: version >= 10,
+        })
     }
 }
 

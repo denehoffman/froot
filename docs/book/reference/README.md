@@ -21,12 +21,18 @@ decoder. A supported projection can skip unrelated fields when it can
 interpret all of its required storage. Writers produce the selected target
 schema and encoding.
 
-froot accepts container headers for 4.00.00 (including Geant4 files),
-5.23.02 through 5.34.38 and 6.00.00 through 6.40.04. Each key, basket and
+froot accepts container headers for 3.05.05, 4.00.00 through 4.04.02,
+5.10.00 through 5.34.38 and 6.00.00 through 6.40.04. Each key, basket and
 class layout still needs a supported decoder. The reader recognizes `TTree`
-v16–20, `TBranch` v8–13 and `TBasket` v2–3. It can discover older `TTree`
-v5 layouts, including branches whose baskets reside in the tree metadata.
-Those resident baskets are unavailable for iteration.
+v5, v9, v12 and v15–20, `TBranch` v8–13 and `TBasket` v2–3.
+
+An autosave can leave the last basket inside the tree. A tree filled in
+memory can store every basket there. Use the same branch, batch and row
+iterators in either case. froot reads these [resident baskets](../../../tests/fixtures/ttree_resident/README.md)
+directly from the loaded tree buffer. They count toward the memory needed
+to open the tree even when a projection skips their branch. Skims write
+ordinary external baskets. Generated offsets and displacement tables
+remain unsupported.
 
 Use `file.tree(name)` for `TNtuple` v2 and `TNtupleD` v1 as well as `TTree`.
 `tree.index()?` loads an optional `TTreeIndex` on demand. Iteration stays
