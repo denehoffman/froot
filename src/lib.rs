@@ -42,6 +42,12 @@ mod guide_examples {
     mod iteration {}
     #[doc = include_str!("../docs/book/guide/writing.md")]
     mod writing {}
+    #[doc = include_str!("../docs/book/guide/histograms.md")]
+    mod histograms {}
+    #[doc = include_str!("../docs/book/reference/read-plans.md")]
+    mod read_plans {}
+    #[doc = include_str!("../docs/book/reference/writer-options.md")]
+    mod writer_options {}
     #[doc = include_str!("../docs/book/reference/mappings.md")]
     mod mappings {}
     #[doc = include_str!("../docs/book/reference/objects.md")]

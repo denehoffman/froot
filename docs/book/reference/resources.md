@@ -2,15 +2,15 @@
 
 ## Byte sources
 
-For a local file, use `RootFile::open(path, options)`. External implementations
-use the public `ByteSource` trait without mandatory `Send`/`Sync` bounds;
-`FileSource`, `MemorySource`, and `CursorSource` supply standard adapters.
-Use `CursorSource::new(reader)` for a `Read + Seek` cursor. The adapter reads
-from the supplied stream directly and captures its length by seeking to EOF.
-Cloned adapters share one cursor and serialize each full seek-and-read operation.
-Route concurrent access to that cursor through the adapter's clones.
-Sequential readers also accept cursor types and custom sources that live on a
-single thread.
+For a local file, use `froot::open(path)` or `RootFile::open(path, options)`.
+Use `RootFile::from_source` for other inputs. froot provides `FileSource`,
+`MemorySource` and `CursorSource`. You can implement `ByteSource` without
+`Send` or `Sync` for a sequential reader.
+
+`CursorSource::new(reader)` accepts a `Read + Seek` cursor and measures its
+length by seeking to the end. Clones share the cursor and serialize each
+seek and read as one operation. Route all concurrent access through those
+clones to keep the cursor position consistent.
 
 The source must keep its bytes stable while the reader uses it. Empty ranges
 through the captured EOF succeed without I/O. Detectable truncation produces
@@ -20,26 +20,29 @@ have unspecified buffer contents, and only complete buffers reach the parser.
 
 ## Owner budgets and retry
 
-The event cap and decoded-byte target guide sizing. Hard budget pressure reduces
-the candidate batch down to one complete event before returning `ResourceLimit`.
-The whole required basket must still fit alongside retained/output storage.
-`try_next_batch()` preserves the next unpublished entry on resource refusal:
-release retained batches or explicitly raise the file budget, then retry. The
-`batches()` adapter reports one error and stops; dropping it permits explicit
-resource retry. I/O/corruption/allocation errors terminate that reader. No failed
-batch is published. Read errors preserve source causes/ranges and include a
-`read_context` with dataset key, field index, attempted entries and accounting.
+When a batch would exceed the memory budget, the reader tries fewer entries,
+down to one complete event. The required basket and the decoded output still
+have to fit alongside any batches you hold.
 
-`ReadOptions::default()` chooses a finite budget when the file opens.
-The limit is `min(8_000_000_000, floor(4 * capacity / 5))`. macOS and
-Windows query physical RAM. Linux caps physical RAM by detectable
-applicable cgroup ceilings and ancestors.
-It uses total capacity, rather than current available/free memory, and records
-the sampled numbers/controller kind in `budget_basis()`. Missing or unreliable
-capacity information produces `Configuration` with an explicit-limit remedy.
-`ReadOptions::with_budget(bytes)` bypasses detection and may exceed the automatic
-cap. `budget_bytes()` on options now returns `Some(bytes)` for an explicit choice
-or `None` for automatic selection; the resolved limit is in `accounting()`.
+If `try_next_batch()` returns `ResourceLimit`, release earlier batches or
+raise the limit, then retry. The reader resumes at the same entry. If you
+use `batches()`, drop the stopped iterator before retrying on the reader.
+I/O errors, corrupt data and allocation failures stop the reader. You
+never receive a partial batch. The error retains its cause and source range.
+`read_context` adds the key, field index, attempted entries and memory usage.
+
+### Automatic and explicit limits
+
+The default limit is `min(8_000_000_000, floor(4 * capacity / 5))` bytes.
+Capacity means physical RAM on macOS and Windows. Linux also considers
+visible cgroup limits. The calculation uses total capacity at open time.
+`budget_basis()` reports the measurements and controller used.
+
+If detection fails with `Configuration`, set `ReadOptions::with_budget(bytes)`.
+This skips detection and allows a limit above the automatic cap.
+`budget_bytes()` returns `Some(bytes)` for an explicit limit or `None` for
+automatic selection. After opening the file, use `accounting()` to see
+the actual limit.
 
 Detection maps process membership to cgroup v1/v2 mounts, follows visible
 ancestors, decodes mount escapes, recognizes unlimited controls and distinguishes
@@ -47,38 +50,35 @@ expected root/inactive interfaces from unexpectedly missing controls. Kernel
 interfaces follow the [cgroup v2 documentation](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html),
 [v1 memory documentation](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v1/memory.html)
 and [MemTotal definition](https://www.kernel.org/doc/html/latest/filesystems/proc.html).
-Namespaces can hide constraints and administrators can change limits after
-sampling; the recorded basis is an opening-time observation.
+Namespaces can hide constraints, and administrators can change limits
+after the file opens. The probe itself counts toward the 8 GB ceiling.
+Opening fails if the final limit is below the probe's peak.
 
-Automatic detection uses the same owner controller under the policy's 8 GB
-ceiling while sampling, with its input, path and fixed byte workspace charged.
-It refuses opening if the resolved limit cannot cover the observed probe peak;
-it never raises that limit to make a probe pass. Explicit opens skip this work.
+### What counts toward the limit
 
-`memory_budget()` returns the shared controller; `accounting()` reports live
-allocations and active reservations, including controller/catalog metadata,
-buffers and fixed byte workspace. Caller source storage, allocator overhead and
-rounding, bounded diagnostics, ordinary runtime stacks and OS caches are excluded;
-this is not an RSS limit. Independently opened files retain independent scopes.
-`MemoryBudget::allocate_buffer` and `reserve` let cooperating code admit storage
-and workspace. Buffer replacement admits old and new storage together; refusal
-preserves the old data. Dropping storage/reservations releases their charges.
+`memory_budget()` gives you the shared budget for one open file.
+`accounting()` includes metadata, buffers, workspace and reservations.
+Process memory can be higher. The budget excludes the caller's source
+storage, allocator overhead and rounding, bounded diagnostics, thread
+stacks and operating system caches. Each open file has its own budget.
 
-`set_limit` changes the owner's limit explicitly. Reducing it below live usage
-preserves immutable data and blocks further admission until enough storage is
-released or the caller raises the limit. Historical peaks and the opening-time
-basis remain available. The coordinating thread owns budgets, buffer
-reservations, catalogs, and file owners during parallel work.
+Use `MemoryBudget::allocate_buffer` and `reserve` to include your own
+storage and workspace. Replacing a buffer temporarily counts both buffers.
+If the replacement would exceed the limit, the old data stays intact.
+Dropping a buffer or reservation frees its charge.
+
+`set_limit` preserves existing values. If you lower the limit below current
+usage, further reservations fail until usage drops or you raise the limit.
+The original budget basis and historical peaks remain available. During
+parallel work the coordinating thread owns the file, budget, reservations
+and catalogs.
 
 ## Key catalogs and retained metadata
 
-Directory views borrow the file. `key_catalog()` returns owned immutable
-metadata: cloning a catalog shares one charged allocation, and its descriptors
-remain inspectable after directory views and the file reader are dropped. The
-last catalog owner releases that storage. Tree metadata, schemas, prepared
-plans, readers, basket input and retained batch output use this same controller. Lookup/raw
-getters perform no hidden source I/O; foreign-file/wrong-directory descriptors
-are rejected before navigation I/O.
+A directory borrows the file. A `key_catalog()` owns its metadata. Clones
+share one allocation until the last copy drops. You can still inspect keys
+after the file closes. Lookups read no additional bytes. Navigation rejects
+keys from another file or directory before doing I/O.
 
 ## Compression
 
@@ -127,22 +127,17 @@ workers.
 
 ## Writer failure and finalization
 
-Preflight checks admit pending payload, replacement indexes with old/new storage
-coexisting, and known final output extents before changing append/output state.
-Resource rejection here preserves `Open`. Once encoding or output mutation has
-begun, I/O failure makes the writer terminal `Failed`; further append/flush/finish
-cannot repair it or emit more format bytes. Errors retain the original cause,
-known entry progress and the charged target schema. Do not retry a failed append.
+Before accepting an append, the writer checks that it can hold the
+pending data and indexes and represent the resulting file size. If this
+check exceeds the budget, the writer stays `Open`. An I/O failure during
+encoding or output puts the writer in `Failed`. Stop appending. The error
+retains its original cause, entry progress and target schema.
 
-Finish streams tree/branch/leaf metadata, built-in StreamerInfo declarations,
-directory keys and free-tail bookkeeping, patches the header, then flushes. The
-writer reserves bounded finish framing workspace and conservatively accounts
-the shared immutable built-in declarations per owner. Growing indexes remain
-charged; this makes no constant-memory claim for unlimited basket counts.
-Raw metadata streams through seek patches in the destination. The compressed writer
-stages one metadata key at a time in charged memory. The declaration table
-contains class names, versions, members and checksums. Rust encodes all strings,
-object framing, references, indexes and file bookkeeping.
+`finish` writes the tree metadata, StreamerInfo, directory keys and free
+space records, patches the header and flushes the destination. The budget
+covers temporary buffers, built-in declarations and indexes. Index memory
+grows with the basket count. Raw metadata uses seeks to patch the output.
+With compression, the writer buffers one metadata key at a time.
 
 Finish and abort consume the writer and return the supplied destination on both
 success and failure. `WriteFailure` exposes `destination`, `error` and `progress`.
@@ -155,7 +150,7 @@ are excluded from the working-memory limit. Retained schemas keep their charges.
 
 The standalone scalar TTree writer chooses narrow or wide ROOT positions as
 the file grows. It emits cycle 1, ordinary scalar baskets, a deterministic
-timestamp, and a nil file UUID. See the [writing guide](../guide/writing.md#set-publication-and-durability-policies)
+timestamp, and a nil file UUID. See the [writer reference](writer-options.md#set-publication-and-durability-policies)
 for file sync and publication, and the [compatibility scope](README.md#compatibility-and-evidence)
 for tested container and class layouts.
 

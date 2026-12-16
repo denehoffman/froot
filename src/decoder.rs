@@ -44,10 +44,15 @@ pub enum RegistrationPolicy {
     RejectConflict,
     Replace,
 }
-/// Whether unfamiliar classes can use admitted ordinary StreamerInfo layouts.
+/// How to decode a class without a registered decoder.
+///
+/// A custom C++ streamer can write bytes that differ from its StreamerInfo.
+/// For such classes, use [`DecoderRegistry::require_registration`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetadataPolicy {
+    /// Try the supported conventional layouts described by StreamerInfo.
     Automatic,
+    /// Require [`DecoderRegistry::approve_conventional`] for each unfamiliar class.
     Strict,
 }
 /// The source of an executable decoding plan, distinct from catalog evidence.
@@ -57,8 +62,7 @@ pub enum DecoderInterpretation {
     Conventional,
 }
 
-/// Decoder selection configuration is caller-owned. Prepared plans retain
-/// concrete interpretation and never consult this registry during execution.
+/// Chooses decoders when preparing a read. Changes affect only future plans.
 pub struct DecoderRegistry {
     entries: Vec<Registration>,
     memberwise: Vec<memberwise::Registration>,
@@ -74,6 +78,7 @@ struct Registration {
     explicit: bool,
 }
 impl DecoderRegistry {
+    /// Start with no decoders and [`MetadataPolicy::Strict`].
     pub fn empty() -> Self {
         Self {
             entries: Vec::new(),
@@ -83,6 +88,7 @@ impl DecoderRegistry {
             approved: Vec::new(),
         }
     }
+    /// Use the built-in decoders and [`MetadataPolicy::Automatic`].
     pub fn standard() -> Self {
         let mut registry = Self::empty();
         registry.metadata_policy = MetadataPolicy::Automatic;
@@ -212,8 +218,8 @@ impl DecoderRegistry {
     pub fn set_metadata_policy(&mut self, policy: MetadataPolicy) {
         self.metadata_policy = policy;
     }
-    /// Approve one exact StreamerInfo representation in strict mode. The
-    /// caller accepts the conventional encoding premise for this class.
+    /// Allow a specific class name, version and checksum in strict mode.
+    /// Only approve layouts you know use conventional ROOT streaming.
     pub fn approve_conventional(
         &mut self,
         name: &[u8],
@@ -366,8 +372,8 @@ pub struct DecodeRequest<'a> {
     interpretation: DecoderInterpretation,
 }
 impl DecodeRequest<'_> {
-    /// Actual contained-class evidence from an available collection header.
-    /// Empty datasets may have no such evidence; no default is invented.
+    /// The element class from the collection header, if available. An empty
+    /// dataset may have no header from which to identify the class.
     pub fn element_class(&self) -> Option<&SourceClass> {
         self.element.as_ref().map(|element| &element.source)
     }

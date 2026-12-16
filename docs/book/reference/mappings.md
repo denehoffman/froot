@@ -2,10 +2,10 @@
 
 ## Borrow typed batch views
 
-Applications implement `EventMapping` to bind a typed view of a prepared logical
-field. Preparation resolves names and shapes once; batch binding validates the
-required columns and any value constraints before row iteration. Both typed
-rows and bulk views borrow the same storage used by dynamic access:
+Implement `EventMapping` to use your own Rust types when reading a field.
+Resolve names and shapes once in `bind`. In `bind_batch`, check the columns
+and any value constraints before iterating over rows. Typed rows and bulk
+views borrow the same storage.
 
 ```rust
 use froot::{Error, ErrorKind, EventBatch, EventMapping, FieldHandle,
@@ -79,7 +79,9 @@ The mapping can borrow native columns from a typed view or buffers populated
 by an explicit conversion. Name the output branch literally and provide all
 declared leaves in order for a fixed leaf list.
 
-```rust,ignore
+```rust
+use froot::{Error, PrimitiveSlice, WriterInput, WriterInputMapping};
+
 struct EventNumbers<'a>(&'a [i32]);
 
 impl WriterInputMapping for EventNumbers<'_> {
@@ -91,11 +93,18 @@ impl WriterInputMapping for EventNumbers<'_> {
     }
 }
 
-writer.append_mapped(&EventNumbers(typed.columns()))?;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let mut writer = froot::FileWriter::new(std::io::Cursor::new(Vec::new()), b"events", b"event_number",
+#    froot::WriteOptions::new(100_000, 16)?).map_err(|failure| failure.error)?;
+let numbers = EventNumbers(&[101, 103, 106]);
+writer.append_mapped(&numbers)?;
+# assert_eq!(writer.finish().map_err(|failure| failure.error)?.entries, 3);
+# Ok(())
+# }
 ```
 
 `append_input` takes the same descriptor directly. Input descriptors cover
 scalar columns, fixed leaf lists, string bytes, and structured encoder input.
-The existing append checks enforce the target's types, dimensions, row counts,
+The writer checks the target's types, dimensions, row counts,
 and required members. Rename or flatten fields by binding them to the desired
 output names, and supply values for any new required columns before appending.

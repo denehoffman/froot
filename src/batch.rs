@@ -52,8 +52,10 @@ struct BatchData {
     rows: usize,
     _charge: Reservation,
 }
-/// Immutable decoded values with original dataset entry coordinates. Clones
-/// share the charged storage and never retain a file/source dependency.
+/// Decoded columns covering the same range of input entries.
+///
+/// Clones share the data and its memory charge. Accessing a row or column
+/// does no further I/O, so the batch remains usable after the file closes.
 #[derive(Clone)]
 pub struct EventBatch {
     data: Rc<BatchData>,
@@ -374,7 +376,10 @@ impl<'a> ColumnValues<'a> {
         }
     }
 }
-/// A borrowed column from an event batch with checked access to its stored shape.
+/// A column borrowed from an [`EventBatch`].
+///
+/// Use a typed accessor such as [`as_f64`](Self::as_f64) for a scalar or
+/// [`as_record`](Self::as_record) to inspect a record's members.
 pub struct Column<'a> {
     values: ColumnValues<'a>,
 }
@@ -554,7 +559,7 @@ impl<'a> FixedArrayColumns<'a> {
     }
 }
 
-/// Lightweight checked access borrowing the same storage as bulk columns.
+/// One row borrowed from a batch. Its fields use the same storage as the columns.
 pub struct EventRow<'a> {
     batch: &'a EventBatch,
     index: usize,

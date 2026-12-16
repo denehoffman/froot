@@ -9,7 +9,10 @@ use crate::{
 use std::{iter::FusedIterator, marker::PhantomData, ops::Deref};
 
 impl<'a, S: ByteSource> TTree<'a, S> {
-    /// Prepare all branches and iterate over their rows in entry order.
+    /// Read all branches one row at a time, in entry order.
+    ///
+    /// Use [`select`](Self::select) first to skip unused or unsupported branches.
+    /// Each row keeps its batch alive.
     ///
     /// # Examples
     ///
@@ -29,7 +32,7 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         Ok(Rows::new(self.batches()?))
     }
 
-    /// Prepare all branches and iterate over aligned batches in entry order.
+    /// Read all branches in batches. Each branch covers the same entries within a batch.
     pub fn batches(&self) -> Result<TreeBatches<'a, S>, Error> {
         // A TClonesArray carries its element class in the first entry.
         // Empty skims have no entry header and need no decoder to iterate.
@@ -82,7 +85,10 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         Ok(self.selection(projection))
     }
 
-    /// Prepare one scalar branch for iteration by entry or by batch.
+    /// Read one scalar branch as values or batches.
+    ///
+    /// `T` must match the stored type. Iterate directly for individual values
+    /// or call `batches()` to borrow slices.
     pub fn branch<T: Scalar>(&self, name: impl AsRef<[u8]>) -> Result<TreeBranch<'a, S, T>, Error> {
         let field = named_field(self.schema(), name.as_ref())?;
         if field.shape() != Some(Shape::Primitive(T::TYPE)) {

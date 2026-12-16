@@ -6,6 +6,8 @@ public methods.
 
 | Topic | Details |
 | --- | --- |
+| [Read plans and batch limits](read-plans.md) | Entry ranges, nested selections, basket reuse and memory limits. |
+| [Writer options and layouts](writer-options.md) | Skim support, custom destinations, compression, publication and durability. |
 | [Typed mappings and writer inputs](mappings.md) | Borrowed application views, schema binding, conversions, and passing columns to a writer. |
 | [Named objects, class codecs, and TTree metadata](objects.md) | StreamerInfo, version and checksum dispatch, custom decoders and encoders, TTree UserInfo, physics objects, and TClonesArray. |
 | [RNTuple layouts and attributes](rntuple.md) | Native and streamed fields, projections and aliases, deferred fields, and linked attribute sets. |

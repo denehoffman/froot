@@ -1,8 +1,8 @@
 # User guide
 
-Use `froot::open` to read a local ROOT file and `froot::create` to write
-a new one. The quick example shows how to skim a TTree to disk using its
-original schema. [Quick example](../../../README.md#quick-example)
+Start with the [TTree skim](../../../README.md#quick-example) to see a
+complete read, cut and write loop. The examples below run on small files
+included with froot.
 
 ## Try the examples
 
@@ -10,8 +10,7 @@ From the source checkout, run `cargo run --example read` to inspect the
 weights and polarization histogram in a small ROOT 6.24.04 file. The default
 features include the required zlib decoder. Run
 `cargo run --example skim -- selected.root` with an unused output path to
-select half of a mixed tree and reopen the result. Both examples use fixtures
-included in the repository.
+keep selected events from a tree with several branch types and reopen the result.
 
 Rustdoc groups the types by task. Look under `froot::tree` for branches,
 `froot::rntuple` for fields, `froot::objects` for named objects and
@@ -20,7 +19,7 @@ and `froot::TTree` also work.
 
 ## Installation
 
-Build with Rust 1.88 or later. The qualified target is
+Build with Rust 1.88 or later. The full test matrix runs on
 `x86_64-unknown-linux-gnu`. Use a Cargo path dependency for a local
 checkout or a Git dependency if your Cargo environment has access to the
 repository.
@@ -76,7 +75,9 @@ for fixture generation and readback.
    branch or field, or batches of selected data.
 3. [Write a file](writing.md) to skim a dataset, write named objects, and
    publish a finished ROOT file.
-4. [Check compatibility](../reference/README.md#compatibility-and-evidence)
+4. [Work with histograms, profiles and graphs](histograms.md) to read bin
+   contents, fill a profile or save a graph with error bars.
+5. [Check compatibility](../reference/README.md#compatibility-and-evidence)
    for supported class versions, physical layouts, and codec boundaries.
 
 Use the [specialist reference](../reference/README.md) for typed

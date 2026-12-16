@@ -18,7 +18,7 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 impl<'a, S: ByteSource> RNTuple<'a, S> {
-    /// Bind a top-level logical field to its admitted native columns.
+    /// Prepare a read plan for one top-level field and its native columns.
     pub fn prepare(&self, field: &FieldHandle) -> Result<RNTuplePreparedRead<'_, 'a, S>, Error> {
         self.file
             .check_cancelled("preparing RNTuple field", self.key_offset)?;

@@ -3,8 +3,8 @@ use crate::{
 };
 use std::thread::{self, ScopedJoinHandle};
 
-/// Limits optional work to one in-flight unit per worker and a separate
-/// byte limit. Every unit is also admitted against the file owner's budget.
+/// Run at most one task per worker. Pending tasks share a byte limit and
+/// also count toward the file's memory budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParallelOptions {
     pub(crate) workers: usize,

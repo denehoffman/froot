@@ -32,10 +32,19 @@ schema keeps records, collection offsets, fixed dimensions, and choice states.
 Project a variant as a whole or provide a path through every alternative so
 its tags retain their original meaning.
 
-```rust,ignore
-let nested = ntuple.schema().field_named(b"nested")?.unwrap();
+```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rntuple_composites/producer.root");
+# let file = froot::open(path)?;
+# let ntuple = file.rntuple("events")?;
+let nested = ntuple.schema().field_named(b"nested")?.ok_or("missing nested")?;
 let plan = ntuple.prepare_members(&nested, &[&[b"_0", b"_1"]])?;
 let mut reader = plan.reader(1..14, 4, 8192)?;
+for batch in reader.batches() {
+    println!("{:?}", batch?.entry_range());
+}
+# Ok(())
+# }
 ```
 
 `source_field_id()` maps projected handles to stored field IDs, and

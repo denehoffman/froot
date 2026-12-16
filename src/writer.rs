@@ -54,8 +54,11 @@ use std::{
 
 const BASKET_CAPACITY: &str = "basket payload capacity exceeds admitted width";
 
-/// Explicit finite owner budget and physical basket target. No calibrated
-/// default basket target is claimed by this initial writer slice.
+/// Memory limit, basket size, compression and durability for a new ROOT file.
+///
+/// Use [`automatic`](Self::automatic) to detect available memory or
+/// [`new`](Self::new) to set a byte limit. Both take a target row count per
+/// basket. A writer can close a basket early to stay within its budget.
 pub struct WriteOptions {
     memory: crate::ReadOptions,
     basket_entries: usize,
@@ -93,6 +96,7 @@ fn open_compression(
     }
 }
 impl WriteOptions {
+    /// Limit the writer to `budget` bytes and aim for `basket_entries` rows per basket.
     pub fn new(budget: u64, basket_entries: usize) -> Result<Self, Error> {
         if budget == 0 || basket_entries == 0 || basket_entries > i32::MAX as usize / 4 {
             return Err(Error::new(
@@ -111,20 +115,20 @@ impl WriteOptions {
             parallel_compression: None,
         })
     }
-    /// Use the same opening-time automatic capacity policy as file readers.
-    /// Basket sizing remains an explicit independent target.
+    /// Detect available memory when opening the writer. `basket_entries` sets the row target.
     pub fn automatic(basket_entries: usize) -> Result<Self, Error> {
         let mut options = Self::new(1, basket_entries)?;
         options.memory = crate::ReadOptions::default();
         Ok(options)
     }
-    /// Choose the ROOT compression algorithm. The default is raw storage.
-    /// The constructor checks feature support before writing the destination.
+    /// Choose compression for keys, baskets and pages. The default is raw storage.
+    /// Opening the writer checks that the required Cargo feature is enabled.
     pub fn with_compression(mut self, compression: WriteCompression) -> Self {
         self.compression = compression;
         self
     }
 
+    /// Choose which filesystem operations must succeed before finishing.
     pub fn with_durability(mut self, durability: Durability) -> Self {
         self.durability = durability;
         self
@@ -184,7 +188,7 @@ pub struct WriteProgress {
     pub accepted_entries: u64,
     pub extent: Option<u64>,
 }
-/// Shared original failure; terminal operations preserve its underlying cause.
+/// The original write failure, preserved through subsequent operations.
 #[derive(Clone)]
 pub struct WriteError {
     error: Rc<Error>,

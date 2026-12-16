@@ -218,7 +218,7 @@ impl<'a> UserInfoEntry<'a> {
         self.link().option.bytes(self.info.raw())
     }
 
-    /// Literal naming bytes from the target's admitted class semantics.
+    /// The target's name as stored by its ROOT class.
     /// A TObjString uses its string payload as its name.
     pub fn name_bytes(self) -> Option<&'a [u8]> {
         if let Some(value) = self.collection() {

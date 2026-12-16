@@ -15,14 +15,31 @@ explains which interfaces callers can extend.
    counters. The [schema](../src/schema.rs) preserves names, shapes and
    the information a skim needs to reconstruct branches.
 3. A prepared reader loads baskets or pages into [event batches](../src/batch.rs).
-   [Rows](../src/everyday.rs) borrow from these validated values. Add
-   application-specific Rust views through [mapping](../src/mapping.rs).
+   [Rows](../src/everyday.rs) keep a batch alive. Add a scalar accessor
+   once in [batch/scalar](../src/batch/scalar.rs) for both rows and columns.
+   Use [mapping](../src/mapping.rs) for application-specific Rust views.
 4. [PathWriter](../src/writer/path.rs) manages staging and publication.
    [MultiFileWriter](../src/writer/multi.rs) coordinates keys and shared
    declarations. The [classic writer plan](../src/writer/plan.rs) selects
    an output mode once. [Mixed trees](../src/writer/counted/skim.rs) prepare
    each branch and validate a row or column batch before accepting it.
    [RNTuple output](../src/writer/rntuple.rs) owns its separate page layout.
+
+## Maintaining the optimized paths
+
+- [TTree basket traversal](../src/ttree/baskets.rs) finds the intersecting
+  baskets, checks entry coverage and manages reuse. A branch decoder only
+  interprets its entry bytes. [RNTuple caching](../src/rntuple/cache.rs)
+  follows cluster and page boundaries instead.
+- [SkimFields](../src/writer/input.rs) matches top-level names for both
+  writers. A matching order lets the writer use positions. Reordered rows
+  still need name lookup. Test both with same-typed fields so a swap is
+  visible in [readback](../tests/path_writer.rs).
+- [zlib](../src/compression/zlib.rs) chooses a backend and accounts for
+  workspace. Keep ROOT framing and the decision to store raw bytes outside
+  the backend. Test with and without the `libdeflate` feature.
+
+## Changes and regression tests
 
 | Change | Implementation and evidence |
 | --- | --- |
@@ -75,7 +92,7 @@ cargo test --locked --no-default-features --features zlib,lz4 --test write_compr
 ```
 
 The [codec matrix](../tests/fixtures/codec_profiles/README.md) exercises
-all sixteen feature combinations and the separate consumer crate on
+all 24 feature combinations and the separate consumer crate on
 Linux x86-64. Cross-compilation checks the bindings and linker. Native runs
 exercise filesystem behavior, memory detection and codec execution.
 
@@ -135,7 +152,7 @@ for project terminology and public interface boundaries.
 
 ## Benchmarks
 
-- [Local TTree and RNTuple scan benchmark](../benchmarks/scan/README.md)
+- [Local TTree and RNTuple scan and skim benchmarks](../benchmarks/scan/README.md)
 - [Local TTree and RNTuple write benchmark](../benchmarks/write/README.md)
 - [Primitive TTree benchmark](../benchmarks/ttree_primitives/README.md)
 - [Extended TTree matrix](../benchmarks/ttree_matrix/README.md)

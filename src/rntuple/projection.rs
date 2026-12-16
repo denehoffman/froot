@@ -51,7 +51,7 @@ impl MemberProjection {
 }
 
 impl<'a, S: ByteSource> RNTuple<'a, S> {
-    /// Project literal member paths below an admitted native top-level field.
+    /// Select members of a native field. Pass one literal name per path segment.
     /// Records, collection axes, and choice states remain in the output.
     pub fn prepare_members(
         &self,

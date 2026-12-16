@@ -1165,7 +1165,7 @@ impl FieldHandle {
     pub fn sequence_primitive(&self) -> Option<PrimitiveType> {
         self.schema.data.fields.as_slice()[self.index].primitive_element
     }
-    /// The immediate child shape of a fixed array or qualified sequence.
+    /// The element shape of a fixed array or sequence.
     pub fn element_shape(&self) -> Option<Shape> {
         if let Some(Shape::FixedArray(kind)) = self.shape() {
             return Some(if self.schema.dimensions_at(self.index).len() == 1 {

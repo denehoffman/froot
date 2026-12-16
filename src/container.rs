@@ -6,13 +6,21 @@ use std::{io, path::Path, rc::Rc};
 // Fixed byte arrays used while opening. Parsing uses borrowed metadata slices.
 const OPEN_BYTES: u64 = 64 + 60;
 
-/// Open a local ROOT file with automatic resource limits.
+/// Open a local ROOT file with an automatic memory budget.
+///
+/// Use [`RootFile::keys`] to discover names or open a dataset directly with
+/// [`RootFile::tree`] or [`RootFile::rntuple`]. For a fixed memory limit,
+/// pass [`ReadOptions`] to [`RootFile::open`].
 pub fn open(path: impl AsRef<Path>) -> Result<RootFile<FileSource>, Error> {
     RootFile::open(path, ReadOptions::default())
 }
 
-/// An opened file owner for supported finalized ROOT files with narrow or
-/// wide positions. Directory navigation and lookup are explicit.
+/// A ROOT file and its top-level directory.
+///
+/// Lookups by name use the latest cycle. For a particular cycle, use
+/// [`KeyCatalog::key_exact`] on [`key_catalog`](Self::key_catalog) and pass
+/// the key to [`object_at`](Self::object_at).
+/// Each call to [`directory`](Self::directory) opens one level.
 pub struct RootFile<S> {
     source: ReadSource<S>,
     version: u32,
@@ -24,6 +32,7 @@ pub struct RootFile<S> {
 }
 
 impl RootFile<FileSource> {
+    /// Open a local file with the supplied memory and I/O options.
     pub fn open(path: impl AsRef<Path>, options: ReadOptions) -> Result<Self, Error> {
         cancellation::check(options.cancellation.as_ref(), "opening local source", 0)?;
         let source = FileSource::open(path)
@@ -33,6 +42,7 @@ impl RootFile<FileSource> {
 }
 
 impl<S: ByteSource> RootFile<S> {
+    /// Read the file header and root directory from a positional byte source.
     pub fn from_source(source: S, mut options: ReadOptions) -> Result<Self, Error> {
         let cancellation = options.cancellation.take();
         cancellation::check(cancellation.as_ref(), "opening ROOT source", 0)?;
@@ -189,8 +199,8 @@ impl<S: ByteSource> RootFile<S> {
     pub(crate) fn source_begin(&self) -> u64 {
         self.root_offset
     }
-    /// Bootstrap class metadata through the physical StreamerInfo key, which
-    /// is not a user directory entry. Returned bytes keep the owner's charge.
+    /// Read the file's StreamerInfo key separately from the directory listing.
+    /// The returned bytes count against the file budget until dropped.
     pub(crate) fn source_catalog(&self) -> Result<crate::SourceCatalog, Error> {
         self.read_source_catalog(false)
     }
@@ -352,7 +362,7 @@ impl<S: ByteSource> RootFile<S> {
         self.catalog.clone()
     }
 
-    /// Borrow the root directory and perform literal-name cycle lookup.
+    /// Borrow the root directory to use the same operations at every level.
     pub fn root_directory(&self) -> Directory<'_, S> {
         Directory {
             file: self,
@@ -361,7 +371,7 @@ impl<S: ByteSource> RootFile<S> {
         }
     }
 
-    /// Open an existing child of the root directory by its literal name.
+    /// Open one child of the root directory. Slashes in the name are literal.
     pub fn directory(&self, name: impl AsRef<[u8]>) -> Result<Directory<'_, S>, Error> {
         self.root_directory().directory(name)
     }

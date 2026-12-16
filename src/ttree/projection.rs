@@ -8,7 +8,7 @@ struct Projection<'a, S> {
     _charge: Reservation,
 }
 
-/// A frozen projection of multiple checked fields in caller order.
+/// A reusable TTree read plan. Output fields follow the order of the selection.
 pub struct PreparedProjection<'a, S> {
     plan: Rc<Projection<'a, S>>,
 }
@@ -235,9 +235,9 @@ impl<'a, S: ByteSource> PreparedProjection<'a, S> {
         self.reader_with_cache(range, event_cap, byte_target, 0)
     }
 
-    /// Retain recently used basket bytes within a separate optional target
-    /// charged to the same file owner. If admitting a batch requires evicting
-    /// the cache, the reader continues with caching disabled.
+    /// Keep up to `cache_bytes` of recently used baskets within the file budget.
+    /// If a batch needs that memory, the reader frees the cache and continues
+    /// without it. Pass zero to disable caching from the start.
     pub fn reader_with_cache(
         &self,
         range: Range<u64>,

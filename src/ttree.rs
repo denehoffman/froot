@@ -1402,10 +1402,10 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         Ok(values)
     }
 }
-/// Try progressively smaller complete intervals. The caller advances only
-/// after success and decides how to dispose of optional work within an attempt.
-/// Fallible iterator adapter. It stops after one error; dropping it permits
-/// explicit retry of resource pressure on the underlying reader.
+/// Iterates over decoded batches until the first error or the end of the range.
+///
+/// After a memory limit error, drop the iterator and any batches you no longer
+/// need. Retry the same entries with [`BatchReader::try_next_batch`].
 pub struct Batches<'r, 'a, S> {
     reader: &'r mut BatchReader<'a, S>,
     stopped: bool,

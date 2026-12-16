@@ -92,148 +92,170 @@ Graph function lists must be empty or absent.
 
 ## Read standalone objects
 
-Load standalone `TLorentzVector` version 4 and `TVector3` version 3 objects
-as retained record values through a decoder registry. This example loads
-a named object from the file's root directory.
+A [typed object](#typed-named-objects) such as `TH1D` has a dedicated
+Rust API. To inspect a class as a record, look up its key, prepare the
+decoder and load the values. Here the `p4` key holds a `TLorentzVector` v4.
+Its `fP` member holds a `TVector3` v3.
 
 ```rust
-use froot::{DecoderRegistry, ReadOptions, RootFile};
-use froot::io::MemorySource;
+use froot::DecoderRegistry;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics/physics.root"));
-let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(100_000)?)?;
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics/physics.root");
+let file = froot::open(path)?;
 let keys = file.key_catalog();
-let plan = file.prepare_object(&keys.key_latest(b"p4")?.unwrap(), &DecoderRegistry::standard())?;
-assert_eq!(plan.source_class().version(), 4);
-assert_eq!(plan.source_class().checksum(), Some(0xe3dec1a1));
-let energy = plan.schema().field_named(b"fE")?.unwrap();
-let momentum = plan.schema().field_named(b"fP")?.unwrap();
+let key = keys.key_latest(b"p4")?.ok_or("missing p4")?;
+let plan = file.prepare_object(&key, &DecoderRegistry::standard())?;
+# assert_eq!(plan.source_class().version(), 4);
+# assert_eq!(plan.source_class().checksum(), Some(0xe3dec1a1));
 let value = file.load_object(&plan)?;
-drop(plan);
-drop(file);
+# drop(plan);
+# drop(file);
 let record = value.record();
-assert_eq!(record.f64(&energy)?, 10.5);
+let energy = record.field_named(b"fE")?.ok_or("missing energy")?;
+let momentum = record.field_named(b"fP")?.ok_or("missing momentum")?;
 let p = record.record(&momentum)?;
-assert_eq!(p.f64(&p.field_named(b"fX")?.unwrap())?, 1.25);
+let x = p.field_named(b"fX")?.ok_or("missing X component")?;
+println!("E = {}, px = {}", record.f64(&energy)?, p.f64(&x)?);
+# assert_eq!(record.f64(&energy)?, 10.5);
+# assert_eq!(p.f64(&x)?, 1.25);
 # Ok(())
 # }
 ```
 
-`SourceCatalog` retains actual class versions/checksums and qualified member/base
-declarations separately from logical `Schema` and Rust `ValueMapping` views.
-Missing catalog records are not fabricated. The known TObject base uses its own
-version and available base-checksum evidence, with its provenance inspectable.
-The logical record retains explicit TObject subrecords (`fUniqueID`, `fBits`),
-nested `fP` and exact f64 values. `FieldHandle::children()` exposes record graph
-relationships; handles are checked against the schema and enclosing record.
-Loaded records retain storage/catalog charges and perform no later source I/O.
-A manual `ValueMapping` can return borrowed views independent of its binding's
-lifetime. Explicit source/interpretation changes remain a codec responsibility.
+`SourceCatalog` describes the stored classes, versions, checksums and member
+declarations. `Schema` describes the decoded fields. Bases such as `TObject`
+stay separate records with their own `fUniqueID` and `fBits`. Look up each
+member in its enclosing record or use `FieldHandle::children` to inspect
+the hierarchy. Handles belong to a specific schema and record.
 
-`DecoderRegistry::standard()` supplies the admitted target versions for these
-physics classes and their bases. `register` rejects exact class/version
-conflicts unless `RegistrationPolicy::Replace` is explicit. Built-in targets
-require a matching supported version and checksum. Preparation freezes child
-plans with their catalogs. It resolves dependencies before loading and
-checks each encountered nested or base version independently.
+A loaded record owns its values and metadata. You can close the file and
+keep reading the record without further I/O. A `ValueMapping` can borrow
+from the record even after its binding is dropped. See the
+[physics fixtures](../../../tests/fixtures/physics/README.md) for the
+dictionary and framing used in this example.
 
-External `DecoderFactory` implementations return `PreparedDecoder` via the
-public `DecodeRequest::finish` helper. It admits the concrete plan allocation
-and rejects foreign output-schema owners; factories cannot substitute a plan
-for another source representation. `prepare_child`, bounded `DecodeContext`
-reads/nested dispatch/workspace helpers, `Schema::record` and `RecordBuilder`
-provide the complete support surface without file traversal or private storage.
-Builders reject wrong/missing/duplicate fields and scalar types. Declared frames
-must be fully consumed before immutable output is published. Failed work is
-discarded; previously loaded values remain valid. Resource refusal permits
-explicit retry after releasing storage or raising the owner's limit.
+### Classes described by StreamerInfo
 
-Catalogs, logical schemas, plan/control storage, working buffers, loaded values
-and cooperating codec workspace share the file's budget. Caller-owned registry
-configuration and arbitrary hidden allocations in custom code are excluded;
-cooperating extensions reserve additional plan storage through the request's
-budget and execution scratch through the context. Errors preserve original
-causes and expose `object_context()` with class/version/checksum, key, stage,
-observed mismatching version and accounting. Diagnostic class names are bounded
-to 256 bytes with an explicit truncation flag; source catalog names remain exact.
+The standard registry tries an exact decoder first. For an unfamiliar
+class it can build a decoder from StreamerInfo when every member has a
+supported conventional layout. The [example class](../../../tests/fixtures/conventional_records/README.md)
+`RunEvent` inherits `RunBase` and contains a `HitPoint`. All three use
+the generic decoder.
 
-The physics profile is the producer-backed bootstrap catalog and
-counted object framing documented in the [physics corpus](../../../tests/fixtures/physics/README.md).
-The standalone physics corpus covers ordinary objectwise records. An unrelated
-key remains discoverable even when its object is unsupported.
+```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/conventional_records/records.root");
+# let file = froot::open(path)?;
+# let keys = file.key_catalog();
+use froot::{DecoderInterpretation, DecoderRegistry};
+
+let key = keys.key_latest(b"record")?.ok_or("missing record")?;
+let plan = file.prepare_object(&key, &DecoderRegistry::standard())?;
+assert_eq!(plan.interpretation(), DecoderInterpretation::Conventional);
+
+let value = file.load_object(&plan)?;
+let event = value.record();
+let field = event.field_named(b"point")?.ok_or("missing point")?;
+let point = event.record(&field)?;
+let x = point.field_named(b"x")?.ok_or("missing x")?;
+println!("x = {}", point.f64(&x)?);
+# assert_eq!(point.f64(&x)?, 3.25);
+# Ok(())
+# }
+```
+
+The conventional decoder handles up to 64 direct members per class. It
+recognizes `int`, `unsigned int`, `double`, supported primitive vectors,
+persisted bases and embedded records with an unambiguous catalog version.
+It checks versions again when reading the data. Recognizing a declaration
+in the catalog alone doesn't guarantee a decoder for its bytes.
+
+**Custom streamers can differ from the dictionary.** Use
+`require_registration` for classes that need a custom decoder. To limit
+which conventional layouts froot infers, set `MetadataPolicy::Strict` and
+use `approve_conventional` for each unfamiliar class, including children.
+Approval requires the class name, version and checksum. Built-in and
+custom-only classes still require a matching decoder.
+
+### Register a decoder
+
+`DecoderRegistry::register` rejects an existing class and version unless
+you specify `RegistrationPolicy::Replace`. Prepare child decoders with
+`prepare_child` before loading. Later registry changes leave existing plans
+intact. Each nested object and base must match its own version.
+
+Implement `DecoderFactory` and return a `PreparedDecoder` through
+`DecodeRequest::finish`. It checks the output schema's owner and reserves
+space for the plan. Read bounded input and dispatch children through
+`DecodeContext`. Use `Schema::record` and `RecordBuilder` to describe and
+fill the result. The builder checks field names, types and completeness.
+Every declared frame must be consumed before the record is returned.
+If decoding fails, previously loaded records stay valid.
+
+The file budget covers catalogs, schemas, plans, buffers and loaded values.
+Reserve extra storage through the request's budget and temporary workspace
+through the context. froot cannot track the registry's own storage or
+allocations made independently by custom code. After a memory limit error,
+release retained data or raise the limit before retrying.
+
+`object_context()` reports the class, version, checksum, key, stage, memory
+usage and any unexpected version. Diagnostic class names have a 256-byte
+limit and a truncation flag. The source catalog keeps the complete names.
 
 ## Read physics objects from a TTree
 
-Unsplit physics event fields also use retained `EventBatch` values and the
-same class plans and Record views as standalone loading:
+For a few entries, use `row.record("p4")?`. To read the energy of every
+entry as a slice, prepare the object branch once and borrow the `fE` column
+from each batch.
 
 ```rust
-use froot::{DecoderRegistry, ReadOptions, RootFile};
-use froot::io::MemorySource;
-
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics_events/events.root"));
-let file = RootFile::from_source(MemorySource::new(bytes.as_slice()), ReadOptions::with_budget(200_000)?)?;
-let keys = file.key_catalog();
-let tree = file.open_tree(&keys.key_latest(b"events")?.unwrap())?;
-let discovered = tree.schema().field_named(b"p4")?.unwrap();
-let plan = tree.prepare_with_registry(&discovered, &DecoderRegistry::standard())?;
-let field = plan.field().clone();
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics_events/events.root");
+let file = froot::open(path)?;
+let tree = file.tree("events")?;
+let p4 = tree.schema().field_named(b"p4")?.ok_or("missing p4")?;
+let plan = tree.prepare(&p4)?;
 let mut reader = plan.reader(0..tree.entries(), 6, 10_000)?;
-let batch = reader.try_next_batch()?.unwrap();
-let columns = batch.column(&field)?.as_record()?;
-let energy = columns.field_named(b"fE")?.unwrap();
-assert_eq!(columns.column(&energy)?.as_f64()?, &[10.5, 11.5, 12.5, 13.5, 14.5, 15.5]);
-let value = batch.row(0)?.record(&field)?;
-assert_eq!(value.f64(&energy)?, 10.5);
+for batch in reader.batches() {
+    let batch = batch?;
+    let columns = batch.column(plan.field())?.as_record()?;
+    let energy = columns.field_named(b"fE")?.ok_or("missing energy")?;
+    let values = columns.column(&energy)?.as_f64()?;
+    println!("{values:?}");
+#   let first = batch.row(0)?.record(plan.field())?;
+#   assert_eq!(first.f64(&energy)?, values[0]);
+#   if batch.entry_range().start == 0 {
+#       assert_eq!(values, &[10.5, 11.5, 12.5, 13.5, 14.5, 15.5]);
+#   }
+}
 # Ok(())
 # }
 ```
 
-`prepare` uses the standard registry; `prepare_with_registry` permits explicit
-external configuration and freezes the selected class/child plans. The returned
-`field()` and `schema()` describe the selected logical output. For physics this
-is a new checked Record schema; a discovery handle cannot be used as its output
-handle. `source_field()` retains the original tree-field metadata separately,
-and `source_class()` exposes the actual class/catalog evidence. Preparation does
-not grant support to an unrelated class because it has a known structural shape.
+`prepare` uses the standard registry. Use `prepare_with_registry` for custom
+decoders. Read output through `plan.field()`. The original branch handle
+belongs to the discovery schema. `source_field()` and `source_class()`
+preserve the original metadata. Row access, typed mappings and slices
+share the decoded columns. A retained batch keeps its metadata and columns
+without holding whole basket buffers or allocating one physics object per row.
 
-`Column::as_record()` returns `RecordColumns`, which navigate checked child
-handles. Primitive children expose native `as_f64`, `as_u32` or `as_i32` slices;
-row `record()` access and manual `ValueMapping` views borrow those same columns.
-Nested bases and member scopes remain explicit. Retaining a batch keeps compact
-native columns and source metadata, without retaining basket payload buffers.
-There is no per-event owned physics-object allocation. Construction bitmaps are
-admitted temporary workspace and are released before publication. Clones share
-one charge and all view access remains free of source I/O.
+The [physics event fixtures](../../../tests/fixtures/physics_events/README.md)
+use unsplit `TBranchObject` v1 and `TLeafObject` v4, virtual-class prefixes
+and `TBasket` v2 or v3 offset tables. The decoder checks entry boundaries,
+class prefixes, byte counts and nested versions. Reference maps reset for
+each entry. This layout excludes general object graphs, persistent `TRef`,
+runtime substitutions of derived classes and null sentinels. The catalog
+can retain pointer declarations, STL metadata and schema-evolution rules.
+froot never executes those rules.
 
-The producer-backed event profile is unsplit `TBranchObject` 1 / `TLeafObject` 4
-with virtual-class prefixes and TBasket 2 or 3 offset tables. Each entry
-is bounded by validated offsets, then its class prefix, outer count and every
-nested/base selector are checked independently. The source buffer map resets
-per entry when used; baskets and requested batches do not establish reference
-identity. This slice admits no object-reference graph, persistent TRef, runtime
-derived-class substitution or null-object sentinel. Unsupported required
-selectors/layouts stop the reader without codec retry or event skipping. A
-failed batch is discarded; previously published batches remain immutable.
-
-Record event/byte targets use decoded native row widths, independently of the
-hard owner budget. Required complete baskets, metadata, columns, temporary
-validation storage and codec workspace must coexist under that same budget.
-Resource pressure can reduce a candidate batch to one complete event. Explicit
-retry preserves the next unpublished entry; other failures terminate that reader.
-Errors include tree-key/physical-field/attempted-entry context and available class
-interpretation; an entry decode failure reports its exact entry range. Incomplete
-custom output is rejected before later entries are decoded.
-
-The TTree class catalog also retains the admitted standard pointer/STL metadata
-declarations and raw ROOT schema-evolution rule strings needed by these files.
-Those declarations do not enable their payload codecs. Schema rules are never
-executed and never silently change the logical output. The
-[physics event corpus](../../../tests/fixtures/physics_events/README.md) records exact
-framing, producer expectations, traceable mutations and exclusions for the
-unsplit objectwise event profile.
+The batch byte target uses decoded row widths. Complete baskets, metadata,
+columns, validation buffers and codec workspace must also fit the file
+budget. Under pressure the reader can reduce the batch to one event. A
+memory limit error leaves the next entry available for retry. Other errors
+stop the reader without skipping entries. The error identifies the key,
+branch, entry range and available class information. Failed batches leave
+previously returned values intact.
 
 ## Read TTree UserInfo
 
@@ -441,28 +463,13 @@ handwritten class whose two versions share a checksum but use different field
 orders. Each direction uses checked child dispatch and declares workspace
 through the context. Public codec traits support sequential `Rc` state.
 
-The standard decoder also prepares ordinary counted records from StreamerInfo.
-It supports scalar i32, u32 and f64 members, persisted bases, and embedded
-object records whose catalog version is unambiguous. Runtime frames must
-match the prepared versions. Exact decoder registrations take precedence.
-Known built-in decoder families and custom-only families require exact registrations.
-`MetadataPolicy::Strict` requires `approve_conventional` with the exact class,
-version and checksum for every unfamiliar conventional class in the plan.
-`interpretation()` reports how an object or event field was prepared.
-
-Automatic decoding assumes the payload follows the conventional layout
-described by StreamerInfo. A custom streamer can violate that premise even
-with plausible dictionary metadata. Use strict mode or register the class
-as custom-only when its on-file encoding is uncertain.
-
-For conventional output, `EncoderRegistry::register_conventional` accepts
-the target class declarations and exact embedded child versions. One generic
-plan writes bases and members in declaration order. The admitted writer profile
-allows up to two direct base or embedded child plans per class. The target registry
-resolves all child plans before bootstrap and keeps their declarations for
-finalization. The
+For [conventional records](#classes-described-by-streamerinfo), use
+`EncoderRegistry::register_conventional` with the target class declarations
+and exact versions of embedded children. The writer resolves children before
+writing the file, then writes bases and members in declaration order. Each
+class can have up to two direct child plans, including bases. The
 [conventional record fixture](../../../tests/fixtures/conventional_records/README.md)
-qualifies standalone objects and unsplit TTree events with ROOT.
+tests standalone objects and unsplit TTree events against ROOT.
 
 ## Select split physics members
 
@@ -485,7 +492,7 @@ names do not establish the layout. The
 actual branch hierarchy and basket indexes verified by ROOT.
 
 The [physics output qualification](../../../tests/fixtures/physics_write/README.md)
-records the tested output transport. The [writing guide](../guide/writing.md#combine-datasets-and-directories)
+records the tested output transport. The [writer reference](writer-options.md#combine-datasets-and-directories)
 covers coordinated output and path publication.
 
 ## Encode objectwise TClonesArray

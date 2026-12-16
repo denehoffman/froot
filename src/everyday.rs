@@ -14,7 +14,10 @@ pub(crate) fn named_field(schema: &Schema, name: &[u8]) -> Result<FieldHandle, E
     })
 }
 
-/// A row retaining its decoded batch. It can outlive the reader and file.
+/// One entry in a TTree or RNTuple scan.
+///
+/// A row keeps its whole batch alive, even after the file closes. To keep
+/// only a few numbers, copy them out with [`get`](Self::get).
 pub struct ScanRow {
     batch: EventBatch,
     index: usize,
@@ -26,7 +29,10 @@ impl ScanRow {
         self.batch.entry_range().start + self.index as u64
     }
 
-    /// Read a selected scalar by its literal stored name.
+    /// Read a scalar by name. `T` must match the stored type exactly.
+    ///
+    /// For example, `row.get::<i32>("run")?` reads a signed 32-bit run number.
+    /// A missing field or a different type returns an error.
     #[inline]
     pub fn get<T: Scalar>(&self, name: impl AsRef<[u8]>) -> Result<T, Error> {
         let field = named_field(self.batch.schema(), name.as_ref())?;
@@ -44,7 +50,7 @@ impl ScanRow {
         self.batch.schema()
     }
 
-    /// Borrow the checked structural view of this row.
+    /// Borrow this entry as an [`EventRow`](crate::EventRow) to access fields by handle.
     pub fn view(&self) -> crate::EventRow<'_> {
         self.batch.row(self.index).expect("validated scan row")
     }
@@ -120,7 +126,7 @@ where
 {
 }
 
-/// An owned batch of one native branch or field.
+/// Values from one scalar branch or field, with their original entry range.
 pub struct ScalarBatch<T> {
     owner: EventBatch,
     values: *const [T],
@@ -135,7 +141,7 @@ impl<T: Scalar> ScalarBatch<T> {
         })
     }
 
-    /// The exact typed values in this batch.
+    /// Borrow all values in entry order.
     pub fn as_slice(&self) -> &[T] {
         // SAFETY: construction checks the slice type. The immutable allocation
         // behind the slice remains in the retained EventBatch for this borrow.

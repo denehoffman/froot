@@ -143,8 +143,11 @@ pub struct PathAborted {
     pub staging_path: Option<PathBuf>,
 }
 
-/// Writes to an exclusively created sibling staging file. Explicit
-/// finish finalizes the file before publishing it at the target pathname.
+/// Writes a ROOT file to a temporary file beside its destination.
+///
+/// Call [`finish`](Self::finish) to publish the file. Dropping an unfinished
+/// writer attempts to remove the temporary file. Use [`abort`](Self::abort)
+/// to receive cleanup errors.
 pub struct PathWriter {
     writer: MultiFileWriter<StagingFile>,
     staging: Staging,
@@ -153,8 +156,11 @@ pub struct PathWriter {
     durability: Durability,
 }
 
-/// Stage a new ROOT file with automatic memory limits and default no-clobber
-/// publication. Call [`PathWriter::finish`] to publish it.
+/// Create a local ROOT file with automatic memory limits and raw storage.
+///
+/// Call [`PathWriter::finish`] to publish it. If the destination already exists
+/// at publication time, the existing file stays intact. To choose compression
+/// or allow replacement, use [`PathWriter::create`].
 pub fn create(path: impl AsRef<Path>) -> Result<PathWriter, PathWriteError> {
     PathWriter::create(
         path,
@@ -266,20 +272,21 @@ impl<'a> WritableDirectory<'a> {
     }
 }
 
-/// A declared TTree receiving rows or scalar columns. The file writer owns publication.
+/// Write rows or columns to one TTree. Finish the file with [`PathWriter::finish`].
 pub struct TreeSkim<'a> {
     writer: &'a mut PathWriter,
     dataset: DatasetHandle,
 }
 
-/// A declared RNTuple receiving selected rows. Publication belongs to the file.
+/// Write rows to one RNTuple. Finish the file with [`PathWriter::finish`].
 pub struct RNTupleSkim<'a> {
     writer: &'a mut PathWriter,
     dataset: RNTupleHandle,
 }
 
 impl RNTupleSkim<'_> {
-    /// Append one complete row with the declared field names and shapes.
+    /// Append a complete row. Fields can arrive in a different order if their
+    /// names, types and shapes match the declared schema.
     pub fn append(&mut self, row: &crate::ScanRow) -> Result<(), WriteError> {
         self.writer.writer.append_rntuple_row(&self.dataset, row)
     }
@@ -312,7 +319,8 @@ impl TreeSkim<'_> {
         )
     }
 
-    /// Append one complete row. Its stored names, types and shapes must match.
+    /// Append a complete row. Branches can arrive in a different order if their
+    /// names, types and shapes match the declared schema.
     pub fn append(&mut self, row: &crate::ScanRow) -> Result<(), WriteError> {
         self.writer.writer.append_tree_row(&self.dataset, row)
     }
@@ -360,7 +368,8 @@ impl PathWriter {
         })
     }
 
-    /// Declare a new RNTuple from the main-entry schema of a readable source.
+    /// Create an RNTuple from the source's main fields. Linked attributes
+    /// need a separate entry mapping when filtering rows.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -399,11 +408,12 @@ impl PathWriter {
         })
     }
 
-    /// Declare a TTree from the complete schema of a readable source.
+    /// Create a TTree from an input tree or selection.
     ///
-    /// Append accepted rows with [`TreeSkim::append`]. Scalar branches, fixed
-    /// primitive arrays, and primitive arrays with stored i32 or u32 counters can
-    /// use this writer. Finish the file after the last accepted row.
+    /// Append whole rows with [`TreeSkim::append`]. The schema can include scalars,
+    /// fixed and counted arrays, and supported unsplit object branches. Declare
+    /// counters before their arrays. Copy metadata separately with
+    /// [`TreeSkim::copy_user_info`].
     ///
     /// ```no_run
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -512,6 +522,8 @@ impl PathWriter {
             dataset,
         })
     }
+
+    /// Start a new file using the supplied write and publication options.
     pub fn create(
         path: impl AsRef<Path>,
         options: impl Into<PathWriteOptions>,
@@ -879,8 +891,7 @@ impl PathWriter {
         self.writer.write_string(object, value)
     }
 
-    /// Flush staged data while leaving the writer open.
-    /// Flush one staged tree's pending basket and release its payload storage.
+    /// Write one tree's pending basket and release its buffer. The file stays open.
     pub fn flush_tree(&mut self, dataset: &DatasetHandle) -> Result<(), WriteError> {
         self.writer.flush_tree(dataset)
     }
@@ -890,10 +901,15 @@ impl PathWriter {
         self.writer.flush_object(object)
     }
 
+    /// Flush pending data without publishing the file.
     pub fn flush(&mut self) -> Result<(), WriteError> {
         self.writer.flush()
     }
 
+    /// Complete the ROOT file and publish it at the requested path.
+    ///
+    /// If a directory sync fails after publication, the file is already visible.
+    /// Check the error's progress before retrying.
     pub fn finish(mut self) -> Result<PathFinished, PathWriteError> {
         let mut file = self.writer.finish().map_err(|failure| {
             terminal_error(
@@ -957,6 +973,7 @@ impl PathWriter {
         })
     }
 
+    /// Abandon the file and report any error cleaning up the temporary path.
     pub fn abort(mut self) -> Result<PathAborted, PathWriteError> {
         let abandoned = self.writer.abort().map_err(|failure| {
             terminal_error(

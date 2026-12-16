@@ -318,7 +318,7 @@ impl<S: ByteSource> RNTuple<'_, S> {
         self.entries
     }
 
-    /// Top-level fields and their currently supported logical shapes.
+    /// Top-level fields, including those whose shape is unknown.
     pub fn schema(&self) -> &Schema {
         &self.read_schema.schema
     }

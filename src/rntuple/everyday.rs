@@ -15,7 +15,10 @@ use crate::{
 use std::{iter::FusedIterator, marker::PhantomData, ops::Deref, rc::Rc};
 
 impl<'a, S: ByteSource> RNTuple<'a, S> {
-    /// Prepare all fields and iterate over aligned rows in entry order.
+    /// Read all fields one row at a time, in entry order.
+    ///
+    /// Use [`select`](Self::select) first to skip unused or unsupported fields.
+    /// Each row keeps its batch alive.
     ///
     /// ```
     /// # fn main() -> Result<(), froot::Error> {
@@ -33,7 +36,7 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
         Ok(Rows::new(self.batches()?))
     }
 
-    /// Prepare all fields and iterate over aligned batches in entry order.
+    /// Read all fields in batches. Each field covers the same entries within a batch.
     pub fn batches(&self) -> Result<RNTupleBatches<'_, 'a, S>, Error> {
         if self.schema().is_empty() {
             return Ok(RNTupleBatches {
@@ -63,7 +66,10 @@ impl<'a, S: ByteSource> RNTuple<'a, S> {
         )
     }
 
-    /// Prepare one native scalar field for iteration by entry or by batch.
+    /// Read one scalar field as values or batches.
+    ///
+    /// `T` must match the stored type. Iterate directly for individual values
+    /// or call `batches()` to borrow slices.
     pub fn field<T: Scalar>(
         &self,
         name: impl AsRef<[u8]>,
