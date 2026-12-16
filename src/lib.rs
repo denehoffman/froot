@@ -23,6 +23,7 @@
 //! | --- | --- |
 //! | Iterate or skim events | [`tree`] for branches and UserInfo, [`rntuple`] for fields and attributes |
 //! | Browse keys or read histograms, profiles and graphs | [`Directory`] and [`objects`] |
+//! | Read a C++ object by member name | [`RootFile::record`] and [`RecordView::get`] |
 //! | Create a file or choose durability | [`writing`] |
 //! | Inspect types or build batches | [`schema`] |
 //! | Use application-specific Rust types | [`mapping`] |

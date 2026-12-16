@@ -263,3 +263,52 @@ fn conventional_writer_keeps_nested_declarations_and_cross_basket_values() {
         check(records.row(row).unwrap(), 4 + row as i32);
     }
 }
+
+#[test]
+fn read_record_members_by_literal_name_or_nested_path() -> Result<(), froot::Error> {
+    let file = source();
+    let event = file.record("record")?;
+    assert_eq!(event.source_class().name(), b"RunEvent");
+    assert_eq!(event.get::<i32>("ordinal")?, 2);
+    assert_eq!(event.get::<f64>(["point", "x"])?, 3.25);
+    assert_eq!(event.get::<i32>(["RunBase", "run"])?, 97);
+    assert_eq!(event.get::<u32>(["RunBase", "TObject", "fUniqueID"])?, 703);
+    assert!(event.get::<u32>("ordinal").is_err());
+    assert!(event.get::<i32>("point").is_err());
+    assert!(event.get::<f64>(["energy", "x"]).is_err());
+    assert!(event.get::<i32>([] as [&str; 0]).is_err());
+    let missing = event.get::<f64>("point.x").unwrap_err();
+    assert_eq!(missing.field_name(), Some(b"point.x".as_slice()));
+    let dir = file.root_directory();
+    let key = dir.key_exact(b"record", 1)?.unwrap();
+    let other = source();
+    assert_eq!(
+        other.record_at(&key).err().unwrap().kind,
+        ErrorKind::InvalidHandle
+    );
+    let copy = dir.record_at(&key)?;
+    let field = String::from("ordinal");
+    assert_eq!(copy.get::<i32>(&field)?, 2);
+    assert!(copy.array("ordinal").is_err());
+    assert_eq!(copy.get::<f64>([b"point".as_slice(), b"x"])?, 3.25);
+
+    let mut registry = DecoderRegistry::standard();
+    registry.set_metadata_policy(MetadataPolicy::Strict);
+    assert_eq!(
+        file.record_with_registry("record", &registry)
+            .err()
+            .unwrap()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    let tree = file.tree("events")?;
+    for (index, row) in tree.rows()?.enumerate() {
+        let row = row?;
+        let record = row.record("record")?;
+        assert_eq!(record.get::<f64>(["point", "x"])?, index as f64 + 0.25);
+        assert_eq!(record.get::<i32>(b"ordinal")?, index as i32 * 13 - 37);
+    }
+    drop(file);
+    assert_eq!(event.get::<f64>("energy")?.to_bits(), (-0.0f64).to_bits());
+    Ok(())
+}

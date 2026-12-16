@@ -1,5 +1,6 @@
 //! ROOT class dictionaries and prepared decoders and encoders.
 //!
+//! To inspect a stored object, start with [`RootFile::record`](crate::RootFile::record).
 //! Use [`DecoderRegistry::standard`] or [`EncoderRegistry::standard`] for
 //! built-in classes. Register custom factories before preparing a read or
 //! write. Use [`mapping`](crate::mapping) for a Rust view of a known layout.

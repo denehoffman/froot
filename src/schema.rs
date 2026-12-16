@@ -9,8 +9,8 @@ pub use crate::batch::{
 };
 pub use crate::primitive::{FieldValues, PrimitiveSlice, ScalarValue};
 pub use crate::value::{
-    BytesColumns, ChoiceColumns, ChoiceValue, OptionalColumns, RecordBuilder, RecordColumns,
-    RecordView, SequenceBuilder, SequenceColumns, SequenceView,
+    BytesColumns, ChoiceColumns, ChoiceValue, MemberPath, OptionalColumns, RecordBuilder,
+    RecordColumns, RecordView, SequenceBuilder, SequenceColumns, SequenceView,
 };
 
 use crate::resources::BudgetArray;

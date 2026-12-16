@@ -7,6 +7,8 @@ use crate::{
 use std::rc::Rc;
 pub(crate) mod choice;
 mod concatenate;
+mod path;
+pub use path::MemberPath;
 pub(crate) mod variable;
 pub use choice::{ChoiceColumns, ChoiceValue};
 use variable::VariableColumns;

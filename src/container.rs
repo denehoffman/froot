@@ -376,6 +376,39 @@ impl<S: ByteSource> RootFile<S> {
         self.root_directory().directory(name)
     }
 
+    /// Read the latest cycle of a standalone record using the standard decoders.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), froot::Error> {
+    /// # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/conventional_records/records.root");
+    /// let file = froot::open(path)?;
+    /// let event = file.record("record")?;
+    /// let energy = event.get::<f64>("energy")?;
+    /// let x = event.get::<f64>(["point", "x"])?;
+    /// # assert_eq!(x, 3.25);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// For classes with custom streamers use [`record_with_registry`](Self::record_with_registry).
+    pub fn record(&self, name: impl AsRef<[u8]>) -> Result<crate::LoadedObject, Error> {
+        self.root_directory().record(name)
+    }
+
+    /// Read a specific cycle of a record at the file root.
+    pub fn record_at(&self, key: &KeyDescriptor<'_>) -> Result<crate::LoadedObject, Error> {
+        self.root_directory().record_at(key)
+    }
+
+    /// Read a record using custom decoders or a stricter metadata policy.
+    pub fn record_with_registry(
+        &self,
+        name: impl AsRef<[u8]>,
+        registry: &crate::DecoderRegistry,
+    ) -> Result<crate::LoadedObject, Error> {
+        self.root_directory().record_with_registry(name, registry)
+    }
+
     /// Read a named object from the root directory's latest key cycle.
     pub fn object<T: crate::NamedObject>(&self, name: impl AsRef<[u8]>) -> Result<T, Error> {
         self.root_directory().object(name)
@@ -495,6 +528,26 @@ impl<'a, S: ByteSource> Directory<'a, S> {
         class: &[u8],
     ) -> Result<BudgetBuffer, Error> {
         self.file.payload_in(key, class, self.offset)
+    }
+
+    /// Read a record by its literal key name, choosing the latest cycle.
+    pub fn record(&self, name: impl AsRef<[u8]>) -> Result<crate::LoadedObject, Error> {
+        self.record_at(&self.require_key(name.as_ref())?)
+    }
+
+    /// Read a specific cycle with the standard decoders.
+    pub fn record_at(&self, key: &KeyDescriptor<'_>) -> Result<crate::LoadedObject, Error> {
+        self.load_object(&self.prepare_object(key, &crate::DecoderRegistry::standard())?)
+    }
+
+    /// Read a record using custom decoders or a stricter metadata policy.
+    pub fn record_with_registry(
+        &self,
+        name: impl AsRef<[u8]>,
+        registry: &crate::DecoderRegistry,
+    ) -> Result<crate::LoadedObject, Error> {
+        let key = self.require_key(name.as_ref())?;
+        self.load_object(&self.prepare_object(&key, registry)?)
     }
 
     /// Prepare a standalone object stored in this directory.

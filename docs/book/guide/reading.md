@@ -22,8 +22,8 @@ for key in file.keys() {
 ## Open a directory
 
 Each call to `directory` opens one level. A slash or semicolon in a name is
-literal. Once inside, use the same `keys`, `tree`, `rntuple` and `object`
-methods you would use at the file root.
+literal. Once inside, use the same `keys`, `tree`, `rntuple`, `object` and
+`record` methods you would use at the file root.
 
 ```rust
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -67,6 +67,36 @@ Use `TObjString` for text, `TNamed` for a name and title, or
 [histograms, profiles and graphs](histograms.md) for bin contents and
 uncertainties, or the [named object reference](../reference/objects.md)
 for the supported class versions.
+
+## Read members of a C++ object
+
+A record lets you inspect a stored object without defining a Rust struct.
+Here `RunEvent` appears both as a standalone key and as a branch in
+`events`. The same path reads the `x` coordinate from either one.
+
+```rust
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/conventional_records/records.root");
+let file = froot::open(path)?;
+let event = file.record("record")?;
+let x = event.get::<f64>(["point", "x"])?;
+# assert_eq!(x, 3.25);
+let tree = file.tree("events")?;
+for row in tree.rows()? {
+    let row = row?;
+    let event = row.record("record")?;
+    let energy = event.get::<f64>("energy")?;
+    let x = event.get::<f64>(["point", "x"])?;
+    println!("{x} {energy}");
+}
+# Ok(())
+# }
+```
+
+Each name is literal. `"point.x"` looks for one member containing a dot.
+Use `["point", "x"]` for two levels. The Rust type must match the stored
+type. See [class dictionaries and custom streamers](../reference/objects.md#classes-described-by-streamerinfo)
+for the layouts froot can read automatically.
 
 ## Inspect a TTree before reading it
 

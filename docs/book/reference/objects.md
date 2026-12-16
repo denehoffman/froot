@@ -93,35 +93,29 @@ Graph function lists must be empty or absent.
 ## Read standalone objects
 
 A [typed object](#typed-named-objects) such as `TH1D` has a dedicated
-Rust API. To inspect a class as a record, look up its key, prepare the
-decoder and load the values. Here the `p4` key holds a `TLorentzVector` v4.
-Its `fP` member holds a `TVector3` v3.
+Rust API. Use `record` to inspect individual members of a stored class.
+Here `p4` holds a `TLorentzVector` v4. Its `fP` member holds a `TVector3` v3.
 
 ```rust
-use froot::DecoderRegistry;
-
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# fn main() -> Result<(), froot::Error> {
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics/physics.root");
 let file = froot::open(path)?;
-let keys = file.key_catalog();
-let key = keys.key_latest(b"p4")?.ok_or("missing p4")?;
-let plan = file.prepare_object(&key, &DecoderRegistry::standard())?;
-# assert_eq!(plan.source_class().version(), 4);
-# assert_eq!(plan.source_class().checksum(), Some(0xe3dec1a1));
-let value = file.load_object(&plan)?;
-# drop(plan);
+let p4 = file.record("p4")?;
+# assert_eq!(p4.source_class().version(), 4);
+# assert_eq!(p4.source_class().checksum(), Some(0xe3dec1a1));
 # drop(file);
-let record = value.record();
-let energy = record.field_named(b"fE")?.ok_or("missing energy")?;
-let momentum = record.field_named(b"fP")?.ok_or("missing momentum")?;
-let p = record.record(&momentum)?;
-let x = p.field_named(b"fX")?.ok_or("missing X component")?;
-println!("E = {}, px = {}", record.f64(&energy)?, p.f64(&x)?);
-# assert_eq!(record.f64(&energy)?, 10.5);
-# assert_eq!(p.f64(&x)?, 1.25);
+let energy = p4.get::<f64>("fE")?;
+let px = p4.get::<f64>(["fP", "fX"])?;
+println!("E = {energy}, px = {px}");
+# assert_eq!(energy, 10.5);
+# assert_eq!(px, 1.25);
 # Ok(())
 # }
 ```
+
+`record` reads the latest key cycle. Pass a key to `record_at` to choose
+the cycle, or a name and a decoder registry to `record_with_registry` to
+control class interpretation. All three work in a directory too.
 
 `SourceCatalog` describes the stored classes, versions, checksums and member
 declarations. `Schema` describes the decoded fields. Bases such as `TObject`
@@ -155,12 +149,9 @@ let plan = file.prepare_object(&key, &DecoderRegistry::standard())?;
 assert_eq!(plan.interpretation(), DecoderInterpretation::Conventional);
 
 let value = file.load_object(&plan)?;
-let event = value.record();
-let field = event.field_named(b"point")?.ok_or("missing point")?;
-let point = event.record(&field)?;
-let x = point.field_named(b"x")?.ok_or("missing x")?;
-println!("x = {}", point.f64(&x)?);
-# assert_eq!(point.f64(&x)?, 3.25);
+let x = value.get::<f64>(["point", "x"])?;
+println!("x = {x}");
+# assert_eq!(x, 3.25);
 # Ok(())
 # }
 ```
@@ -404,28 +395,27 @@ this profile. See the [split clones corpus](../../../tests/fixtures/clones_split
 
 ## Encode physics, custom, and conventional classes
 
-Physics writing uses an independent `EncoderRegistry`, with exact declared
-TLorentzVector 4, TVector3 3 and TObject 1 targets. Decoder registrations confer
-no write capability. Each prepared encoder exposes its logical input schema,
-class/version/checksum, base/member child targets, transport capabilities and
-maximum encoded capacity. The delivered writer transport is objectwise;
-memberwise and split requests fail before output bootstrap.
+Use `EncodeTarget` to choose the class and its stored version. The
+standard physics encoders write `TLorentzVector` v4, `TVector3` v3 and
+`TObject` v1. The registry checks each class and embedded target before
+writing the header. Physics output supports objectwise streaming only.
 
 ```rust
-use froot::{DecoderRegistry, EncodeTarget, EncoderRegistry, FileWriter,
-    ReadOptions, RootFile, WriteOptions};
-use froot::io::MemorySource;
+use froot::{EncodeTarget, EncoderRegistry, FileWriter, WriteOptions};
 use std::io::Cursor;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let input = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics/physics.root"));
-let source = RootFile::from_source(MemorySource::new(input.as_slice()), ReadOptions::with_budget(200_000)?)?;
-let keys = source.key_catalog();
-let read = source.prepare_object(&keys.key_latest(b"p4")?.unwrap(), &DecoderRegistry::standard())?;
-let value = source.load_object(&read)?;
-let mut writer = FileWriter::new_object(Cursor::new(Vec::new()), b"momentum",
-    EncodeTarget::objectwise(b"TLorentzVector", 4), &EncoderRegistry::standard(),
-    WriteOptions::new(200_000, 7)?).map_err(|failure| failure.error)?;
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/physics/physics.root");
+let file = froot::open(path)?;
+let value = file.record("p4")?;
+let target = EncodeTarget::objectwise(b"TLorentzVector", 4);
+let mut writer = FileWriter::new_object(
+    Cursor::new(Vec::new()),
+    b"momentum",
+    target,
+    &EncoderRegistry::standard(),
+    WriteOptions::new(200_000, 7)?,
+).map_err(|failure| failure.error)?;
 writer.write_object(value.record())?;
 let output = writer.finish().map_err(|failure| failure.error)?;
 assert_eq!(output.entries, 1);
@@ -433,14 +423,13 @@ assert_eq!(output.entries, 1);
 # }
 ```
 
-`new_record_tree(destination, tree, field, target, registry, options)` declares
-one unsplit object field. `append_records` takes compatible `RecordColumns`
-from retained batches; it encodes values explicitly rather than treating Rust
-struct memory as a ROOT layout. Input schema mismatch and admission refusal are
-recoverable preflight errors. Once encoding starts, a codec or destination error
-makes the writer terminal `Failed`, preserving accepted-entry progress and
-returning the original destination through finish/abort. A standalone target
-accepts exactly one `write_object` call; an empty declared TTree is valid.
+Use `new_record_tree` for a single unsplit object branch. Pass
+`RecordColumns` from a retained batch to `append_records`. The encoder
+writes each field in ROOT order. You can retry after a schema mismatch or
+a memory budget refusal during preflight. If encoding or destination I/O
+fails, the writer enters `Failed`. Use `finish` or `abort` to recover the
+destination and check how many entries it accepted. A standalone object
+requires exactly one `write_object` call. A TTree can be empty.
 
 External `EncoderFactory`/`EncoderPlan` implementations can independently
 replace admitted class encoders, including sequential implementations. Factory
