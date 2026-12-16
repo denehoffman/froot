@@ -65,7 +65,7 @@ impl<S: ByteSource> RootFile<S> {
         let release = if wide { version - 1_000_000 } else { version };
         // The producer release is a container boundary. Embedded classes
         // carry their own versions and must qualify independently.
-        if !matches!(release, 53_400..=53_438 | 60_000..=64_004) {
+        if !matches!(release, 40_000 | 52_302..=53_438 | 60_000..=64_004) {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "unsupported ROOT file version",
@@ -107,11 +107,11 @@ impl<S: ByteSource> RootFile<S> {
         // The bootstrap record is ROOT's TFile key, independent of user keys.
         read(&source, begin, &mut header[..40], "root TFile key")?;
         let mut bootstrap = Wire::new(&header[..40], begin, "root TFile key");
-        let numbers = parse_key_numbers(&mut bootstrap)?;
+        let numbers = parse_key_numbers(&mut bootstrap, false)?;
         if bootstrap.string()? != b"TFile"
             || numbers.offset != begin
             || numbers.parent_offset != 0
-            || u64::from(numbers.record_bytes) != name_bytes + 60
+            || u64::from(numbers.record_bytes) < name_bytes
             || u64::from(numbers.key_bytes) > name_bytes
             || numbers.object_bytes != numbers.record_bytes - u32::from(numbers.key_bytes)
         {
@@ -124,6 +124,16 @@ impl<S: ByteSource> RootFile<S> {
             &mut directory,
             "root directory header",
         )?;
+        // Before TDirectory acquired its UUID, the record ended after
+        // the three 32-bit or 64-bit file positions.
+        let length = match u16::from_be_bytes([directory[0], directory[1]]) {
+            1 => 30,
+            1001 => 42,
+            _ => 60,
+        };
+        if u64::from(numbers.record_bytes) != name_bytes + length {
+            return Err(bootstrap.bad("inconsistent root TFile record"));
+        }
         let mut wire = Wire::new(&directory, directory_offset, "root directory header");
         let directory = parse_directory(&mut wire)?;
         if u64::from(directory.name_bytes) != name_bytes
@@ -252,7 +262,8 @@ impl<S: ByteSource> RootFile<S> {
             "StreamerInfo record",
         )?;
         let mut wire = Wire::new(data.as_slice(), offset, "StreamerInfo key");
-        let key = parse_key(&mut wire)?;
+        // Geant4's ROOT 4 container writes cycle zero on this internal key.
+        let key = parse_key_header(&mut wire, self.version == 40_000)?;
         if key.offset != offset
             || key.parent_offset != self.root_offset
             || key.record_bytes as usize != len
@@ -514,6 +525,14 @@ impl<'a, S: ByteSource> Directory<'a, S> {
         self.file
             .check_cancelled("publishing named object", key.offset())?;
         Ok(value)
+    }
+
+    pub(crate) fn member_catalog(&self) -> Result<crate::SourceCatalog, Error> {
+        self.file.collection_catalog()
+    }
+
+    pub(crate) fn object_budget(&self) -> MemoryBudget {
+        self.file.memory_budget()
     }
 
     pub(crate) fn named_object_context(
@@ -993,6 +1012,13 @@ impl ExactSizeIterator for Keys<'_> {}
 impl std::iter::FusedIterator for Keys<'_> {}
 
 fn parse_key<'a>(wire: &mut Wire<'a>) -> Result<KeyDescriptor<'a>, Error> {
+    parse_key_header(wire, false)
+}
+
+fn parse_key_header<'a>(
+    wire: &mut Wire<'a>,
+    allow_zero_cycle: bool,
+) -> Result<KeyDescriptor<'a>, Error> {
     let start = wire.position;
     let KeyNumbers {
         record_bytes,
@@ -1002,7 +1028,7 @@ fn parse_key<'a>(wire: &mut Wire<'a>) -> Result<KeyDescriptor<'a>, Error> {
         kept,
         offset,
         parent_offset,
-    } = parse_key_numbers(wire)?;
+    } = parse_key_numbers(wire, allow_zero_cycle)?;
     let stop = start
         .checked_add(usize::from(key_bytes))
         .ok_or_else(|| wire.bad("key size overflow"))?;
@@ -1110,8 +1136,8 @@ struct DirectoryNumbers {
 
 fn parse_directory(wire: &mut Wire<'_>) -> Result<DirectoryNumbers, Error> {
     let wide = match wire.u16()? {
-        5 => false,
-        1005 => true,
+        1 | 5 => false,
+        1001 | 1005 => true,
         _ => {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -1138,12 +1164,12 @@ fn parse_directory(wire: &mut Wire<'_>) -> Result<DirectoryNumbers, Error> {
 
 pub(crate) const KEY_PARENT_LIMIT: u64 = 1 << 48;
 
-fn parse_key_numbers(wire: &mut Wire<'_>) -> Result<KeyNumbers, Error> {
+fn parse_key_numbers(wire: &mut Wire<'_>, allow_zero_cycle: bool) -> Result<KeyNumbers, Error> {
     let start = wire.position;
     let record_bytes = wire.u32()?;
     let wide = match wire.u16()? {
-        4 => false,
-        1004 => true,
+        2 | 4 => false,
+        1002 | 1004 => true,
         _ => {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -1176,7 +1202,7 @@ fn parse_key_numbers(wire: &mut Wire<'_>) -> Result<KeyNumbers, Error> {
         || key_bytes < if wide { 34 } else { 26 }
         || key_bytes > i16::MAX as u16
         || record_bytes < u32::from(key_bytes)
-        || cycle == 0
+        || (cycle == 0 && !allow_zero_cycle)
     {
         return Err(wire.bad("invalid key sizes or cycle"));
     }

@@ -1032,9 +1032,9 @@ impl EncoderFactory for crate::physics::ClassVersion {
                     plan,
                 )
             }
-            crate::physics::Layout::Vector3 | crate::physics::Layout::Lorentz => {
-                conventional::Conventional.prepare(request)
-            }
+            crate::physics::Layout::Vector2
+            | crate::physics::Layout::Vector3
+            | crate::physics::Layout::Lorentz => conventional::Conventional.prepare(request),
         }
     }
 }

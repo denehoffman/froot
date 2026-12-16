@@ -321,6 +321,7 @@ impl TargetRequest<'_> {
     fn key_class(&self) -> &[u8] {
         match self {
             Self::Record(request) if request.standalone => request.target.name,
+            Self::Skim(schema, _) => crate::ttree::TreeClass::from_schema(schema).name(),
             _ => b"TTree",
         }
     }
@@ -1225,8 +1226,9 @@ impl<W: Write + Seek> FileWriter<W> {
         }
     }
     fn key_class(&self) -> &[u8] {
-        match self.plan.record() {
-            Some(record) if record.standalone => record.encoder.target().name(),
+        match &self.plan {
+            Plan::Record(record) if record.standalone => record.encoder.target().name(),
+            Plan::Skim(skim) => skim.class.name(),
             _ => b"TTree",
         }
     }

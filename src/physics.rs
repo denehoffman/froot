@@ -8,6 +8,7 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layout {
     Object,
+    Vector2,
     Vector3,
     Lorentz,
 }
@@ -27,6 +28,13 @@ pub(crate) const OBJECT_V1: ClassVersion = ClassVersion {
     layout: Layout::Object,
 };
 
+pub(crate) const VECTOR2_V3: ClassVersion = ClassVersion {
+    name: b"TVector2",
+    version: 3,
+    checksum: 0x0089b7f4,
+    layout: Layout::Vector2,
+};
+
 pub(crate) const VECTOR3_V3: ClassVersion = ClassVersion {
     name: b"TVector3",
     version: 3,
@@ -42,13 +50,13 @@ pub(crate) const LORENTZ_V4: ClassVersion = ClassVersion {
 };
 
 // Reading one transport never implies support for a different transport or for writing.
-pub(crate) const OBJECTWISE: &[ClassVersion] = &[OBJECT_V1, VECTOR3_V3, LORENTZ_V4];
+pub(crate) const OBJECTWISE: &[ClassVersion] = &[OBJECT_V1, VECTOR2_V3, VECTOR3_V3, LORENTZ_V4];
 pub(crate) const MEMBERWISE: &[ClassVersion] = &[VECTOR3_V3, LORENTZ_V4];
-pub(crate) const WRITABLE: &[ClassVersion] = &[OBJECT_V1, VECTOR3_V3, LORENTZ_V4];
+pub(crate) const WRITABLE: &[ClassVersion] = &[OBJECT_V1, VECTOR2_V3, VECTOR3_V3, LORENTZ_V4];
 
 // TBranchObject supplies only a class name. Adding an explicit output version
 // must not silently change which version an unversioned branch writes.
-pub(crate) const BRANCH_DEFAULTS: &[ClassVersion] = &[VECTOR3_V3, LORENTZ_V4];
+pub(crate) const BRANCH_DEFAULTS: &[ClassVersion] = &[VECTOR2_V3, VECTOR3_V3, LORENTZ_V4];
 
 pub(crate) fn branch_default(name: &[u8]) -> Option<ClassVersion> {
     BRANCH_DEFAULTS
@@ -98,6 +106,7 @@ impl ClassVersion {
                 return Ok(());
             }
             Layout::Lorentz => &[b"fE"],
+            Layout::Vector2 => &[b"fX", b"fY"],
             Layout::Vector3 => &[b"fX", b"fY", b"fZ"],
         };
         if source.checksum() != Some(self.checksum) {

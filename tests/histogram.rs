@@ -25,10 +25,10 @@ fn reads_root_histogram_edges_flow_bins_errors_and_payload_names() {
     assert!(regular.has_uniform_bins());
     assert_eq!(regular.edges(), &[-2.0, -1.0, 0.0, 1.0, 2.0]);
     assert!(regular.sumw2().is_none());
-    assert_eq!(
-        plots.object::<TH1D>("with_function").err().unwrap().kind,
-        froot::ErrorKind::Unsupported
-    );
+    let attached = plots.object::<TH1D>("with_function").unwrap();
+    assert!(matches!(attached.functions().entries().next(),
+        Some((Some(froot::CollectionValue::TNamed { name, title, .. }), b""))
+        if name.as_bytes()==b"attached" && title.as_bytes()==b"unsupported list"));
 }
 
 fn check_spectra<S: froot::io::ByteSource>(plots: &froot::Directory<'_, S>, has_long: bool) {

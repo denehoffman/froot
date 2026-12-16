@@ -1,6 +1,5 @@
 use super::{BasketCache, BasketEntries, BatchReader, Error, ErrorKind, EventBatch, PrimitiveType};
 use super::{fixed, split};
-use crate::ScalarValue;
 use crate::io::ByteSource;
 use crate::primitive::PrimitiveColumn;
 use crate::resources::BudgetArray;
@@ -21,6 +20,7 @@ pub(super) struct CountedLeaf {
     pub counter_index: Option<usize>,
     pub kind: PrimitiveType,
     elements: usize,
+    encoding: crate::leaf::Encoding,
 }
 
 impl CountedLeaf {
@@ -31,6 +31,7 @@ impl CountedLeaf {
         kind: PrimitiveType,
         declared: usize,
         counter_position: usize,
+        encoding: crate::leaf::Encoding,
     ) -> Option<Self> {
         let suffix = title.strip_prefix(name)?.strip_prefix(b"[")?;
         let close = suffix.iter().position(|&byte| byte == b']')?;
@@ -48,6 +49,7 @@ impl CountedLeaf {
                 counter_index: None,
                 kind,
                 elements,
+                encoding,
             })
     }
 
@@ -91,7 +93,7 @@ pub(super) fn decode<S: ByteSource>(
     let budget = reader.file.memory_budget();
     let charge = EventBatch::reserve_control(&budget)?;
     let mut offsets = BudgetArray::filled(&budget, rows + 1, 0usize, metadata.key_offset)?;
-    let width = leaf.kind.width();
+    let width = leaf.encoding.width(leaf.kind.width());
     let stride = leaf.elements * width;
     let mut total = 0usize;
 
@@ -157,7 +159,7 @@ pub(super) fn decode<S: ByteSource>(
                 .chunks_exact(width)
                 .enumerate()
             {
-                let value = ScalarValue::from_wire(leaf.kind, raw).map_err(|error| {
+                let value = leaf.encoding.decode(leaf.kind, raw).map_err(|error| {
                     entry_error(
                         reader,
                         basket,

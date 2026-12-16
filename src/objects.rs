@@ -17,6 +17,16 @@
 //! [`TProfile2D`] or [`TProfile3D`] for weighted means. For ordered points
 //! use [`TGraph`], [`TGraphErrors`] or [`TGraphAsymmErrors`]. For metadata use
 //! [`TNamed`], [`TObjString`] or [`TParameter`].
+//!
+//! Read a stored [`TLorentzVector`] directly, or use [`TMatrixD`] and
+//! [`TMatrixDSym`] for dense and symmetric matrices. Collections such as
+//! [`TList`] and [`TObjArray`] expose their members as [`CollectionValue`].
+//! A [`RooFitResult`] exposes the fitted parameters and covariance matrix.
+//! [`TTreeIndex`] is also available through [`TTree::index`](crate::TTree::index).
+//!
+//! `froot` reads plot and fit data without evaluating formulas, executing
+//! commands or opening graphics windows. A class can have several stored
+//! versions. Each reader accepts only the layouts it understands.
 pub(crate) mod binding;
 pub(crate) mod declaration;
 use crate::io::ByteSource;
@@ -32,6 +42,8 @@ mod histogram;
 pub use graph::{Graph, TGraph, TGraphAsymmErrors, TGraphErrors};
 pub(crate) mod conventional;
 mod metadata;
+pub(crate) mod native;
+pub use native::*;
 mod numeric;
 pub(crate) use numeric::{NumericMember, matches_type_name};
 mod plots;

@@ -8,6 +8,7 @@ pub(super) struct Leaf {
     pub bytes: usize,
     offset: usize,
     kind: PrimitiveType,
+    encoding: crate::leaf::Encoding,
 }
 
 impl Leaf {
@@ -18,6 +19,7 @@ impl Leaf {
         kind: PrimitiveType,
         declared: usize,
         offset: usize,
+        encoding: crate::leaf::Encoding,
     ) -> Option<Self> {
         let axes = title.strip_prefix(name)?;
         if name.is_empty() || name.iter().any(|byte| matches!(byte, b'[' | b']')) {
@@ -26,7 +28,8 @@ impl Leaf {
         let count = checked_extent(axes)?;
         (count == declared).then_some(Self {
             dimensions: Span::of(axes, raw),
-            bytes: count.checked_mul(kind.width())?,
+            bytes: count.checked_mul(encoding.width(kind.width()))?,
+            encoding,
             offset,
             kind,
         })
@@ -183,7 +186,7 @@ pub(super) fn decode_selected<S: ByteSource>(
             let mut assign = |field, leaf: Leaf| {
                 let range = leaf.offset..leaf.offset + leaf.bytes;
                 storage
-                    .set_wire(field, row, leaf.kind, &bytes[range])
+                    .set_encoded(field, row, leaf.kind, &bytes[range], leaf.encoding)
                     .map_err(|error| {
                         let mut error = basket.attribute(Error::new(
                             error.kind,

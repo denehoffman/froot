@@ -5,10 +5,11 @@ mod payload;
 pub(in crate::objects) mod profile;
 pub use profile::{Profile, ProfileBin, ProfileError, TProfile, TProfile2D, TProfile3D};
 
-use super::plots::{EmptyList, Name, Style, Values};
+use super::TList;
+use super::plots::{Name, Style, Values};
 use crate::{Error, ErrorKind};
 pub use layouts::*;
-pub(super) use payload::View;
+pub(super) use payload::{PolygonHeader, View};
 
 /// A dense ROOT histogram with native bin contents and double-precision axes.
 /// Use ROOT names such as [`TH1D`], [`TH2F`] and [`TH3I`] to select
@@ -48,7 +49,7 @@ struct Header {
     bars: [u8; 4],
     statistics: [f64; 8],
     options: Values<u8>,
-    functions: EmptyList,
+    functions: TList,
     error_option: u32,
     stat_overflows: u32,
 }
@@ -348,7 +349,7 @@ impl<T: Copy + Default, const D: usize> Histogram<T, D> {
                 bars: [0, 0, 3, 232],
                 statistics: [0., 0., 0., 0., 0., -1111., -1111., 0.],
                 options: Values::Owned(Vec::new()),
-                functions: EmptyList::default(),
+                functions: TList::default(),
                 error_option: 0,
                 stat_overflows: 2,
             },

@@ -346,6 +346,7 @@ pub(super) struct Axis {
 }
 
 pub(in crate::objects) struct Layouts {
+    pub(super) bare: Option<(u16, Base)>,
     histograms: [(u16, Option<Base>); 4],
     axes: [(u16, Option<Axis>); 2],
 }
@@ -378,6 +379,9 @@ impl Layouts {
         Histogram<T, D>: Specification,
     {
         let class = Histogram::<T, D>::DECLARATION;
+        if let Some(bare) = Self::geant4(catalog, class) {
+            return Some(bare);
+        }
         let old_checksum = Histogram::<T, D>::TH1_V7_CHECKSUM;
         let base7 = predecessor(&TH1, 7, 0x3f5eb8a3, b"fStatOverflows")?;
         let axis9 = predecessor(&T_AXIS, 9, 0xd9b23b36, b"fModLabs")?;
@@ -453,7 +457,90 @@ impl Layouts {
         ];
         (histograms.iter().any(|(_, base)| base.is_some())
             && axes.iter().any(|(_, axis)| axis.is_some()))
-        .then_some(Self { histograms, axes })
+        .then_some(Self {
+            bare: None,
+            histograms,
+            axes,
+        })
+    }
+
+    pub(super) fn polygon(catalog: &SourceCatalog) -> Option<Self> {
+        crate::objects::plots::matches(catalog, &TH2)?;
+        crate::objects::plots::matches(catalog, &TH1)?;
+        crate::objects::plots::matches(catalog, &T_AXIS)?;
+        Some(Self {
+            bare: None,
+            histograms: [(0, None); 4],
+            axes: [
+                (
+                    10,
+                    Some(Axis {
+                        modified_labels: true,
+                    }),
+                ),
+                (0, None),
+            ],
+        })
+    }
+
+    // The Geant4 writer uses bare version headers for the histogram and
+    // its bases, counted frames for the attributes and axes, and a v4 list.
+    // Require its dictionary chain before selecting the uncounted transport.
+    fn geant4(catalog: &SourceCatalog, class: &Class) -> Option<Self> {
+        let (version, checksum, wrapper) = match class.name {
+            b"TH1D" => (1, 0x0b288969, None),
+            b"TH1F" => (1, 0x0b2a56bd, None),
+            b"TH2D" => (3, 0x0b2b45ef, Some(3)),
+            b"TH2F" => (3, 0x0b2d1343, Some(3)),
+            b"TH3D" => (3, 0x0b2e0275, Some(4)),
+            b"TH3F" => (3, 0x0b2fcfc9, Some(4)),
+            _ => return None,
+        };
+        let require = |name: &[u8], version, checksum| {
+            let source = catalog.resolve(name, Some(version)).ok()?;
+            (source.checksum() == Some(checksum)).then_some(source)
+        };
+        let concrete = require(class.name, version, checksum)?;
+        if !concrete
+            .members()
+            .map(|m| m.name)
+            .eq(class.elements.iter().map(|m| m.name))
+        {
+            return None;
+        }
+        if let Some(v) = wrapper {
+            require(
+                class.elements[0].name,
+                v,
+                if v == 3 { 0xbf2601d9 } else { 0x67cc93e2 },
+            )?;
+        }
+        require(b"TH1", 3, 0x5668b3d7)?;
+        require(b"TAxis", 6, 0x011dfab4)?;
+        require(b"TAttAxis", 4, 0x532a3b8c)?;
+        require(b"TAttLine", 1, 0x51a23e92)?;
+        require(b"TAttFill", 1, 0x47c56358)?;
+        require(b"TAttMarker", 1, 0xfacd2184)?;
+        Some(Self {
+            bare: Some((
+                version,
+                Base {
+                    th1: 3,
+                    wrapper,
+                    marker: 1,
+                },
+            )),
+            histograms: [(0, None); 4],
+            axes: [
+                (
+                    6,
+                    Some(Axis {
+                        modified_labels: false,
+                    }),
+                ),
+                (0, None),
+            ],
+        })
     }
 
     pub(super) fn base(&self, version: u16) -> Option<Base> {

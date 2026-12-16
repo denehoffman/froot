@@ -84,7 +84,7 @@ impl<'a> Item<'a> {
         match &self.body {
             Body::Collection(value) => emit_value(*value, e, refs),
             Body::Object(object) => {
-                if let Some(target) = refs.begin(e, self.position, object.class.name)? {
+                if let Some(target) = refs.begin(e, self.position, object.class)? {
                     object.emit(e)?;
                     e.end_frame(target)?;
                 }

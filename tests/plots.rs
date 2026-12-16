@@ -68,12 +68,14 @@ fn reads_graph_points_uncertainties_and_persisted_axes() {
     assert_eq!(band.y_errors_low(), fit.y_errors());
     assert_eq!(band.y_errors_high(), fit.x_errors());
     assert_eq!(band.axis_histogram().unwrap().x_title(), b"energy");
-    for name in ["symmetric", "attached"] {
-        assert_eq!(
-            file.object::<TGraph>(name).err().unwrap().kind,
-            ErrorKind::Unsupported
-        );
-    }
+    assert_eq!(
+        file.object::<TGraph>("symmetric").err().unwrap().kind,
+        ErrorKind::Unsupported
+    );
+    let attached = file.object::<TGraph>("attached").unwrap();
+    assert!(matches!(attached.functions().unwrap().entries().next(),
+        Some((Some(froot::CollectionValue::TNamed { name, .. }), b""))
+        if name.as_bytes()==b"attachment"));
     assert!(TGraph::new([1.], []).is_err());
     assert!(TGraphErrors::new([1.], [2.], [], [0.]).is_err());
     assert!(TGraphAsymmErrors::new([1.], [1.], [0.], [0.], [0.], []).is_err());

@@ -423,7 +423,7 @@ impl<W: Write + Seek> FileWriter<W> {
             let other = (encode::key_bytes(b"TList", b"StreamerInfo", b"Doubly linked list", true)
                 + info_body
                 + 2 * encode::key_bytes(b"TFile", encode::FILE_NAME, b"", true)
-                + encode::key_bytes(b"TTree", self.tree.as_slice(), b"", true)
+                + encode::key_bytes(self.key_class(), self.tree.as_slice(), b"", true)
                 + 30) as u64;
             let growth = self.admit_user_info(
                 snapshot.as_ref(),
@@ -456,7 +456,7 @@ impl<W: Write + Seek> FileWriter<W> {
         input: Option<SnapshotInput<'_>>,
         registry: &EncoderRegistry,
     ) -> Result<Option<Snapshot>, Error> {
-        if self.key_class() != b"TTree" {
+        if self.plan.standalone().is_some() {
             return Err(Error::codec(
                 ErrorKind::InvalidRequest,
                 "UserInfo requires a TTree writer",
@@ -483,7 +483,7 @@ impl<W: Write + Seek> FileWriter<W> {
         other_output: u64,
         extent: u64,
     ) -> Result<Option<compressed::BufferGrowth>, Error> {
-        let tree_key = encode::key_bytes(b"TTree", self.tree.as_slice(), b"", false);
+        let tree_key = encode::key_bytes(self.key_class(), self.tree.as_slice(), b"", false);
         let (tree_body, largest, output) = if let Some(skim) = self.plan.skim() {
             let measured = skim.output_extent(self.tree.as_slice(), snapshot)?;
             (measured.tree_body, measured.largest, measured.extent)

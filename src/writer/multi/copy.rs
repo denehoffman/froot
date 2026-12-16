@@ -109,7 +109,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             cycle,
             kept,
         } = key;
-        let mut pending = self.prepare_key(directory, name, title, object.class.name, cycle)?;
+        let mut pending = self.prepare_key(directory, name, title, object.class, cycle)?;
         pending.key.kept = kept;
         let mut count = 0usize;
         object.visit_declarations(&mut |_| {
@@ -144,7 +144,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
             .size()
             .map_err(|cause| Error::io("measuring named object", offset, 0, cause))?;
         let record = KeyRecord {
-            class: object.class.name,
+            class: object.class,
             name,
             title,
             decoded,

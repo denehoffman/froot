@@ -11,6 +11,9 @@ fn reads_native_positional_rows_with_a_stored_index() {
     let file = open(include_bytes!("fixtures/ttree_legacy/indexed.root"));
     assert_eq!(file.version(), 64_000);
     let tree = file.tree("events").unwrap();
+    let index = tree.index().unwrap().unwrap();
+    assert_eq!(index.major_values(), &[16, 17, 18, 19, 20]);
+    assert_eq!(index.entry_numbers(), &[4, 3, 2, 1, 0]);
     let rows = tree.rows().unwrap().map(Result::unwrap);
     let values: Vec<_> = rows
         .map(|row| {

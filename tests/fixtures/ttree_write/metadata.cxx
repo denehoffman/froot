@@ -45,6 +45,7 @@ int main(int argc,char **argv) {
             if(auto base=dynamic_cast<TStreamerBase *>(el))out<<"Some("<<base->GetBaseVersion()<<")";else out<<"None";
             out<<", counter:";
             if(auto p=dynamic_cast<TStreamerBasicPointer *>(el))out<<"Some(Counter { version:"<<p->GetCountVersion()<<", name:"<<literal(p->GetCountName())<<", class:"<<literal(p->GetCountClass())<<"})";
+            else if(auto p=dynamic_cast<TStreamerLoop *>(el))out<<"Some(Counter { version:"<<p->GetCountVersion()<<", name:"<<literal(p->GetCountName())<<", class:"<<literal(p->GetCountClass())<<"})";
             else out<<"None";
             out<<", stl:";
             if(auto p=dynamic_cast<TStreamerSTL *>(el)) out<<"Some(("<<p->GetSTLtype()<<','<<p->GetCtype()<<"))"; else out<<"None";

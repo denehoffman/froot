@@ -2,8 +2,9 @@
 mod layouts;
 use super::declaration::Class;
 use super::histogram::TH1F;
-use super::plots::{self, EmptyList, Name, Pointers, Style, Values};
+use super::plots::{self, Name, Pointers, Style, Values};
 use super::{BoundObject, NamedObject, codec};
+use super::{TList, native::Model};
 use crate::io::ByteSource;
 use crate::resources::BudgetArray;
 use crate::wire::{Encoder, Wire};
@@ -30,7 +31,7 @@ struct Data {
     style: Style,
     x: Values<f64>,
     y: Values<f64>,
-    functions: Option<EmptyList>,
+    functions: Option<TList>,
     axes: Option<TH1F>,
     limits: [f64; 2],
     options: Values<u8>,
@@ -115,7 +116,7 @@ impl<const E: usize> Graph<E> {
                 style: Style::graph(),
                 x: Values::Owned(x.to_vec()),
                 y: Values::Owned(y.to_vec()),
-                functions: Some(EmptyList::default()),
+                functions: Some(TList::default()),
                 axes: None,
                 limits: [-1111.; 2],
                 options: Values::Owned(Vec::new()),
@@ -153,6 +154,14 @@ impl<const E: usize> Graph<E> {
     /// Iterate coordinates in storage order without sorting or merging points.
     pub fn points(&self) -> impl ExactSizeIterator<Item = (f64, f64)> + '_ {
         self.x().iter().copied().zip(self.y().iter().copied())
+    }
+    /// Attached functions and drawing objects in ROOT order.
+    pub fn functions(&self) -> Option<&TList> {
+        self.data.functions.as_ref()
+    }
+    pub fn with_functions(mut self, functions: TList) -> Self {
+        self.data.functions = Some(functions);
+        self
     }
     /// Histogram used to draw the axes, when persisted by ROOT.
     pub fn axis_histogram(&self) -> Option<&TH1F> {
@@ -198,7 +207,7 @@ impl Data {
         let x = read_series(&mut base, n, budget)?;
         let y = read_series(&mut base, n, budget)?;
         let functions = if let Some(mut body) = pointers.next(&mut base, budget, b"TList")? {
-            let list = EmptyList::read(&mut body, budget)?;
+            let list = TList::read_plot(&mut body, budget, pointers)?;
             body.finish()?;
             Some(list)
         } else {
@@ -250,28 +259,57 @@ where
             key,
             Self::CLASS,
             Layout::qualify::<Self>,
-            |wire, budget, layout, pointers| {
-                let mut outer = if E == 0 { None } else { Some(wire.frame(3)?) };
-                let body = outer.as_mut().unwrap_or(wire);
-                let data = Data::read(body, budget, layout, pointers)?;
-                let mut errors = std::array::from_fn(|_| Values::Owned(Vec::new()));
-                for column in &mut errors {
-                    *column = read_series(body, data.x.as_slice().len(), budget)?;
-                }
-                if let Some(outer) = outer {
-                    outer.finish()?;
-                }
-                Ok(Self { data, errors })
-            },
+            Self::parse,
         )
     }
 
     fn bind<'a>(&'a self, _: &MemoryBudget, _: &EncoderRegistry) -> Result<BoundObject<'a>, Error> {
-        Ok(BoundObject::bind_graph(View {
+        self.view().validate()?;
+        Ok(BoundObject::bind_graph(self.view()))
+    }
+}
+
+#[allow(private_bounds)]
+impl<const E: usize> Graph<E>
+where
+    Self: Specification,
+{
+    fn parse(
+        wire: &mut Wire<'_>,
+        budget: &MemoryBudget,
+        layout: &Layout,
+        pointers: &mut Pointers,
+    ) -> Result<Self, Error> {
+        let mut outer = if E == 0 { None } else { Some(wire.frame(3)?) };
+        let body = outer.as_mut().unwrap_or(wire);
+        let data = Data::read(body, budget, layout, pointers)?;
+        let mut errors = std::array::from_fn(|_| Values::Owned(Vec::new()));
+        for column in &mut errors {
+            *column = read_series(body, data.x.as_slice().len(), budget)?;
+        }
+        if let Some(outer) = outer {
+            outer.finish()?;
+        }
+        Ok(Self { data, errors })
+    }
+    pub(super) fn embedded(
+        wire: &mut Wire<'_>,
+        budget: &MemoryBudget,
+        pointers: &mut Pointers,
+    ) -> Result<Self, Error> {
+        let layout = pointers
+            .catalog
+            .as_ref()
+            .and_then(Layout::qualify::<Self>)
+            .ok_or_else(|| wire.unsupported("unqualified graph dictionary"))?;
+        Self::parse(wire, budget, &layout, pointers)
+    }
+    pub(super) fn view(&self) -> View<'_> {
+        View {
             class: Self::CLASS_INFO,
             data: &self.data,
             errors: &self.errors,
-        }))
+        }
     }
 }
 
@@ -290,6 +328,15 @@ fn write_series<W: Write + Seek>(e: &mut Encoder<'_, W>, values: &[f64]) -> io::
 }
 
 impl View<'_> {
+    pub(in crate::objects) fn validate(&self) -> Result<(), Error> {
+        if let Some(functions) = &self.data.functions {
+            functions.validate()?;
+        }
+        if let Some(axes) = &self.data.axes {
+            axes.functions().validate()?;
+        }
+        Ok(())
+    }
     pub fn visit_declarations(
         &self,
         visit: &mut dyn FnMut(&'static Class) -> Result<(), Error>,
@@ -298,6 +345,9 @@ impl View<'_> {
             visit(self.class)?;
         }
         visit(&GRAPH)?;
+        if let Some(functions) = &self.data.functions {
+            functions.visit(visit)?;
+        }
         if let Some(axes) = &self.data.axes {
             axes.view().visit_declarations(visit)?;
         }

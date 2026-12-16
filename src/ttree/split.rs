@@ -83,6 +83,7 @@ pub(super) struct Leaf {
 }
 #[derive(Clone, Copy, Default)]
 pub(super) struct Element {
+    pub(super) layout_version: u16,
     pub children: Span,
     pub leaf: Leaf,
     pub leaf_count: usize,
@@ -143,8 +144,15 @@ pub(super) fn parse_leaf(
     let mut leaf = body.frame(1)?;
     let mut base = leaf.frame(2)?;
     let name = Span::of(base.named()?, body.bytes);
-    let len = base.count()?;
+    let stored = base.u32()? as i32;
     let width = base.count()?;
+    // An unsized split buffer can carry fLen=-1 and no primitive width.
+    // Keep it in the inventory without advertising a scalar projection.
+    let len = match stored {
+        -1 if width == 0 => 0,
+        n if n >= 0 => n as usize,
+        _ => return Err(base.bad("negative split leaf length")),
+    };
     let offset = base.u32()?;
     let range = base.u8()?;
     let unsigned = base.u8()?;
@@ -164,12 +172,13 @@ pub(super) fn parse_leaf(
         kind,
         len,
         width,
-        scalar: offset == 0 && range == 0,
+        scalar: stored >= 0 && offset == 0 && range == 0,
         unsigned: unsigned != 0,
     })
 }
 
 pub(super) fn parse_element(
+    layout_version: u16,
     wire: &mut Wire<'_>,
     map: &mut ObjectMap,
     branch: &mut Branch,
@@ -177,11 +186,28 @@ pub(super) fn parse_element(
 ) -> Result<(), Error> {
     let element = branch.element.as_mut().expect("split descriptor");
     element.class = Span::of(wire.string()?, wire.bytes);
+    if layout_version == 1 {
+        element.layout_version = layout_version;
+        element.layout_ok = false;
+        element.position = position;
+        element.version = u16::try_from(wire.u32()?)
+            .map_err(|_| wire.unsupported("wide TBranchElement class version"))?;
+        element.id = wire.u32()? as i32;
+        element.kind = wire.u32()? as i32;
+        element.streamer_type = wire.u32()? as i32;
+        return Ok(());
+    }
     element.parent = Span::of(wire.string()?, wire.bytes);
     element.clones_name = Span::of(wire.string()?, wire.bytes);
     element.position = position;
     element.checksum = wire.u32()?;
-    element.version = wire.u16()?;
+    element.layout_version = layout_version;
+    element.version = match layout_version {
+        8 | 9 => u16::try_from(wire.u32()?)
+            .map_err(|_| wire.unsupported("wide TBranchElement class version"))?,
+        10 => wire.u16()?,
+        _ => return Err(wire.unsupported("TBranchElement version")),
+    };
     element.id = wire.u32()? as i32;
     element.kind = wire.u32()? as i32;
     element.streamer_type = wire.u32()? as i32;

@@ -29,7 +29,10 @@ impl Selector {
         })
     }
 }
-fn class_selector<'a>(wire: &Wire<'_>, bytes: &'a [u8]) -> Result<(&'a [u8], u16), Error> {
+pub(crate) fn class_selector<'a>(
+    wire: &Wire<'_>,
+    bytes: &'a [u8],
+) -> Result<(&'a [u8], u16), Error> {
     let split = bytes
         .iter()
         .rposition(|&byte| byte == b';')
@@ -50,8 +53,8 @@ fn class_selector<'a>(wire: &Wire<'_>, bytes: &'a [u8]) -> Result<(&'a [u8], u16
     }
     Ok((name, value))
 }
+pub(crate) const BYPASS_STREAMER: u32 = 1 << 12;
 fn transport(wire: &mut Wire<'_>) -> Result<DecodeTransport, Error> {
-    const BYPASS_STREAMER: u32 = 1 << 12;
     Ok(if wire.tobject_bits()? & BYPASS_STREAMER != 0 {
         DecodeTransport::Memberwise
     } else {

@@ -965,9 +965,9 @@ impl DecoderFactory for crate::physics::ClassVersion {
                 DecoderFraming::UncountedVersion,
                 ObjectBase,
             ),
-            crate::physics::Layout::Vector3 | crate::physics::Layout::Lorentz => {
-                conventional::prepare(request)
-            }
+            crate::physics::Layout::Vector2
+            | crate::physics::Layout::Vector3
+            | crate::physics::Layout::Lorentz => conventional::prepare(request),
         }
     }
 }

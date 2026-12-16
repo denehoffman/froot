@@ -34,8 +34,15 @@ setting. Copying preserves uniform or variable axes, titles, statistics,
 drawing properties, flow cells and bin labels. Use `x_label(i)` or
 `x_labels()` for zero-based regular bins, with the same methods for Y and Z.
 Labels can be sparse. ROOT stores a bin number with each label, so their
-order in the file need not match bin order. Histogram fill buffers, custom
-label display overrides and attached functions return `ErrorKind::Unsupported`.
+order in the file need not match bin order. `histogram.functions()` returns
+the attached list, including drawing options. Unsupported member classes,
+histogram fill buffers and custom label display overrides return
+`ErrorKind::Unsupported`.
+
+Geant4 histograms can use a different transport. froot checks the stored
+dictionary chain before reading the bare version headers on the `TH1` v3
+and `TH2` v3 layouts with `TAxis` v6. The [upstream sample checks](../../../tests/fixtures/native_objects/README.md)
+cover `TH1D` and `TH2D` in this format.
 
 | ROOT metadata class | Rust type | Accessors |
 | --- | --- | --- |
@@ -87,7 +94,103 @@ use `x_errors()` and `y_errors()`. For asymmetric errors use
 `x_errors_low()`, `x_errors_high()` and the corresponding Y methods.
 `axis_histogram()` returns the optional `TH1F` that ROOT saved for drawing.
 Output uses `TGraph` v5, including inside the two error graph classes.
-Graph function lists must be empty or absent.
+Use `graph.functions()` to inspect an optional list of fits and annotations.
+Both histograms and graphs accept a `TList` through `with_functions`.
+
+## Vectors, matrices and collections
+
+`object::<T>` reads the complete value. `record` is useful when you want
+one member or need to work with a class described by its dictionary.
+
+```rust
+use froot::{CollectionValue, TList, TLorentzVector};
+
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_objects/native.root");
+let file = froot::open(path)?;
+let p = file.object::<TLorentzVector>("TLorentzVector")?;
+println!("px = {}, E = {}", p.momentum.x, p.energy);
+let list = file.object::<TList>("TList")?;
+for (item, option) in list.entries() {
+    if let Some(CollectionValue::TObjString { value, .. }) = item {
+        println!("{} with option {:?}", value.as_str()?, option);
+    }
+}
+# Ok(())
+# }
+```
+
+Use `write_object` to write a loaded object or a newly constructed value.
+For example, `out.write_object("beam", &TLorentzVector::new(0., 0., 8., 8.))?`
+stores a four-vector under the key `beam`.
+
+| Class | Stored layout and access |
+| --- | --- |
+| `TVector2`, `TVector3`, `TLorentzVector` | Typed vectors read v1–3 and write v3. The four-vector uses v4 with an embedded `TVector3`. |
+| `TArrayC`, `TArrayS`, `TArrayI`, `TArrayL`, `TArrayL64`, `TArrayF`, `TArrayD` | `as_slice()` borrows native elements. `TArrayL` uses 64-bit words. |
+| `TVectorF`, `TVectorD`, `TMatrixF`, `TMatrixD` | `values()` borrows the stored order. Matrix rows are contiguous. Lower bounds are retained separately. |
+| `TMatrixFSym`, `TMatrixDSym` | `values()` holds the packed upper triangle. `get(row, col)` uses zero-based coordinates on either side of the diagonal. |
+| `TBits`, `TString`, `TDatime`, `TTime`, `TUUID` | Indexed bits, byte strings, calendar components, milliseconds and UUID bytes. |
+| `TList`, `THashList`, `TObjArray`, `TMap` | Lists read v4–5, arrays and maps v1–3. Lists retain link options. Arrays preserve holes and lower bounds. |
+
+Collections can refer to earlier members of the same key, including members
+of sibling collections. froot rewrites these references when the output key
+changes. Cycles and reference chains deeper than 16 levels are unsupported.
+`THashTable` exposes entries in storage order. `TRef`, `TRefArray`, `TRefTable`,
+`TProcessID` and `TProcessUUID` expose stored identifiers.
+Copying an identifier does not remap the target into another file.
+
+`TChain::files()` returns the stored tree names and paths in a v5 manifest.
+`offsets()` gives the corresponding entry boundaries. Reading the manifest
+never opens a referenced file. `TBranchRef` support is limited to standalone
+metadata with no external baskets.
+
+## Fits and drawing objects
+
+```rust
+use froot::RooFitResult;
+
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_objects/native.root");
+let file = froot::open(path)?;
+let fit = file.object::<RooFitResult>("RooFitResult")?;
+if let Some(mass) = fit.final_parameters().and_then(|p| p.get("m")) {
+    println!("mass = {} ± {}", mass.value(), mass.error);
+}
+# assert_eq!(fit.covariance_matrix().unwrap().values(), &[0.0009]);
+# Ok(())
+# }
+```
+
+`RooFitResult` v5 includes optional parameter lists, correlation and
+covariance matrices, global correlations and status history. The supported
+snapshots contain `RooRealVar` v10 parameters and `RooUniformBinning` v1.
+Linked expressions, alternate binnings and custom integrators are unsupported.
+
+Read `TF1` v10–12 and `TFormula` v12–14 to inspect expressions and parameters.
+Output uses v12 and v14 respectively. `TF1Parameters`, `TF1Convolution`
+and `TF1NormSum` retain parameters and component functions. froot never
+evaluates formulas or runs the command text in `TExec`.
+
+`TH2Poly` v3 stores polygon bins and a spatial partition. Use `bins()` to
+iterate over the bins once, even if they intersect multiple cells. Each
+`TH2PolyBin` holds the content, bounds and an optional polygon object.
+`overflow()` returns all nine flow counters.
+
+`TMultiGraph`, `TGraphMultiErrors`, `TScatter` and `TEfficiency` expose their
+stored data and component objects. `TCanvas` v8 and `TPad` v13 expose drawing
+primitives, including `TBox`, `TText`, `TLatex`, `TPaveText` and `TPaveStats`.
+A canvas containing an unsupported primitive can still fail to decode.
+
+## STAR tables
+
+`TTable` v4 preserves its column descriptor and fixed-width rows.
+`table.schema().columns()` reports names, native types and array shapes.
+`table.get(row, name, index)` returns a `ScalarValue`. Use index zero for a
+scalar and a flattened index for a fixed array. `StIOEvent::table` looks up
+a table by its dataset name in a STAR event with an `StEvtHddr` v3 header.
+The [STAR comparison](../../../tests/fixtures/native_objects/README.md) checks
+shared descriptors, header fields and row bytes with uproot.
 
 ## Read standalone objects
 
@@ -323,13 +426,35 @@ charges and can be inspected after the reader is dropped. See the
 
 ## Read TClonesArray layouts
 
-`TClonesArray` version 4 loads through the same standalone object and unsplit
-TTree entry points for dense and sparse objectwise arrays and dense memberwise
-bypass arrays. Its logical record contains a `TObject`
+For standalone keys, `object::<TClonesArray>` reads v4 arrays of `TObjString`,
+`TNamed`, `TVector2`, `TVector3` or `TLorentzVector`. `get` takes a ROOT index,
+which can be negative. `slots()` starts at the lower bound and includes holes.
+
+`write_object` preserves the storage mode of a loaded array. Dense memberwise
+storage is supported for strings, three-vectors and four-vectors. Use
+`TClonesArray::new(name, lower_bound, slots)` for objectwise output. The
+first occupied slot supplies the class and the rest must match.
+
+```rust
+use froot::{CollectionValue, TClonesArray};
+
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_objects/native.root");
+let file = froot::open(path)?;
+let names = file.object::<TClonesArray>("columns")?;
+if let Some(CollectionValue::TObjString { value, .. }) = names.get(0) {
+    assert_eq!(value.as_str()?, "first");
+}
+# Ok(())
+# }
+```
+
+For physics objects in standalone keys or unsplit tree branches, the
+record API also handles dense and sparse objectwise arrays and dense
+memberwise arrays. Its logical record contains a `TObject`
 base, byte-preserving `name`, signed `lower_bound`, and general `elements`
 Sequence of Optional records. Serialized order, holes and explicitly declared
-trailing empty slots are preserved; allocation
-capacity is not a logical field. Array status bits and element source
+trailing empty slots are preserved. The record omits allocation capacity. Array status bits and element source
 class/version/checksum remain inspectable independently of the sequence length.
 
 ```rust
@@ -412,7 +537,7 @@ this profile. See the [split clones corpus](../../../tests/fixtures/clones_split
 ## Encode physics, custom, and conventional classes
 
 Use `EncodeTarget` to choose the class and its stored version. The
-standard physics encoders write `TLorentzVector` v4, `TVector3` v3 and
+standard physics encoders write `TLorentzVector` v4, `TVector2` and `TVector3` v3 and
 `TObject` v1. The registry checks each class and embedded target before
 writing the header. Physics output supports objectwise streaming only.
 

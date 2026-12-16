@@ -63,21 +63,20 @@ fn overlapping_baskets(
     branch: Branch,
     entries: Range<u64>,
 ) -> impl Iterator<Item = (usize, Range<u64>)> + '_ {
-    let (index, _) = metadata.bytes.as_slice()[branch.basket_entries..].as_chunks::<8>();
-    let bounds = &index[..=branch.baskets];
+    let index = &metadata.bytes.as_slice()[branch.basket_entries.start as usize..];
     let first = if entries.is_empty() {
         branch.baskets
+    } else if branch.basket_entries.narrow {
+        index.as_chunks::<4>().0[1..=branch.baskets]
+            .partition_point(|&end| u64::from(u32::from_be_bytes(end)) <= entries.start)
     } else {
-        bounds[1..].partition_point(|&end| u64::from_be_bytes(end) <= entries.start)
+        index.as_chunks::<8>().0[1..=branch.baskets]
+            .partition_point(|&end| u64::from_be_bytes(end) <= entries.start)
     };
-    bounds[first..]
-        .windows(2)
-        .enumerate()
-        .map(move |(i, pair)| {
-            (
-                first + i,
-                u64::from_be_bytes(pair[0])..u64::from_be_bytes(pair[1]),
-            )
+    (first..branch.baskets)
+        .map(move |i| {
+            let bound = |i| super::indexed_u64(metadata, branch.basket_entries, i);
+            (i, bound(i)..bound(i + 1))
         })
         .take_while(move |(_, range)| range.start < entries.end)
 }

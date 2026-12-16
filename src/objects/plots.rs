@@ -59,23 +59,6 @@ impl Name {
     }
 }
 
-pub(super) struct EmptyList {
-    pub(super) properties: UserInfoProperties,
-    pub(super) name: Values<u8>,
-}
-
-impl Default for EmptyList {
-    fn default() -> Self {
-        Self {
-            properties: UserInfoProperties {
-                unique_id: 0,
-                status_bits: 0x4000,
-            },
-            name: Values::Owned(Vec::new()),
-        }
-    }
-}
-
 pub(super) fn properties(wire: &mut Wire<'_>) -> Result<UserInfoProperties, Error> {
     let (unique_id, bits) = wire.tobject_status()?;
     Ok(UserInfoProperties {
@@ -105,27 +88,6 @@ impl Name {
             self.properties.unique_id,
             self.properties.status_bits | crate::wire::K_NOT_DELETED,
         )
-    }
-}
-
-impl EmptyList {
-    pub(super) fn read(wire: &mut Wire<'_>, budget: &MemoryBudget) -> Result<Self, Error> {
-        let mut wire = wire.frame(5)?;
-        let properties = properties(&mut wire)?;
-        let name = Values::copy_from(wire.string()?, budget)?;
-        if wire.count()? != 0 {
-            return Err(wire.unsupported("plot functions or attachments"));
-        }
-        wire.finish()?;
-        Ok(Self { properties, name })
-    }
-
-    pub(super) fn write<W: Write + Seek>(&self, encoder: &mut Encoder<'_, W>) -> io::Result<()> {
-        let frame = encoder.begin_frame(5)?;
-        binding::tobject(encoder, self.properties)?;
-        encoder.string(self.name.as_slice())?;
-        encoder.u32(0)?;
-        encoder.end_frame(frame)
     }
 }
 
@@ -162,26 +124,50 @@ pub(super) fn write_frame<W: Write + Seek>(
 pub(super) struct Pointers {
     key_bytes: usize,
     map: Option<ObjectMap>,
+    pub catalog: Option<SourceCatalog>,
+    pub depth: usize,
+    pub height: usize,
+    pub members: super::native::References,
 }
 
 impl Pointers {
+    pub fn new(key_bytes: usize) -> Self {
+        Self {
+            key_bytes,
+            map: None,
+            catalog: None,
+            depth: 0,
+            height: 0,
+            members: Default::default(),
+        }
+    }
+
+    pub fn pointer<'a>(
+        &mut self,
+        wire: &mut Wire<'a>,
+        budget: &MemoryBudget,
+    ) -> Result<Pointer<'a>, Error> {
+        if wire.clone().u32()? == 0 {
+            wire.u32()?;
+            return Ok(Pointer::Null);
+        }
+        if self.map.is_none() {
+            self.map = Some(ObjectMap {
+                marks: budget.allocate_at(wire.bytes.len(), "object tags", wire.origin())?,
+                base: self.key_bytes,
+            });
+        }
+        wire.pointer(self.map.as_mut().unwrap())
+    }
+
     pub fn next<'a>(
         &mut self,
         wire: &mut Wire<'a>,
         budget: &MemoryBudget,
         expected: &[u8],
     ) -> Result<Option<Wire<'a>>, Error> {
-        if wire.clone().u32()? == 0 {
-            wire.u32()?;
-            return Ok(None);
-        }
-        if self.map.is_none() {
-            self.map = Some(ObjectMap {
-                marks: budget.allocate_at(wire.bytes.len(), "plot object tags", wire.origin())?,
-                base: self.key_bytes,
-            });
-        }
-        match wire.pointer(self.map.as_mut().unwrap())? {
+        match self.pointer(wire, budget)? {
+            Pointer::Null => Ok(None),
             Pointer::Object { class, body } if class == expected => Ok(Some(body)),
             _ => Err(wire.unsupported("unexpected plot pointer type or shared object")),
         }
@@ -204,17 +190,15 @@ pub(super) fn read<S: ByteSource, L, T>(
             0,
         )
     })?;
-    drop(catalog);
+
     let payload = directory.named_object_payload(key, class)?;
     let mut wire = Wire::new(
         payload.as_slice(),
         key.offset() + u64::from(key.key_bytes()),
     )
     .in_compressed_unit(key.compressed_extent());
-    let mut pointers = Pointers {
-        key_bytes: key.key_bytes() as usize,
-        map: None,
-    };
+    let mut pointers = Pointers::new(key.key_bytes() as usize);
+    pointers.catalog = Some(catalog);
     let plot = parse(&mut wire, &budget, &layout, &mut pointers)?;
     wire.finish()?;
     Ok(plot)
@@ -245,9 +229,10 @@ impl Style {
     }
 
     pub fn read(wire: &mut Wire<'_>, marker: u16) -> Result<Self, Error> {
+        let style = if marker == 1 { 1 } else { 2 };
         Ok(Self {
-            line: read_frame(wire, 2)?,
-            fill: read_frame(wire, 2)?,
+            line: read_frame(wire, style)?,
+            fill: read_frame(wire, style)?,
             marker: read_frame(wire, marker)?,
         })
     }

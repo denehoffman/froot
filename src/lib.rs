@@ -92,6 +92,8 @@ pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile, open};
 pub use error::{Error, ErrorKind, ReadContext};
 pub use everyday::{Rows, ScalarBatch, ScalarValues, ScanRow};
 #[doc(inline)]
+pub use objects::native::*;
+#[doc(inline)]
 pub use objects::{
     Graph, Profile, ProfileBin, ProfileError, TGraph, TGraphAsymmErrors, TGraphErrors, TH1C, TH1D,
     TH1F, TH1I, TH1L, TH1S, TH2C, TH2D, TH2F, TH2I, TH2L, TH2S, TH3C, TH3D, TH3F, TH3I, TH3L, TH3S,

@@ -549,7 +549,10 @@ fn scan(
     } else {
         &mut outer
     };
-    let mut list = container.frame(5)?;
+    let (list_version, mut list) = container.frame_any()?;
+    if !matches!(list_version, 4 | 5) {
+        return Err(list.unsupported("StreamerInfo list version"));
+    }
     container.clone().finish()?;
     list.tobject()?;
     list.string()?;
@@ -602,7 +605,7 @@ fn scan(
             return Err(body.unsupported("StreamerInfo list element class"));
         }
         let (info_version, mut info) = body.frame_any()?;
-        if !matches!(info_version, 9 | 10) {
+        if !matches!((list_version, info_version), (4, 2) | (5, 9 | 10)) {
             return Err(info.unsupported("TStreamerInfo record version"));
         }
         let name = info.named()?;
@@ -631,14 +634,18 @@ fn scan(
             else {
                 return Err(array.unsupported("referenced streamer element"));
             };
-            let mut derived = body.frame(match kind {
+            let mut wrapper = body.frame(match kind {
                 b"TStreamerBase" => 3,
+                b"TStreamerObjectAnyPointer" => 1,
+                b"TStreamerArtificial" => 0,
+                b"TStreamerLoop" | b"TStreamerSTLstring" => 2,
                 b"TStreamerBasicType"
                 | b"TStreamerObject"
                 | b"TStreamerString"
                 | b"TStreamerObjectAny"
                 | b"TStreamerObjectPointer"
                 | b"TStreamerBasicPointer" => 2,
+                b"TStreamerSTL" if info_version == 2 => 2,
                 b"TStreamerSTL" => 3,
                 _ => {
                     return Err(
@@ -646,7 +653,14 @@ fn scan(
                     );
                 }
             })?;
-            let mut element = derived.frame(4)?;
+            // TStreamerSTLstring adds no fields to its counted TStreamerSTL base.
+            let mut stl_base = if kind == b"TStreamerSTLstring" {
+                Some(wrapper.frame(3)?)
+            } else {
+                None
+            };
+            let derived = stl_base.as_mut().unwrap_or(&mut wrapper);
+            let mut element = derived.frame(if info_version == 2 { 2 } else { 4 })?;
             let mut named = element.frame(1)?;
             named.tobject()?;
             let member_name = named.string()?;
@@ -673,7 +687,7 @@ fn scan(
             } else {
                 None
             };
-            let counter = if kind == b"TStreamerBasicPointer" {
+            let counter = if matches!(kind, b"TStreamerBasicPointer" | b"TStreamerLoop") {
                 Some(Counter {
                     version: derived.u32()?,
                     name: span(derived.string()?, bytes),
@@ -682,12 +696,15 @@ fn scan(
             } else {
                 None
             };
-            let stl = if kind == b"TStreamerSTL" {
+            let stl = if matches!(kind, b"TStreamerSTL" | b"TStreamerSTLstring") {
                 Some((derived.u32()?, derived.u32()?))
             } else {
                 None
             };
-            derived.finish()?;
+            if let Some(base) = stl_base {
+                base.finish()?;
+            }
+            wrapper.finish()?;
             body.finish()?;
             member_out(
                 member_at,

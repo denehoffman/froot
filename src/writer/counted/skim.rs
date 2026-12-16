@@ -3,6 +3,7 @@ use super::{
     overflow,
 };
 use crate::resources::BudgetArray;
+use crate::ttree::TreeClass;
 use crate::writer::compressed::{
     BufferGrowth, CompressedOutput, KeyBody, KeyRecord, metadata_stage,
 };
@@ -17,6 +18,7 @@ use crate::{
 use std::io::{Seek, Write};
 
 pub(in crate::writer) struct Target {
+    pub(in crate::writer) class: TreeClass,
     branches: BudgetArray<Option<Branch>>,
     empty_metadata_bytes: usize,
     pub(in crate::writer) profile: Profile,
@@ -37,6 +39,7 @@ impl Target {
                 "tree schema has no writable branches",
             ));
         }
+        let class = TreeClass::from_schema(schema);
         let mut branches = BudgetArray::empty_slots(budget, schema.len())?;
         let mut classes = 0;
         for (slot, field) in branches.as_mut_slice().iter_mut().zip(schema.fields()) {
@@ -44,6 +47,11 @@ impl Target {
                 Error::codec(ErrorKind::Unsupported, "unsupported skim branch layout")
                     .with_field_name(field.name())
             };
+            if let Some((_, kind)) = class.tuple()
+                && field.shape() != Some(Shape::Primitive(kind))
+            {
+                return Err(unsupported());
+            }
             let object = schema.tree_object(field.index);
             let (payload, dimensions, counter) = if let Some(class) = object {
                 let plan = object::Plan::new(budget, class, registry, &field)
@@ -118,6 +126,7 @@ impl Target {
             }
         }
         let empty_metadata_bytes = TreeMetadata {
+            class,
             tree,
             branches: branches.as_slice(),
             entries: 0,
@@ -128,6 +137,9 @@ impl Target {
         let profile = Profile::Fixed(classes);
         let declarations =
             crate::writer::multi::bind_declarations(budget, profile, &[], |visit| {
+                if let Some((wrapper, _)) = class.tuple() {
+                    visit(wrapper)?;
+                }
                 let mut objects = branches
                     .as_slice()
                     .iter()
@@ -145,6 +157,7 @@ impl Target {
                 Ok(())
             })?;
         Ok(Self {
+            class,
             branches,
             empty_metadata_bytes,
             profile,
@@ -168,7 +181,7 @@ impl Target {
     ) -> Result<(), Error> {
         if let Some(compression) = compression {
             let extent = self.output_extent(tree, None)?;
-            let tree_key = encode::key_bytes(b"TTree", tree, b"", true);
+            let tree_key = encode::key_bytes(self.class.name(), tree, b"", true);
             let metadata = metadata_stage(tree_key, extent.tree_body, 0);
             compression.apply(compression.reserve(budget, extent.largest, metadata, 0)?);
         }
@@ -183,6 +196,7 @@ impl Target {
         user_info: Option<&'a Snapshot>,
     ) -> Result<KeyRecord<'a>, Error> {
         let metadata = TreeMetadata {
+            class: self.class,
             tree,
             branches: self.branches.as_slice(),
             entries,
@@ -190,7 +204,7 @@ impl Target {
             user_info,
         };
         Ok(KeyRecord {
-            class: b"TTree",
+            class: self.class.name(),
             name: tree,
             title: b"",
             decoded: metadata.size()?,
@@ -207,7 +221,7 @@ impl Target {
         count: impl Fn(usize, usize) -> i32,
         mut reserve: impl FnMut(usize, &Branch, super::PendingSize) -> Result<(), Error>,
     ) -> Result<Extent, Error> {
-        let tree_key = encode::key_bytes(b"TTree", tree, b"", true);
+        let tree_key = encode::key_bytes(self.class.name(), tree, b"", true);
         let mut metadata = self
             .empty_metadata_bytes
             .checked_add(user_info.map_or(0, Snapshot::added_tree_bytes))
@@ -287,7 +301,7 @@ impl Target {
         };
         let extent = self.measure(tree, user_info, limit, rows, count, reserve)?;
         check_extent(start, extent.extent.checked_add(tail).ok_or_else(overflow)?)?;
-        let tree_key = encode::key_bytes(b"TTree", tree, b"", true);
+        let tree_key = encode::key_bytes(self.class.name(), tree, b"", true);
         let metadata = metadata_stage(tree_key, extent.tree_body, 0);
         let compression_growth: Option<BufferGrowth> = compression
             .as_ref()

@@ -7,6 +7,7 @@ use super::{
     WriterState, open_compression, output::Output,
 };
 use crate::resources::BudgetArray;
+use crate::ttree::TreeClass;
 use crate::{
     Accounting, BudgetBuffer, EncoderRegistry, Error, ErrorKind, MemoryBudget, PrimitiveSlice,
     PrimitiveType, Reservation, Schema, Shape, UserInfo,
@@ -441,6 +442,7 @@ fn overflow() -> Error {
 }
 
 pub(super) struct TreeMetadata<'a> {
+    class: TreeClass,
     tree: &'a [u8],
     branches: &'a [Option<Branch>],
     entries: u64,
@@ -458,6 +460,11 @@ impl TreeMetadata<'_> {
             .fold((0, 0), |(stored, decoded), (a, b)| {
                 (stored + a, decoded + b)
             });
+        let tuple = self
+            .class
+            .tuple()
+            .map(|(class, _)| output.begin_frame(class.version as u16))
+            .transpose()?;
         let tree = output.tree_header(self.tree, self.entries, stored, decoded)?;
         let branches = output.array(self.branches.len())?;
         for branch in self.branches.iter().flatten() {
@@ -487,11 +494,16 @@ impl TreeMetadata<'_> {
             output.u32(branch.alias.get())?;
         }
         output.end_frame(leaves)?;
-        output.tree_footer(tree, self.user_info)
+        output.tree_footer(tree, self.user_info)?;
+        if let Some(frame) = tuple {
+            output.u32(self.branches.len() as u32)?;
+            output.end_frame(frame)?;
+        }
+        Ok(())
     }
 
     fn size(&self) -> Result<usize, Error> {
-        let key = encode::key_bytes(b"TTree", self.tree, b"", true) as u64;
+        let key = encode::key_bytes(self.class.name(), self.tree, b"", true) as u64;
         let mut counter = encode::Counter::default();
         counter.seek(SeekFrom::Start(key)).map_err(|_| overflow())?;
         let mut encoder = Encoder {
@@ -638,6 +650,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
             let settings = options.compression.settings();
             let info_bytes = profile.size(&[]).map_err(|_| overflow())?;
             let empty_tree_bytes = TreeMetadata {
+                class: TreeClass::Tree,
                 tree,
                 branches: branches.as_slice(),
                 entries: 0,
@@ -1152,6 +1165,7 @@ impl<W: Write + Seek> CountedTreeWriter<W> {
 
     fn finalize(&mut self) -> Result<(), Error> {
         let tree = TreeMetadata {
+            class: TreeClass::Tree,
             tree: self.tree.as_slice(),
             branches: self.branches.as_slice(),
             entries: self.entries,

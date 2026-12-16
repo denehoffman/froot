@@ -21,12 +21,25 @@ decoder. A supported projection can skip unrelated fields when it can
 interpret all of its required storage. Writers produce the selected target
 schema and encoding.
 
-froot accepts container headers from ROOT 5.34.00 through 5.34.38 and
-6.00.00 through 6.40.04, including wide file positions. Each directory, key,
-basket, and class layout still needs a supported decoder. For example, the
-reader handles `TTree` v19 and v20, `TBranch` v12 and v13, and `TBasket`
-v2 and v3. The writer uses the current froot output layouts for skims
-from every supported release.
+froot accepts container headers for 4.00.00 (including Geant4 files),
+5.23.02 through 5.34.38 and 6.00.00 through 6.40.04. Each key, basket and
+class layout still needs a supported decoder. The reader recognizes `TTree`
+v16–20, `TBranch` v8–13 and `TBasket` v2–3. It can discover older `TTree`
+v5 layouts, including branches whose baskets reside in the tree metadata.
+Those resident baskets are unavailable for iteration.
+
+Use `file.tree(name)` for `TNtuple` v2 and `TNtupleD` v1 as well as `TTree`.
+`tree.index()?` loads an optional `TTreeIndex` on demand. Iteration stays
+in entry order. Positional reads leave aliases and friend trees unevaluated.
+Passing `source.schema()` to `create_tree` keeps the source class. A `TNtuple`
+uses `f32` branches and a `TNtupleD` uses `f64` branches. Skims write the
+current `TTree` layout without recreating aliases, friend links or indexes.
+The default `Float16_t` and `Double32_t` leaf encodings read
+as `f32` and `f64`. Range-qualified encodings need a separate decoder.
+Skims of these leaves and `TLeafG` use ordinary primitive output types.
+
+- The [class inventory](../../research/root-models.md) compares the explicit
+  ROOT models in uproot, UnROOT.jl and groot with froot's coverage.
 
 - [Historical ROOT fixtures](../../../tests/fixtures/ttree_legacy/README.md)
   show which releases produced the test files and how to check the skims.

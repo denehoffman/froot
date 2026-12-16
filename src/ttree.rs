@@ -2,6 +2,7 @@ mod baskets;
 mod cache;
 mod counted;
 mod layout;
+pub(crate) use layout::TreeClass;
 use layout::{TreeClasses, metadata_class};
 mod fixed;
 mod members;
@@ -43,12 +44,14 @@ struct Branch {
     stored_entries: u64,
     leaf_count: usize,
     basket_bytes: usize,
-    basket_entries: usize,
-    basket_seeks: usize,
+    basket_entries: layout::Index,
+    basket_seeks: layout::Index,
     baskets: usize,
     capacity: usize,
     readable: bool,
     leaf_classes: u16,
+    branch_version: u16,
+    fill_version: u16,
     io_version: Option<u16>,
     primitive: Option<PrimitiveType>,
     object: bool,
@@ -67,22 +70,28 @@ enum BranchLayout {
     Element,
 }
 
-const LEAF_OBJECT: u16 = 1 << 7;
-const LEAF_ELEMENT: u16 = 1 << 8;
-const LEAF_C: u16 = 1 << 9;
+const LEAF_OBJECT: u16 = 1 << 13;
+const LEAF_ELEMENT: u16 = 1 << 14;
+const LEAF_C: u16 = 1 << 15;
 
 struct Metadata {
     bytes: BudgetBuffer,
     branches: split::Inventory,
     schema: Schema,
     entries: u64,
-    marker_version: u16,
-    io_version: Option<u16>,
+    versions: layout::Versions,
     tree_name_start: usize,
     tree_name_len: usize,
     key_offset: u64,
     user_info: Option<user_info::Location>,
+    index: Option<IndexLocation>,
     _charge: Reservation,
+}
+
+struct IndexLocation {
+    bytes: split::Span,
+    origin: u64,
+    stored: Option<crate::compression::StoredExtent>,
 }
 
 /// Explicit TTree owner with a checked logical schema and private basket index.
@@ -115,7 +124,8 @@ impl<S: ByteSource> RootFile<S> {
         directory_offset: u64,
         key: &KeyDescriptor<'_>,
     ) -> Result<TTree<'_, S>, Error> {
-        let bytes = self.payload_in(key, b"TTree", directory_offset)?;
+        let class = TreeClass::named(key.class_name());
+        let bytes = self.payload_in(key, class.name(), directory_offset)?;
         let tree = self
             .interpret_tree(key, bytes)
             .map_err(|error| key.attribute_payload_error(error))?;
@@ -139,37 +149,31 @@ impl<S: ByteSource> RootFile<S> {
             base: key.key_bytes() as usize,
         };
         let mut outer = Wire::new(bytes.as_slice(), origin);
-        let (tree_version, mut tree) = outer.frame_any()?;
-        let has_features = layout::TREE.has_features(tree_version, &tree)?;
+        let class = TreeClass::named(key.class_name());
+        let mut tuple = class
+            .tuple()
+            .map(|(wrapper, _)| outer.frame(wrapper.version as u16))
+            .transpose()?;
+        let (tree_version, mut tree) = tuple.as_mut().unwrap_or(&mut outer).frame_any()?;
         let name = tree.named()?;
         let tree_name_start = name.as_ptr() as usize - bytes.as_slice().as_ptr() as usize;
         let tree_name_len = name.len();
-        let mut line = tree.frame(2)?;
-        line.take(6)?;
-        line.finish()?;
-        let mut fill = tree.frame(2)?;
-        fill.take(4)?;
-        fill.finish()?;
+        let line = layout::attribute(&mut tree, 6)?;
+        let fill = layout::attribute(&mut tree, 4)?;
         let (marker_version, mut marker) = tree.frame_any()?;
-        if !matches!(marker_version, 2 | 3) {
+        if !matches!(marker_version, 1..=3) {
             return Err(marker.unsupported("TAttMarker version in TTree"));
         }
         marker.take(8)?;
         marker.finish()?;
-        let entries = tree.entries()?;
-        tree.take(5 * 8 + 4 * 4)?;
-        let clusters = tree.count()?;
-        tree.take(6 * 8)?;
-        tree.numeric_array(clusters, 8)?;
-        tree.numeric_array(clusters, 8)?;
-        let io_version = if has_features {
-            let (version, features) = tree.io_features()?;
-            if !features {
-                return Err(tree.unsupported("TTree I/O feature bits"));
-            }
-            Some(version)
-        } else {
-            None
+        let entries = layout::entry_count(&mut tree, tree_version == 5)?;
+        let versions = layout::Versions {
+            class,
+            tree: tree_version,
+            line,
+            fill,
+            marker: marker_version,
+            io: layout::tree_header(tree_version, &mut tree)?,
         };
         let (mut branch_array, count) = tree.array()?;
         let mut branches = split::Inventory::new(&budget, count, origin)?;
@@ -197,34 +201,80 @@ impl<S: ByteSource> RootFile<S> {
             }
         }
         leaves.finish()?;
-        if tree.u32()? != 0 || tree.u32()? != 0 || tree.u32()? != 0 {
-            return Err(tree.unsupported("tree aliases or entry index"));
-        }
-        // Positional reads do not consult the optional TTreeIndex. Its object
-        // frame still has to be valid before advancing to the next member.
-        match tree.pointer(&mut map)? {
-            Pointer::Null
-            | Pointer::Object {
-                class: b"TTreeIndex",
-                ..
-            } => {}
-            _ => return Err(tree.unsupported("TTree index class")),
-        }
-        if tree.u32()? != 0 {
-            return Err(tree.unsupported("tree auxiliary object"));
-        }
-        let user_info_at = tree.at;
-        let user_info_present = !matches!(tree.pointer(&mut map)?, Pointer::Null);
-        if tree.u32()? != 0 {
-            return Err(tree.unsupported("tree auxiliary object"));
-        }
-        let user_info = user_info_present.then_some(user_info::Location {
-            at: user_info_at,
-            origin,
-            stored: key.compressed_extent(),
-            map,
-        });
+        let mut index = None;
+        let user_info = if tree_version == 5 {
+            let values = tree.count()?;
+            tree.take(
+                values
+                    .checked_mul(8)
+                    .ok_or_else(|| tree.bad("tree index extent"))?,
+            )?;
+            let indices = tree.count()?;
+            tree.take(
+                indices
+                    .checked_mul(4)
+                    .ok_or_else(|| tree.bad("tree index extent"))?,
+            )?;
+            None
+        } else {
+            // Aliases are expressions, independent of positional branch reads.
+            match tree.pointer(&mut map)? {
+                Pointer::Null
+                | Pointer::Object {
+                    class: b"TList", ..
+                } => {}
+                _ => return Err(tree.unsupported("tree alias class")),
+            }
+            if tree.u32()? != 0 || tree.u32()? != 0 {
+                return Err(tree.unsupported("legacy tree entry index"));
+            }
+            // Defer the index arrays until requested. They can be much
+            // larger than all the branch descriptions combined.
+            match tree.pointer(&mut map)? {
+                Pointer::Null => {}
+                Pointer::Object {
+                    class: b"TTreeIndex",
+                    body,
+                } => {
+                    index = Some(IndexLocation {
+                        bytes: split::Span {
+                            start: body.at,
+                            len: body.remaining(),
+                        },
+                        origin: origin + body.at as u64,
+                        stored: key.compressed_extent(),
+                    });
+                }
+                _ => return Err(tree.unsupported("TTree index class")),
+            }
+            // Friend trees are separate datasets. Reading the local branches
+            // never follows a file name stored in an untrusted tree.
+            match tree.pointer(&mut map)? {
+                Pointer::Null
+                | Pointer::Object {
+                    class: b"TList", ..
+                } => {}
+                _ => return Err(tree.unsupported("tree friends class")),
+            }
+            let user_info_at = tree.at;
+            let user_info_present = !matches!(tree.pointer(&mut map)?, Pointer::Null);
+            if tree.u32()? != 0 {
+                return Err(tree.unsupported("tree auxiliary object"));
+            }
+            user_info_present.then_some(user_info::Location {
+                at: user_info_at,
+                origin,
+                stored: key.compressed_extent(),
+                map,
+            })
+        };
         tree.finish()?;
+        if let Some(mut tuple) = tuple {
+            if tuple.count()? != count {
+                return Err(tuple.bad("TNtuple variable count differs from branch count"));
+            }
+            tuple.finish()?;
+        }
         outer.finish()?;
         counted::qualify(&mut branches, count, bytes.as_slice());
         let mut schema = if branches.as_slice().iter().any(|branch| {
@@ -240,13 +290,13 @@ impl<S: ByteSource> RootFile<S> {
                 bytes.as_slice(),
                 &branches,
                 count,
-                TreeClasses::new(marker_version, io_version).as_slice(),
+                TreeClasses::new(versions).as_slice(),
             )?
         } else {
             Schema::build(
                 &budget,
                 name,
-                TreeClasses::new(marker_version, io_version).as_slice(),
+                TreeClasses::new(versions).as_slice(),
                 branches.as_slice().iter().take(count).map(|branch| {
                     (
                         branch.physical_name(bytes.as_slice()),
@@ -275,12 +325,12 @@ impl<S: ByteSource> RootFile<S> {
                 branches,
                 schema,
                 entries,
-                marker_version,
-                io_version,
+                versions,
                 tree_name_start,
                 tree_name_len,
                 key_offset: key.offset(),
                 user_info,
+                index,
                 _charge: charge,
             }),
         })
@@ -329,7 +379,7 @@ fn parse_node(
             branch
         }
         b"TBranchElement" => {
-            let mut element = body.frame(10)?;
+            let (version, mut element) = body.frame_any()?;
             let mut branch = parse_branch(
                 &mut element,
                 map,
@@ -339,7 +389,7 @@ fn parse_node(
                 depth,
                 index,
             )?;
-            split::parse_element(&mut element, map, &mut branch, position)?;
+            split::parse_element(version, &mut element, map, &mut branch, position)?;
             element.finish()?;
             branch
         }
@@ -361,18 +411,21 @@ fn parse_branch(
     let object = layout == BranchLayout::Object;
     let mut element = (layout == BranchLayout::Element).then(split::Element::default);
     let (branch_version, mut b) = body.frame_any()?;
-    let has_features = layout::BRANCH.has_features(branch_version, &b)?;
+    let header = layout::BranchLayout::select(branch_version, &b)?;
     let (name, title) = b.named_with_title()?;
+    let branch_title = title;
     let name_start = name.as_ptr() as usize - b.bytes.as_ptr() as usize;
-    let mut fill = b.frame(2)?;
-    fill.take(4)?;
-    fill.finish()?;
+    let fill_version = layout::attribute(&mut b, 4)?;
     b.u32()?; // Configured compression preference. Each basket carries its actual transport.
     b.count()?;
     let offset_len = b.count()?;
     let baskets = b.count()?;
-    let entry_number = b.entries()?;
-    let (io_version, features) = if has_features {
+    let entry_number = if header.legacy_counts {
+        b.count()? as u64
+    } else {
+        b.entries()?
+    };
+    let (io_version, features) = if header.features {
         let (version, features) = b.io_features()?;
         (Some(version), features)
     } else {
@@ -381,8 +434,8 @@ fn parse_branch(
     let offset = b.u32()?;
     let capacity = b.count()?;
     let split = b.u32()?;
-    let branch_entries = b.entries()?;
-    let first = b.entries()?;
+    let branch_entries = layout::entry_count(&mut b, header.legacy_counts)?;
+    let first = if header.first_entry { b.entries()? } else { 0 };
     b.take(16)?;
     let (mut children, child_count) = b.array()?;
     let mut physical_children = split::Span::default();
@@ -447,7 +500,15 @@ fn parse_branch(
             body.finish()?;
             continue;
         }
-        let leaf_class = LeafClass::from_name(class);
+        let (leaf_version, mut leaf) = body.frame_any()?;
+        let leaf_class = LeafClass::from_name(class)
+            .map(|class| {
+                class
+                    .with_version(leaf_version)
+                    .ok_or_else(|| leaf.unsupported("primitive leaf version"))
+            })
+            .transpose()?;
+        let encoding = leaf_class.map_or(crate::leaf::Encoding::Native, LeafClass::encoding);
         let object_leaf = object && class == b"TLeafObject";
         let char_leaf = ordinary && class == b"TLeafC";
         leaf_classes |= match leaf_class {
@@ -456,7 +517,9 @@ fn parse_branch(
             None if char_leaf => LEAF_C,
             None => return Err(body.unsupported("primitive leaf class")),
         };
-        let mut leaf = body.frame(if object_leaf { 4 } else { 1 })?;
+        if leaf_class.is_none() && leaf_version != if object_leaf { 4 } else { 1 } {
+            return Err(leaf.unsupported("leaf version"));
+        }
         let mut base = leaf.frame(2)?;
         let mut named = base.frame(1)?;
         named.tobject()?;
@@ -477,6 +540,13 @@ fn parse_branch(
         }
         let count = base.pointer(map)?;
         primitive = leaf_class.and_then(|class| class.primitive(unsigned != 0));
+        // A range annotation changes the encoding. Keep the owning tree
+        // inspectable without interpreting that leaf as a default float.
+        if encoding != crate::leaf::Encoding::Native
+            && (title.contains(&b',') || branch_title.contains(&b','))
+        {
+            primitive = None;
+        }
         if ordinary
             && n == 1
             && offset == 0
@@ -484,14 +554,18 @@ fn parse_branch(
             && let Some(kind) = primitive.filter(|kind| kind.width() == width)
             && let Pointer::Reference(target) = count
         {
-            counted = counted::CountedLeaf::parse(leaf_name, title, body.bytes, kind, len, target);
+            counted = counted::CountedLeaf::parse(
+                leaf_name, title, body.bytes, kind, len, target, encoding,
+            );
         }
         if let Some(at) = fixed_width {
             let candidate = primitive
                 .filter(|kind| {
                     kind.width() == width && offset as usize == at && matches!(count, Pointer::Null)
                 })
-                .and_then(|kind| fixed::Leaf::parse(leaf_name, title, body.bytes, kind, len, at));
+                .and_then(|kind| {
+                    fixed::Leaf::parse(leaf_name, title, body.bytes, kind, len, at, encoding)
+                });
             fixed_width = candidate.and_then(|leaf| {
                 at.checked_add(leaf.bytes)
                     .filter(|bytes| *bytes <= i32::MAX as usize)
@@ -563,7 +637,7 @@ fn parse_branch(
                     });
                 }
             } else {
-                leaf.take(2 * leaf_class.expect("ordinary scalar leaf").width())?;
+                leaf.take(2 * encoding.width(leaf_class.expect("ordinary scalar leaf").width()))?;
             }
         }
         leaf.finish()?;
@@ -582,12 +656,15 @@ fn parse_branch(
         resident.finish()?;
     }
     let basket_bytes = b.numeric_array(capacity, 4)?;
-    let basket_entries = b.numeric_array(capacity, 8)?;
-    let basket_seeks = b.numeric_array(capacity, 8)?;
+    let (basket_entries, basket_seeks) = header.index(&mut b, capacity)?;
     let local = b.string()?.is_empty();
     b.finish()?;
     let coordinates = branch_entries == entries && first == 0;
-    if baskets >= capacity || (element.is_none() && branch_entries != 0 && baskets == 0) {
+    // A branch with baskets embedded in its metadata can have no external
+    // baskets. Keep it visible without advertising a disk-backed reader.
+    if baskets >= capacity
+        || (persisted && element.is_none() && branch_entries != 0 && baskets == 0)
+    {
         return Err(body.bad("missing terminal basket entry slot"));
     }
     if let Some(element) = &mut element {
@@ -649,6 +726,8 @@ fn parse_branch(
         baskets,
         capacity,
         leaf_classes,
+        branch_version,
+        fill_version,
         io_version,
         primitive,
         object,
@@ -666,6 +745,18 @@ fn parse_branch(
 }
 
 impl<'a, S: ByteSource> TTree<'a, S> {
+    /// Decode the optional stored index without changing the iteration order.
+    pub fn index(&self) -> Result<Option<crate::TTreeIndex>, Error> {
+        self.metadata
+            .index
+            .as_ref()
+            .map(|location| {
+                let bytes = location.bytes.name(self.metadata.bytes.as_slice());
+                let wire = Wire::new(bytes, location.origin).in_compressed_unit(location.stored);
+                crate::TTreeIndex::embedded(wire, self.file.memory_budget())
+            })
+            .transpose()
+    }
     pub fn entries(&self) -> u64 {
         self.metadata.entries
     }
@@ -893,7 +984,11 @@ impl<'a, S: ByteSource> TTree<'a, S> {
         })
     }
 }
-fn indexed_u64(m: &Metadata, start: usize, index: usize) -> u64 {
+fn indexed_u64(m: &Metadata, table: layout::Index, index: usize) -> u64 {
+    let start = table.start as usize;
+    if table.narrow {
+        return u64::from(indexed_u32(m, start, index));
+    }
     u64::from_be_bytes(
         m.bytes.as_slice()[start + index * 8..start + (index + 1) * 8]
             .try_into()
@@ -1267,8 +1362,24 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         let budget = self.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
         use crate::batch::BatchScalar;
+        let classes = self.metadata.branches.as_slice()[self.physical.index].leaf_classes;
         let values =
             match self.field.shape() {
+                Some(Shape::Primitive(PrimitiveType::F32))
+                    if classes & (LeafClass::Float16.mask() | LeafClass::Float16V1.mask()) != 0 =>
+                {
+                    BatchScalar::F32(self.decode_scalar(count, cache, 0., |bytes| {
+                        Some(crate::leaf::float16(bytes))
+                    })?)
+                }
+                Some(Shape::Primitive(PrimitiveType::F64))
+                    if classes & (LeafClass::Double32.mask() | LeafClass::Double32V1.mask())
+                        != 0 =>
+                {
+                    BatchScalar::F64(self.decode_scalar(count, cache, 0., |bytes| {
+                        Some(f64::from(f32::from_be_bytes(bytes)))
+                    })?)
+                }
                 Some(Shape::Primitive(PrimitiveType::Bool)) => BatchScalar::Bool(
                     self.decode_scalar(count, cache, false, |[byte]| match byte {
                         0 => Some(false),
@@ -1512,8 +1623,8 @@ impl BasketView {
         let mut b = Wire::new(raw, offset);
         let record = b.u32()? as usize;
         let wide = match b.u16()? {
-            4 => false,
-            1004 => true,
+            2 | 4 => false,
+            1002 | 1004 => true,
             _ => return Err(b.unsupported("basket key version")),
         };
         let object_bytes = b.u32()? as usize;

@@ -15,6 +15,7 @@ pub(crate) enum Profile {
     Scalar(LeafClass),
     Fixed(u16),
     Physics,
+    Vector2,
     Clones,
     BranchElement,
     LorentzVectorBranch,
@@ -32,6 +33,7 @@ impl Profile {
             {
                 Self::BranchElement
             }
+            Some(name) if name == crate::physics::VECTOR2_V3.name => Self::Vector2,
             Some(_) => Self::Physics,
         }
     }
@@ -48,6 +50,9 @@ impl Profile {
             },
             match self {
                 Self::Clones => super::clones_metadata::CLASSES,
+                Self::Vector2 => std::slice::from_ref(crate::objects::native::dictionary(
+                    crate::physics::VECTOR2_V3.name,
+                )),
                 Self::BranchElement | Self::LorentzVectorBranch => super::vector_metadata::CLASSES,
                 _ => &[],
             },
@@ -219,7 +224,8 @@ pub(super) fn object_branch_classes() -> impl Iterator<Item = &'static Class> {
 }
 
 pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
-    crate::vector::VectorClass::named(name).is_some()
+    crate::physics::known(name)
+        || crate::vector::VectorClass::named(name).is_some()
         || crate::StringEncoding::named(name).is_some()
         || name == b"TLeafC"
         || name == USER_MAP.name
@@ -232,6 +238,9 @@ pub(crate) fn has_builtin_name(name: &[u8]) -> bool {
             .any(|class| class.name == name)
 }
 pub(crate) fn declaration(name: &[u8], version: u16) -> Option<&'static Class> {
+    if name == crate::physics::VECTOR2_V3.name && version == crate::physics::VECTOR2_V3.version {
+        return Some(crate::objects::native::dictionary(name));
+    }
     if name == b"string" && version == crate::strings::VERSION {
         return Some(&super::strings::STD_STRING);
     }

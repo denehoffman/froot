@@ -255,7 +255,7 @@ fn malformed_metadata_never_publishes_a_partial_inventory() {
 fn unsupported_structural_versions_are_explicit() {
     use froot::ErrorKind;
     for (offset, replacement) in [
-        (4, &53399u32.to_be_bytes()[..]),
+        (4, &52301u32.to_be_bytes()[..]),
         (4, &53439u32.to_be_bytes()[..]),
         (4, &64005u32.to_be_bytes()[..]),
         (190, &6u16.to_be_bytes()[..]),

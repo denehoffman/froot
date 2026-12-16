@@ -109,7 +109,7 @@ enum KeyTarget {
     Pending(usize),
     RNTuple(usize),
     Written {
-        class: &'static metadata::Class,
+        class: &'static [u8],
         declarations: BudgetArray<Option<&'static metadata::Class>>,
     },
 }
@@ -145,7 +145,7 @@ impl Key {
                 .key_class(),
             KeyTarget::Directory => b"TDirectory",
             KeyTarget::RNTuple(_) => rntuple::CLASS,
-            KeyTarget::Written { class, .. } => class.name,
+            KeyTarget::Written { class, .. } => class,
         }
     }
 

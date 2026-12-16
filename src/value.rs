@@ -212,15 +212,17 @@ impl RecordStorage {
             .set(column.offset + row, value);
         Ok(())
     }
-    pub(crate) fn set_wire(
+    pub(crate) fn set_encoded(
         &mut self,
         field: usize,
         row: usize,
         kind: PrimitiveType,
         bytes: &[u8],
+        encoding: crate::leaf::Encoding,
     ) -> Result<(), Error> {
         let column = self.columns.as_slice()[field];
-        if bytes.len() != column.per_row * kind.width() {
+        let width = encoding.width(kind.width());
+        if bytes.len() != column.per_row * width {
             return Err(Error::codec(ErrorKind::Malformed, "fixed leaf byte width"));
         }
         self.mark(field, row)?;
@@ -229,11 +231,11 @@ impl RecordStorage {
             .expect("primitive storage");
         let start = column.offset + row * column.per_row;
         if column.per_row == 1 {
-            values.set(start, ScalarValue::from_wire(kind, bytes)?);
+            values.set(start, encoding.decode(kind, bytes)?);
             return Ok(());
         }
-        for (index, bytes) in bytes.chunks_exact(kind.width()).enumerate() {
-            values.set(start + index, ScalarValue::from_wire(kind, bytes)?);
+        for (index, bytes) in bytes.chunks_exact(width).enumerate() {
+            values.set(start + index, encoding.decode(kind, bytes)?);
         }
         Ok(())
     }
@@ -336,7 +338,8 @@ impl<'a> RecordBuilder<'a> {
             .schema
             .primitive_extent(field)
             .ok_or_else(|| invalid("expected a primitive or fixed array"))?;
-        self.storage.set_wire(field, self.row, kind, bytes)
+        self.storage
+            .set_encoded(field, self.row, kind, bytes, crate::leaf::Encoding::Native)
     }
 
     /// Assign one fixed array in row-major order.

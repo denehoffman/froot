@@ -31,15 +31,17 @@ pub(crate) enum ObjectInput<'a> {
 }
 
 pub(crate) struct BoundObject<'a> {
-    pub(crate) class: &'static metadata::Class,
+    pub(crate) class: &'static [u8],
     body: ObjectBody<'a>,
 }
 
 enum ObjectBody<'a> {
+    Native(&'a dyn super::native::Payload),
     Graph(graph::View<'a>),
     Profile(histogram::profile::View<'a>),
     Histogram(histogram::View<'a>),
     Standard {
+        declaration: &'static metadata::Class,
         properties: UserInfoProperties,
         strings: [Option<&'a [u8]>; 2],
         value: Option<ScalarValue>,
@@ -57,10 +59,11 @@ impl<'a> Target<'a> {
         budget: &MemoryBudget,
         registry: &EncoderRegistry,
     ) -> Result<BoundObject<'a>, Error> {
-        let standard = |class, strings, value| {
+        let standard = |class: &'static metadata::Class, strings, value| {
             Ok(BoundObject {
-                class,
+                class: class.name,
                 body: ObjectBody::Standard {
+                    declaration: class,
                     properties: self.properties,
                     strings,
                     value,
@@ -114,23 +117,30 @@ impl<'a> Target<'a> {
 }
 
 impl<'a> BoundObject<'a> {
+    pub(super) fn native(class: &'static [u8], value: &'a dyn super::native::Payload) -> Self {
+        Self {
+            class,
+            body: ObjectBody::Native(value),
+        }
+    }
+
     pub(super) fn bind_profile(profile: histogram::profile::View<'a>) -> Self {
         Self {
-            class: profile.class,
+            class: profile.class.name,
             body: ObjectBody::Profile(profile),
         }
     }
 
     pub(super) fn bind_graph(graph: graph::View<'a>) -> Self {
         Self {
-            class: graph.class,
+            class: graph.class.name,
             body: ObjectBody::Graph(graph),
         }
     }
 
     pub(super) fn bind_histogram(histogram: histogram::View<'a>) -> Self {
         Self {
-            class: histogram.class,
+            class: histogram.class.name,
             body: ObjectBody::Histogram(histogram),
         }
     }
@@ -185,17 +195,24 @@ impl<'a> BoundObject<'a> {
         } else {
             Self::bind_record(budget, registry, target, record, user_info)?
         };
+        let declaration = match &mut bound.body {
+            ObjectBody::Standard { declaration, .. } => {
+                if long32 {
+                    *declaration = &metadata::USER_LONG32;
+                }
+                *declaration
+            }
+            ObjectBody::Record { encoder, .. } => encoder.target().declaration(),
+            _ => unreachable!("loaded records use the standard or registered encoder"),
+        };
         if source
             .checksum()
-            .is_some_and(|checksum| checksum != bound.class.checksum)
+            .is_some_and(|checksum| checksum != declaration.checksum)
         {
             return Err(Error::codec(
                 ErrorKind::Unsupported,
                 "source and output class checksums differ",
             ));
-        }
-        if long32 {
-            bound.class = &metadata::USER_LONG32;
         }
         Ok(bound)
     }
@@ -227,7 +244,7 @@ impl<'a> BoundObject<'a> {
         let mut bytes = budget.allocate_buffer(capacity)?;
         let used = encoder.run(input, bytes.as_mut_slice())?;
         Ok(Self {
-            class: encoder.target().declaration(),
+            class: encoder.target().name(),
             body: ObjectBody::Record {
                 encoder,
                 bytes,
@@ -249,15 +266,17 @@ impl<'a> BoundObject<'a> {
 
     pub(crate) fn emit<W: Write + Seek>(&self, e: &mut Encoder<'_, W>) -> io::Result<()> {
         match &self.body {
+            ObjectBody::Native(value) => super::native::emit(*value, e),
             ObjectBody::Profile(profile) => profile.emit(e),
             ObjectBody::Graph(graph) => graph.emit(e),
             ObjectBody::Histogram(histogram) => histogram.emit(e),
             ObjectBody::Standard {
+                declaration,
                 properties,
                 strings,
                 value,
             } => {
-                let body = e.begin_frame(self.class.version as u16)?;
+                let body = e.begin_frame(declaration.version as u16)?;
                 tobject(e, *properties)?;
                 for bytes in strings.iter().flatten() {
                     e.string(bytes)?;
@@ -282,7 +301,8 @@ impl<'a> BoundObject<'a> {
             ObjectBody::Profile(profile) => profile.visit_declarations(visit),
             ObjectBody::Graph(graph) => graph.visit_declarations(visit),
             ObjectBody::Histogram(histogram) => histogram.visit_declarations(visit),
-            ObjectBody::Standard { .. } => visit(self.class),
+            ObjectBody::Standard { declaration, .. } => visit(declaration),
+            ObjectBody::Native(value) => value.declarations(visit),
             ObjectBody::Record { encoder, .. } => encoder.visit_streamer_declarations(visit),
         }
     }

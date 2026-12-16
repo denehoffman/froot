@@ -412,7 +412,8 @@ impl PathWriter {
     ///
     /// Append whole rows with [`TreeSkim::append`]. The schema can include scalars,
     /// fixed and counted arrays, and supported unsplit object branches. Declare
-    /// counters before their arrays. Copy metadata separately with
+    /// counters before their arrays. Schemas read from `TNtuple` and `TNtupleD`
+    /// preserve those classes. Copy metadata separately with
     /// [`TreeSkim::copy_user_info`].
     ///
     /// ```no_run
