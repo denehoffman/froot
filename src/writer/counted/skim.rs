@@ -7,6 +7,7 @@ use crate::writer::compressed::{
     BufferGrowth, CompressedOutput, KeyBody, KeyRecord, metadata_stage,
 };
 use crate::writer::encode::{self, Encoder};
+use crate::writer::input::SkimFields;
 use crate::writer::multi::check_extent;
 use crate::writer::{FileWriter, WriteError, WriterConfig, user_info::Snapshot};
 use crate::{
@@ -608,12 +609,11 @@ impl<W: Write + Seek> FileWriter<W> {
             )
             .with_field_name(name)
         };
-        if row.schema().len() != self.schema.len() {
-            return Err(Error::codec(
-                ErrorKind::InvalidRequest,
-                "incomplete or incompatible tree row",
-            ));
-        }
+        let fields = SkimFields::new(
+            row.schema(),
+            &self.schema,
+            "incomplete or incompatible tree row",
+        )?;
         let view = row.view();
         let target = self.plan.skim().expect("declared skim");
         let mut inputs = BudgetArray::empty_slots(&self.budget, self.schema.len())?;
@@ -623,9 +623,8 @@ impl<W: Write + Seek> FileWriter<W> {
             .zip(self.schema.fields())
             .zip(target.branches.as_slice().iter().flatten())
         {
-            let source = row
-                .schema()
-                .field_named(field.name())?
+            let source = fields
+                .get(&field)?
                 .ok_or_else(|| incompatible(field.name()))?;
             if let Some(plan) = branch.payload.object() {
                 if source.shape() != Some(Shape::Record) {
@@ -646,9 +645,9 @@ impl<W: Write + Seek> FileWriter<W> {
             }
             let (values, count) = match field.shape() {
                 Some(Shape::Primitive(_)) => {
-                    let scalar = view.scalar(&source)?;
                     let count = if branch.maximum.is_some() {
-                        counter_value(scalar).ok_or_else(|| incompatible(field.name()))?
+                        counter_value(view.scalar(&source)?)
+                            .ok_or_else(|| incompatible(field.name()))?
                     } else {
                         0
                     };
@@ -660,7 +659,7 @@ impl<W: Write + Seek> FileWriter<W> {
                         .schema
                         .field_at(branch.counter.expect("qualified counter"))
                         .expect("declared counter");
-                    let counter = named_counter(row.schema(), &counter)?;
+                    let counter = named_counter(&fields, &counter)?;
                     let count = counter_value(view.scalar(&counter)?)
                         .ok_or_else(|| incompatible(counter.name()))?;
                     let array = view.primitive_sequence(&source)?;
@@ -742,8 +741,8 @@ fn counter_value(value: crate::ScalarValue) -> Option<i32> {
     }
 }
 
-fn named_counter(schema: &Schema, field: &FieldHandle) -> Result<FieldHandle, Error> {
-    schema.field_named(field.name())?.ok_or_else(|| {
+fn named_counter(fields: &SkimFields<'_>, field: &FieldHandle) -> Result<FieldHandle, Error> {
+    fields.get(field)?.ok_or_else(|| {
         Error::codec(
             ErrorKind::InvalidRequest,
             "row is missing the counted array counter",

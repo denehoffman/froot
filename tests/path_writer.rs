@@ -492,6 +492,66 @@ fn rntuple_skim_preserves_an_untyped_record_with_positional_member_names() {
 }
 
 #[test]
+fn skims_match_columns_by_name_even_when_projections_change_order()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TestDirectory::new();
+    let input = dir.0.join("input.root");
+    let mut writer = froot::create(&input)?;
+    let fields = ["x", "y", "z"].map(|name| (name, PrimitiveType::I32));
+    writer
+        .create_scalar_tree("events", &fields)?
+        .append_columns(&[
+            PrimitiveSlice::I32(&[1, 2]),
+            PrimitiveSlice::I32(&[10, 20]),
+            PrimitiveSlice::I32(&[100, 200]),
+        ])?;
+    writer.finish()?;
+    let file = froot::open(input)?;
+    let source = file.tree("events")?;
+    let selection = source.select(["x", "y"])?;
+    let first = selection.rows()?.next().unwrap()?;
+    let second = source.select(["y", "x"])?.rows()?.nth(1).unwrap()?;
+    let wrong = source.select(["x", "z"])?.rows()?.next().unwrap()?;
+
+    let path = dir.0.join("selected.root");
+    let mut output = froot::create(&path)?;
+    let mut tree = output.create_tree("tree", selection.schema())?;
+    tree.append(&second)?;
+    assert_eq!(
+        tree.append(&wrong).unwrap_err().kind,
+        ErrorKind::InvalidRequest
+    );
+    tree.append(&first)?;
+    let mut ntuple = output.create_rntuple("ntuple", selection.schema())?;
+    ntuple.append(&second)?;
+    assert_eq!(
+        ntuple.append(&wrong).unwrap_err().kind,
+        ErrorKind::InvalidRequest
+    );
+    ntuple.append(&first)?;
+    output.finish()?;
+
+    let file = froot::open(path)?;
+    let values = |row: Result<froot::ScanRow, froot::Error>| {
+        let row = row.unwrap();
+        (row.get::<i32>("x").unwrap(), row.get::<i32>("y").unwrap())
+    };
+    let expected = [(2, 20), (1, 10)];
+    assert_eq!(
+        file.tree("tree")?.rows()?.map(values).collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        file.rntuple("ntuple")?
+            .rows()?
+            .map(values)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    Ok(())
+}
+
+#[test]
 fn schema_tree_skim_keeps_only_accepted_rows_and_all_selected_branch_shapes() {
     let directory = TestDirectory::new();
     let path = directory.0.join("skim.root");

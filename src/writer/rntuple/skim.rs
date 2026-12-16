@@ -1,5 +1,6 @@
 use crate::resources::BudgetArray;
 use crate::schema::RNTupleRecord;
+use crate::writer::input::SkimFields;
 use crate::{
     ChoiceColumns, ChoiceValue, Column, Error, ErrorKind, FieldHandle, FieldValues, Fields,
     MemoryBudget, PrimitiveSlice, PrimitiveType, RNTupleFieldTarget, RNTupleInput,
@@ -237,12 +238,11 @@ pub(in crate::writer) fn row_inputs<'a>(
     target: &Schema,
     row: &'a ScanRow,
 ) -> Result<&'a [RNTupleInput<'a>], Error> {
-    if row.schema().len() != target.len() {
-        return Err(Error::codec(
-            ErrorKind::InvalidRequest,
-            "incomplete or incompatible RNTuple row",
-        ));
-    }
+    let fields = SkimFields::new(
+        row.schema(),
+        target,
+        "incomplete or incompatible RNTuple row",
+    )?;
     let mut inputs =
         BudgetArray::filled(&scratch.memory, target.len(), RNTupleInput::Bytes(&[]), 0)?;
     for (slot, expected) in inputs.as_mut_slice().iter_mut().zip(target.fields()) {
@@ -253,10 +253,7 @@ pub(in crate::writer) fn row_inputs<'a>(
             )
             .with_field_name(expected.name())
         };
-        let source = row
-            .schema()
-            .field_named(expected.name())?
-            .ok_or_else(incompatible)?;
+        let source = fields.get(&expected)?.ok_or_else(incompatible)?;
         if !same_layout(&source, &expected) {
             return Err(incompatible());
         }
@@ -267,15 +264,17 @@ pub(in crate::writer) fn row_inputs<'a>(
 }
 
 fn same_layout(left: &FieldHandle, right: &FieldHandle) -> bool {
-    left.name() == right.name()
-        && left.shape() == right.shape()
+    left.shape() == right.shape()
         && left.dimensions() == right.dimensions()
         && left.sequence_primitive() == right.sequence_primitive()
         && left.inner_dimensions() == right.inner_dimensions()
         && match (left.children(), right.children()) {
             (None, None) => true,
             (Some(left), Some(right)) => {
-                left.len() == right.len() && left.zip(right).all(|(l, r)| same_layout(&l, &r))
+                left.len() == right.len()
+                    && left
+                        .zip(right)
+                        .all(|(l, r)| l.name() == r.name() && same_layout(&l, &r))
             }
             _ => false,
         }

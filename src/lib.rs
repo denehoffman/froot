@@ -79,9 +79,10 @@ mod vector;
 mod wire;
 mod writer;
 
+pub use batch::Scalar;
 pub use container::{Directory, KeyCatalog, KeyDescriptor, Keys, RootFile, open};
 pub use error::{Error, ErrorKind, ReadContext};
-pub use everyday::{Rows, Scalar, ScalarBatch, ScalarValues, ScanRow};
+pub use everyday::{Rows, ScalarBatch, ScalarValues, ScanRow};
 #[doc(hidden)]
 pub use objects::Th1D;
 #[doc(inline)]

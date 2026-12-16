@@ -1,9 +1,10 @@
-use crate::{Column, Error, ErrorKind, EventBatch, FieldHandle, PrimitiveType, RecordView, Schema};
+use crate::{Column, Error, ErrorKind, EventBatch, FieldHandle, RecordView, Scalar, Schema};
 use std::{iter::FusedIterator, ops::Range};
 
 pub(crate) const BATCH_ROWS: usize = 1024;
 pub(crate) const BATCH_BYTES: usize = 1024 * 1024;
 
+#[inline]
 pub(crate) fn named_field(schema: &Schema, name: &[u8]) -> Result<FieldHandle, Error> {
     schema.field_named(name)?.ok_or_else(|| {
         Error::codec(
@@ -11,46 +12,6 @@ pub(crate) fn named_field(schema: &Schema, name: &[u8]) -> Result<FieldHandle, E
             "stored name not found in selection",
         )
     })
-}
-
-mod sealed {
-    pub trait Sealed {}
-}
-
-/// A native scalar read with its exact stored type. Implemented for Boolean,
-/// fixed-width integers, and 32- and 64-bit floating-point numbers.
-pub trait Scalar: sealed::Sealed + Copy {
-    const TYPE: PrimitiveType;
-
-    #[doc(hidden)]
-    fn column(column: Column<'_>) -> Result<&[Self], Error>;
-}
-
-macro_rules! scalars {
-    ($($ty:ty => $kind:ident, $method:ident);+ $(;)?) => {$(
-        impl sealed::Sealed for $ty {}
-        impl Scalar for $ty {
-            const TYPE: PrimitiveType = PrimitiveType::$kind;
-
-            fn column(column: Column<'_>) -> Result<&[Self], Error> {
-                column.$method()
-            }
-        }
-    )+};
-}
-
-scalars! {
-    bool => Bool, as_bool;
-    i8 => I8, as_i8;
-    u8 => U8, as_u8;
-    i16 => I16, as_i16;
-    u16 => U16, as_u16;
-    i32 => I32, as_i32;
-    u32 => U32, as_u32;
-    i64 => I64, as_i64;
-    u64 => U64, as_u64;
-    f32 => F32, as_f32;
-    f64 => F64, as_f64;
 }
 
 /// A row retaining its decoded batch. It can outlive the reader and file.
@@ -66,9 +27,10 @@ impl ScanRow {
     }
 
     /// Read a selected scalar by its literal stored name.
+    #[inline]
     pub fn get<T: Scalar>(&self, name: impl AsRef<[u8]>) -> Result<T, Error> {
         let field = named_field(self.batch.schema(), name.as_ref())?;
-        self.scalar(&field)
+        Ok(T::column(self.batch.column(&field)?)?[self.index])
     }
 
     /// Borrow a selected record such as a fixed multi-leaf branch.
@@ -85,10 +47,6 @@ impl ScanRow {
     /// Borrow the checked structural view of this row.
     pub fn view(&self) -> crate::EventRow<'_> {
         self.batch.row(self.index).expect("validated scan row")
-    }
-
-    fn scalar<T: Scalar>(&self, field: &FieldHandle) -> Result<T, Error> {
-        Ok(T::column(self.batch.column(field)?)?[self.index])
     }
 
     pub(crate) fn scalar_slice(
@@ -131,6 +89,7 @@ where
 {
     type Item = Result<ScanRow, Error>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some(batch) = &self.batch

@@ -1083,11 +1083,26 @@ impl Schema {
         })
     }
     #[inline]
+    fn root_fields(&self) -> &[Field] {
+        &self.data.fields.as_slice()[..self.len()]
+    }
+
+    pub(crate) fn same_field_names(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self
+                .root_fields()
+                .iter()
+                .zip(other.root_fields())
+                .all(|(a, b)| self.data.field_name(a) == other.data.field_name(b))
+    }
+
+    /// Find a top-level field by exact name. Duplicate names are ambiguous.
+    // Callers with literal names can specialize the length and byte comparisons.
+    #[inline]
     pub fn field_named(&self, name: &[u8]) -> Result<Option<FieldHandle>, Error> {
         let mut selected = None;
-        let fields = &self.data.fields.as_slice()[..self.len()];
-        for (index, field) in fields.iter().enumerate() {
-            if self.data.field_name(field) == name {
+        for (index, field) in self.root_fields().iter().enumerate() {
+            if field.len == name.len() && self.data.field_name(field) == name {
                 if selected.is_some() {
                     return Err(Error::new(
                         ErrorKind::InvalidRequest,
@@ -1236,6 +1251,7 @@ impl DimensionArena {
 }
 
 impl SchemaData {
+    #[inline]
     fn field_name(&self, field: &Field) -> &[u8] {
         &self.names.as_slice()[field.start..field.start + field.len]
     }

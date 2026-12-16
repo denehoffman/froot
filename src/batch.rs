@@ -18,8 +18,10 @@ pub(crate) fn fit_batch<T>(
 }
 
 pub(crate) mod primitive_sequence;
+mod scalar;
 use primitive_sequence::PrimitiveSequenceStorage;
 pub use primitive_sequence::{PrimitiveSequenceColumns, PrimitiveSequenceView};
+pub use scalar::Scalar;
 
 enum BatchValues {
     Entries,
@@ -439,6 +441,7 @@ impl<'a> Column<'a> {
         };
         Ok(Self { values })
     }
+    #[inline]
     pub fn as_primitive(&self) -> Result<PrimitiveSlice<'a>, Error> {
         match self.values {
             ColumnValues::Primitive(values) => Ok(values),
@@ -466,72 +469,6 @@ impl<'a> Column<'a> {
     pub fn as_fixed_array(&self) -> Result<FixedArrayColumns<'a>, Error> {
         match self.values {
             ColumnValues::FixedArray(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_bool(&self) -> Result<&'a [bool], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::Bool(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_i8(&self) -> Result<&'a [i8], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::I8(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_u8(&self) -> Result<&'a [u8], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::U8(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_i16(&self) -> Result<&'a [i16], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::I16(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_u16(&self) -> Result<&'a [u16], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::U16(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_i32(&self) -> Result<&'a [i32], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::I32(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_u32(&self) -> Result<&'a [u32], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::U32(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_i64(&self) -> Result<&'a [i64], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::I64(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_u64(&self) -> Result<&'a [u64], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::U64(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_f32(&self) -> Result<&'a [f32], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::F32(values) => Ok(values),
-            _ => Err(column_type()),
-        }
-    }
-    pub fn as_f64(&self) -> Result<&'a [f64], Error> {
-        match self.as_primitive()? {
-            PrimitiveSlice::F64(values) => Ok(values),
             _ => Err(column_type()),
         }
     }
@@ -664,38 +601,5 @@ impl<'a> EventRow<'a> {
             .as_primitive()?
             .get(self.index)
             .ok_or_else(column_type)
-    }
-    pub fn bool(&self, field: &FieldHandle) -> Result<bool, Error> {
-        Ok(self.batch.column(field)?.as_bool()?[self.index])
-    }
-    pub fn i8(&self, field: &FieldHandle) -> Result<i8, Error> {
-        Ok(self.batch.column(field)?.as_i8()?[self.index])
-    }
-    pub fn u8(&self, field: &FieldHandle) -> Result<u8, Error> {
-        Ok(self.batch.column(field)?.as_u8()?[self.index])
-    }
-    pub fn i16(&self, field: &FieldHandle) -> Result<i16, Error> {
-        Ok(self.batch.column(field)?.as_i16()?[self.index])
-    }
-    pub fn u16(&self, field: &FieldHandle) -> Result<u16, Error> {
-        Ok(self.batch.column(field)?.as_u16()?[self.index])
-    }
-    pub fn i32(&self, field: &FieldHandle) -> Result<i32, Error> {
-        Ok(self.batch.column(field)?.as_i32()?[self.index])
-    }
-    pub fn u32(&self, field: &FieldHandle) -> Result<u32, Error> {
-        Ok(self.batch.column(field)?.as_u32()?[self.index])
-    }
-    pub fn i64(&self, field: &FieldHandle) -> Result<i64, Error> {
-        Ok(self.batch.column(field)?.as_i64()?[self.index])
-    }
-    pub fn u64(&self, field: &FieldHandle) -> Result<u64, Error> {
-        Ok(self.batch.column(field)?.as_u64()?[self.index])
-    }
-    pub fn f32(&self, field: &FieldHandle) -> Result<f32, Error> {
-        Ok(self.batch.column(field)?.as_f32()?[self.index])
-    }
-    pub fn f64(&self, field: &FieldHandle) -> Result<f64, Error> {
-        Ok(self.batch.column(field)?.as_f64()?[self.index])
     }
 }

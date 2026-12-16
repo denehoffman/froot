@@ -1,5 +1,37 @@
 use super::*;
-use crate::PrimitiveSlice;
+use crate::{FieldHandle, PrimitiveSlice, Schema};
+
+/// Match a complete input row to a skim's unique top-level names. Most rows
+/// have the writer's order. A reordered projection still binds by exact name.
+pub(super) struct SkimFields<'a> {
+    source: &'a Schema,
+    ordered: bool,
+}
+
+impl<'a> SkimFields<'a> {
+    pub(super) fn new(
+        source: &'a Schema,
+        target: &Schema,
+        mismatch: &'static str,
+    ) -> Result<Self, Error> {
+        if source.len() != target.len() {
+            return Err(Error::codec(ErrorKind::InvalidRequest, mismatch));
+        }
+        Ok(Self {
+            source,
+            ordered: source.same_field_names(target),
+        })
+    }
+
+    #[inline]
+    pub(super) fn get(&self, target: &FieldHandle) -> Result<Option<FieldHandle>, Error> {
+        if self.ordered {
+            Ok(self.source.field_at(target.index))
+        } else {
+            self.source.field_named(target.name())
+        }
+    }
+}
 
 /// Explicitly named values for a required leaf in a fixed leaf list.
 #[derive(Clone, Copy)]
