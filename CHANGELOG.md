@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/denehoffman/froot/compare/v0.1.0...v0.1.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **ttree:** accept uproot basket offsets that match fLast ([#108](https://github.com/denehoffman/froot/issues/108)) ([e9428dc](https://github.com/denehoffman/froot/commit/e9428dc9b8aaaaf444c4c54d8896695f97540451))
+
 ## 0.1.0 (2026-12-17)
 
 
