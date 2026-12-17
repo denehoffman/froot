@@ -8,10 +8,10 @@ pub use crate::encoder::TreeObject;
 pub use crate::objects::UserInfoProperties;
 pub use crate::ttree::{
     BatchReader, Batches, BranchInfo, ObjectAvailability, PreparedProjection, PreparedRead,
-    ProjectionBatches, ProjectionReader, ReadBranch, ReadExplanation, TTree, TreeBatch,
-    TreeBatches, TreeBranch, TreeSelection, UnavailableUserObject, UserInfo, UserInfoEntry,
-    UserInfoStringElement, UserInfoStringList, UserInfoStringListMap, UserInfoStringListPair,
-    UserInfoStringMap, UserInfoStringPair, UserInfoValue,
+    ProjectionBatches, ProjectionReader, ReadBranch, ReadExplanation, SelectedTreeBatch, TTree,
+    TreeBatch, TreeBatches, TreeBranch, TreeSelection, UnavailableUserObject, UserInfo,
+    UserInfoEntry, UserInfoStringElement, UserInfoStringList, UserInfoStringListMap,
+    UserInfoStringListPair, UserInfoStringMap, UserInfoStringPair, UserInfoValue,
 };
 pub use crate::writer::{
     CountedBranch, CountedTreeWriter, CountedValues, FixedLeaf, LeafValues, NamedLeaf,

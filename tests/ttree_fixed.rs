@@ -486,3 +486,24 @@ fn retained_fixed_columns_are_charged_and_resource_retry_keeps_entry_coordinates
         5..10
     );
 }
+
+#[test]
+fn selected_fixed_arrays_keep_their_shape_across_baskets() -> Result<(), froot::Error> {
+    let file = open(EVENTS);
+    let tree = events(&file);
+    let ids = [0, 7, 35];
+    let batch = tree
+        .select(["matrix"])?
+        .batches_for(&ids)?
+        .next()
+        .unwrap()?;
+    let matrix = batch.branch_column("matrix")?.as_fixed_array()?;
+    for (row, entry) in ids.into_iter().enumerate() {
+        let base = 100 * entry as i32;
+        assert_eq!(
+            matrix.row(row)?.values(),
+            PrimitiveSlice::I32(&[base, base + 1, base + 2, base + 10, base + 11, base + 12])
+        );
+    }
+    Ok(())
+}

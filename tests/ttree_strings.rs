@@ -351,3 +351,22 @@ fn automatic_metadata_policy_requires_a_string_codec_for_native_string_classes()
         assert_eq!(error.context, "no exact decoder for custom-only class");
     }
 }
+
+#[test]
+fn selected_strings_keep_the_original_bytes() -> Result<(), froot::Error> {
+    let file = open(EVENTS);
+    let tree = file.tree("events")?;
+    let names = ["leaf", "root", "std"];
+    let batch = tree
+        .select(names)?
+        .batches_for(&[0, 3, 7])?
+        .next()
+        .unwrap()?;
+    for name in names {
+        let column = batch.branch_column(name)?.as_bytes()?;
+        for (row, &entry) in batch.entries().iter().enumerate() {
+            assert_eq!(column.row(row)?, value(entry as usize, name == "leaf"));
+        }
+    }
+    Ok(())
+}

@@ -24,6 +24,9 @@ struct ColumnOffset {
 /// Shared native structural columns, used for standalone records and event rows.
 pub(crate) struct RecordStorage {
     rows: usize,
+    // Column stride while building a variable-length sequence. Only the
+    // first `rows` values of each column are visible to the caller.
+    capacity: usize,
     columns: BudgetArray<ColumnOffset>,
     values: BudgetArray<Option<PrimitiveColumn>>,
     assigned: Option<crate::BudgetBuffer>,
@@ -71,7 +74,7 @@ impl RecordStorage {
 
     pub(crate) fn validate_row(&self, row: usize) -> Result<(), Error> {
         if let Some(validity) = self.validity() {
-            match validity.as_slice()[row] {
+            match validity[row] {
                 1 => return Ok(()),
                 2 => (),
                 _ => return Err(invalid("missing optional slot disposition")),
@@ -82,7 +85,7 @@ impl RecordStorage {
             .as_ref()
             .expect("unpublished output")
             .as_slice();
-        if (0..self.columns.as_slice().len()).any(|field| flags[field * self.rows + row] == 0) {
+        if (0..self.columns.as_slice().len()).any(|field| flags[field * self.capacity + row] == 0) {
             return Err(invalid("missing required record value"));
         }
         for variable in self.variables().iter().flatten() {
@@ -185,6 +188,7 @@ impl RecordStorage {
         let variables = variable::columns(budget, schema, node, rows, active)?;
         Ok(Self {
             rows,
+            capacity: rows,
             columns,
             values,
             assigned: Some(assigned),
@@ -196,7 +200,7 @@ impl RecordStorage {
             .assigned
             .as_mut()
             .expect("unpublished builder storage")
-            .as_mut_slice()[field * self.rows + row];
+            .as_mut_slice()[field * self.capacity + row];
         if *slot != 0 {
             return Err(invalid("duplicate record field assignment"));
         }
@@ -262,7 +266,7 @@ impl RecordStorage {
         self.assigned
             .as_mut()
             .expect("unpublished output")
-            .as_mut_slice()[field * self.rows..(field + 1) * self.rows]
+            .as_mut_slice()[field * self.capacity..field * self.capacity + self.rows]
             .fill(1);
     }
     pub(crate) fn primitive_output(&mut self, field: usize) -> (usize, &mut PrimitiveColumn) {
@@ -321,11 +325,20 @@ impl<'a> RecordBuilder<'a> {
         compatible(self.schema.fields_for(self.node), schema.fields(), 0)
     }
     pub fn set(&mut self, name: &[u8], value: ScalarValue) -> Result<(), Error> {
-        let field = self.field_named(name)?;
-        if self.schema.primitive_at(field.index) != Some(value.kind()) {
+        self.set_field(self.field_named(name)?.index, value)
+    }
+    pub(crate) fn set_at(&mut self, position: usize, value: ScalarValue) -> Result<(), Error> {
+        let field = self
+            .schema
+            .member_index(self.node, position)
+            .ok_or_else(|| invalid("missing record member"))?;
+        self.set_field(field, value)
+    }
+    fn set_field(&mut self, field: usize, value: ScalarValue) -> Result<(), Error> {
+        if self.schema.primitive_at(field) != Some(value.kind()) {
             return Err(invalid("record primitive type mismatch"));
         }
-        self.storage.set(field.index, self.row, value)
+        self.storage.set(field, self.row, value)
     }
     /// The prepared layout uses local field indices. Translate into the enclosing
     /// record's storage after the caller has checked schema compatibility.
@@ -390,12 +403,19 @@ pub(crate) fn validate(storage: &mut RecordStorage) -> Result<(), Error> {
     for row in 0..storage.rows {
         storage.validate_row(row)?;
     }
+    finish_validated_rows(storage)
+}
+
+/// Finish an unpublished record after the decoder has checked every row
+/// with `validate_row` at its original input position.
+pub(crate) fn finish_validated_rows(storage: &mut RecordStorage) -> Result<(), Error> {
+    debug_assert!((0..storage.rows).all(|row| storage.validate_row(row).is_ok()));
     for variable in storage.variables_mut().iter_mut().flatten() {
         variable.finish()?;
     }
     storage.assigned = None;
     if let Some(validity) = storage.validity_mut() {
-        for value in validity.as_mut_slice() {
+        for value in validity {
             *value -= 1;
         }
     }
@@ -682,7 +702,7 @@ impl<'a> RecordColumns<'a> {
         if self
             .storage
             .validity()
-            .is_some_and(|validity| validity.as_slice()[row] == 0)
+            .is_some_and(|validity| validity[row] == 0)
         {
             return Err(invalid("optional record is absent"));
         }

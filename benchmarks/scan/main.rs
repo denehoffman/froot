@@ -1,5 +1,6 @@
 //! Local TTree and RNTuple scan benchmark. See README.md for the timing boundary.
 use froot::io::{ByteSource, MemorySource};
+mod clones;
 mod fixture;
 use fixture::{BUDGET, Dataset, fixture};
 use froot::{ReadOptions, RootFile, ScalarBatch, ScanRow, WriteCompression};
@@ -156,23 +157,38 @@ fn main() {
                 );
             }
             for (mode, expected) in [(Scan::Values, &values), (Scan::Rows, &rows)] {
-                let (warmup, stats) = scan(&bytes, dataset, mode).unwrap();
-                assert_eq!(&warmup, expected);
-                let mut times = Vec::with_capacity(samples);
-                for _ in 0..samples {
-                    let start = Instant::now();
-                    let (check, measured) = scan(&bytes, dataset, mode).unwrap();
-                    times.push(start.elapsed());
-                    assert_eq!(&check, expected);
-                    assert_eq!(measured, stats);
-                }
-                times.sort_unstable();
-                let us = times[samples / 2].as_secs_f64() * 1e6;
-                println!(
-                    "{dataset:?},{codec},{unit},{width},{mode:?},{us:.2},{},{},{}",
-                    stats.reads, stats.bytes, stats.peak
+                report(
+                    &format!("{dataset:?},{codec},{unit},{width},{mode:?}"),
+                    samples,
+                    expected,
+                    || scan(&bytes, dataset, mode),
                 );
             }
         }
     }
+    clones::run(samples);
+}
+
+fn report(
+    label: &str,
+    samples: usize,
+    expected: &Checksum,
+    scan: impl Fn() -> Result<(Checksum, Stats), froot::Error>,
+) {
+    let (warmup, stats) = scan().unwrap();
+    assert_eq!(&warmup, expected);
+    let mut times = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let start = Instant::now();
+        let (check, measured) = scan().unwrap();
+        times.push(start.elapsed());
+        assert_eq!(&check, expected);
+        assert_eq!(measured, stats);
+    }
+    times.sort_unstable();
+    let us = times[samples / 2].as_secs_f64() * 1e6;
+    println!(
+        "{label},{us:.2},{},{},{}",
+        stats.reads, stats.bytes, stats.peak
+    );
 }

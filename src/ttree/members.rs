@@ -203,11 +203,11 @@ impl<S: ByteSource> MemberProjection<'_, S> {
         &self,
         reader: &BatchReader<'_, S>,
         count: usize,
-        cache: &mut BasketCache,
+        window: &mut ReadWindow<'_>,
     ) -> Result<EventBatch, Error> {
         match &self.kind {
             MemberRead::Enclosing(sources) => reader
-                .decode_body(count, cache)?
+                .decode_body(count, window)?
                 .retain_record_members(&self.field, sources.as_slice()),
             MemberRead::Fixed(layout, sources) => fixed::decode_selected(
                 reader,
@@ -215,7 +215,7 @@ impl<S: ByteSource> MemberProjection<'_, S> {
                 &self.field,
                 Some(sources.as_slice()),
                 count,
-                cache,
+                window,
             ),
             MemberRead::Split {
                 source,
@@ -234,10 +234,10 @@ impl<S: ByteSource> MemberProjection<'_, S> {
                 for (read, &(physical, index)) in
                     reads.as_slice().iter().flatten().zip(fields.as_slice())
                 {
-                    let entries = reader.next..reader.next + count as u64;
+                    let entries = window.range(reader.next, count);
                     let values = read
                         .reader(entries.clone(), count, usize::MAX)
-                        .and_then(|leaf| leaf.decode_using(count, cache))
+                        .and_then(|leaf| leaf.decode_using(count, window))
                         .map_err(|mut error| {
                             error
                                 .read_context

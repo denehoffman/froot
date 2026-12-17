@@ -26,7 +26,7 @@ pub struct ScanRow {
 impl ScanRow {
     /// The original, zero-based dataset entry number.
     pub fn entry(&self) -> u64 {
-        self.batch.entry_range().start + self.index as u64
+        self.batch.source_entry(self.index)
     }
 
     /// Read a scalar by name. `T` must match the stored type exactly.

@@ -528,3 +528,36 @@ fn caught_variable_builder_refusals_leave_required_values_missing() {
         assert_eq!(file.accounting().retained_bytes, baseline);
     }
 }
+
+#[test]
+fn selected_four_vectors_skip_a_bad_entry_in_the_same_basket() {
+    let mut bytes = DENSE.to_vec();
+    bytes[3373] = 0; // Inconsistent presence flag at entry 6, before entry 7 in this basket.
+    let file = RootFile::from_source(
+        MemorySource::new(bytes),
+        ReadOptions::with_budget(600_000).unwrap(),
+    )
+    .unwrap();
+    let tree = file.tree("events").unwrap();
+    let selected = tree.select(["p4s"]).unwrap();
+    let batch = selected
+        .batches_for(&[1, 2, 4, 7])
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let record = batch.branch_column("p4s").unwrap().as_record().unwrap();
+    let elements = record.field_named(b"elements").unwrap().unwrap();
+    let vectors = record.column(&elements).unwrap().as_sequence().unwrap();
+    assert_eq!(vectors.offsets(), [0, 3, 4, 4, 5]);
+    // The storage grew past five rows. Spare capacity is never published.
+    assert_eq!(vectors.optional_elements().unwrap().validity(), &[1; 5]);
+    assert_eq!(vectors.elements().len(), 5);
+    let last = vectors.row(3).unwrap().row(0).unwrap();
+    assert_eq!(last.get::<f64>("fE").unwrap(), 710.25);
+    let mut invalid = selected.batches_for(&[1, 6, 7]).unwrap();
+    let err = invalid.next().unwrap().err().unwrap();
+    assert_eq!(err.kind, ErrorKind::Malformed);
+    assert_eq!(err.read_context.unwrap().entries, Some(6..7));
+    assert!(invalid.next().is_none());
+}

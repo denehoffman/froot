@@ -279,3 +279,27 @@ fn failed_split_entries_release_unpublished_values_and_keep_earlier_batches() {
         );
     }
 }
+
+#[test]
+fn selected_split_vectors_align_members_and_counts() -> Result<(), froot::Error> {
+    let file = RootFile::from_source(
+        MemorySource::new(EVENTS),
+        ReadOptions::with_budget(800_000)?,
+    )?;
+    let tree = file.tree("events")?;
+    let selected = tree.select(["p4s", "v3s"])?;
+    let keep = [1, 4, 9, 11];
+    let batch = selected.batches_for(&keep)?.next().unwrap()?;
+    assert_eq!(batch.entries(), keep);
+    for name in ["p4s", "v3s"] {
+        let sequence = batch.branch_column(name)?.as_sequence()?;
+        assert_eq!(sequence.offsets(), [0, 3, 3, 9, 10]);
+        let vector = sequence.row(2)?.row(5)?;
+        if name == "p4s" {
+            assert_eq!(vector.get::<f64>("fE")?, 915.25);
+        } else {
+            assert_eq!(vector.get::<f64>("fX")?, 955.25);
+        }
+    }
+    Ok(())
+}

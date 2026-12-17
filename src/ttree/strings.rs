@@ -5,7 +5,7 @@ pub(super) fn decode<S: ByteSource>(
     reader: &BatchReader<'_, S>,
     capacity: usize,
     rows: usize,
-    cache: &mut BasketCache,
+    window: &mut ReadWindow<'_>,
 ) -> Result<EventBatch, Error> {
     let metadata = &reader.metadata;
     let branch = metadata.branches.as_slice()[reader.physical.index];
@@ -16,9 +16,9 @@ pub(super) fn decode<S: ByteSource>(
         branch,
         BasketEntries::PossiblyEmpty,
         rows,
-        cache,
+        window,
         None,
-        |basket, entry, range| {
+        |basket, entry, row, range| {
             let mut wire = basket.wire(range);
             let result = (|| {
                 let value = if wire.remaining() == 0 {
@@ -30,12 +30,8 @@ pub(super) fn decode<S: ByteSource>(
                     return Err(wire.bad("character leaf extent or embedded terminator"));
                 }
                 wire.finish()?;
-                RecordBuilder::for_row(
-                    reader.field.schema(),
-                    &mut storage,
-                    (entry - reader.next) as usize,
-                )
-                .set_bytes(reader.field.name(), value)
+                RecordBuilder::for_row(reader.field.schema(), &mut storage, row)
+                    .set_bytes(reader.field.name(), value)
             })();
             result.map_err(|error| {
                 let mut error = basket.attribute(error);

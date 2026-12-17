@@ -36,7 +36,7 @@ impl<S: ByteSource> BatchReader<'_, S> {
         &self,
         count: usize,
         decoder: &crate::PreparedDecoder,
-        cache: &mut BasketCache,
+        window: &mut ReadWindow<'_>,
     ) -> Result<EventBatch, Error> {
         let budget = self.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
@@ -46,14 +46,13 @@ impl<S: ByteSource> BatchReader<'_, S> {
             branch,
             BasketEntries::Offsets,
             count,
-            cache,
+            window,
             None,
-            |basket, entry, range| {
+            |basket, entry, row_index, range| {
                 self.file
                     .check_cancelled("decoding event record", basket.offset)?;
                 let mut wire = basket.wire(range);
                 let result = (|| {
-                    let row_index = (entry - self.next) as usize;
                     let mut decode = |wire: &mut Wire<'_>| {
                         if matches!(self.field.shape(), Some(Shape::Sequence | Shape::Bytes)) {
                             // Both scopes contain one identical sequence column. The codec
@@ -107,7 +106,7 @@ impl<S: ByteSource> BatchReader<'_, S> {
                 })
             },
         )?;
-        crate::value::validate(&mut storage)?;
+        crate::value::finish_validated_rows(&mut storage)?;
         Ok(EventBatch::records(
             self.field.clone(),
             self.physical.clone(),

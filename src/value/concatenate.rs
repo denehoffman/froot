@@ -48,8 +48,8 @@ fn join(schema: &Schema, node: usize, parts: &Parts<'_>) -> Result<RecordStorage
     if let Some(validity) = output.validity_mut() {
         let mut at = 0;
         for part in parts.iter().flatten() {
-            let values = part.validity().expect("same record validity").as_slice();
-            validity.as_mut_slice()[at..at + values.len()].copy_from_slice(values);
+            let values = part.validity().expect("same record validity");
+            validity[at..at + values.len()].copy_from_slice(values);
             at += values.len();
         }
     }

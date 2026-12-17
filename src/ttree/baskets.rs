@@ -1,37 +1,80 @@
 //! Shared traversal for primitive, structural and object branches.
 use super::*;
 
+/// The physical source entries for one compact batch, shared across
+/// projected branches, counters and split members.
+pub(super) struct ReadWindow<'a> {
+    pub cache: &'a mut BasketCache,
+    pub selected: Option<&'a [u64]>,
+}
+
+impl ReadWindow<'_> {
+    pub fn range(&self, start: u64, count: usize) -> Range<u64> {
+        match self.selected {
+            Some(ids) => {
+                debug_assert_eq!(ids.len(), count);
+                debug_assert_eq!(ids[0], start);
+                start..ids[count - 1] + 1
+            }
+            None => start..start + count as u64,
+        }
+    }
+}
+
 impl<S: ByteSource> BatchReader<'_, S> {
     /// Visit each requested entry exactly once, in order. The callback receives
-    /// the absolute entry number and its byte range in the decoded basket.
+    /// the source entry, its compact output row and its bytes in the basket.
     pub(super) fn visit_entries(
         &self,
         branch: Branch,
         layout: BasketEntries,
         count: usize,
-        cache: &mut BasketCache,
+        window: &mut ReadWindow<'_>,
         fetch: Option<&parallel::FetchPlan<S>>,
-        mut visit: impl FnMut(&BasketRef<'_>, u64, Range<usize>) -> Result<(), Error>,
+        mut visit: impl FnMut(&BasketRef<'_>, u64, usize, Range<usize>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let stop = self.next + count as u64;
+        let stop = window.range(self.next, count).end;
+        let selected = window.selected;
+        let cache = &mut window.cache;
         let mut queue = None;
         let mut visited = 0;
-        let mut consume = |basket: BasketRef<'_>, bounds: Range<u64>| -> Result<(), Error> {
-            for entry in bounds.start.max(self.next)..bounds.end.min(stop) {
-                let row = (entry - bounds.start) as usize;
-                let bytes = match layout {
-                    BasketEntries::Fixed(width) => {
-                        let start = basket.view.key_bytes + row * width;
-                        start..start + width
-                    }
-                    BasketEntries::Offsets | BasketEntries::PossiblyEmpty => basket.entry(row),
+        // For sparse scans skip the entire basket before loading or inflating it.
+        // All physical branches visit the same increasing list of source entries.
+        let needed = |end, at| selected.is_none_or(|ids| ids.get(at).is_some_and(|&id| id < end));
+        let mut consume =
+            |basket: BasketRef<'_>, bounds: Range<u64>, mut at: usize| -> Result<usize, Error> {
+                let first = at;
+                let mut decode = |entry: u64| {
+                    let row = (entry - bounds.start) as usize;
+                    let bytes = match layout {
+                        BasketEntries::Fixed(width) => {
+                            let start = basket.view.key_bytes + row * width;
+                            start..start + width
+                        }
+                        BasketEntries::Offsets | BasketEntries::PossiblyEmpty => basket.entry(row),
+                    };
+                    visit(&basket, entry, at, bytes)?;
+                    at += 1;
+                    Ok::<_, Error>(())
                 };
-                visit(&basket, entry, bytes)?;
-                visited += 1;
-            }
-            Ok(())
-        };
+                if let Some(ids) = selected {
+                    for &entry in &ids[first..] {
+                        if entry >= bounds.end {
+                            break;
+                        }
+                        decode(entry)?;
+                    }
+                } else {
+                    for entry in bounds.start.max(self.next)..bounds.end.min(stop) {
+                        decode(entry)?;
+                    }
+                }
+                Ok(at)
+            };
         for (i, bounds) in overlapping_baskets(&self.metadata, branch, self.next..stop) {
+            if !needed(bounds.end, visited) {
+                continue;
+            }
             let fetched = match fetch {
                 Some(plan) => plan.load(&mut queue, self.file, &self.metadata, branch, i, stop)?,
                 None => None,
@@ -42,13 +85,20 @@ impl<S: ByteSource> BatchReader<'_, S> {
                 }
                 None => cache.load(self.file, &self.metadata, branch, i, layout)?,
             };
-            consume(basket.as_ref(), bounds.clone())?;
+            visited = consume(basket.as_ref(), bounds.clone(), visited)?;
             cache.keep(branch, i, layout, basket, bounds.end > stop);
         }
         for resident in branch.resident.overlapping(&self.metadata, self.next..stop) {
+            if !needed(resident.bounds().end, visited) {
+                continue;
+            }
             self.file
                 .check_cancelled("reading resident TTree basket", self.metadata.key_offset)?;
-            consume(resident.borrow(&self.metadata, layout)?, resident.bounds())?;
+            visited = consume(
+                resident.borrow(&self.metadata, layout)?,
+                resident.bounds(),
+                visited,
+            )?;
         }
         if visited != count {
             return Err(Error::new(

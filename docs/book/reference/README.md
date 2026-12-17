@@ -31,8 +31,12 @@ memory can store every basket there. Use the same branch, batch and row
 iterators in either case. froot reads these [resident baskets](../../../tests/fixtures/ttree_resident/README.md)
 directly from the loaded tree buffer. They count toward the memory needed
 to open the tree even when a projection skips their branch. Skims write
-ordinary external baskets. Generated offsets and displacement tables
-remain unsupported.
+ordinary external baskets.
+
+Remaining TTree gaps include generated entry offsets, displacement tables
+and split C++ classes outside the [supported layouts](objects.md).
+Selecting entry numbers can skip payloads within a supported layout.
+It does not supply a missing dictionary or streamer.
 
 Use `file.tree(name)` for `TNtuple` v2 and `TNtupleD` v1 as well as `TTree`.
 `tree.index()?` loads an optional `TTreeIndex` on demand. Iteration stays

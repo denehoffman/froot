@@ -321,13 +321,24 @@ impl<'a, S: ByteSource> ProjectionReader<'a, S> {
     }
 
     pub fn try_next_batch(&mut self) -> Result<Option<EventBatch>, Error> {
+        self.try_next_from(None)
+    }
+
+    // When given entry numbers, next and end are positions in that list.
+    // Each retry takes a shorter prefix of the very same selection.
+    pub(super) fn try_next_from(
+        &mut self,
+        selected: Option<&[u64]>,
+    ) -> Result<Option<EventBatch>, Error> {
         if self.failed || self.next == self.end {
             return Ok(None);
         }
+        let start = self.next;
+        let prefix = |count: usize| selected.map(|ids| &ids[start as usize..][..count]);
         let (count, result) = fit_batch(self.next..self.end, self.cap, |count| {
-            match self.decode(count) {
+            match self.decode(count, prefix(count)) {
                 Err(error) if error.kind == ErrorKind::ResourceLimit && self.cache.release() => {
-                    self.decode(count)
+                    self.decode(count, prefix(count))
                 }
                 result => result,
             }
@@ -347,7 +358,7 @@ impl<'a, S: ByteSource> ProjectionReader<'a, S> {
                 if self.failed {
                     self.cache.release();
                 }
-                self.context(&mut error, None, count);
+                self.context(&mut error, None, self.source_range(count, prefix(count)));
                 Err(error)
             }
         }
@@ -358,23 +369,39 @@ impl<'a, S: ByteSource> ProjectionReader<'a, S> {
         self.cache.retained_bytes()
     }
 
-    fn context(&self, error: &mut Error, field: Option<usize>, count: usize) {
+    fn source_range(&self, count: usize, selected: Option<&[u64]>) -> Range<u64> {
+        match selected {
+            Some(ids) => ids[0]..ids[count - 1] + 1,
+            None => self.next..self.next + count as u64,
+        }
+    }
+
+    fn context(&self, error: &mut Error, field: Option<usize>, range: Range<u64>) {
         if error.read_context.is_none() {
             error.read_context = Some(crate::ReadContext {
                 dataset_key_offset: self.plan.metadata.key_offset,
                 field_index: field,
-                entries: Some(self.next..self.next + count as u64),
+                entries: Some(range),
                 accounting: self.plan.file.accounting(),
             });
         }
     }
 
-    fn decode(&mut self, count: usize) -> Result<EventBatch, Error> {
+    fn decode(&mut self, count: usize, selected: Option<&[u64]>) -> Result<EventBatch, Error> {
         self.plan
             .file
             .check_cancelled("decoding projected batch", self.plan.metadata.key_offset)?;
         let budget = self.plan.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
+        let range = self.source_range(count, selected);
+        let entries = if let Some(ids) = selected {
+            let mut retained =
+                BudgetArray::filled(&budget, count, 0, self.plan.metadata.key_offset)?;
+            retained.as_mut_slice().copy_from_slice(ids);
+            Some(retained)
+        } else {
+            None
+        };
         let mut columns = BudgetArray::empty_slots(&budget, self.plan.fields.as_slice().len())?;
         for (slot, plan) in columns
             .as_mut_slice()
@@ -382,18 +409,27 @@ impl<'a, S: ByteSource> ProjectionReader<'a, S> {
             .zip(self.plan.fields.as_slice().iter().flatten())
         {
             let result = plan
-                .reader(self.next..self.next + count as u64, count, usize::MAX)
-                .and_then(|reader| reader.decode_using(count, &mut self.cache));
+                .reader(range.clone(), count, usize::MAX)
+                .and_then(|reader| {
+                    reader.decode_using(
+                        count,
+                        &mut ReadWindow {
+                            cache: &mut self.cache,
+                            selected,
+                        },
+                    )
+                });
             *slot = Some(result.map_err(|mut error| {
-                self.context(&mut error, Some(plan.source_field().index), count);
+                self.context(&mut error, Some(plan.source_field().index), range.clone());
                 error
             })?);
         }
         Ok(EventBatch::projection(
             self.plan.schema.field_at(0).expect("nonempty projection"),
-            self.next,
+            range.start,
             count,
             columns,
+            entries,
             charge,
         ))
     }

@@ -8,12 +8,13 @@ use layout::{TreeClasses, metadata_class};
 mod fixed;
 mod members;
 mod objects;
+use baskets::ReadWindow;
 use cache::BasketCache;
 mod parallel;
 mod projection;
 pub use projection::{PreparedProjection, ProjectionBatches, ProjectionReader};
 mod everyday;
-pub use everyday::{TreeBatch, TreeBatches, TreeBranch, TreeSelection};
+pub use everyday::{SelectedTreeBatch, TreeBatch, TreeBatches, TreeBranch, TreeSelection};
 mod split;
 mod strings;
 mod user_info;
@@ -1261,34 +1262,42 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         }
     }
     fn decode(&self, count: usize) -> Result<EventBatch, Error> {
-        self.decode_using(count, &mut BasketCache::default())
+        self.decode_using(
+            count,
+            &mut ReadWindow {
+                cache: &mut BasketCache::default(),
+                selected: None,
+            },
+        )
     }
-    fn decode_using(&self, count: usize, cache: &mut BasketCache) -> Result<EventBatch, Error> {
+    fn decode_using(&self, count: usize, window: &mut ReadWindow<'_>) -> Result<EventBatch, Error> {
         self.file
             .check_cancelled("decoding event batch", self.metadata.key_offset)?;
         if let Some(plan) = &self.member_projection {
-            return plan.decode(self, count, cache);
+            return plan.decode(self, count, window);
         }
-        self.decode_body(count, cache)
+        self.decode_body(count, window)
     }
 
-    fn decode_body(&self, count: usize, cache: &mut BasketCache) -> Result<EventBatch, Error> {
+    fn decode_body(&self, count: usize, window: &mut ReadWindow<'_>) -> Result<EventBatch, Error> {
         if let Some(plan) = &self.split_clones {
-            return plan.decode(self, count, cache);
+            return plan.decode(self, count, window);
         }
         if let Some(decoder) = &self.decoder {
-            return self.decode_records(count, decoder, cache).map_err(|error| {
-                decoder.annotate(error, Some(self.metadata.key_offset), "event batch")
-            });
+            return self
+                .decode_records(count, decoder, window)
+                .map_err(|error| {
+                    decoder.annotate(error, Some(self.metadata.key_offset), "event batch")
+                });
         }
         if let Some(capacity) = self.metadata.branches.as_slice()[self.physical.index].cstring {
-            return strings::decode(self, capacity, count, cache);
+            return strings::decode(self, capacity, count, window);
         }
         if let Some(leaf) = self.metadata.branches.as_slice()[self.physical.index].counted {
-            return counted::decode(self, leaf, count, cache);
+            return counted::decode(self, leaf, count, window);
         }
         if let Some(layout) = self.metadata.branches.as_slice()[self.physical.index].fixed {
-            return fixed::decode(self, layout, count, cache);
+            return fixed::decode(self, layout, count, window);
         }
         let budget = self.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
@@ -1299,7 +1308,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                 Some(Shape::Primitive(PrimitiveType::F32))
                     if classes & (LeafClass::Float16.mask() | LeafClass::Float16V1.mask()) != 0 =>
                 {
-                    BatchScalar::F32(self.decode_scalar(count, cache, 0., |bytes| {
+                    BatchScalar::F32(self.decode_scalar(count, window, 0., |bytes| {
                         Some(crate::leaf::float16(bytes))
                     })?)
                 }
@@ -1307,12 +1316,12 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                     if classes & (LeafClass::Double32.mask() | LeafClass::Double32V1.mask())
                         != 0 =>
                 {
-                    BatchScalar::F64(self.decode_scalar(count, cache, 0., |bytes| {
+                    BatchScalar::F64(self.decode_scalar(count, window, 0., |bytes| {
                         Some(f64::from(f32::from_be_bytes(bytes)))
                     })?)
                 }
                 Some(Shape::Primitive(PrimitiveType::Bool)) => BatchScalar::Bool(
-                    self.decode_scalar(count, cache, false, |[byte]| match byte {
+                    self.decode_scalar(count, window, false, |[byte]| match byte {
                         0 => Some(false),
                         1 => Some(true),
                         _ => None,
@@ -1320,40 +1329,44 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                 ),
                 Some(Shape::Primitive(PrimitiveType::I8)) => BatchScalar::I8(self.decode_scalar(
                     count,
-                    cache,
+                    window,
                     0,
                     |bytes| Some(i8::from_be_bytes(bytes)),
                 )?),
                 Some(Shape::Primitive(PrimitiveType::U8)) => BatchScalar::U8(self.decode_scalar(
                     count,
-                    cache,
+                    window,
                     0,
                     |bytes| Some(u8::from_be_bytes(bytes)),
                 )?),
                 Some(Shape::Primitive(PrimitiveType::I16)) => BatchScalar::I16(
-                    self.decode_scalar(count, cache, 0, |bytes| Some(i16::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, window, 0, |bytes| Some(i16::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::U16)) => BatchScalar::U16(
-                    self.decode_scalar(count, cache, 0, |bytes| Some(u16::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, window, 0, |bytes| Some(u16::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::I32)) => BatchScalar::I32(
-                    self.decode_scalar(count, cache, 0, |bytes| Some(i32::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, window, 0, |bytes| Some(i32::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::U32)) => BatchScalar::U32(
-                    self.decode_scalar(count, cache, 0, |bytes| Some(u32::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, window, 0, |bytes| Some(u32::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::I64)) => BatchScalar::I64(
-                    self.decode_scalar(count, cache, 0, |bytes| Some(i64::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, window, 0, |bytes| Some(i64::from_be_bytes(bytes)))?,
                 ),
                 Some(Shape::Primitive(PrimitiveType::U64)) => BatchScalar::U64(
-                    self.decode_scalar(count, cache, 0, |bytes| Some(u64::from_be_bytes(bytes)))?,
+                    self.decode_scalar(count, window, 0, |bytes| Some(u64::from_be_bytes(bytes)))?,
                 ),
-                Some(Shape::Primitive(PrimitiveType::F32)) => BatchScalar::F32(
-                    self.decode_scalar(count, cache, 0., |bytes| Some(f32::from_be_bytes(bytes)))?,
-                ),
-                Some(Shape::Primitive(PrimitiveType::F64)) => BatchScalar::F64(
-                    self.decode_scalar(count, cache, 0., |bytes| Some(f64::from_be_bytes(bytes)))?,
-                ),
+                Some(Shape::Primitive(PrimitiveType::F32)) => {
+                    BatchScalar::F32(self.decode_scalar(count, window, 0., |bytes| {
+                        Some(f32::from_be_bytes(bytes))
+                    })?)
+                }
+                Some(Shape::Primitive(PrimitiveType::F64)) => {
+                    BatchScalar::F64(self.decode_scalar(count, window, 0., |bytes| {
+                        Some(f64::from_be_bytes(bytes))
+                    })?)
+                }
                 _ => {
                     return Err(Error::codec(
                         ErrorKind::InvalidRequest,
@@ -1371,14 +1384,14 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
     fn decode_scalar<T: Copy, const WIDTH: usize>(
         &self,
         count: usize,
-        cache: &mut BasketCache,
+        window: &mut ReadWindow<'_>,
         initial: T,
         convert: fn([u8; WIDTH]) -> Option<T>,
     ) -> Result<BudgetArray<T>, Error> {
-        match self.decode_scalar_with(count, cache, initial, convert, self.fetch.as_ref()) {
+        match self.decode_scalar_with(count, window, initial, convert, self.fetch.as_ref()) {
             Err(error) if self.fetch.is_some() && error.kind == ErrorKind::ResourceLimit => {
                 // Release speculative reads before retrying the same interval.
-                self.decode_scalar_with(count, cache, initial, convert, None)
+                self.decode_scalar_with(count, window, initial, convert, None)
             }
             result => result,
         }
@@ -1387,7 +1400,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
     fn decode_scalar_with<T: Copy, const WIDTH: usize>(
         &self,
         count: usize,
-        cache: &mut BasketCache,
+        window: &mut ReadWindow<'_>,
         initial: T,
         convert: fn([u8; WIDTH]) -> Option<T>,
         fetch: Option<&parallel::FetchPlan<S>>,
@@ -1401,9 +1414,9 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             branch,
             layout,
             count,
-            cache,
+            window,
             fetch,
-            |basket, entry, range| {
+            |basket, entry, row, range| {
                 let raw = basket.raw;
                 let bad_value = |kind, reason| {
                     let mut error = basket.attribute(Error::new(
@@ -1430,10 +1443,9 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
                 let bytes = value
                     .try_into()
                     .map_err(|_| bad_value(ErrorKind::Malformed, "scalar entry byte width"))?;
-                values.as_mut_slice()[(entry - self.next) as usize] =
-                    convert(bytes).ok_or_else(|| {
-                        bad_value(ErrorKind::Malformed, "invalid Boolean scalar byte")
-                    })?;
+                values.as_mut_slice()[row] = convert(bytes).ok_or_else(|| {
+                    bad_value(ErrorKind::Malformed, "invalid Boolean scalar byte")
+                })?;
                 Ok(())
             },
         )?;

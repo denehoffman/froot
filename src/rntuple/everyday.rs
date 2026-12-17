@@ -371,7 +371,7 @@ impl<S: ByteSource> ProjectionReader<'_, '_, S> {
             .field_at(0)
             .expect("nonempty RNTuple projection");
         Ok((
-            EventBatch::projection(field, self.next, count, columns, charge),
+            EventBatch::projection(field, self.next, count, columns, None, charge),
             progress,
         ))
     }

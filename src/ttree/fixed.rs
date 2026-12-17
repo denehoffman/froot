@@ -1,4 +1,4 @@
-use super::{BasketCache, BasketEntries, BatchReader, Branch, split::Span};
+use super::{BasketEntries, BatchReader, Branch, ReadWindow, split::Span};
 use crate::io::ByteSource;
 use crate::{Error, EventBatch, FieldHandle, PrimitiveType, Shape, value};
 
@@ -150,9 +150,9 @@ pub(super) fn decode<S: ByteSource>(
     reader: &BatchReader<'_, S>,
     selection: Layout,
     count: usize,
-    cache: &mut BasketCache,
+    window: &mut ReadWindow<'_>,
 ) -> Result<EventBatch, Error> {
-    decode_selected(reader, selection, &reader.field, None, count, cache)
+    decode_selected(reader, selection, &reader.field, None, count, window)
 }
 
 pub(super) fn decode_selected<S: ByteSource>(
@@ -161,7 +161,7 @@ pub(super) fn decode_selected<S: ByteSource>(
     field: &FieldHandle,
     sources: Option<&[usize]>,
     count: usize,
-    cache: &mut BasketCache,
+    window: &mut ReadWindow<'_>,
 ) -> Result<EventBatch, Error> {
     let metadata = &reader.metadata;
     let branches = metadata.branches.as_slice();
@@ -177,12 +177,12 @@ pub(super) fn decode_selected<S: ByteSource>(
         branch,
         BasketEntries::Fixed(width),
         count,
-        cache,
+        window,
         None,
-        |basket, entry, range| {
+        |basket, entry, row, range| {
             let at = range.start;
             let bytes = &basket.raw[range];
-            let row = (entry - reader.next) as usize;
+
             let mut assign = |field, leaf: Leaf| {
                 let range = leaf.offset..leaf.offset + leaf.bytes;
                 storage

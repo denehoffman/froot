@@ -77,6 +77,42 @@ for batch in selected.batches()? {
 
 Use `batch.branch_column(name)?` to inspect an array or record.
 
+## Apply a cut before reading a TTree object
+
+Suppose `x` is cheap to read and `p4` is a four-vector. Read `x` first
+and save the entry numbers that pass your cut. Then ask for `p4` only
+on those entries.
+
+```rust
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ttree_projection/events.root");
+# let file = froot::open(path)?;
+# let tree = file.tree("events")?;
+let mut keep = Vec::new();
+for row in tree.select(["x"])?.rows()? {
+    let row = row?;
+    if row.get::<i32>("x")? > 5000 {
+        keep.push(row.entry());
+    }
+}
+
+for row in tree.select(["p4"])?.rows_for(&keep)? {
+    let row = row?;
+    let energy = row.record("p4")?.get::<f64>("fE")?;
+    println!("{} {energy}", row.entry());
+}
+# Ok(())
+# }
+```
+
+Keep entry numbers in increasing order, with each entry listed once.
+To skim the entire tree, use `tree.rows_for(&keep)?` and append each
+row to a writer created from `tree.schema()`. To apply another cut,
+save the passing rows' original entry numbers for the next selection.
+
+For slices, use [`batches_for`](../reference/read-plans.md#read-a-list-of-ttree-entries).
+Each batch has an `entries()` slice that lines up with the selected values.
+
 ## RNTuple fields
 
 RNTuples use `field` where TTrees use `branch`. As before, choose either

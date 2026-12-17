@@ -280,15 +280,13 @@ impl RecordStorage {
         self.mark_column(field);
     }
 
-    pub(super) fn validity(&self) -> Option<&BudgetBuffer> {
-        self.variables
-            .as_ref()
-            .and_then(|columns| columns.validity.as_ref())
+    pub(super) fn validity(&self) -> Option<&[u8]> {
+        let flags = self.variables.as_ref()?.validity.as_ref()?;
+        Some(&flags.as_slice()[..self.rows])
     }
-    pub(super) fn validity_mut(&mut self) -> Option<&mut BudgetBuffer> {
-        self.variables
-            .as_mut()
-            .and_then(|columns| columns.validity.as_mut())
+    pub(super) fn validity_mut(&mut self) -> Option<&mut [u8]> {
+        let flags = self.variables.as_mut()?.validity.as_mut()?;
+        Some(&mut flags.as_mut_slice()[..self.rows])
     }
     pub(super) fn variables(&self) -> &[Option<VariableColumn>] {
         self.variables
@@ -301,7 +299,8 @@ impl RecordStorage {
             .map_or(&mut [], |values| values.columns.as_mut_slice())
     }
     fn grow_rows(&mut self, schema: &Schema, node: usize, rows: usize) -> Result<(), Error> {
-        if rows == self.rows {
+        if rows <= self.capacity {
+            self.rows = rows;
             return Ok(());
         }
         if self.variables().iter().any(Option::is_some) {
@@ -310,9 +309,17 @@ impl RecordStorage {
                 "growing variable element records is not qualified",
             ));
         }
-        let mut replacement = Self::new_node(self.columns.budget(), schema, node, rows)?;
+        // Geometric growth keeps the cost of copying previous events linear
+        // in the batch size. Retry the exact extent under memory pressure.
+        let capacity = rows.max(self.capacity.saturating_mul(2));
+        let allocate = |n| Self::new_node(self.columns.budget(), schema, node, n);
+        let mut replacement = match allocate(capacity) {
+            Err(e) if e.kind == ErrorKind::ResourceLimit && capacity > rows => allocate(rows)?,
+            result => result?,
+        };
+        replacement.rows = rows;
         if let (Some(old), Some(new)) = (self.validity(), replacement.validity_mut()) {
-            new.as_mut_slice()[..self.rows].copy_from_slice(old.as_slice());
+            new[..self.rows].copy_from_slice(old);
         }
         for index in 0..self.columns.as_slice().len() {
             let target = replacement.columns.as_slice()[index];
@@ -322,14 +329,15 @@ impl RecordStorage {
                     .expect("primitive storage")
                     .copy_at(target.offset, self.primitive_column(index));
             }
-            replacement.assigned.as_mut().unwrap().as_mut_slice()
-                [index * rows..index * rows + self.rows]
+            let start = index * replacement.capacity;
+            let old = index * self.capacity;
+            replacement.assigned.as_mut().unwrap().as_mut_slice()[start..start + self.rows]
                 .copy_from_slice(
                     &self
                         .assigned
                         .as_ref()
                         .expect("unpublished element storage")
-                        .as_slice()[index * self.rows..(index + 1) * self.rows],
+                        .as_slice()[old..old + self.rows],
                 );
         }
         *self = replacement;
@@ -350,7 +358,7 @@ impl RecordStorage {
             .assigned
             .as_mut()
             .expect("unpublished builder storage")
-            .as_mut_slice()[field * self.rows + row];
+            .as_mut_slice()[field * self.capacity + row];
         if *assigned != 0 {
             return Err(invalid("duplicate record field assignment"));
         }
@@ -510,7 +518,7 @@ impl SequenceBuilder<'_> {
             return Err(invalid("sequence element out of bounds"));
         }
         if let Some(validity) = self.storage.validity_mut() {
-            let slot = &mut validity.as_mut_slice()[self.start + index];
+            let slot = &mut validity[self.start + index];
             if *slot != 0 {
                 return Err(invalid("duplicate optional slot disposition"));
             }
@@ -543,7 +551,7 @@ impl SequenceBuilder<'_> {
             .storage
             .validity_mut()
             .ok_or_else(|| invalid("sequence elements are not optional"))?;
-        let slot = &mut validity.as_mut_slice()[self.start + index];
+        let slot = &mut validity[self.start + index];
         if *slot != 0 {
             return Err(invalid("duplicate optional slot disposition"));
         }
@@ -557,7 +565,7 @@ impl SequenceBuilder<'_> {
         if self
             .storage
             .validity()
-            .is_some_and(|validity| validity.as_slice()[self.start + index] == 1)
+            .is_some_and(|validity| validity[self.start + index] == 1)
         {
             return Err(invalid("dense sequence slot is marked absent"));
         }
@@ -621,7 +629,7 @@ impl<'a> SequenceColumns<'a> {
             .ok_or_else(|| invalid("sequence elements are not optional"))?;
         Ok(OptionalColumns {
             values: self.elements,
-            validity: validity.as_slice(),
+            validity,
         })
     }
     pub fn len(&self) -> usize {
@@ -677,7 +685,7 @@ impl<'a> SequenceView<'a> {
             .validity()
             .ok_or_else(|| invalid("sequence elements are not optional"))?;
         let row = self.range.start + index;
-        if validity.as_slice()[row] == 0 {
+        if validity[row] == 0 {
             Ok(None)
         } else {
             self.elements.row(row).map(Some)
@@ -809,5 +817,43 @@ impl<'a> RecordView<'a> {
             ScalarValue::I32(value) => Ok(value),
             _ => Err(invalid("value is not i32")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FieldType, RecordField};
+
+    #[test]
+    fn sequence_growth_retries_exact_capacity_under_pressure() -> Result<(), Error> {
+        let budget = MemoryBudget::new(128 * 1024)?;
+        let schema = Schema::record(
+            &budget,
+            b"slot",
+            &[RecordField {
+                name: b"n",
+                value: FieldType::Primitive(PrimitiveType::I32),
+            }],
+        )?;
+        let mut slots = RecordStorage::new(&budget, &schema, 8)?;
+        for i in 0..8 {
+            slots.set(0, i, ScalarValue::I32(i as i32))?;
+        }
+        // Permit the old and new allocations to coexist for exactly nine
+        // slots. A speculative allocation of sixteen must be released.
+        let exact = RecordStorage::new(&budget, &schema, 9)?;
+        let limit = budget.snapshot().retained_bytes;
+        drop(exact);
+        budget.set_limit(limit)?;
+        slots.grow_rows(&schema, 0, 9)?;
+        assert_eq!(slots.capacity, 9);
+        slots.set(0, 8, ScalarValue::I32(8))?;
+        super::super::validate(&mut slots)?;
+        assert_eq!(
+            slots.primitive_column(0),
+            PrimitiveSlice::I32(&[0, 1, 2, 3, 4, 5, 6, 7, 8])
+        );
+        Ok(())
     }
 }

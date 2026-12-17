@@ -25,7 +25,10 @@ pub use scalar::Scalar;
 
 enum BatchValues {
     Entries,
-    Projection(crate::resources::BudgetArray<Option<EventBatch>>),
+    Projection {
+        columns: crate::resources::BudgetArray<Option<EventBatch>>,
+        entries: Option<crate::resources::BudgetArray<u64>>,
+    },
     Primitive(BatchScalar),
     Bytes {
         offsets: crate::resources::BudgetArray<usize>,
@@ -178,14 +181,28 @@ impl EventBatch {
                 0,
             ));
         }
-        Ok(self.data.start + row as u64)
+        Ok(self.source_entry(row))
+    }
+    pub(crate) fn source_entry(&self, row: usize) -> u64 {
+        match self.selected_entries() {
+            Some(ids) => ids[row],
+            None => self.data.start + row as u64,
+        }
+    }
+    pub(crate) fn selected_entries(&self) -> Option<&[u64]> {
+        match &self.data.values {
+            BatchValues::Projection {
+                entries: Some(ids), ..
+            } => Some(ids.as_slice()),
+            _ => None,
+        }
     }
     pub(crate) fn selected(&self, field: &FieldHandle) -> Result<&Self, Error> {
         let selected = match &self.data.values {
-            BatchValues::Projection(columns) if self.schema().contains(0, field) => {
+            BatchValues::Projection { columns, .. } if self.schema().contains(0, field) => {
                 columns.as_slice()[field.index].as_ref()
             }
-            BatchValues::Projection(_) => None,
+            BatchValues::Projection { .. } => None,
             _ => self
                 .first_field()
                 .is_some_and(|first| first.same(field))
@@ -230,7 +247,7 @@ impl EventBatch {
                 };
                 Column::from_record_at(self.schema(), storage, field, selected_field, offset)
             }
-            BatchValues::Projection(_) | BatchValues::Entries => {
+            BatchValues::Projection { .. } | BatchValues::Entries => {
                 unreachable!("projection selections store individual columns")
             }
         }
@@ -275,6 +292,7 @@ impl EventBatch {
         start: u64,
         rows: usize,
         columns: crate::resources::BudgetArray<Option<Self>>,
+        entries: Option<crate::resources::BudgetArray<u64>>,
         charge: Reservation,
     ) -> Self {
         Self {
@@ -282,7 +300,7 @@ impl EventBatch {
                 schema: BatchSchema::Selected(field),
                 start,
                 rows,
-                values: BatchValues::Projection(columns),
+                values: BatchValues::Projection { columns, entries },
                 _charge: charge,
             }),
         }
@@ -598,7 +616,7 @@ impl<'a> EventRow<'a> {
         self.batch.column(field)?.as_record()?.row(self.index)
     }
     pub fn entry(&self) -> u64 {
-        self.batch.data.start + self.index as u64
+        self.batch.source_entry(self.index)
     }
     pub fn scalar(&self, field: &FieldHandle) -> Result<crate::ScalarValue, Error> {
         self.batch

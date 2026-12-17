@@ -1,4 +1,4 @@
-use super::{BasketCache, BasketEntries, BatchReader, Error, ErrorKind, EventBatch, PrimitiveType};
+use super::{BasketEntries, BatchReader, Error, ErrorKind, EventBatch, PrimitiveType, ReadWindow};
 use super::{fixed, split};
 use crate::io::ByteSource;
 use crate::primitive::PrimitiveColumn;
@@ -82,7 +82,7 @@ pub(super) fn decode<S: ByteSource>(
     reader: &BatchReader<'_, S>,
     leaf: CountedLeaf,
     rows: usize,
-    cache: &mut BasketCache,
+    window: &mut ReadWindow<'_>,
 ) -> Result<EventBatch, Error> {
     let metadata = &reader.metadata;
     let branches = metadata.branches.as_slice();
@@ -101,9 +101,9 @@ pub(super) fn decode<S: ByteSource>(
         counter,
         counter.scalar_layout(4),
         rows,
-        cache,
+        window,
         None,
-        |basket, entry, range| {
+        |basket, entry, row, range| {
             let bytes = &basket.raw[range.clone()];
             // A signed counter has a nonnegative stored maximum. Negative
             // signed values decode above that maximum as unsigned words.
@@ -138,7 +138,7 @@ pub(super) fn decode<S: ByteSource>(
                     )
                 })?;
             total = next;
-            offsets.as_mut_slice()[(entry - reader.next) as usize + 1] = total;
+            offsets.as_mut_slice()[row + 1] = total;
             Ok(())
         },
     )?;
@@ -148,10 +148,9 @@ pub(super) fn decode<S: ByteSource>(
         data,
         BasketEntries::PossiblyEmpty,
         rows,
-        cache,
+        window,
         None,
-        |basket, entry, range| {
-            let row = (entry - reader.next) as usize;
+        |basket, entry, row, range| {
             let start = offsets.as_slice()[row];
             let stop = offsets.as_slice()[row + 1];
             if range.len() != (stop - start) * stride {

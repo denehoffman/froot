@@ -446,7 +446,7 @@ impl Plan {
         &self,
         reader: &BatchReader<'_, S>,
         count: usize,
-        cache: &mut BasketCache,
+        window: &mut ReadWindow<'_>,
     ) -> Result<EventBatch, Error> {
         let budget = reader.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
@@ -461,7 +461,7 @@ impl Plan {
             .maximum;
         visit_wire_entries(
             reader,
-            cache,
+            window,
             self.master,
             count,
             BasketEntries::Offsets,
@@ -501,7 +501,7 @@ impl Plan {
             let width = binding.spec.width();
             visit_wire_entries(
                 reader,
-                cache,
+                window,
                 binding.branch,
                 count,
                 BasketEntries::PossiblyEmpty,
@@ -575,7 +575,7 @@ impl Plan {
 
 fn visit_wire_entries<S: ByteSource>(
     reader: &BatchReader<'_, S>,
-    cache: &mut BasketCache,
+    window: &mut ReadWindow<'_>,
     index: usize,
     count: usize,
     layout: BasketEntries,
@@ -586,10 +586,10 @@ fn visit_wire_entries<S: ByteSource>(
         branch,
         layout,
         count,
-        cache,
+        window,
         None,
-        |basket, entry, bytes| {
-            visit((entry - reader.next) as usize, basket.wire(bytes)).map_err(|mut error| {
+        |basket, entry, row, bytes| {
+            visit(row, basket.wire(bytes)).map_err(|mut error| {
                 error.read_context = Some(crate::ReadContext {
                     dataset_key_offset: reader.metadata.key_offset,
                     field_index: Some(reader.physical.index),

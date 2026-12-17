@@ -268,11 +268,9 @@ fn skim_resident_entries_into_external_baskets() -> Result<(), Box<dyn std::erro
     };
     let mut writer = froot::create(&path)?;
     let mut skim = writer.create_tree("events", tree.schema())?;
-    for row in tree.rows()? {
-        let row = row?;
-        if row.entry() % 7 == 0 {
-            skim.append(&row)?;
-        }
+    let keep: Vec<_> = (0..tree.entries()).step_by(7).collect();
+    for row in tree.rows_for(&keep)? {
+        skim.append(&row?)?;
     }
     writer.finish()?;
     let output = froot::open(&path)?;
@@ -287,4 +285,28 @@ fn skim_resident_entries_into_external_baskets() -> Result<(), Box<dyn std::erro
         std::fs::remove_file(path)?;
     }
     Ok(())
+}
+
+#[test]
+fn a_selected_counted_branch_uses_the_same_entries_as_its_counter() {
+    let file = RootFile::from_source(MemorySource::new(MIXED), ReadOptions::default()).unwrap();
+    let tree = file.tree("events").unwrap();
+    let selected = tree.select(["a", "x"]).unwrap();
+    let batch = selected
+        .batches_for(&[0, 4, 6, 11])
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.branch::<i32>("x").unwrap(), [100, 104, 106, 111]);
+    let a = batch
+        .branch_column("a")
+        .unwrap()
+        .as_primitive_sequence()
+        .unwrap();
+    assert_eq!(a.offsets(), &[0, 0, 4, 4, 9]);
+    assert_eq!(
+        a.values(),
+        PrimitiveSlice::F32(&[40.5, 41.5, 42.5, 43.5, 110.5, 111.5, 112.5, 113.5, 114.5])
+    );
 }

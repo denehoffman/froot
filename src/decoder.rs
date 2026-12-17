@@ -592,8 +592,7 @@ impl DecodeContext<'_> {
                 "sequence element schema mismatch",
             ));
         }
-        output.source(child.source_class())?;
-        Ok(SequenceDecoder { child, output })
+        SequenceDecoder::bound(child, output)
     }
     pub fn source_class(&self) -> &SourceClass {
         self.prepared.source_class()
@@ -671,7 +670,15 @@ pub struct SequenceDecoder<'a, 'storage> {
     child: &'a PreparedDecoder,
     output: &'a mut crate::SequenceBuilder<'storage>,
 }
-impl SequenceDecoder<'_, '_> {
+impl<'a, 'storage> SequenceDecoder<'a, 'storage> {
+    // The caller must already have bound the destination to this child.
+    fn bound(
+        child: &'a PreparedDecoder,
+        output: &'a mut crate::SequenceBuilder<'storage>,
+    ) -> Result<Self, Error> {
+        output.source(child.source_class())?;
+        Ok(Self { child, output })
+    }
     pub fn absent(&mut self, index: usize) -> Result<(), Error> {
         self.output.absent(index).map_err(|mut error| {
             error.set_element_index(index);
@@ -994,7 +1001,8 @@ impl DecoderPlan for ObjectBase {
         if bits & (1 << 4) != 0 {
             return Err(input.error(ErrorKind::Unsupported, "persistent TObject reference"));
         }
-        output.set(b"fUniqueID", ScalarValue::U32(id))?;
-        output.set(b"fBits", ScalarValue::U32(bits))
+        // These positions are fixed by physics::object_schema.
+        output.set_at(0, ScalarValue::U32(id))?;
+        output.set_at(1, ScalarValue::U32(bits))
     }
 }

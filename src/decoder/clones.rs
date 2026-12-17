@@ -174,7 +174,11 @@ impl DecoderPlan for Plan {
                 "collection transport differs from prepared layout",
             ));
         }
-        input.decode_child(&self.base, b"TObject", output)?;
+        // prepare builds both fields from these exact child plans. As in
+        // conventional records, no schema walk is needed per collection.
+        let mut base = output.record_at(0)?;
+        debug_assert!(base.compatible(self.base.schema()));
+        input.run_child(&self.base, &mut base)?;
         let name = input.wire.string()?;
         output.set_bytes(b"name", name)?;
         let bytes = input.wire.string()?;
@@ -224,7 +228,8 @@ impl DecoderPlan for Plan {
             ElementPlan::Objectwise(child) => child,
             ElementPlan::Memberwise(child) => return input.decode_memberwise(child, &mut sequence),
         };
-        let mut decoder = input.bind_sequence(child, &mut sequence)?;
+        debug_assert!(sequence.compatible(child.schema()));
+        let mut decoder = SequenceDecoder::bound(child, &mut sequence)?;
         for index in 0..len {
             match input.wire.u8() {
                 Ok(1) => decoder.decode(input, index),

@@ -34,16 +34,41 @@ impl<'a, S: ByteSource> TTree<'a, S> {
 
     /// Read all branches in batches. Each branch covers the same entries within a batch.
     pub fn batches(&self) -> Result<TreeBatches<'a, S>, Error> {
-        // A TClonesArray carries its element class in the first entry.
-        // Empty skims have no entry header and need no decoder to iterate.
-        if self.entries() == 0 {
+        self.scan_all(self.entries())
+    }
+
+    /// Read all branches for just the accepted entries. See
+    /// [`TreeSelection::batches_for`] for the ordering and I/O guarantees.
+    pub fn batches_for<'e>(
+        &self,
+        entries: &'e [u64],
+    ) -> Result<impl FusedIterator<Item = Result<SelectedTreeBatch, Error>> + use<'a, 'e, S>, Error>
+    {
+        check_entries(entries, self.entries())?;
+        Ok(self.scan_all(entries.len() as u64)?.selected(entries))
+    }
+
+    /// Read complete rows after a cut on a smaller selection. These rows
+    /// can be appended directly to a tree created from `self.schema()`.
+    pub fn rows_for<'e>(
+        &self,
+        entries: &'e [u64],
+    ) -> Result<impl FusedIterator<Item = Result<crate::ScanRow, Error>> + use<'a, 'e, S>, Error>
+    {
+        Ok(selected_rows(self.batches_for(entries)?))
+    }
+
+    fn scan_all(&self, count: u64) -> Result<TreeBatches<'a, S>, Error> {
+        // Empty skims have no entry header to identify a TClonesArray.
+        // Empty selections also need no decoder.
+        if count == 0 {
             self.file
                 .check_cancelled("iterating an empty TTree", self.metadata.key_offset)?;
             return Ok(TreeBatches { reader: None });
         }
         let projection =
             self.prepare_projection_fields(self.schema().fields(), &DecoderRegistry::standard())?;
-        self.selection(projection).batches()
+        self.selection(projection).scan(count)
     }
 
     /// Select top-level branches by their literal stored names in caller order.
@@ -133,20 +158,92 @@ impl<'a, S: ByteSource> TreeSelection<'a, S> {
 
     /// Scan selected branches together in original entry order.
     pub fn batches(&self) -> Result<TreeBatches<'a, S>, Error> {
+        self.scan(self.entries)
+    }
+
+    fn scan(&self, count: u64) -> Result<TreeBatches<'a, S>, Error> {
         let target = BATCH_BYTES.max(self.projection.schema().row_bytes()?);
-        let mut reader = self
-            .projection
-            .reader(0..self.entries, BATCH_ROWS, target)?;
+        let mut reader = self.projection.reader(0..count, BATCH_ROWS, target)?;
         reader.reuse_spanning_baskets(BATCH_BYTES)?;
         Ok(TreeBatches {
             reader: Some(reader),
         })
     }
 
+    /// Decode only the given source entries, in strictly increasing order.
+    ///
+    /// A cut can be as simple as a scalar comparison or use several other
+    /// branches. Each output batch retains its original entry numbers.
+    /// An empty slice yields no batches. Duplicates, decreasing numbers and
+    /// entries outside this tree are rejected before the scan starts.
+    ///
+    /// A basket containing a match is read and decompressed as a unit.
+    /// Its other entries are skipped. Preparing a `TClonesArray` selection
+    /// can also read the first basket to identify the stored element class.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), froot::Error> {
+    /// # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ttree_projection/events.root");
+    /// let file = froot::open(path)?;
+    /// let tree = file.tree("events")?;
+    /// let mut keep = Vec::new();
+    /// for row in tree.select(["x"])?.rows()? {
+    ///     let row = row?;
+    ///     if row.get::<i32>("x")? > 0 {
+    ///         keep.push(row.entry());
+    ///     }
+    /// }
+    /// for batch in tree.select(["y"])?.batches_for(&keep)? {
+    ///     let batch = batch?;
+    ///     for (&entry, &y) in batch.entries().iter().zip(batch.branch::<f64>("y")?) {
+    ///         assert_eq!(y, entry as f64 + 0.25);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn batches_for<'e>(
+        &self,
+        entries: &'e [u64],
+    ) -> Result<impl FusedIterator<Item = Result<SelectedTreeBatch, Error>> + use<'a, 'e, S>, Error>
+    {
+        check_entries(entries, self.entries)?;
+        Ok(self.scan(entries.len() as u64)?.selected(entries))
+    }
+
+    /// Iterate over the entries accepted by a previous cut. The row and
+    /// its view report the original tree entry. See [`batches_for`](Self::batches_for)
+    /// for the ordering and I/O guarantees.
+    pub fn rows_for<'e>(
+        &self,
+        entries: &'e [u64],
+    ) -> Result<impl FusedIterator<Item = Result<crate::ScanRow, Error>> + use<'a, 'e, S>, Error>
+    {
+        Ok(selected_rows(self.batches_for(entries)?))
+    }
+
     /// Iterate over the selected branches' rows in original entry order.
     pub fn rows(&self) -> Result<Rows<TreeBatches<'a, S>>, Error> {
         Ok(Rows::new(self.batches()?))
     }
+}
+
+fn check_entries(entries: &[u64], total: u64) -> Result<(), Error> {
+    if entries.last().is_some_and(|&last| last >= total)
+        || entries.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(Error::codec(
+            ErrorKind::InvalidRequest,
+            "expected strictly increasing entry numbers within the tree",
+        ));
+    }
+    Ok(())
+}
+
+fn selected_rows(
+    batches: impl FusedIterator<Item = Result<SelectedTreeBatch, Error>>,
+) -> impl FusedIterator<Item = Result<crate::ScanRow, Error>> {
+    Rows::new(batches.map(|batch| batch.map(|selected| selected.0)))
 }
 
 /// An owned, aligned batch of selected TTree branches.
@@ -178,6 +275,49 @@ impl From<TreeBatch> for EventBatch {
     }
 }
 
+/// A compact batch of selected TTree entries. Entry numbers can have gaps,
+/// so use [`entries`](Self::entries) to align the rows with the source tree.
+pub struct SelectedTreeBatch(TreeBatch);
+
+impl SelectedTreeBatch {
+    /// Original entry numbers in the same order as the branch values.
+    pub fn entries(&self) -> &[u64] {
+        self.0.selected_entries().expect("selected projection")
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn schema(&self) -> &crate::Schema {
+        self.0.schema()
+    }
+
+    /// Borrow the selected values of a scalar branch.
+    pub fn branch<T: Scalar>(&self, name: impl AsRef<[u8]>) -> Result<&[T], Error> {
+        self.0.branch(name)
+    }
+
+    /// Borrow a scalar, array or record branch by name.
+    pub fn branch_column(&self, name: impl AsRef<[u8]>) -> Result<Column<'_>, Error> {
+        self.0.branch_column(name)
+    }
+
+    /// Borrow a branch by its handle in this projection.
+    pub fn column(&self, field: &FieldHandle) -> Result<Column<'_>, Error> {
+        self.0.column(field)
+    }
+
+    /// Borrow a row by its position within this batch.
+    pub fn row(&self, index: usize) -> Result<crate::EventRow<'_>, Error> {
+        self.0.row(index)
+    }
+}
+
 /// A fallible iterator over aligned TTree batches. It stops after the first error.
 pub struct TreeBatches<'a, S> {
     reader: Option<ProjectionReader<'a, S>>,
@@ -187,7 +327,24 @@ impl<S: ByteSource> Iterator for TreeBatches<'_, S> {
     type Item = Result<TreeBatch, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self.reader.as_mut()?.try_next_batch().transpose() {
+        self.next_from(None)
+    }
+}
+
+impl<'a, S: ByteSource> TreeBatches<'a, S> {
+    fn selected(
+        mut self,
+        entries: &[u64],
+    ) -> impl FusedIterator<Item = Result<SelectedTreeBatch, Error>> {
+        std::iter::from_fn(move || {
+            self.next_from(Some(entries))
+                .map(|batch| batch.map(SelectedTreeBatch))
+        })
+        .fuse()
+    }
+
+    fn next_from(&mut self, selected: Option<&[u64]>) -> Option<Result<TreeBatch, Error>> {
+        match self.reader.as_mut()?.try_next_from(selected).transpose() {
             Some(Ok(batch)) => Some(Ok(TreeBatch(batch))),
             terminal => {
                 self.reader = None;

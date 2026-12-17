@@ -4,7 +4,7 @@ Run `cargo bench --locked --bench scan` to measure the public iteration APIs
 with no external data files or ROOT installation. Add `--no-default-features`
 for just the uncompressed cases.
 
-Each fixture has 262,147 entries. The final short batch catches lost end
+Each scalar fixture has 262,147 entries. The final short batch catches lost end
 entries. Each scan checks a count and an order-sensitive sum against the
 original inputs.
 
@@ -53,6 +53,22 @@ counts match, or give both binaries the same file.
 Treat these as local timings. The
 [TTree](../ttree_matrix/README.md) and [RNTuple](../rntuple_matrix/README.md)
 matrices cover file-backed workloads and comparisons with other readers.
+
+## Four-vector collections
+
+The same command also runs `Clones` and `ClonesSelected`. Both read an
+objectwise `TClonesArray` of `TLorentzVector`. The in-memory fixture repeats
+the [nine ROOT events](../../tests/fixtures/clones_dense/README.md) 4,097
+times, including empty collections and events with up to five vectors.
+The writer puts 256 events in each full basket.
+
+Both scans keep every tenth event and check the same order-sensitive sum
+of entry numbers and energies. `Clones` reads every collection before the
+cut. `ClonesSelected` uses `batches_for` with the entry list prepared outside
+the timer. Every basket has at least one accepted entry. Compare `reads`
+and `bytes` to confirm that both scans do the same input work. The elapsed
+times include opening the file, resolving the element class and decoding
+the selected values.
 
 ## Schema-based skims
 

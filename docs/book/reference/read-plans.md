@@ -46,6 +46,45 @@ whose name differs from its branch also becomes a record member. Counted
 arrays read the stored counter automatically. Select the counter explicitly
 to include it in the output.
 
+## Read a list of TTree entries
+
+`rows_for` and `batches_for` accept a borrowed slice of zero-based `u64`
+entry numbers. Call either on the tree for complete events or on the
+result of `select` for a projection. An empty slice selects nothing.
+Duplicates, decreasing numbers and out-of-range entries return
+`InvalidRequest` before iteration.
+
+```rust
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ttree_projection/events.root");
+# let file = froot::open(path)?;
+# let tree = file.tree("events")?;
+let selected = tree.select(["x", "y"])?;
+for batch in selected.batches_for(&[3, 12, 1800])? {
+    let batch = batch?;
+    let y = batch.branch::<f64>("y")?;
+    for (&entry, &value) in batch.entries().iter().zip(y) {
+        assert_eq!(value, entry as f64 + 0.25);
+    }
+}
+# Ok(())
+# }
+```
+
+The caller owns the entry list. A `SelectedTreeBatch` keeps a copy of
+its own entry numbers within the file's memory budget. `batch.row(i)`
+takes a position in the compact batch. Its `entry()` method returns the
+original tree entry. If the list is large, you can pass it in chunks.
+Separate calls start independent scans and may reread a shared basket.
+
+Each required branch has its own basket boundaries. The scan skips baskets
+with no selected entries. A matching basket is read and decompressed in
+full and its framing and offset table are checked. Only selected entry
+payloads are decoded. Preparing a `TClonesArray` branch can also read its
+first basket for the element class. Resident baskets are already part of
+the loaded tree. A cut that keeps one event in each basket can therefore
+save substantial decoding work while reading the same number of bytes.
+
 ## Prepare nested selections and mappings
 
 `TTree::prepare_projection(&[field_a, field_b])` prepares multiple fields in

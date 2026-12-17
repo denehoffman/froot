@@ -624,3 +624,97 @@ fn a_failed_later_branch_releases_work_without_publishing_a_partial_projection()
     assert_eq!(first.entry_range(), 767..768);
     assert!(reader.try_next_batch().unwrap().is_none());
 }
+
+#[test]
+fn a_staged_projection_fetches_only_baskets_containing_selected_entries() {
+    let source = Counting {
+        bytes: EVENTS,
+        reads: RefCell::new(Vec::new()),
+    };
+    let file = RootFile::from_source(&source, ReadOptions::with_budget(800_000).unwrap()).unwrap();
+    let tree = file.tree("events").unwrap();
+    let keep: Vec<_> = tree
+        .select(["x"])
+        .unwrap()
+        .rows()
+        .unwrap()
+        .filter_map(|row| {
+            let row = row.unwrap();
+            matches!(row.get::<i32>("x").unwrap(), -7 | -4 | 6131).then(|| row.entry())
+        })
+        .collect();
+    assert_eq!(keep, [1, 2, 2047]);
+    let selected = tree.select(["x", "y"]).unwrap();
+    source.reads.borrow_mut().clear();
+
+    for invalid in [&[0, 0][..], &[4, 3], &[0, 2048], &[u64::MAX]] {
+        assert_eq!(
+            selected.rows_for(invalid).err().unwrap().kind,
+            froot::ErrorKind::InvalidRequest
+        );
+    }
+    assert!(selected.batches_for(&[]).unwrap().next().is_none());
+    assert!(source.reads.borrow().is_empty());
+    let batch = selected
+        .batches_for(&keep)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.entries(), keep);
+    assert_eq!(batch.branch::<i32>("x").unwrap(), [-7, -4, 6131]);
+    assert_eq!(batch.branch::<f64>("y").unwrap(), [1.25, 2.25, 2047.25]);
+    assert_eq!(batch.row(2).unwrap().entry(), 2047);
+    assert!(batch.row(3).is_err());
+    // Both middle baskets are skipped. Each other basket is fetched once.
+    assert_eq!(
+        *source.reads.borrow(),
+        [(32775, 2118), (193314, 3142), (56555, 6214), (196456, 2118)]
+    );
+    let row = selected.rows_for(&keep).unwrap().last().unwrap().unwrap();
+    drop(keep);
+    drop(selected);
+    drop(tree);
+    drop(file);
+    assert_eq!(row.entry(), 2047);
+    assert_eq!(row.view().entry(), 2047);
+    assert_eq!(row.get::<i32>("x").unwrap(), 6131);
+    assert_eq!(batch.entries(), [1, 2, 2047]);
+}
+
+#[test]
+fn selected_entries_stay_aligned_when_the_budget_shortens_batches() {
+    let file = RootFile::from_source(
+        MemorySource::new(EVENTS),
+        ReadOptions::with_budget(800_000).unwrap(),
+    )
+    .unwrap();
+    let tree = file.tree("events").unwrap();
+    let selected = tree.select(["x", "y"]).unwrap();
+    let entries: Vec<_> = (0..2048).filter(|i| i % 3 != 0).collect();
+    let budget = file.memory_budget();
+    let baseline = budget.snapshot().retained_bytes;
+    budget.set_limit(baseline + 16_000).unwrap();
+    let mut seen = 0;
+    let mut batches = 0;
+    for batch in selected.batches_for(&entries).unwrap() {
+        let batch = batch.unwrap();
+        assert!(!batch.is_empty());
+        let x = batch.branch::<i32>("x").unwrap();
+        let y = batch
+            .column(&batch.schema().field_at(1).unwrap())
+            .unwrap()
+            .as_f64()
+            .unwrap();
+        for (i, &e) in batch.entries().iter().enumerate() {
+            assert_eq!(e, entries[seen]);
+            assert_eq!(x[i], 3 * e as i32 - 10);
+            assert_eq!(y[i], e as f64 + 0.25);
+            seen += 1;
+        }
+        batches += 1;
+    }
+    assert!(batches > 2);
+    assert_eq!(seen, entries.len());
+    assert_eq!(budget.snapshot().retained_bytes, baseline);
+}
