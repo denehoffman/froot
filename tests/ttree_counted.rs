@@ -167,6 +167,48 @@ fn shared_counter_preserves_zero_counts_fixed_inner_dimensions_and_values() {
     check_values(&events(&file));
 }
 
+const UPROOT_AMPTOOLS: &[u8] = include_bytes!("fixtures/ttree_counted/uproot-amptools.root");
+
+#[test]
+fn reads_uproot_counted_arrays_with_an_explicit_basket_end() -> Result<(), Error> {
+    let file = open(UPROOT_AMPTOOLS);
+    let tree = file.tree("kin")?;
+    let selected = tree.select(["NumFinalState", "E_FinalState"])?;
+    let batch = selected.batches()?.next().unwrap()?;
+    assert_eq!(batch.branch::<i32>("NumFinalState")?, &[2, 3]);
+    let energies = batch
+        .branch_column("E_FinalState")?
+        .as_primitive_sequence()?;
+    assert_eq!(energies.offsets(), &[0, 2, 5]);
+    assert_eq!(
+        energies.values(),
+        PrimitiveSlice::F32(&[1., 2., 1., 2., 3.])
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_terminal_offsets_that_disagree_with_the_basket_end() -> Result<(), Error> {
+    // E_FinalState's raw offset table starts at basket byte 626 + fLast.
+    // Its length and two entry starts precede the terminal word.
+    let terminal = 626 + 98 + 3 * 4;
+    for value in [97_u32, 99] {
+        let mut bytes = UPROOT_AMPTOOLS.to_vec();
+        let slot = &mut bytes[terminal..terminal + 4];
+        assert_eq!(slot, 98_u32.to_be_bytes());
+        slot.copy_from_slice(&value.to_be_bytes());
+        let file = open(&bytes);
+        let tree = file.tree("kin")?;
+        let selected = tree.select(["E_FinalState"])?;
+        let mut batches = selected.batches()?;
+        let error = batches.next().unwrap().err().unwrap();
+        assert_eq!(error.kind, ErrorKind::Unsupported);
+        assert_eq!(error.context, "basket terminal offset slot");
+        assert!(batches.next().is_none());
+    }
+    Ok(())
+}
+
 const ARRAYS: &[CountedBranch<'static>] = &[
     CountedBranch {
         name: b"ids",
