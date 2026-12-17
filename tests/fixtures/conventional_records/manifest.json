@@ -1,0 +1,58 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "producer_file": {
+    "file": "records.root",
+    "size": 18091,
+    "sha256": "be9a1474695f70d901a9ace576742020eeeb679c8b555185c394c91d0ce30485"
+  },
+  "measurements": {
+    "file": "measurements.root",
+    "size": 19540,
+    "sha256": "74779d330b5f6cfbeab0632eb6e2d2148181a87aa7cc53b07c2a812532b96f7f"
+  },
+  "declarations": [
+    [
+      "RunEvent",
+      "1",
+      "1851559961",
+      "64"
+    ],
+    [
+      "RunBase",
+      "2",
+      "109520510",
+      "24"
+    ],
+    [
+      "HitPoint",
+      "3",
+      "1428181341",
+      "32"
+    ]
+  ],
+  "rust_outputs": [
+    {
+      "file": "object.root",
+      "size": 19351,
+      "sha256": "2f3d3e8e38d9f364239ced7499401a48be9780698f45f7c31bdf59cd06ce55ab"
+    },
+    {
+      "file": "tree.root",
+      "size": 20891,
+      "sha256": "1ab9d7ec5a359a8eb9fc7a3744898b74f91c3dac704676b5029a73c2d0bc6e53"
+    },
+    {
+      "file": "skim.root",
+      "size": 19160,
+      "sha256": "cd36caffd0f212a8dacc05399a8f04c2f6422b8b455542c0716344a41cd7bdcc"
+    },
+    {
+      "file": "measurements.root",
+      "size": 23081,
+      "sha256": "398ffef8176812592ac3fde5f6189264733443362fb34098a72823d34ea9a5d6"
+    }
+  ]
+}

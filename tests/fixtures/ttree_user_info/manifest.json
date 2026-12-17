@@ -1,0 +1,419 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "files": {
+    "raw": {
+      "size": 19450,
+      "sha256": "2e9348f07dcc6a60bb02d9ddb119c700ea80c69adc69d2b4a565f6761f371db0",
+      "trees": {
+        "absent": {
+          "seek": 358,
+          "key_bytes": 46,
+          "stored": 822,
+          "transport": "raw",
+          "present": false,
+          "metadata": null,
+          "links": [],
+          "wire": null
+        },
+        "empty": {
+          "seek": 1257,
+          "key_bytes": 44,
+          "stored": 863,
+          "transport": "raw",
+          "present": true,
+          "metadata": {
+            "version": 5,
+            "unique_id": 56,
+            "status_bits": 0,
+            "links": 0,
+            "name_hex": "656d707479206d65746164617461"
+          },
+          "links": [],
+          "wire": {
+            "list_at": 766,
+            "body_sha256": "f603ca8b15aeda7331af7944283c208a598b021f5b4c47a9149ae70f71ed5a52"
+          }
+        },
+        "events": {
+          "seek": 2198,
+          "key_bytes": 46,
+          "stored": 1333,
+          "transport": "raw",
+          "present": true,
+          "metadata": {
+            "version": 5,
+            "unique_id": 712,
+            "status_bits": 131072,
+            "links": 6,
+            "name_hex": "6f72646572656420696e666f"
+          },
+          "links": [
+            {
+              "position": 0,
+              "target": 0,
+              "class": "TNamed",
+              "version": 1,
+              "checksum": 3753331260,
+              "unique_id": 101,
+              "status_bits": 65536,
+              "option_hex": "6669727374",
+              "byte_fields": [
+                "6475706c6963617465",
+                "7469746c65ff"
+              ],
+              "definition": 815
+            },
+            {
+              "position": 1,
+              "target": 1,
+              "class": "TObjString",
+              "version": 1,
+              "checksum": 2626570240,
+              "unique_id": 202,
+              "status_bits": 262144,
+              "option_hex": "74657874",
+              "byte_fields": [
+                "410080ff5a"
+              ],
+              "definition": 869
+            },
+            {
+              "position": 2,
+              "target": 0,
+              "class": "TNamed",
+              "version": 1,
+              "checksum": 3753331260,
+              "unique_id": 101,
+              "status_bits": 65536,
+              "option_hex": "616c696173",
+              "byte_fields": [
+                "6475706c6963617465",
+                "7469746c65ff"
+              ],
+              "reference": 815
+            },
+            {
+              "position": 3,
+              "target": 2,
+              "class": "TNamed",
+              "version": 1,
+              "checksum": 3753331260,
+              "unique_id": 101,
+              "status_bits": 65536,
+              "option_hex": "4c6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6ffe",
+              "byte_fields": [
+                "6475706c6963617465",
+                "7469746c65ff"
+              ],
+              "definition": 925
+            },
+            {
+              "position": 4,
+              "target": 3,
+              "class": "TObject",
+              "version": 1,
+              "checksum": 2417737773,
+              "unique_id": 303,
+              "status_bits": 0,
+              "option_hex": "756e6b6e6f776e",
+              "byte_fields": [],
+              "definition": 1231
+            },
+            {
+              "position": 5,
+              "target": 3,
+              "class": "TObject",
+              "version": 1,
+              "checksum": 2417737773,
+              "unique_id": 303,
+              "status_bits": 0,
+              "option_hex": "756e6b6e6f776e2d616c696173",
+              "byte_fields": [],
+              "reference": 1231
+            }
+          ],
+          "wire": {
+            "list_at": 768,
+            "body_sha256": "0af2a60827b535b901245d51aacc8951fdcad5ec598df14cc9d0a0645ce91648"
+          }
+        },
+        "nested": {
+          "seek": 3609,
+          "key_bytes": 46,
+          "stored": 1013,
+          "transport": "raw",
+          "present": true,
+          "metadata": {
+            "version": 5,
+            "unique_id": 0,
+            "status_bits": 0,
+            "links": 2,
+            "name_hex": "55736572496e666f"
+          },
+          "links": [],
+          "interior": [
+            "TObjArray",
+            "TNamed"
+          ],
+          "wire": {
+            "list_at": 768,
+            "interior_target": 871,
+            "body_sha256": "b205fe891662a59f57ee934e66d25e5225ae40d8f86be537314e6e234cee098f"
+          }
+        }
+      }
+    },
+    "zlib": {
+      "size": 7420,
+      "sha256": "fe8e07dcf7d37d5c76243d34173a483e9f5e684bb8ee5ccea2d4b8d9f7c32c82",
+      "trees": {
+        "absent": {
+          "seek": 368,
+          "key_bytes": 46,
+          "stored": 354,
+          "transport": "zlib",
+          "present": false,
+          "metadata": null,
+          "links": [],
+          "wire": null
+        },
+        "empty": {
+          "seek": 799,
+          "key_bytes": 44,
+          "stored": 385,
+          "transport": "zlib",
+          "present": true,
+          "metadata": {
+            "version": 5,
+            "unique_id": 56,
+            "status_bits": 0,
+            "links": 0,
+            "name_hex": "656d707479206d65746164617461"
+          },
+          "links": [],
+          "wire": {
+            "list_at": 766,
+            "body_sha256": "f603ca8b15aeda7331af7944283c208a598b021f5b4c47a9149ae70f71ed5a52"
+          }
+        },
+        "events": {
+          "seek": 1262,
+          "key_bytes": 46,
+          "stored": 521,
+          "transport": "zlib",
+          "present": true,
+          "metadata": {
+            "version": 5,
+            "unique_id": 712,
+            "status_bits": 131072,
+            "links": 6,
+            "name_hex": "6f72646572656420696e666f"
+          },
+          "links": [
+            {
+              "position": 0,
+              "target": 0,
+              "class": "TNamed",
+              "version": 1,
+              "checksum": 3753331260,
+              "unique_id": 101,
+              "status_bits": 65536,
+              "option_hex": "6669727374",
+              "byte_fields": [
+                "6475706c6963617465",
+                "7469746c65ff"
+              ],
+              "definition": 815
+            },
+            {
+              "position": 1,
+              "target": 1,
+              "class": "TObjString",
+              "version": 1,
+              "checksum": 2626570240,
+              "unique_id": 202,
+              "status_bits": 262144,
+              "option_hex": "74657874",
+              "byte_fields": [
+                "410080ff5a"
+              ],
+              "definition": 869
+            },
+            {
+              "position": 2,
+              "target": 0,
+              "class": "TNamed",
+              "version": 1,
+              "checksum": 3753331260,
+              "unique_id": 101,
+              "status_bits": 65536,
+              "option_hex": "616c696173",
+              "byte_fields": [
+                "6475706c6963617465",
+                "7469746c65ff"
+              ],
+              "reference": 815
+            },
+            {
+              "position": 3,
+              "target": 2,
+              "class": "TNamed",
+              "version": 1,
+              "checksum": 3753331260,
+              "unique_id": 101,
+              "status_bits": 65536,
+              "option_hex": "4c6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6ffe",
+              "byte_fields": [
+                "6475706c6963617465",
+                "7469746c65ff"
+              ],
+              "definition": 925
+            },
+            {
+              "position": 4,
+              "target": 3,
+              "class": "TObject",
+              "version": 1,
+              "checksum": 2417737773,
+              "unique_id": 303,
+              "status_bits": 0,
+              "option_hex": "756e6b6e6f776e",
+              "byte_fields": [],
+              "definition": 1231
+            },
+            {
+              "position": 5,
+              "target": 3,
+              "class": "TObject",
+              "version": 1,
+              "checksum": 2417737773,
+              "unique_id": 303,
+              "status_bits": 0,
+              "option_hex": "756e6b6e6f776e2d616c696173",
+              "byte_fields": [],
+              "reference": 1231
+            }
+          ],
+          "wire": {
+            "list_at": 768,
+            "body_sha256": "0af2a60827b535b901245d51aacc8951fdcad5ec598df14cc9d0a0645ce91648"
+          }
+        },
+        "nested": {
+          "seek": 1861,
+          "key_bytes": 46,
+          "stored": 473,
+          "transport": "zlib",
+          "present": true,
+          "metadata": {
+            "version": 5,
+            "unique_id": 0,
+            "status_bits": 0,
+            "links": 2,
+            "name_hex": "55736572496e666f"
+          },
+          "links": [],
+          "interior": [
+            "TObjArray",
+            "TNamed"
+          ],
+          "wire": {
+            "list_at": 768,
+            "interior_target": 871,
+            "body_sha256": "b205fe891662a59f57ee934e66d25e5225ae40d8f86be537314e6e234cee098f"
+          }
+        }
+      }
+    }
+  },
+  "numeric": {
+    "size": 19777,
+    "sha256": "af016ff970bbfcbc11eb803881cf698f3ee5b5074db203fbf42a75f6ee5640bb",
+    "parameters": [
+      {
+        "class": "TParameter<bool>",
+        "version": 2,
+        "checksum": 3329780652,
+        "member_type": "bool",
+        "type_code": 18,
+        "size": 1,
+        "unique_id": 301,
+        "status_bits": 2228224,
+        "value_or_float_bits": 1,
+        "name_hex": "64757065"
+      },
+      {
+        "class": "TParameter<float>",
+        "version": 2,
+        "checksum": 1396280242,
+        "member_type": "float",
+        "type_code": 5,
+        "size": 4,
+        "unique_id": 302,
+        "status_bits": 2359296,
+        "value_or_float_bits": 2147483648,
+        "name_hex": "666c6f6174"
+      },
+      {
+        "class": "TParameter<double>",
+        "version": 2,
+        "checksum": 1968899544,
+        "member_type": "double",
+        "type_code": 8,
+        "size": 8,
+        "unique_id": 303,
+        "status_bits": 2162688,
+        "value_or_float_bits": 9221120237041109783,
+        "name_hex": "646f75626c65"
+      },
+      {
+        "class": "TParameter<int>",
+        "version": 2,
+        "checksum": 4270151672,
+        "member_type": "int",
+        "type_code": 3,
+        "size": 4,
+        "unique_id": 304,
+        "status_bits": 2097152,
+        "value_or_float_bits": -101,
+        "name_hex": "696e7465676572"
+      },
+      {
+        "class": "TParameter<long>",
+        "version": 2,
+        "checksum": 2441802020,
+        "member_type": "long",
+        "type_code": 4,
+        "size": 8,
+        "unique_id": 305,
+        "status_bits": 2621440,
+        "value_or_float_bits": -35184372088841,
+        "name_hex": "6c6f6e67fe"
+      },
+      {
+        "class": "TParameter<Long64_t>",
+        "version": 2,
+        "checksum": 3647805264,
+        "member_type": "Long64_t",
+        "type_code": 16,
+        "size": 8,
+        "unique_id": 306,
+        "status_bits": 3145728,
+        "value_or_float_bits": 18014398509482003,
+        "name_hex": "696e743634"
+      }
+    ],
+    "unavailable": {
+      "class": "TObjArray",
+      "version": 3
+    },
+    "long_width_mutation": {
+      "streamer_size": 16924,
+      "values": [
+        1464,
+        2825
+      ]
+    }
+  }
+}

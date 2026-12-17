@@ -1,0 +1,112 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "platform": "x86_64-unknown-linux-gnu",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01) (built from a source tarball)",
+  "format": {
+    "file": 64004,
+    "compression": 0,
+    "branch_object": 1,
+    "leaf_object": 4,
+    "TLorentzVector": 4,
+    "TVector3": 3,
+    "TObject": 1
+  },
+  "inputs": [
+    {
+      "path": "tests/fixtures/physics/physics.root",
+      "size_bytes": 1830,
+      "sha256": "b4b00a37be6426b1cff1d0f53f6ef9a9912c4814eca6cb8857cd1ba34e8bc315"
+    },
+    {
+      "path": "tests/fixtures/physics_events/events.root",
+      "size_bytes": 21702,
+      "sha256": "4b3d148d963f0b0084c52d7b9b3b94a93d4fcdcdb8d58478efce3d0621f59463"
+    }
+  ],
+  "oracle": "ROOT reopens complete files without recovery and verifies every physics member, nested/base identity, signed zero, declared version/checksum and entry",
+  "outputs": [
+    {
+      "kind": "object",
+      "field": "p4",
+      "entries": 1,
+      "flush": "buffer",
+      "basket_entries": 7,
+      "append_entries": 5,
+      "size_bytes": 18062,
+      "sha256": "bbbc6ba806c198aaf78e351d440fb2c8dbf5cb58e6208e048e67e5d7f38fe1bc"
+    },
+    {
+      "kind": "object",
+      "field": "v3",
+      "entries": 1,
+      "flush": "buffer",
+      "basket_entries": 7,
+      "append_entries": 5,
+      "size_bytes": 18026,
+      "sha256": "0ad2d72b0d64bdbab2cbab5559d9b2bbd985881e80aab07e0f3a5403e44cc899"
+    },
+    {
+      "kind": "tree",
+      "field": "p4",
+      "entries": 0,
+      "flush": "buffer",
+      "basket_entries": 7,
+      "append_entries": 5,
+      "size_bytes": 18801,
+      "sha256": "eb6144bb1f680184fd7f54879629ff06665ba345634237454f17292e66f72824"
+    },
+    {
+      "kind": "tree",
+      "field": "p4",
+      "entries": 19,
+      "flush": "buffer",
+      "basket_entries": 7,
+      "append_entries": 5,
+      "size_bytes": 20634,
+      "sha256": "3a81d0d31904a8a3588eab2814a2a95ded25d0236121dda50cbc35a9eda26404"
+    },
+    {
+      "kind": "tree",
+      "field": "p4",
+      "entries": 19,
+      "flush": "flush",
+      "basket_entries": 7,
+      "append_entries": 5,
+      "size_bytes": 20713,
+      "sha256": "59a5cb5ee3ec7a5345475b2b3ba81582ace40f0c11e01b76343c3a6e0ab01411"
+    },
+    {
+      "kind": "tree",
+      "field": "v3",
+      "entries": 0,
+      "flush": "buffer",
+      "basket_entries": 7,
+      "append_entries": 5,
+      "size_bytes": 18783,
+      "sha256": "bec37a97388eed926f6dd206d9ce5ae8559ccebc37e02b9b7b3f4a60686aa2d7"
+    },
+    {
+      "kind": "tree",
+      "field": "v3",
+      "entries": 19,
+      "flush": "buffer",
+      "basket_entries": 7,
+      "append_entries": 5,
+      "size_bytes": 20046,
+      "sha256": "431fbfb33528a8801d7a222ebe92f8a717c8798dca4333550ab1f92e76615347"
+    },
+    {
+      "kind": "tree",
+      "field": "v3",
+      "entries": 19,
+      "flush": "flush",
+      "basket_entries": 7,
+      "append_entries": 5,
+      "size_bytes": 20125,
+      "sha256": "34cceda76475b1d0eddd82f9e55ad9e82dbef4bd6894fd1fd0676a41e03ddb1c"
+    }
+  ]
+}

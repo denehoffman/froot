@@ -1,0 +1,28 @@
+{
+  "root_version": "6.40.04",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "environment": "repository flake.lock",
+  "producer": {
+    "size_bytes": 10279,
+    "sha256": "7a15e8ca46b68ddc7eba83b421029ea6a46c4e2de1f5703abc502f380260b04e"
+  },
+  "queries": {
+    "size_bytes": 1655,
+    "sha256": "2a815a7dd82d9fb4714cad101c2c1702d15d16b8d5181b93d919814c9ec6a7fe"
+  },
+  "sets_and_rows": [
+    "set monitor 1.0 2",
+    "row monitor 0 0 0 100 monitor_empty",
+    "row monitor 1 0 12 101 monitor_all",
+    "set calibration 1.0 6",
+    "row calibration 0 0 0 10 empty_zero",
+    "row calibration 1 3 3 11 inner",
+    "row calibration 2 0 6 12 wide",
+    "row calibration 3 3 3 13 same_start",
+    "row calibration 4 6 6 14 tail",
+    "row calibration 5 12 0 15 empty_eof",
+    "set café 1.0 0",
+    "set range_only 1.0 1",
+    "row range_only 0 0 3"
+  ]
+}

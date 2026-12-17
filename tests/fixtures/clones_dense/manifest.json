@@ -1,0 +1,158 @@
+{
+  "producer": {
+    "root_version": "6.40.04",
+    "prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+    "environment": "repository flake.lock",
+    "platform": "x86_64-unknown-linux-gnu",
+    "features": "cxx20 asimage asimage_tiff builtin_cling builtin_civetweb builtin_openui5 check_connection clad curl dataframe davix fftw3 gdml geom http imt mathmore opengl pyroot roofit root7 runtime_cxxmodules shared spectrum ssl thisroot_scripts tmva tmva-cpu tmva-cudnn tpython webgui x11 xml xrootd",
+    "cflags": "-pthread -std=c++20 -m64 -fsized-deallocation -I/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/include",
+    "compiler": "g++ (GCC) 16.2.0"
+  },
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "fixture": {
+    "path": "dense.root",
+    "size_bytes": 21634,
+    "sha256": "b3bc4654266a39140a6a1af771d9fd41e1ba9978ef109c9db314fa3258478891"
+  },
+  "inventory": {
+    "standalone": [
+      {
+        "name": "p4s",
+        "offset": 262,
+        "key_bytes": 69,
+        "object_bytes": 314
+      },
+      {
+        "name": "v3s",
+        "offset": 645,
+        "key_bytes": 69,
+        "object_bytes": 212
+      }
+    ],
+    "tree_offset": 4334,
+    "branches": [
+      {
+        "name": "p4s",
+        "class": "TBranchObject",
+        "baskets": [
+          {
+            "offset": 926,
+            "bytes": 554,
+            "start": 0,
+            "end": 3
+          },
+          {
+            "offset": 1920,
+            "bytes": 750,
+            "start": 3,
+            "end": 6
+          },
+          {
+            "offset": 3234,
+            "bytes": 619,
+            "start": 6,
+            "end": 9
+          }
+        ]
+      },
+      {
+        "name": "v3s",
+        "class": "TBranchObject",
+        "baskets": [
+          {
+            "offset": 1480,
+            "bytes": 440,
+            "start": 0,
+            "end": 3
+          },
+          {
+            "offset": 2670,
+            "bytes": 564,
+            "start": 3,
+            "end": 6
+          },
+          {
+            "offset": 3853,
+            "bytes": 481,
+            "start": 6,
+            "end": 9
+          }
+        ]
+      }
+    ]
+  },
+  "format": {
+    "array": 4,
+    "TLorentzVector": 4,
+    "TVector3": 3,
+    "TObject": 1,
+    "compression": 0,
+    "bypass": false,
+    "lower_bound": -3,
+    "status_bits": 256,
+    "original_capacity": 100
+  },
+  "lengths": [
+    0,
+    3,
+    1,
+    5,
+    0,
+    2,
+    4,
+    1,
+    0
+  ],
+  "expected": "element j of event i has coordinates x=i*100+j+.25, y=-x,z=x+.5,E=x+10; uniqueID=i*1000+j; array ID=50+i; name empty-dense at even i, hex 64656e73652dff2d6e616d65 otherwise",
+  "oracle": "ROOT fresh/autodelete readback verifies all dense slots, coordinates, IDs, names, lower bounds, status bits, versions and order",
+  "mutations": [
+    {
+      "name": "memberwise",
+      "offset": 343,
+      "replacement_hex": "00001100",
+      "expected": "Unsupported"
+    },
+    {
+      "name": "sparse",
+      "offset": 385,
+      "replacement_hex": "00",
+      "expected": "Malformed"
+    },
+    {
+      "name": "bad_presence",
+      "offset": 385,
+      "replacement_hex": "02",
+      "expected": "Malformed"
+    },
+    {
+      "name": "bad_count",
+      "offset": 377,
+      "replacement_hex": "7fffffff",
+      "expected": "Malformed"
+    },
+    {
+      "name": "element_version",
+      "offset": 376,
+      "replacement_hex": "35",
+      "expected": "Unsupported"
+    },
+    {
+      "name": "nested_version",
+      "offset": 406,
+      "replacement_hex": "0002",
+      "expected": "Unsupported"
+    },
+    {
+      "name": "event6_sparse",
+      "offset": 3373,
+      "replacement_hex": "00",
+      "expected": "Malformed"
+    },
+    {
+      "name": "event0_memberwise",
+      "offset": 1024,
+      "replacement_hex": "00001100",
+      "expected": "Unsupported"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "root_version": "6.40.04",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "environment": "repository flake.lock",
+  "producer": {
+    "size_bytes": 8671,
+    "sha256": "c0e0b2c007481e52df795daa0dc6e55cb4b11a68bc2213a055460f5dd5c68b41",
+    "layout": [
+      "info TLorentzVector 4 3823026593",
+      "info TVector3 3 2880880158",
+      "field p4 TLorentzVector 4 3823026593",
+      "cross-page p4 13",
+      "field v3 TVector3 3 2880880158",
+      "cross-page v3 13"
+    ]
+  },
+  "written": {
+    "size_bytes": 11059,
+    "sha256": "5c18ee28d0e929adedebd6d62c94d31933fe6e5d69f187a6d92f0fad9857507b",
+    "layout": [
+      "info TLorentzVector 4 3823026593",
+      "info TVector3 3 2880880158",
+      "field p4 TLorentzVector 4 3823026593",
+      "cross-page p4 13",
+      "field v3 TVector3 3 2880880158",
+      "cross-page v3 13"
+    ]
+  }
+}

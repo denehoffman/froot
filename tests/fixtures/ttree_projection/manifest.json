@@ -1,0 +1,225 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "producer": {
+    "file": "events.root",
+    "size": 234489,
+    "sha256": "d1e328d04edec3dcce7eadcfc3ba592ec9435849b9ba3c56e07b69455db1b688"
+  },
+  "basket_indexes": {
+    "x": [
+      {
+        "seek": 32775,
+        "bytes": 2118,
+        "entries": [
+          0,
+          512
+        ]
+      },
+      {
+        "seek": 106093,
+        "bytes": 3142,
+        "entries": [
+          512,
+          1280
+        ]
+      },
+      {
+        "seek": 193314,
+        "bytes": 3142,
+        "entries": [
+          1280,
+          2048
+        ]
+      }
+    ],
+    "y": [
+      {
+        "seek": 56555,
+        "bytes": 6214,
+        "entries": [
+          0,
+          768
+        ]
+      },
+      {
+        "seek": 152559,
+        "bytes": 8262,
+        "entries": [
+          768,
+          1792
+        ]
+      },
+      {
+        "seek": 196456,
+        "bytes": 2118,
+        "entries": [
+          1792,
+          2048
+        ]
+      }
+    ],
+    "p4": [
+      {
+        "seek": 282,
+        "bytes": 10831,
+        "entries": [
+          0,
+          128
+        ]
+      },
+      {
+        "seek": 11113,
+        "bytes": 10831,
+        "entries": [
+          128,
+          256
+        ]
+      },
+      {
+        "seek": 21944,
+        "bytes": 10831,
+        "entries": [
+          256,
+          384
+        ]
+      },
+      {
+        "seek": 34893,
+        "bytes": 10831,
+        "entries": [
+          384,
+          512
+        ]
+      },
+      {
+        "seek": 45724,
+        "bytes": 10831,
+        "entries": [
+          512,
+          640
+        ]
+      },
+      {
+        "seek": 62769,
+        "bytes": 10831,
+        "entries": [
+          640,
+          768
+        ]
+      },
+      {
+        "seek": 73600,
+        "bytes": 10831,
+        "entries": [
+          768,
+          896
+        ]
+      },
+      {
+        "seek": 84431,
+        "bytes": 10831,
+        "entries": [
+          896,
+          1024
+        ]
+      },
+      {
+        "seek": 95262,
+        "bytes": 10831,
+        "entries": [
+          1024,
+          1152
+        ]
+      },
+      {
+        "seek": 109235,
+        "bytes": 10831,
+        "entries": [
+          1152,
+          1280
+        ]
+      },
+      {
+        "seek": 120066,
+        "bytes": 10831,
+        "entries": [
+          1280,
+          1408
+        ]
+      },
+      {
+        "seek": 130897,
+        "bytes": 10831,
+        "entries": [
+          1408,
+          1536
+        ]
+      },
+      {
+        "seek": 141728,
+        "bytes": 10831,
+        "entries": [
+          1536,
+          1664
+        ]
+      },
+      {
+        "seek": 160821,
+        "bytes": 10831,
+        "entries": [
+          1664,
+          1792
+        ]
+      },
+      {
+        "seek": 171652,
+        "bytes": 10831,
+        "entries": [
+          1792,
+          1920
+        ]
+      },
+      {
+        "seek": 182483,
+        "bytes": 10831,
+        "entries": [
+          1920,
+          2048
+        ]
+      }
+    ],
+    "unrelated": [
+      {
+        "seek": 198574,
+        "bytes": 16462,
+        "entries": [
+          0,
+          2048
+        ]
+      }
+    ]
+  },
+  "mutations": {
+    "second_y_self_seek_last_byte": 152584
+  },
+  "writer": {
+    "file": "projected.root",
+    "size": 19310,
+    "sha256": "59493241bc07654c928780c5e8d560020fcc9e3974337a0e9354ad44517d0c1a"
+  },
+  "mapped_writers": [
+    {
+      "file": "converted.root",
+      "size": 18628,
+      "sha256": "b04cf9da2d78f18728341b29f510ffa567bf7705b95c13c456fc0c1eabfdaea6"
+    },
+    {
+      "file": "converted-text.root",
+      "size": 17133,
+      "sha256": "49b613c255289eb5093f8c57f4d4367882966d55fc364e894038913ad336d714"
+    }
+  ]
+}

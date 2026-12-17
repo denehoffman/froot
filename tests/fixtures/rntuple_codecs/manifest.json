@@ -1,0 +1,92 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "profiles": {
+    "raw": {
+      "settings": 0,
+      "compressed": {
+        "header": 0,
+        "footer": 0,
+        "list": 0,
+        "page": 0
+      },
+      "root": {
+        "size_bytes": 11915,
+        "sha256": "a664cf0c8aaf67d62aa5cd9b553f0c857cbcae8bf0b21cdd0a3386e98d6ba1b3"
+      },
+      "layout": {
+        "size_bytes": 682,
+        "sha256": "f8faf02509b6f08b6c8e3ee7f962c6a470f867a6d1c21eb9bdcab6646e8f619f"
+      }
+    },
+    "zlib": {
+      "settings": 104,
+      "compressed": {
+        "header": 1,
+        "footer": 1,
+        "list": 3,
+        "page": 24
+      },
+      "root": {
+        "size_bytes": 4026,
+        "sha256": "eab309db4a762ea466403db45a06d379b4eafd7eeb6d62669e4ac8503b9c1dc9"
+      },
+      "layout": {
+        "size_bytes": 647,
+        "sha256": "015236ce3a7e4bccd01a0c1f8d1d6496753774584591c6d034a52ae6eca75e04"
+      }
+    },
+    "lz4": {
+      "settings": 404,
+      "compressed": {
+        "header": 1,
+        "footer": 1,
+        "list": 3,
+        "page": 24
+      },
+      "root": {
+        "size_bytes": 4612,
+        "sha256": "106a39328cfb0e58beb77bc3aa40d3bd3813a1e9cda932caab4440efd1b2e9dd"
+      },
+      "layout": {
+        "size_bytes": 648,
+        "sha256": "1144092e1c0775ac0e277fb4ceaed6a77987d09e224b7aea10d0e3aacd1f2da3"
+      }
+    },
+    "zstd": {
+      "settings": 505,
+      "compressed": {
+        "header": 1,
+        "footer": 1,
+        "list": 3,
+        "page": 24
+      },
+      "root": {
+        "size_bytes": 4417,
+        "sha256": "4c91edb925811779128302391be5751bf5244a05c242e95b0fade3d5d58fca2e"
+      },
+      "layout": {
+        "size_bytes": 648,
+        "sha256": "48d8d38a08656937fd1373c9adc25f0d963cbfdd1cae5f750ee198b30e577e12"
+      }
+    },
+    "xz": {
+      "settings": 204,
+      "compressed": {
+        "header": 1,
+        "footer": 1,
+        "list": 3,
+        "page": 24
+      },
+      "root": {
+        "size_bytes": 5515,
+        "sha256": "7b431899bf7a34d961fa78d3bd0432b2cdf262622b336083df3dc67893dee7df"
+      },
+      "layout": {
+        "size_bytes": 663,
+        "sha256": "1a54fab1e8408b554434c6d2c8d587308d034225c9eb21affe2d3b88a360ee1a"
+      }
+    }
+  }
+}

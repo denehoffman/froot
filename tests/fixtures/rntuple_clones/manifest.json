@@ -1,0 +1,30 @@
+{
+  "root_version": "6.40.04",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "environment": "repository flake.lock",
+  "producer": {
+    "size_bytes": 10395,
+    "sha256": "008aae5f81cc5abacd26358bf716743c1de62a78426b55cdd383db0fab265a8a",
+    "layout": [
+      "outer-streamer-info 0",
+      "field p4s 4 cross-page 9",
+      "field v3s 4 cross-page 9"
+    ]
+  },
+  "written_p4": {
+    "size_bytes": 9492,
+    "sha256": "97f75ba635f9b69fab7d60f3d2ecabff884aa453f7c80363c2c0352712a7defe",
+    "layout": [
+      "outer-streamer-info 1",
+      "field p4s 4 cross-page 9"
+    ]
+  },
+  "written_v3": {
+    "size_bytes": 7435,
+    "sha256": "a3d5cf52d4ff1dd52e5827c16eec035fb6a5c046d73b72839f4ef60f3a14201c",
+    "layout": [
+      "outer-streamer-info 1",
+      "field v3s 4 cross-page 9"
+    ]
+  }
+}

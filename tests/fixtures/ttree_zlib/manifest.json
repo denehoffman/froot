@@ -1,0 +1,477 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "runtime_zlib_dependency_features": [
+    "froot [zlib]",
+    "adler2 v2.0.1 []",
+    "miniz_oxide v0.9.1 [simd,simd-adler32,with-alloc]",
+    "adler2 v2.0.1 []",
+    "simd-adler32 v0.3.10 []",
+    "simd-adler32 v0.3.10 []",
+    "xxhash-rust v0.8.19 [xxh3]"
+  ],
+  "raw_dependency_features": [
+    "froot []",
+    "xxhash-rust v0.8.19 [xxh3]"
+  ],
+  "test_oracle_dependency_features": [
+    "froot [zlib]",
+    "adler2 v2.0.1 []",
+    "miniz_oxide v0.9.1 [default,simd,simd-adler32,with-alloc]",
+    "adler2 v2.0.1 []",
+    "simd-adler32 v0.3.10 []",
+    "simd-adler32 v0.3.10 []",
+    "xxhash-rust v0.8.19 [xxh3]",
+    "flate2 v1.1.10 [any_impl,miniz_oxide]",
+    "crc32fast v1.5.2 []",
+    "cfg-if v1.0.5 []",
+    "miniz_oxide v0.9.1 [default,simd,simd-adler32,with-alloc] (*)"
+  ],
+  "producer": {
+    "fingerprint": {
+      "file": "events.root",
+      "size": 123719,
+      "sha256": "73426d7c7870d2822623c5e81152945fa5cde51a5fd13d9d01bb6ffc32657907"
+    },
+    "trees": {
+      "events": {
+        "entries": 4194446,
+        "seek": 114403,
+        "extent": 379,
+        "key": 40,
+        "decoded": 806,
+        "blocks": [
+          {
+            "offset": 114443,
+            "stored": 330,
+            "decoded": 806
+          }
+        ]
+      },
+      "records": {
+        "entries": 800,
+        "seek": 117072,
+        "extent": 386,
+        "key": 41,
+        "decoded": 810,
+        "blocks": [
+          {
+            "offset": 117113,
+            "stored": 336,
+            "decoded": 810
+          }
+        ]
+      },
+      "empty": {
+        "entries": 0,
+        "seek": 117602,
+        "extent": 316,
+        "key": 39,
+        "decoded": 777,
+        "blocks": [
+          {
+            "offset": 117641,
+            "stored": 268,
+            "decoded": 777
+          }
+        ]
+      },
+      "auxiliary": {
+        "entries": 0,
+        "seek": 117918,
+        "extent": 403,
+        "key": 43,
+        "decoded": 890,
+        "blocks": [
+          {
+            "offset": 117961,
+            "stored": 351,
+            "decoded": 890
+          }
+        ]
+      }
+    },
+    "baskets": {
+      "events": [
+        {
+          "entries": [
+            0,
+            128
+          ],
+          "data_bytes": 512,
+          "seek": 218,
+          "extent": 137,
+          "key": 74,
+          "decoded": 512,
+          "blocks": [
+            {
+              "offset": 292,
+              "stored": 54,
+              "decoded": 512
+            }
+          ]
+        },
+        {
+          "entries": [
+            128,
+            4194446
+          ],
+          "data_bytes": 16777272,
+          "seek": 355,
+          "extent": 114048,
+          "key": 74,
+          "decoded": 16777272,
+          "blocks": [
+            {
+              "offset": 429,
+              "stored": 113915,
+              "decoded": 16777215
+            },
+            {
+              "offset": 114353,
+              "stored": 41,
+              "decoded": 57
+            }
+          ]
+        }
+      ],
+      "records": [
+        {
+          "entries": [
+            0,
+            800
+          ],
+          "data_bytes": 64000,
+          "seek": 114782,
+          "extent": 2290,
+          "key": 72,
+          "decoded": 67208,
+          "blocks": [
+            {
+              "offset": 114854,
+              "stored": 2209,
+              "decoded": 67208
+            }
+          ]
+        }
+      ]
+    },
+    "totals": {
+      "events": [
+        16777932,
+        114185,
+        16777932,
+        114185
+      ],
+      "records": [
+        67280,
+        2290,
+        67280,
+        2290
+      ],
+      "empty": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "auxiliary": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "streamer": {
+      "seek": 118321,
+      "extent": 5051,
+      "key": 64,
+      "decoded": 15667,
+      "blocks": [
+        {
+          "offset": 118385,
+          "stored": 4978,
+          "decoded": 15667
+        }
+      ]
+    },
+    "objects": {
+      "p4": {
+        "seek": 117458,
+        "extent": 144,
+        "key": 80,
+        "decoded": 64,
+        "blocks": []
+      }
+    }
+  },
+  "writer": {
+    "scalar": {
+      "fingerprint": {
+        "file": "scalar.root",
+        "size": 6129,
+        "sha256": "b5af50fd2b1545744bc542e7e8d6e47c7e5cac34c7639fef4d4d4d2fb8709ce0"
+      },
+      "trees": {
+        "events": {
+          "entries": 2000,
+          "seek": 673,
+          "extent": 346,
+          "key": 40,
+          "decoded": 778,
+          "blocks": [
+            {
+              "offset": 713,
+              "stored": 297,
+              "decoded": 778
+            }
+          ]
+        }
+      },
+      "baskets": {
+        "events": [
+          {
+            "entries": [
+              0,
+              1
+            ],
+            "data_bytes": 4,
+            "seek": 216,
+            "extent": 78,
+            "key": 74,
+            "decoded": 4,
+            "blocks": []
+          },
+          {
+            "entries": [
+              1,
+              1601
+            ],
+            "data_bytes": 6400,
+            "seek": 294,
+            "extent": 223,
+            "key": 74,
+            "decoded": 6400,
+            "blocks": [
+              {
+                "offset": 368,
+                "stored": 140,
+                "decoded": 6400
+              }
+            ]
+          },
+          {
+            "entries": [
+              1601,
+              2000
+            ],
+            "data_bytes": 1596,
+            "seek": 517,
+            "extent": 156,
+            "key": 74,
+            "decoded": 1596,
+            "blocks": [
+              {
+                "offset": 591,
+                "stored": 73,
+                "decoded": 1596
+              }
+            ]
+          }
+        ]
+      },
+      "totals": {
+        "events": [
+          8222,
+          457,
+          8222,
+          457
+        ]
+      },
+      "streamer": {
+        "seek": 1019,
+        "extent": 4968,
+        "key": 64,
+        "decoded": 15701,
+        "blocks": [
+          {
+            "offset": 1083,
+            "stored": 4895,
+            "decoded": 15701
+          }
+        ]
+      }
+    },
+    "records": {
+      "fingerprint": {
+        "file": "records.root",
+        "size": 8862,
+        "sha256": "f572d2a71b703180498fa671e9957b9f6b097bd985538154f07b5f4ac722f572"
+      },
+      "trees": {
+        "records": {
+          "entries": 800,
+          "seek": 2876,
+          "extent": 354,
+          "key": 41,
+          "decoded": 814,
+          "blocks": [
+            {
+              "offset": 2917,
+              "stored": 304,
+              "decoded": 814
+            }
+          ]
+        }
+      },
+      "baskets": {
+        "records": [
+          {
+            "entries": [
+              0,
+              800
+            ],
+            "data_bytes": 64000,
+            "seek": 216,
+            "extent": 2660,
+            "key": 72,
+            "decoded": 67208,
+            "blocks": [
+              {
+                "offset": 288,
+                "stored": 1777,
+                "decoded": 65535
+              },
+              {
+                "offset": 2074,
+                "stored": 793,
+                "decoded": 1673
+              }
+            ]
+          }
+        ]
+      },
+      "totals": {
+        "records": [
+          67280,
+          2660,
+          67280,
+          2660
+        ]
+      },
+      "streamer": {
+        "seek": 3230,
+        "extent": 5489,
+        "key": 64,
+        "decoded": 17526,
+        "blocks": [
+          {
+            "offset": 3294,
+            "stored": 5416,
+            "decoded": 17526
+          }
+        ]
+      }
+    },
+    "empty": {
+      "fingerprint": {
+        "file": "empty.root",
+        "size": 5623,
+        "sha256": "bed15147870021446154e2d65956edaee55884ee058d7611e426f46df8a330ed"
+      },
+      "trees": {
+        "empty": {
+          "entries": 0,
+          "seek": 216,
+          "extent": 298,
+          "key": 39,
+          "decoded": 777,
+          "blocks": [
+            {
+              "offset": 255,
+              "stored": 250,
+              "decoded": 777
+            }
+          ]
+        }
+      },
+      "baskets": {},
+      "totals": {
+        "empty": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "streamer": {
+        "seek": 514,
+        "extent": 4968,
+        "key": 64,
+        "decoded": 15701,
+        "blocks": [
+          {
+            "offset": 578,
+            "stored": 4895,
+            "decoded": 15701
+          }
+        ]
+      }
+    },
+    "object": {
+      "fingerprint": {
+        "file": "object.root",
+        "size": 5958,
+        "sha256": "72ab4e3508a01b97aebf866e4f8391cc9e77c4775c56d86d1b2e412a0d48c57a"
+      },
+      "trees": {},
+      "baskets": {},
+      "totals": {},
+      "streamer": {
+        "seek": 322,
+        "extent": 5489,
+        "key": 64,
+        "decoded": 17526,
+        "blocks": [
+          {
+            "offset": 386,
+            "stored": 5416,
+            "decoded": 17526
+          }
+        ]
+      },
+      "objects": {
+        "p4": {
+          "seek": 216,
+          "extent": 106,
+          "key": 45,
+          "decoded": 64,
+          "blocks": [
+            {
+              "offset": 261,
+              "stored": 52,
+              "decoded": 64
+            }
+          ]
+        }
+      }
+    }
+  },
+  "parallel_record_writer": {
+    "workers": 2,
+    "in_flight_bytes": 3000000,
+    "fingerprint": {
+      "file": "records.root",
+      "size": 8862,
+      "sha256": "f572d2a71b703180498fa671e9957b9f6b097bd985538154f07b5f4ac722f572"
+    }
+  },
+  "mutations": {
+    "first_method": 431,
+    "first_stored_high_byte": 434,
+    "first_output_middle_byte": 436,
+    "second_adler_last_byte": 114402
+  }
+}

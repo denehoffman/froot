@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "4480437668996679453473ea175eff7f0ac7ba84",
+  "packages": {
+    ".": {
+      "release-type": "rust",
+      "initial-version": "0.1.0",
+      "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": true,
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "tests/fixtures/custom_streamers/consumer/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value == 'froot')].version"
+        }
+      ]
+    }
+  }
+}

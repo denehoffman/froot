@@ -1,0 +1,69 @@
+{
+  "root_version": "6.40.04",
+  "size_bytes": 18675,
+  "sha256": "9ebd515eae8d41760090c3acef7e97815d87d96d1b223637293edf6c58ce32ed",
+  "root_records": [
+    "StreamerInfo 4216 14185",
+    "zlib 360 846 222 138",
+    "lz4 1361 842 1206 155",
+    "zstd 2327 846 2203 124",
+    "lzma 3370 846 3173 197"
+  ],
+  "records": {
+    "StreamerInfo": {
+      "metadata": {
+        "offset": 4216,
+        "record_bytes": 14185,
+        "decoded_bytes": 14121
+      }
+    },
+    "zlib": {
+      "metadata": {
+        "offset": 360,
+        "record_bytes": 846,
+        "decoded_bytes": 804
+      },
+      "basket": {
+        "offset": 222,
+        "record_bytes": 138,
+        "decoded_bytes": 8192
+      }
+    },
+    "lz4": {
+      "metadata": {
+        "offset": 1361,
+        "record_bytes": 842,
+        "decoded_bytes": 802
+      },
+      "basket": {
+        "offset": 1206,
+        "record_bytes": 155,
+        "decoded_bytes": 8192
+      }
+    },
+    "zstd": {
+      "metadata": {
+        "offset": 2327,
+        "record_bytes": 846,
+        "decoded_bytes": 804
+      },
+      "basket": {
+        "offset": 2203,
+        "record_bytes": 124,
+        "decoded_bytes": 8192
+      }
+    },
+    "lzma": {
+      "metadata": {
+        "offset": 3370,
+        "record_bytes": 846,
+        "decoded_bytes": 804
+      },
+      "basket": {
+        "offset": 3173,
+        "record_bytes": 197,
+        "decoded_bytes": 8192
+      }
+    }
+  }
+}

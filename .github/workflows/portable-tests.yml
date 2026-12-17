@@ -1,0 +1,110 @@
+name: Portable tests
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  # The release workflow runs the same checks on main.
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  quality:
+    name: Formatting, Clippy and rustdoc
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo +stable doc --locked --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    name: Native tests on ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            host: aarch64-unknown-linux-gnu
+          - os: macos-15-intel
+            host: x86_64-apple-darwin
+          - os: macos-latest
+            host: aarch64-apple-darwin
+          - os: windows-latest
+            host: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            host: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select native stable Rust
+        run: |
+          rustup default stable-${{ matrix.host }}
+          rustc -vV
+      - name: Test the default codec profile
+        run: cargo test --locked
+      - name: Test the uncompressed profile
+        run: cargo test --locked --no-default-features
+      - name: Test writers with pure Rust codecs
+        run: cargo test --locked --no-default-features --features zlib,lz4 --test write_compression
+
+  package:
+    name: Packaged crate and codec profiles on Rust 1.88
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: 1.88.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.88.0 --profile minimal
+      - name: Test the extracted archive with an aliased temporary directory
+        run: |
+          cargo package --locked
+          ln -s "$RUNNER_TEMP" target/test-tmp
+          TMPDIR="$PWD/target/test-tmp" cargo test --locked --manifest-path target/package/froot-*/Cargo.toml
+      - name: Test the external consumer and compile every codec combination
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tests/fixtures/custom_streamers/consumer/Cargo.toml
+          cargo test --locked --manifest-path tests/fixtures/custom_streamers/consumer/Cargo.toml
+          python3 -B tests/fixtures/codec_profiles/matrix.py --compile-only
+
+  interoperability:
+    name: mdBook and CERN ROOT readback
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Build the guide and verify writer output with the pinned ROOT release
+        shell: nix develop --no-write-lock-file -c bash -eo pipefail {0}
+        run: |
+          mdbook build
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tests/fixtures/custom_streamers/consumer/Cargo.toml
+          python3 -B tests/fixtures/native_objects/verify.py --verify
+          python3 -B tests/fixtures/qualify.py --output "$RUNNER_TEMP/corpus.json"
+      - name: Show failed ROOT checks
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/corpus.json" ]]; then
+            jq -r '.ttree[], .rntuple[] | select(.exit_code != 0) | .fixture, .stdout, .stderr' "$RUNNER_TEMP/corpus.json"
+          fi

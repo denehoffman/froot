@@ -1,0 +1,151 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "inputs": {
+    "tests/fixtures/clones_sparse/sparse.root": {
+      "size_bytes": 21854,
+      "sha256": "d03024eecf76c7b3422bb43ced2a841a731786f8b23bce6e1705a5135ae8f2e6"
+    },
+    "src/writer/clones_metadata.rs": {
+      "size_bytes": 610,
+      "sha256": "af91756a98267339349bf3343f565b3159d7ced0f9c22fb7a1d94bc15be2ef31"
+    }
+  },
+  "oracle": "ROOT reopens fresh output and compares all slots, coordinates, properties, declarations and event counts",
+  "outputs": [
+    {
+      "kind": "object",
+      "name": "p4s",
+      "element_field": "p4s",
+      "entries": 1,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "buffer",
+      "baskets": 0,
+      "size_bytes": 18422,
+      "sha256": "addb81a08d41c2ae524b4f86e270be1e233122eee1d5dfba45903ed1ed51d1ee"
+    },
+    {
+      "kind": "object",
+      "name": "v3s",
+      "element_field": "v3s",
+      "entries": 1,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "buffer",
+      "baskets": 0,
+      "size_bytes": 18362,
+      "sha256": "191e98683b2f9c38951dcc461e98bdf19fcfe9fa8863e794a67bc32a71ed553a"
+    },
+    {
+      "kind": "object",
+      "name": "empty",
+      "element_field": "p4s",
+      "entries": 1,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "buffer",
+      "baskets": 0,
+      "size_bytes": 18288,
+      "sha256": "6dc8e700ff05f6db6c1b6aa4f67ce7d9a5c57c34edfd6cdfb109dadf8b1cf417"
+    },
+    {
+      "kind": "object",
+      "name": "holes",
+      "element_field": "p4s",
+      "entries": 1,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "buffer",
+      "baskets": 0,
+      "size_bytes": 18295,
+      "sha256": "3e92369c807263f68535ec42dc48ebbb7d0fd1028c1c9d05045b08ecf1a55d02"
+    },
+    {
+      "kind": "object",
+      "name": "dense",
+      "element_field": "p4s",
+      "entries": 1,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "buffer",
+      "baskets": 0,
+      "size_bytes": 18485,
+      "sha256": "fd3f076b47f01dd7ff66e97d1aa6a0484582a1bc4e1a51de3140f105010a3e7e"
+    },
+    {
+      "kind": "tree",
+      "name": "p4s",
+      "element_field": "p4s",
+      "entries": 0,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "buffer",
+      "baskets": 0,
+      "size_bytes": 19032,
+      "sha256": "919f1e9e860434b14bceb1f49abb6c963ae06c2fc6cdab90adc4fe5159949886"
+    },
+    {
+      "kind": "tree",
+      "name": "p4s",
+      "element_field": "p4s",
+      "entries": 9,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "buffer",
+      "baskets": 3,
+      "size_bytes": 20719,
+      "sha256": "f4af855e75d9493e19546cb1dd416dd2578b41895329e2b46a199b721191fe0e"
+    },
+    {
+      "kind": "tree",
+      "name": "p4s",
+      "element_field": "p4s",
+      "entries": 9,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "flush",
+      "baskets": 5,
+      "size_bytes": 20879,
+      "sha256": "6e16db031c2906b7fe5756abd99ec05e85ee403adbc6ae062caf00acd4634998"
+    },
+    {
+      "kind": "tree",
+      "name": "v3s",
+      "element_field": "v3s",
+      "entries": 0,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "buffer",
+      "baskets": 0,
+      "size_bytes": 19032,
+      "sha256": "7204291f668c65211fe4160c19fa32102fb87770db99413cf6ee46efae90bea6"
+    },
+    {
+      "kind": "tree",
+      "name": "v3s",
+      "element_field": "v3s",
+      "entries": 9,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "buffer",
+      "baskets": 3,
+      "size_bytes": 20377,
+      "sha256": "b3d96353857c333717993436984bac7a4430c1475317794a03c64f3d56534165"
+    },
+    {
+      "kind": "tree",
+      "name": "v3s",
+      "element_field": "v3s",
+      "entries": 9,
+      "append_entries": 4,
+      "basket_entries": 3,
+      "flush": "flush",
+      "baskets": 5,
+      "size_bytes": 20537,
+      "sha256": "e4cda3292d767c6aaf3e8a7dbf43a05d48b07cd96a52301d9fc21b16af8f2944"
+    }
+  ]
+}

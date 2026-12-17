@@ -1,0 +1,13 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "producer": {
+    "size_bytes": 4890,
+    "sha256": "40fd906f654bd85fc0f6fb106a79bdad6ded57f9f63de5456e22b22250a70aef"
+  },
+  "inventory": {
+    "size_bytes": 215,
+    "sha256": "20118f6a90c51b00261b162da1d39a17e81dc2f6783b84d09d73b552d95c75af"
+  }
+}

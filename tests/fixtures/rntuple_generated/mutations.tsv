@@ -1,0 +1,25 @@
+seed	case	fixture	offset	before	after	sealed_body	kind	context	error_offset
+0000000000000001	header-checksum	rntuple_i32/checksummed.root	503	04	84	-	Malformed	RNTuple envelope checksum mismatch	254
+0000000000000001	locator-size	rntuple_i32/checksummed.root	19389	80	82	19297..21501	Malformed	invalid RNTuple sealed page extent	19401
+0000000000000001	optional-coordinate	rntuple_choices/producer.root	814	00	02	814..826	Malformed	RNTuple optional contains more than one element	1056
+0000000000000001	variant-tag	rntuple_choices/producer.root	878	01	06	870..882	Malformed	RNTuple variant tag exceeds declared alternatives	1056
+0000000000000001	deferred-boundary	rntuple_deferred/producer.root	5530	04	05	4620..6086	Malformed	RNTuple page elements exceed its cluster	1551
+0000000000000001	representation-suppression	rntuple_aliases/producer.root	4052	00	80	3465..4133	Malformed	RNTuple suppressed column carries unexpected data	4053
+0000000000000001	linked-range	rntuple_attributes/producer.root	2759	03	0b	2751..2783	Malformed	RNTuple attribute range exceeds its owner entries	6587
+0000000000000001	streamed-version	rntuple_streamed/producer.root	834	04	07	813..837	Unsupported	nested source version differs from prepared decoder	833
+0000000000000017	header-checksum	rntuple_i32/checksummed.root	503	04	84	-	Malformed	RNTuple envelope checksum mismatch	254
+0000000000000017	locator-size	rntuple_i32/checksummed.root	19389	80	85	19297..21501	Malformed	invalid RNTuple sealed page extent	19401
+0000000000000017	optional-coordinate	rntuple_choices/producer.root	814	00	02	814..826	Malformed	RNTuple optional contains more than one element	1056
+0000000000000017	variant-tag	rntuple_choices/producer.root	878	01	06	870..882	Malformed	RNTuple variant tag exceeds declared alternatives	1056
+0000000000000017	deferred-boundary	rntuple_deferred/producer.root	5530	04	05	4620..6086	Malformed	RNTuple page elements exceed its cluster	1551
+0000000000000017	representation-suppression	rntuple_aliases/producer.root	4052	00	80	3465..4133	Malformed	RNTuple suppressed column carries unexpected data	4053
+0000000000000017	linked-range	rntuple_attributes/producer.root	2759	03	0a	2751..2783	Malformed	RNTuple attribute range exceeds its owner entries	6587
+0000000000000017	streamed-version	rntuple_streamed/producer.root	834	04	06	813..837	Unsupported	nested source version differs from prepared decoder	833
+000000000000c0de	header-checksum	rntuple_i32/checksummed.root	503	04	24	-	Malformed	RNTuple envelope checksum mismatch	254
+000000000000c0de	locator-size	rntuple_i32/checksummed.root	19389	80	84	19297..21501	Malformed	invalid RNTuple sealed page extent	19401
+000000000000c0de	optional-coordinate	rntuple_choices/producer.root	814	00	02	814..826	Malformed	RNTuple optional contains more than one element	1056
+000000000000c0de	variant-tag	rntuple_choices/producer.root	878	01	05	870..882	Malformed	RNTuple variant tag exceeds declared alternatives	1056
+000000000000c0de	deferred-boundary	rntuple_deferred/producer.root	5530	04	05	4620..6086	Malformed	RNTuple page elements exceed its cluster	1551
+000000000000c0de	representation-suppression	rntuple_aliases/producer.root	4052	00	80	3465..4133	Malformed	RNTuple suppressed column carries unexpected data	4053
+000000000000c0de	linked-range	rntuple_attributes/producer.root	2759	03	0c	2751..2783	Malformed	RNTuple attribute range exceeds its owner entries	6587
+000000000000c0de	streamed-version	rntuple_streamed/producer.root	834	04	07	813..837	Unsupported	nested source version differs from prepared decoder	833

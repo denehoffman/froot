@@ -1,0 +1,206 @@
+{
+  "producer": {
+    "root_version": "6.40.04",
+    "prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+    "features": "cxx20 asimage asimage_tiff builtin_cling builtin_civetweb builtin_openui5 check_connection clad curl dataframe davix fftw3 gdml geom http imt mathmore opengl pyroot roofit root7 runtime_cxxmodules shared spectrum ssl thisroot_scripts tmva tmva-cpu tmva-cudnn tpython webgui x11 xml xrootd",
+    "cflags": "-pthread -std=c++20 -m64 -fsized-deallocation -I/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04/include",
+    "compiler": "g++ (GCC) 16.2.0",
+    "platform": "x86_64-unknown-linux-gnu",
+    "environment": "repository flake.lock"
+  },
+  "compression": 0,
+  "tree_class_version": 20,
+  "branch_class_version": 13,
+  "leaf_class_versions": {
+    "TLeaf": 2,
+    "TLeafI": 1,
+    "TLeafF": 1
+  },
+  "basket_version": 3,
+  "expected_values": [
+    0,
+    -1,
+    1,
+    -2147483648,
+    2147483647,
+    42,
+    -42,
+    100,
+    -100,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16
+  ],
+  "oracle": "producer.cxx reopens finalized files without recovery, reads every value, and inventories basket indexes",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "fixtures": [
+    {
+      "path": "events.root",
+      "entries": 19,
+      "tree_offset": 556,
+      "key_bytes": 57,
+      "object_bytes": 851,
+      "branches": [
+        {
+          "name": "value.I",
+          "class": "TBranch",
+          "leaf_class": "TLeafI",
+          "length": 1,
+          "basket_capacity": 10,
+          "baskets": [
+            {
+              "offset": 252,
+              "bytes": 104,
+              "start": 0,
+              "end": 7
+            },
+            {
+              "offset": 356,
+              "bytes": 104,
+              "start": 7,
+              "end": 14
+            },
+            {
+              "offset": 460,
+              "bytes": 96,
+              "start": 14,
+              "end": 19
+            }
+          ]
+        }
+      ],
+      "size_bytes": 15844,
+      "sha256": "ff7ceed9307951138104033f2a20bc434320dfb341e1c0d71d77fe82cc551ce4"
+    },
+    {
+      "path": "empty.root",
+      "entries": 0,
+      "tree_offset": 250,
+      "key_bytes": 57,
+      "object_bytes": 803,
+      "branches": [
+        {
+          "name": "value.I",
+          "class": "TBranch",
+          "leaf_class": "TLeafI",
+          "length": 1,
+          "basket_capacity": 10,
+          "baskets": []
+        }
+      ],
+      "size_bytes": 15488,
+      "sha256": "56144400de6041bad01b1e28b91b3c2ce889dd249107e744dcd51a13fcc7ade3"
+    },
+    {
+      "path": "mixed.root",
+      "entries": 19,
+      "tree_offset": 1389,
+      "key_bytes": 57,
+      "object_bytes": 1904,
+      "branches": [
+        {
+          "name": "value.I",
+          "class": "TBranch",
+          "leaf_class": "TLeafI",
+          "length": 1,
+          "basket_capacity": 10,
+          "baskets": [
+            {
+              "offset": 372,
+              "bytes": 104,
+              "start": 0,
+              "end": 7
+            },
+            {
+              "offset": 787,
+              "bytes": 104,
+              "start": 7,
+              "end": 14
+            },
+            {
+              "offset": 1080,
+              "bytes": 96,
+              "start": 14,
+              "end": 19
+            }
+          ]
+        },
+        {
+          "name": "unselected",
+          "class": "TBranch",
+          "leaf_class": "TLeafF",
+          "length": 1,
+          "basket_capacity": 10,
+          "baskets": [
+            {
+              "offset": 476,
+              "bytes": 107,
+              "start": 0,
+              "end": 7
+            },
+            {
+              "offset": 891,
+              "bytes": 107,
+              "start": 7,
+              "end": 14
+            },
+            {
+              "offset": 1176,
+              "bytes": 99,
+              "start": 14,
+              "end": 19
+            }
+          ]
+        },
+        {
+          "name": "fixed",
+          "class": "TBranch",
+          "leaf_class": "TLeafI",
+          "length": 2,
+          "basket_capacity": 10,
+          "baskets": [
+            {
+              "offset": 250,
+              "bytes": 122,
+              "start": 0,
+              "end": 6
+            },
+            {
+              "offset": 583,
+              "bytes": 82,
+              "start": 6,
+              "end": 7
+            },
+            {
+              "offset": 665,
+              "bytes": 122,
+              "start": 7,
+              "end": 13
+            },
+            {
+              "offset": 998,
+              "bytes": 82,
+              "start": 13,
+              "end": 14
+            },
+            {
+              "offset": 1275,
+              "bytes": 114,
+              "start": 14,
+              "end": 19
+            }
+          ]
+        }
+      ],
+      "size_bytes": 18191,
+      "sha256": "d8615cb1ab7da1c80ed0c0078f5529029f8e66c94ed274d7f1d8fe5a8b0cc0c1"
+    }
+  ]
+}

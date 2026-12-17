@@ -1,0 +1,60 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "producer": {
+    "size_bytes": 18945,
+    "sha256": "f83df0a09f3ece2158f5967e8c2b91090e06fd9206eda04a4dd14adbfa1b6a57",
+    "keys": [
+      "/|analysis|TDirectoryFile|1|222|100|115|60|55",
+      "/|description|TString|1|557|100|57|10|47",
+      "/analysis|nested|TDirectoryFile|1|337|222|111|60|51",
+      "/analysis|empty|TDirectoryFile|1|448|222|109|60|49",
+      "/analysis/nested|description|TString|1|614|337|55|8|47",
+      "/analysis/nested|events|TTree|3|2523|337|810|770|40",
+      "/analysis/nested|events|TTree|2|1631|337|810|770|40",
+      "/analysis/nested|events|TTree|1|743|337|810|770|40",
+      "/analysis/nested|edge|TTree|1|3333|337|798|760|38",
+      "basket|events|100",
+      "basket|events;1|100",
+      "basket|events;2|100"
+    ]
+  },
+  "outputs": {
+    "raw": {
+      "size_bytes": 22839,
+      "sha256": "00807cd57b8efac57329de4e057e19a17a8769c02e5c8534ab545da23ab831b8",
+      "keys": [
+        "/|analysis|TDirectoryFile|1|216|100|107|60|47",
+        "/|description|TString|1|836|100|57|10|47",
+        "/analysis|empty|TDirectoryFile|1|428|216|104|60|44",
+        "/analysis|nested|TDirectoryFile|1|323|216|105|60|45",
+        "/analysis/nested|description|TString|1|893|323|55|8|47",
+        "/analysis/nested|edge|TTree|32767|3354|323|798|760|38",
+        "/analysis/nested|events|TTree|8|2552|323|802|762|40",
+        "/analysis/nested|events|TTree|7|948|323|802|762|40",
+        "/analysis/nested|events|TTree|1|1750|323|802|762|40",
+        "basket|events|100",
+        "basket|events;1|100",
+        "basket|events;7|100"
+      ]
+    },
+    "zlib": {
+      "size_bytes": 20912,
+      "sha256": "494108e194338ebb761039ac527c93faf7b62de29626996d355ad3d63d9f8f11",
+      "keys": [
+        "/|analysis|TDirectoryFile|1|216|100|107|60|47",
+        "/|description|TString|1|836|100|57|10|47",
+        "/analysis|empty|TDirectoryFile|1|428|216|104|60|44",
+        "/analysis|nested|TDirectoryFile|1|323|216|105|60|45",
+        "/analysis/nested|description|TString|1|893|323|55|8|47",
+        "/analysis/nested|edge|TTree|32767|1930|323|295|760|38",
+        "/analysis/nested|events|TTree|8|1599|323|331|762|40",
+        "/analysis/nested|events|TTree|7|948|323|328|762|40",
+        "/analysis/nested|events|TTree|1|1276|323|323|762|40",
+        "basket|events|100",
+        "basket|events;1|100",
+        "basket|events;7|100"
+      ]
+    }
+  }
+}

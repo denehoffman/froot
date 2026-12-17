@@ -1,0 +1,47 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "output": {
+    "incremental": {
+      "size_bytes": 1577,
+      "sha256": "965a3640c7d30a4186c94e51d76c7fc911e874be5f37d5743c66171742e38c23",
+      "layout": [
+        "entries 9",
+        "field value std::int32_t Int32 32",
+        "page 0 3 456 12",
+        "page 0 1 510 4",
+        "page 1 3 730 12",
+        "page 1 2 784 8"
+      ]
+    },
+    "empty": {
+      "size_bytes": 929,
+      "sha256": "53e355cf0c06761fa13af5de31a226a84fdb27a3ed8490451ad925cadb317821",
+      "layout": [
+        "entries 0",
+        "field value std::int32_t Int32 32"
+      ]
+    },
+    "zlib": {
+      "size_bytes": 1286,
+      "sha256": "16b9700d48d0eed31a4b5028a6ed4e55b076adb9b056dfc657c232118d706a3e",
+      "layout": [
+        "entries 260",
+        "field value std::int32_t Int32 32",
+        "page 0 256 456 35",
+        "page 0 4 533 16"
+      ]
+    },
+    "zlib-multiblock": {
+      "size_bytes": 1529,
+      "sha256": "91a4f4f8093e5e1fc117767c9a84d6b817b901259baab743aee9c2d5fbf56f5b",
+      "layout": [
+        "entries 49151",
+        "field value std::int32_t Int32 32",
+        "page 0 32767 456 196",
+        "page 0 16384 694 98"
+      ]
+    }
+  }
+}

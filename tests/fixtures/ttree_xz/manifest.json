@@ -1,0 +1,152 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "bundled_dependency_features": [
+    "froot [lzma]",
+    "liblzma-sys v0.4.9 [static]",
+    "libc v0.2.191 [default,std]",
+    "cc v1.12.0 [parallel]",
+    "find-msvc-tools v0.1.16 []",
+    "jobserver v0.1.35 []",
+    "libc v0.2.191 [default,std]",
+    "libc v0.2.191 [default,std]",
+    "shlex v2.0.1 [default,std]",
+    "pkg-config v0.3.34 []",
+    "xxhash-rust v0.8.19 [xxh3]"
+  ],
+  "raw_dependency_features": [
+    "froot []",
+    "xxhash-rust v0.8.19 [xxh3]"
+  ],
+  "fixture": {
+    "size_bytes": 8178,
+    "sha256": "afa1e84f0160d350acc2f3fbcc91a9dd4f1ca6015fd2dff73602fd53c2e0e30a",
+    "root_inventory": [
+      "streamer 3850 4097",
+      "key events 3253 385 40 806",
+      "key description 3638 168 47 8197",
+      "key tiny 3806 44 40 4",
+      "basket 0 218 183 0",
+      "basket 1 401 2852 128"
+    ],
+    "keys": {
+      "StreamerInfo": {
+        "offset": 3850,
+        "record_bytes": 4097,
+        "key_bytes": 64,
+        "decoded_bytes": 14121,
+        "blocks": [
+          {
+            "offset": 3914,
+            "stream_offset": 3923,
+            "stored_bytes": 4024,
+            "decoded_bytes": 14121,
+            "last_data_check_offset": 7919,
+            "index_offset": 7923,
+            "index_crc_offset": 7931,
+            "footer_offset": 7935
+          }
+        ],
+        "transport": "xz"
+      },
+      "events": {
+        "offset": 3253,
+        "record_bytes": 385,
+        "key_bytes": 40,
+        "decoded_bytes": 806,
+        "blocks": [
+          {
+            "offset": 3293,
+            "stream_offset": 3302,
+            "stored_bytes": 336,
+            "decoded_bytes": 806,
+            "last_data_check_offset": 3610,
+            "index_offset": 3614,
+            "index_crc_offset": 3622,
+            "footer_offset": 3626
+          }
+        ],
+        "transport": "xz"
+      },
+      "description": {
+        "offset": 3638,
+        "record_bytes": 168,
+        "key_bytes": 47,
+        "decoded_bytes": 8197,
+        "blocks": [
+          {
+            "offset": 3685,
+            "stream_offset": 3694,
+            "stored_bytes": 112,
+            "decoded_bytes": 8197,
+            "last_data_check_offset": 3778,
+            "index_offset": 3782,
+            "index_crc_offset": 3790,
+            "footer_offset": 3794
+          }
+        ],
+        "transport": "xz"
+      },
+      "tiny": {
+        "offset": 3806,
+        "record_bytes": 44,
+        "key_bytes": 40,
+        "decoded_bytes": 4,
+        "blocks": [],
+        "transport": "raw"
+      }
+    },
+    "baskets": [
+      {
+        "first_entry": 0,
+        "offset": 218,
+        "record_bytes": 183,
+        "key_bytes": 74,
+        "decoded_bytes": 512,
+        "blocks": [
+          {
+            "offset": 292,
+            "stream_offset": 301,
+            "stored_bytes": 100,
+            "decoded_bytes": 512,
+            "last_data_check_offset": 373,
+            "index_offset": 377,
+            "index_crc_offset": 385,
+            "footer_offset": 389
+          }
+        ],
+        "transport": "xz"
+      },
+      {
+        "first_entry": 128,
+        "offset": 401,
+        "record_bytes": 2852,
+        "key_bytes": 74,
+        "decoded_bytes": 16800000,
+        "blocks": [
+          {
+            "offset": 475,
+            "stream_offset": 484,
+            "stored_bytes": 2604,
+            "decoded_bytes": 16777215,
+            "last_data_check_offset": 3060,
+            "index_offset": 3064,
+            "index_crc_offset": 3072,
+            "footer_offset": 3076
+          },
+          {
+            "offset": 3088,
+            "stream_offset": 3097,
+            "stored_bytes": 156,
+            "decoded_bytes": 22785,
+            "last_data_check_offset": 3225,
+            "index_offset": 3229,
+            "index_crc_offset": 3237,
+            "footer_offset": 3241
+          }
+        ],
+        "transport": "xz"
+      }
+    ]
+  }
+}

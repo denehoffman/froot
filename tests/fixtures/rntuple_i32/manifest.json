@@ -1,0 +1,23 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "files": {
+    "checksummed.root": {
+      "size_bytes": 23349,
+      "sha256": "9ff43831617f3054926c91e8656fcea2faf0d4b78ecd45005e895515c70ec729"
+    },
+    "checksummed.pages": {
+      "size_bytes": 3150,
+      "sha256": "56d516735cbc3a7ca73130fe15f27cccff4887400f9d503908235681c36a488b"
+    },
+    "unchecked.root": {
+      "size_bytes": 22245,
+      "sha256": "e4dae912294d4295835ebcbcca57bbb2761b4c81000fa2ad0bfd5cde94bdc1e0"
+    },
+    "unchecked.pages": {
+      "size_bytes": 3145,
+      "sha256": "87f60626a4c0d5219669ae36c825b5a8228a9880a2055abfbfa8ea8783cdd067"
+    }
+  }
+}

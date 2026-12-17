@@ -1,7 +1,15 @@
 /target
-/*.root
-/src/main.rs
-/tests/fixtures/gen/*.d
-/tests/fixtures/gen/*.so
-/tests/fixtures/gen/*.pcm
-rustc-*
+/.direnv/
+
+# Track this project's agent instructions and the docs they reference.
+!/AGENTS.md
+!/docs/agents/
+!/docs/agents/**
+
+# Track the research evidence referenced by the design documents.
+!/docs/research/
+!/docs/research/**
+
+# Track this project's architecture decision alongside its design contracts.
+!/docs/adr/
+!/docs/adr/0001-shared-model-and-extension-seams.md

@@ -1,0 +1,612 @@
+{
+  "root_version": "6.40.04",
+  "environment": "repository flake.lock",
+  "producer": {
+    "size": 19449,
+    "sha256": "44fb7dbd4dbfc243fc6cf179e6ac204ed4aceb7d470dba9f961af3f0c50192c9",
+    "branches": {
+      "n": {
+        "branch_title": "n/I",
+        "leaf_name": "n",
+        "leaf_title": "n",
+        "class": "TLeafI",
+        "primitive": "Int_t",
+        "static_count": 1,
+        "width": 4,
+        "counter": null,
+        "baskets": [
+          {
+            "seek": 518,
+            "stored": 90,
+            "first": 0,
+            "stop": 5,
+            "entry_size": 4,
+            "transport": "raw",
+            "payload_sha256": "38357dffe3b68d7fdb8e6870d5ef603ee6ba570e60ad40d163b0c053cbf073e0"
+          },
+          {
+            "seek": 1030,
+            "stored": 90,
+            "first": 5,
+            "stop": 10,
+            "entry_size": 4,
+            "transport": "raw",
+            "payload_sha256": "e01ce9f4c0c4aaa359b64da3527a54b878684ebcd51bbc4b0763673674af8bf9"
+          },
+          {
+            "seek": 1510,
+            "stored": 90,
+            "first": 10,
+            "stop": 15,
+            "entry_size": 4,
+            "transport": "raw",
+            "payload_sha256": "8388639c7832d33f68a1d0a825cb797a17c177ef1c3d23974c1e4d2d46047f30"
+          },
+          {
+            "seek": 1842,
+            "stored": 90,
+            "first": 15,
+            "stop": 20,
+            "entry_size": 4,
+            "transport": "raw",
+            "payload_sha256": "b6989dc0e27783d35be8f773aaf4e994d910dd3d178ddf92ddadc7473e26e05e"
+          },
+          {
+            "seek": 2302,
+            "stored": 82,
+            "first": 20,
+            "stop": 23,
+            "entry_size": 4,
+            "transport": "raw",
+            "payload_sha256": "080a927928523c4b88e6e7e608efe344bef902a1dc71e1c0d1c856e6e75fc021"
+          }
+        ]
+      },
+      "ids": {
+        "branch_title": "ids[n]/I",
+        "leaf_name": "ids",
+        "leaf_title": "ids[n]",
+        "class": "TLeafI",
+        "primitive": "Int_t",
+        "static_count": 1,
+        "width": 4,
+        "counter": "n",
+        "baskets": [
+          {
+            "seek": 276,
+            "stored": 88,
+            "first": 0,
+            "stop": 2,
+            "entry_size": 1000,
+            "transport": "raw",
+            "payload_sha256": "0f394b03c85c86e63be10abef3f261714709d9c72dc97cb82d32e4a40478f790"
+          },
+          {
+            "seek": 608,
+            "stored": 180,
+            "first": 2,
+            "stop": 7,
+            "entry_size": 10,
+            "transport": "raw",
+            "payload_sha256": "82f6cc559e57e61f5967d7ee188b41632399a4de236d7980dcb9cd5625d2f906"
+          },
+          {
+            "seek": 1298,
+            "stored": 212,
+            "first": 7,
+            "stop": 14,
+            "entry_size": 10,
+            "transport": "raw",
+            "payload_sha256": "e28b4f7b7fe8e3ce4cbc1015625de4d672208e05d27e8e8fbc80c68d8a8edaff"
+          },
+          {
+            "seek": 2110,
+            "stored": 192,
+            "first": 14,
+            "stop": 21,
+            "entry_size": 10,
+            "transport": "raw",
+            "payload_sha256": "6f398abb12dfb96de364e469ce8c31e9ea0a33b92b1d79d52b7b52662c9d2568"
+          },
+          {
+            "seek": 2384,
+            "stored": 124,
+            "first": 21,
+            "stop": 23,
+            "entry_size": 10,
+            "transport": "raw",
+            "payload_sha256": "82a1b8a51ddfd4d0772de1b6884967148520af4a80847277d451bfc4d64cbac1"
+          }
+        ]
+      },
+      "pairs": {
+        "branch_title": "pairs[n][2]/F",
+        "leaf_name": "pairs",
+        "leaf_title": "pairs[n][2]",
+        "class": "TLeafF",
+        "primitive": "Float_t",
+        "static_count": 2,
+        "width": 4,
+        "counter": "n",
+        "baskets": [
+          {
+            "seek": 364,
+            "stored": 154,
+            "first": 0,
+            "stop": 4,
+            "entry_size": 1000,
+            "transport": "raw",
+            "payload_sha256": "3e7c13821529de0a2a985a962c766b387fe5ff44a257b09ae332c6944b4400de"
+          },
+          {
+            "seek": 788,
+            "stored": 242,
+            "first": 4,
+            "stop": 8,
+            "entry_size": 16,
+            "transport": "raw",
+            "payload_sha256": "216889f3302ef3c96d1aa18e1f4169b064a6a57ca1800f9704977d5dde8b8a8b"
+          },
+          {
+            "seek": 1120,
+            "stored": 178,
+            "first": 8,
+            "stop": 12,
+            "entry_size": 16,
+            "transport": "raw",
+            "payload_sha256": "55f61f7b7c38cee2277815022656661867da3666626707a54cf8b03c256f5138"
+          },
+          {
+            "seek": 1600,
+            "stored": 242,
+            "first": 12,
+            "stop": 16,
+            "entry_size": 16,
+            "transport": "raw",
+            "payload_sha256": "bbdf9e75fd9b7f94a5c4bfb301ab25f42fba1cf7c84dfb93df1d322cd616f94c"
+          },
+          {
+            "seek": 1932,
+            "stored": 178,
+            "first": 16,
+            "stop": 20,
+            "entry_size": 16,
+            "transport": "raw",
+            "payload_sha256": "2b339a11ac215deb3ae2917b5378819a338b45729d2845998358d0fb82bca9b8"
+          },
+          {
+            "seek": 2508,
+            "stored": 198,
+            "first": 20,
+            "stop": 23,
+            "entry_size": 16,
+            "transport": "raw",
+            "payload_sha256": "30750cd3db4af417cff2a1d493ae6bfc542b9aa4255b60bd3d6a780f5d264675"
+          }
+        ]
+      }
+    },
+    "classes": {
+      "TLeafI": [
+        1,
+        2120920601
+      ],
+      "TLeafF": [
+        1,
+        987602290
+      ]
+    }
+  },
+  "writer": {
+    "raw": {
+      "size": 20986,
+      "sha256": "69672a3dccb4addd42ceb1ebc9c9f09fa8cb65fcb13dd0594abf706c543f72c0",
+      "branches": {
+        "n": {
+          "branch_title": "n/I",
+          "leaf_name": "n",
+          "leaf_title": "n",
+          "class": "TLeafI",
+          "primitive": "Int_t",
+          "static_count": 1,
+          "width": 4,
+          "counter": null,
+          "baskets": [
+            {
+              "seek": 370,
+              "stored": 90,
+              "first": 0,
+              "stop": 5,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "38357dffe3b68d7fdb8e6870d5ef603ee6ba570e60ad40d163b0c053cbf073e0"
+            },
+            {
+              "seek": 460,
+              "stored": 74,
+              "first": 5,
+              "stop": 6,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "1561ade0621c5acf44b780521f95a1e0b19b4e5032945b860c4032fc28a3a23b"
+            },
+            {
+              "seek": 1066,
+              "stored": 90,
+              "first": 6,
+              "stop": 11,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "fb2c4e4eb41b5f1afac4322c4d0fbaea5487845a7a383604dd0d12bef5eff921"
+            },
+            {
+              "seek": 1590,
+              "stored": 90,
+              "first": 11,
+              "stop": 16,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "de90ba72d09a08616dfd0e9c22b30052d312755c25716504f2fd47eb76c4d971"
+            },
+            {
+              "seek": 2062,
+              "stored": 90,
+              "first": 16,
+              "stop": 21,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "d5c12cd60de0cfb18dac174a8740fb388d6e47a2078f43f30c39d9fb03938b7d"
+            },
+            {
+              "seek": 2394,
+              "stored": 78,
+              "first": 21,
+              "stop": 23,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "7d8daec26ca98c8a295ae656932d6eed19c2e63ff0862d79fab0702db8144bc7"
+            }
+          ]
+        },
+        "ids": {
+          "branch_title": "ids[n]/I",
+          "leaf_name": "ids",
+          "leaf_title": "ids[n]",
+          "class": "TLeafI",
+          "primitive": "Int_t",
+          "static_count": 1,
+          "width": 4,
+          "counter": "n",
+          "baskets": [
+            {
+              "seek": 534,
+              "stored": 176,
+              "first": 0,
+              "stop": 6,
+              "entry_size": 7,
+              "transport": "raw",
+              "payload_sha256": "a1db7281ac2017df995a2df00e1a3c352c85f850daf9fa0bbba536db7db31121"
+            },
+            {
+              "seek": 1156,
+              "stored": 192,
+              "first": 6,
+              "stop": 13,
+              "entry_size": 8,
+              "transport": "raw",
+              "payload_sha256": "7e64863a484aef176fce068ab418a3f1ee739b359744c055cb05ac99669a4780"
+            },
+            {
+              "seek": 1858,
+              "stored": 204,
+              "first": 13,
+              "stop": 20,
+              "entry_size": 8,
+              "transport": "raw",
+              "payload_sha256": "c469d934556f525e6ae85fa1bbf03dfe8bead423e401a73b0c0b9a9acc7dc61a"
+            },
+            {
+              "seek": 2472,
+              "stored": 144,
+              "first": 20,
+              "stop": 23,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "8690c2c03df275ee80a8d7d37cdfedd112f92975249d6e29561ffbcf79be8322"
+            }
+          ]
+        },
+        "pairs": {
+          "branch_title": "pairs[n][2]/F",
+          "leaf_name": "pairs",
+          "leaf_title": "pairs[n][2]",
+          "class": "TLeafF",
+          "primitive": "Float_t",
+          "static_count": 2,
+          "width": 4,
+          "counter": "n",
+          "baskets": [
+            {
+              "seek": 216,
+              "stored": 154,
+              "first": 0,
+              "stop": 4,
+              "entry_size": 5,
+              "transport": "raw",
+              "payload_sha256": "3e7c13821529de0a2a985a962c766b387fe5ff44a257b09ae332c6944b4400de"
+            },
+            {
+              "seek": 710,
+              "stored": 178,
+              "first": 4,
+              "stop": 6,
+              "entry_size": 3,
+              "transport": "raw",
+              "payload_sha256": "b8dbb2830ed2ce5e33ea04fa1dbaddebcc219ba60ca594156dde8d8214bab5d6"
+            },
+            {
+              "seek": 888,
+              "stored": 178,
+              "first": 6,
+              "stop": 10,
+              "entry_size": 5,
+              "transport": "raw",
+              "payload_sha256": "e0c69ae6dc70d5121f81b4e88c5c77c85cd4a54205fc7a74ae231c7c08218e1e"
+            },
+            {
+              "seek": 1348,
+              "stored": 242,
+              "first": 10,
+              "stop": 14,
+              "entry_size": 5,
+              "transport": "raw",
+              "payload_sha256": "6ee50e50f85823c439b775d679f60135b56207d8aeca2495a0efcc1b4ee3569a"
+            },
+            {
+              "seek": 1680,
+              "stored": 178,
+              "first": 14,
+              "stop": 18,
+              "entry_size": 5,
+              "transport": "raw",
+              "payload_sha256": "ed6b7afba652c9d2e51dea6a4e84698a7af3744ffe082bbd315b6fdfd4a27fec"
+            },
+            {
+              "seek": 2152,
+              "stored": 242,
+              "first": 18,
+              "stop": 22,
+              "entry_size": 5,
+              "transport": "raw",
+              "payload_sha256": "a87109384a66b42194c1b2c603bacd25477d895ce663d669fe336edfa739e277"
+            },
+            {
+              "seek": 2616,
+              "stored": 102,
+              "first": 22,
+              "stop": 23,
+              "entry_size": 2,
+              "transport": "raw",
+              "payload_sha256": "bc451e605be1fb11079250e7150d28db0b952238eccec35fb870a97d688881fc"
+            }
+          ]
+        }
+      },
+      "classes": {
+        "TLeafI": [
+          1,
+          2120920601
+        ],
+        "TLeafF": [
+          1,
+          987602290
+        ]
+      }
+    },
+    "zlib": {
+      "size": 7265,
+      "sha256": "c3309eb4bc3b2134bed280f4b86e7355ba2bdf5dc0d35fcbae6097aaf9350998",
+      "branches": {
+        "n": {
+          "branch_title": "n/I",
+          "leaf_name": "n",
+          "leaf_title": "n",
+          "class": "TLeafI",
+          "primitive": "Int_t",
+          "static_count": 1,
+          "width": 4,
+          "counter": null,
+          "baskets": [
+            {
+              "seek": 354,
+              "stored": 90,
+              "first": 0,
+              "stop": 5,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "38357dffe3b68d7fdb8e6870d5ef603ee6ba570e60ad40d163b0c053cbf073e0"
+            },
+            {
+              "seek": 444,
+              "stored": 74,
+              "first": 5,
+              "stop": 6,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "1561ade0621c5acf44b780521f95a1e0b19b4e5032945b860c4032fc28a3a23b"
+            },
+            {
+              "seek": 978,
+              "stored": 90,
+              "first": 6,
+              "stop": 11,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "fb2c4e4eb41b5f1afac4322c4d0fbaea5487845a7a383604dd0d12bef5eff921"
+            },
+            {
+              "seek": 1414,
+              "stored": 90,
+              "first": 11,
+              "stop": 16,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "de90ba72d09a08616dfd0e9c22b30052d312755c25716504f2fd47eb76c4d971"
+            },
+            {
+              "seek": 1821,
+              "stored": 90,
+              "first": 16,
+              "stop": 21,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "d5c12cd60de0cfb18dac174a8740fb388d6e47a2078f43f30c39d9fb03938b7d"
+            },
+            {
+              "seek": 2094,
+              "stored": 78,
+              "first": 21,
+              "stop": 23,
+              "entry_size": 4,
+              "transport": "raw",
+              "payload_sha256": "7d8daec26ca98c8a295ae656932d6eed19c2e63ff0862d79fab0702db8144bc7"
+            }
+          ]
+        },
+        "ids": {
+          "branch_title": "ids[n]/I",
+          "leaf_name": "ids",
+          "leaf_title": "ids[n]",
+          "class": "TLeafI",
+          "primitive": "Int_t",
+          "static_count": 1,
+          "width": 4,
+          "counter": "n",
+          "baskets": [
+            {
+              "seek": 518,
+              "stored": 145,
+              "first": 0,
+              "stop": 6,
+              "entry_size": 7,
+              "transport": "zlib",
+              "payload_sha256": "a1db7281ac2017df995a2df00e1a3c352c85f850daf9fa0bbba536db7db31121"
+            },
+            {
+              "seek": 1068,
+              "stored": 158,
+              "first": 6,
+              "stop": 13,
+              "entry_size": 8,
+              "transport": "zlib",
+              "payload_sha256": "7e64863a484aef176fce068ab418a3f1ee739b359744c055cb05ac99669a4780"
+            },
+            {
+              "seek": 1658,
+              "stored": 163,
+              "first": 13,
+              "stop": 20,
+              "entry_size": 8,
+              "transport": "zlib",
+              "payload_sha256": "c469d934556f525e6ae85fa1bbf03dfe8bead423e401a73b0c0b9a9acc7dc61a"
+            },
+            {
+              "seek": 2172,
+              "stored": 136,
+              "first": 20,
+              "stop": 23,
+              "entry_size": 4,
+              "transport": "zlib",
+              "payload_sha256": "8690c2c03df275ee80a8d7d37cdfedd112f92975249d6e29561ffbcf79be8322"
+            }
+          ]
+        },
+        "pairs": {
+          "branch_title": "pairs[n][2]/F",
+          "leaf_name": "pairs",
+          "leaf_title": "pairs[n][2]",
+          "class": "TLeafF",
+          "primitive": "Float_t",
+          "static_count": 2,
+          "width": 4,
+          "counter": "n",
+          "baskets": [
+            {
+              "seek": 216,
+              "stored": 138,
+              "first": 0,
+              "stop": 4,
+              "entry_size": 5,
+              "transport": "zlib",
+              "payload_sha256": "3e7c13821529de0a2a985a962c766b387fe5ff44a257b09ae332c6944b4400de"
+            },
+            {
+              "seek": 663,
+              "stored": 158,
+              "first": 4,
+              "stop": 6,
+              "entry_size": 3,
+              "transport": "zlib",
+              "payload_sha256": "b8dbb2830ed2ce5e33ea04fa1dbaddebcc219ba60ca594156dde8d8214bab5d6"
+            },
+            {
+              "seek": 821,
+              "stored": 157,
+              "first": 6,
+              "stop": 10,
+              "entry_size": 5,
+              "transport": "zlib",
+              "payload_sha256": "e0c69ae6dc70d5121f81b4e88c5c77c85cd4a54205fc7a74ae231c7c08218e1e"
+            },
+            {
+              "seek": 1226,
+              "stored": 188,
+              "first": 10,
+              "stop": 14,
+              "entry_size": 5,
+              "transport": "zlib",
+              "payload_sha256": "6ee50e50f85823c439b775d679f60135b56207d8aeca2495a0efcc1b4ee3569a"
+            },
+            {
+              "seek": 1504,
+              "stored": 154,
+              "first": 14,
+              "stop": 18,
+              "entry_size": 5,
+              "transport": "zlib",
+              "payload_sha256": "ed6b7afba652c9d2e51dea6a4e84698a7af3744ffe082bbd315b6fdfd4a27fec"
+            },
+            {
+              "seek": 1911,
+              "stored": 183,
+              "first": 18,
+              "stop": 22,
+              "entry_size": 5,
+              "transport": "zlib",
+              "payload_sha256": "a87109384a66b42194c1b2c603bacd25477d895ce663d669fe336edfa739e277"
+            },
+            {
+              "seek": 2308,
+              "stored": 102,
+              "first": 22,
+              "stop": 23,
+              "entry_size": 2,
+              "transport": "raw",
+              "payload_sha256": "bc451e605be1fb11079250e7150d28db0b952238eccec35fb870a97d688881fc"
+            }
+          ]
+        }
+      },
+      "classes": {
+        "TLeafI": [
+          1,
+          2120920601
+        ],
+        "TLeafF": [
+          1,
+          987602290
+        ]
+      }
+    }
+  }
+}

@@ -1,469 +1,628 @@
-use std::marker::PhantomData;
+use crate::PrimitiveSlice;
+pub(crate) use crate::primitive::PrimitiveColumn as BatchScalar;
+use crate::{Error, ErrorKind, FieldHandle, MemoryBudget, Reservation};
+use std::{ops::Range, rc::Rc};
 
-use crate::selection::{Selection, SliceItem};
-use crate::{BranchItem, Error, ErrorContext, ExpectedType, FormatErrorKind, FoundType, Result};
-
-/// Lazy iterator over bounded-memory batches produced from a [`Selection`].
-///
-/// Each yielded [`Batch`] contains at most the configured number of entries
-/// from the underlying selection.
-#[derive(Debug)]
-pub struct BatchIter {
-    selection: Selection,
-    entries_per_batch: usize,
+pub(crate) fn fit_batch<T>(
+    range: Range<u64>,
+    cap: usize,
+    mut decode: impl FnMut(usize) -> Result<T, Error>,
+) -> (usize, Result<T, Error>) {
+    let mut count = cap.min(usize::try_from(range.end - range.start).unwrap_or(usize::MAX));
+    loop {
+        match decode(count) {
+            Err(error) if error.kind == ErrorKind::ResourceLimit && count > 1 => count /= 2,
+            result => return (count, result),
+        }
+    }
 }
 
-impl BatchIter {
-    pub(crate) fn new(selection: Selection, entries_per_batch: usize) -> Result<Self> {
-        if entries_per_batch == 0 {
-            return Err(Error::format(
-                FormatErrorKind::InvalidLength {
-                    field: "Selection::batches entries_per_batch",
-                    value: 0,
+pub(crate) mod primitive_sequence;
+mod scalar;
+use primitive_sequence::PrimitiveSequenceStorage;
+pub use primitive_sequence::{PrimitiveSequenceColumns, PrimitiveSequenceView};
+pub use scalar::Scalar;
+
+enum BatchValues {
+    Entries,
+    Projection {
+        columns: crate::resources::BudgetArray<Option<EventBatch>>,
+        entries: Option<crate::resources::BudgetArray<u64>>,
+    },
+    Primitive(BatchScalar),
+    Bytes {
+        offsets: crate::resources::BudgetArray<usize>,
+        bytes: crate::BudgetBuffer,
+    },
+    PrimitiveSequence {
+        values: PrimitiveSequenceStorage,
+        discovery: FieldHandle,
+    },
+    Record {
+        storage: crate::value::RecordStorage,
+        source: Option<crate::SourceClass>,
+        discovery: FieldHandle,
+    },
+}
+enum BatchSchema {
+    Selected(FieldHandle),
+    Entries(crate::Schema),
+}
+struct BatchData {
+    schema: BatchSchema,
+    start: u64,
+    values: BatchValues,
+    rows: usize,
+    _charge: Reservation,
+}
+/// Decoded columns covering the same range of input entries.
+///
+/// Clones share the data and its memory charge. Accessing a row or column
+/// does no further I/O, so the batch remains usable after the file closes.
+#[derive(Clone)]
+pub struct EventBatch {
+    data: Rc<BatchData>,
+}
+impl EventBatch {
+    pub(crate) fn retain_record_members(
+        mut self,
+        field: &FieldHandle,
+        sources: &[usize],
+    ) -> Result<Self, Error> {
+        let data = Rc::get_mut(&mut self.data).expect("unpublished enclosing batch");
+        let BatchValues::Record { storage, .. } = &mut data.values else {
+            unreachable!("member selection requires structural storage")
+        };
+        storage.retain_members(field.schema(), sources)?;
+        data.schema = BatchSchema::Selected(field.clone());
+        Ok(self)
+    }
+
+    pub(crate) fn control_bytes() -> u64 {
+        (std::mem::size_of::<BatchData>() + 2 * std::mem::size_of::<usize>()) as u64
+    }
+    pub(crate) fn new(
+        field: FieldHandle,
+        start: u64,
+        values: BatchScalar,
+        charge: Reservation,
+    ) -> Self {
+        let elements = field.dimensions().map_or(1, |axes| axes.iter().product());
+        Self {
+            data: Rc::new(BatchData {
+                schema: BatchSchema::Selected(field),
+                start,
+                rows: values.view().len() / elements,
+                values: BatchValues::Primitive(values),
+                _charge: charge,
+            }),
+        }
+    }
+    pub(crate) fn primitive_sequence(
+        field: FieldHandle,
+        discovery: FieldHandle,
+        start: u64,
+        offsets: crate::resources::BudgetArray<usize>,
+        values: BatchScalar,
+        charge: Reservation,
+    ) -> Self {
+        let rows = offsets.as_slice().len() - 1;
+        let elements = field.schema().dimensions_at(field.index).iter().product();
+        Self {
+            data: Rc::new(BatchData {
+                schema: BatchSchema::Selected(field),
+                start,
+                rows,
+                _charge: charge,
+                values: BatchValues::PrimitiveSequence {
+                    values: PrimitiveSequenceStorage::from_parts(offsets, values, elements),
+                    discovery,
                 },
-                ErrorContext::default(),
+            }),
+        }
+    }
+
+    pub(crate) fn bytes(
+        field: FieldHandle,
+        start: u64,
+        offsets: crate::resources::BudgetArray<usize>,
+        bytes: crate::BudgetBuffer,
+        charge: Reservation,
+    ) -> Self {
+        let rows = offsets.as_slice().len() - 1;
+        Self {
+            data: Rc::new(BatchData {
+                schema: BatchSchema::Selected(field),
+                start,
+                values: BatchValues::Bytes { offsets, bytes },
+                rows,
+                _charge: charge,
+            }),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.data.rows
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// The first field in selection order. Use the schema to inspect all fields.
+    ///
+    /// # Panics
+    ///
+    /// An entry-only batch has no field. Use [`first_field`](Self::first_field)
+    /// when the dataset may have an empty schema.
+    pub fn field(&self) -> &FieldHandle {
+        self.first_field().expect("batch has no fields")
+    }
+    /// The first field in selection order, if the batch has any fields.
+    pub fn first_field(&self) -> Option<&FieldHandle> {
+        match &self.data.schema {
+            BatchSchema::Selected(field) => Some(field),
+            BatchSchema::Entries(_) => None,
+        }
+    }
+    pub fn schema(&self) -> &crate::Schema {
+        match &self.data.schema {
+            BatchSchema::Selected(field) => field.schema(),
+            BatchSchema::Entries(schema) => schema,
+        }
+    }
+    pub fn entry_range(&self) -> Range<u64> {
+        self.data.start..self.data.start + self.len() as u64
+    }
+    pub fn entry_at(&self, row: usize) -> Result<u64, Error> {
+        if row >= self.len() {
+            return Err(Error::new(
+                ErrorKind::InvalidRequest,
+                "batch row out of bounds",
+                0,
+                0,
             ));
         }
+        Ok(self.source_entry(row))
+    }
+    pub(crate) fn source_entry(&self, row: usize) -> u64 {
+        match self.selected_entries() {
+            Some(ids) => ids[row],
+            None => self.data.start + row as u64,
+        }
+    }
+    pub(crate) fn selected_entries(&self) -> Option<&[u64]> {
+        match &self.data.values {
+            BatchValues::Projection {
+                entries: Some(ids), ..
+            } => Some(ids.as_slice()),
+            _ => None,
+        }
+    }
+    pub(crate) fn selected(&self, field: &FieldHandle) -> Result<&Self, Error> {
+        let selected = match &self.data.values {
+            BatchValues::Projection { columns, .. } if self.schema().contains(0, field) => {
+                columns.as_slice()[field.index].as_ref()
+            }
+            BatchValues::Projection { .. } => None,
+            _ => self
+                .first_field()
+                .is_some_and(|first| first.same(field))
+                .then_some(self),
+        };
+        selected.ok_or_else(|| {
+            Error::codec(
+                ErrorKind::InvalidHandle,
+                "field is foreign or unselected in this batch",
+            )
+        })
+    }
 
-        Ok(Self {
-            selection,
-            entries_per_batch,
+    pub fn column(&self, field: &FieldHandle) -> Result<Column<'_>, Error> {
+        let selected = self.selected(field)?;
+        match &selected.data.values {
+            BatchValues::Primitive(values) => Ok(Column {
+                values: ColumnValues::from_primitive(selected.schema(), field, values.view()),
+            }),
+            BatchValues::Bytes { offsets, bytes } => Ok(Column {
+                values: ColumnValues::Bytes(crate::BytesColumns::from_parts(
+                    offsets.as_slice(),
+                    bytes.as_slice(),
+                )),
+            }),
+            BatchValues::PrimitiveSequence { values, .. } => Ok(Column {
+                values: ColumnValues::PrimitiveSequence(
+                    values.view(self.schema().dimensions_at(field.index)),
+                ),
+            }),
+            BatchValues::Record { storage, .. } => {
+                let selected_field = selected.field().index;
+                let offset = match (
+                    selected.schema().child(selected_field),
+                    self.schema().child(field.index),
+                ) {
+                    (Some(source), Some(target)) => {
+                        selected.schema().record_start(source) as isize
+                            - self.schema().record_start(target) as isize
+                    }
+                    _ => 0,
+                };
+                Column::from_record_at(self.schema(), storage, field, selected_field, offset)
+            }
+            BatchValues::Projection { .. } | BatchValues::Entries => {
+                unreachable!("projection selections store individual columns")
+            }
+        }
+    }
+    /// Borrow the fields of a batch stored as one structural record scope.
+    pub fn record_columns(&self) -> Result<crate::RecordColumns<'_>, Error> {
+        match &self.data.values {
+            BatchValues::Record { storage, .. } => {
+                Ok(crate::RecordColumns::new_at(self.schema(), storage, 0, 0))
+            }
+            _ => Err(column_type()),
+        }
+    }
+    pub fn source_class(&self) -> Option<&crate::SourceClass> {
+        self.first_field()
+            .and_then(|field| self.source_class_for(field).expect("first selected field"))
+    }
+    pub fn source_class_for(
+        &self,
+        field: &FieldHandle,
+    ) -> Result<Option<&crate::SourceClass>, Error> {
+        Ok(match &self.selected(field)?.data.values {
+            BatchValues::Record { source, .. } => source.as_ref(),
+            _ => None,
+        })
+    }
+    /// The source of the first field. Panics when the batch has no fields.
+    pub fn source_field(&self) -> &FieldHandle {
+        self.source_field_for(self.field())
+            .expect("first selected field")
+    }
+    pub fn source_field_for(&self, field: &FieldHandle) -> Result<&FieldHandle, Error> {
+        let selected = self.selected(field)?;
+        Ok(match &selected.data.values {
+            BatchValues::Record { discovery, .. }
+            | BatchValues::PrimitiveSequence { discovery, .. } => discovery,
+            _ => selected.field(),
+        })
+    }
+    pub(crate) fn projection(
+        field: FieldHandle,
+        start: u64,
+        rows: usize,
+        columns: crate::resources::BudgetArray<Option<Self>>,
+        entries: Option<crate::resources::BudgetArray<u64>>,
+        charge: Reservation,
+    ) -> Self {
+        Self {
+            data: Rc::new(BatchData {
+                schema: BatchSchema::Selected(field),
+                start,
+                rows,
+                values: BatchValues::Projection { columns, entries },
+                _charge: charge,
+            }),
+        }
+    }
+    pub(crate) fn entry_only(
+        schema: crate::Schema,
+        start: u64,
+        rows: usize,
+        charge: Reservation,
+    ) -> Self {
+        debug_assert!(schema.is_empty());
+        Self {
+            data: Rc::new(BatchData {
+                schema: BatchSchema::Entries(schema),
+                start,
+                rows,
+                values: BatchValues::Entries,
+                _charge: charge,
+            }),
+        }
+    }
+
+    pub(crate) fn records(
+        field: FieldHandle,
+        discovery: FieldHandle,
+        source: crate::SourceClass,
+        start: u64,
+        rows: usize,
+        storage: crate::value::RecordStorage,
+        charge: Reservation,
+    ) -> Self {
+        Self::structural(field, discovery, Some(source), start, rows, storage, charge)
+    }
+    pub(crate) fn structural(
+        field: FieldHandle,
+        discovery: FieldHandle,
+        source: Option<crate::SourceClass>,
+        start: u64,
+        rows: usize,
+        storage: crate::value::RecordStorage,
+        charge: Reservation,
+    ) -> Self {
+        Self {
+            data: Rc::new(BatchData {
+                schema: BatchSchema::Selected(field),
+                start,
+                rows,
+                values: BatchValues::Record {
+                    storage,
+                    source,
+                    discovery,
+                },
+                _charge: charge,
+            }),
+        }
+    }
+    pub fn row(&self, index: usize) -> Result<EventRow<'_>, Error> {
+        self.entry_at(index)?;
+        Ok(EventRow { batch: self, index })
+    }
+    pub(crate) fn reserve_control(budget: &MemoryBudget) -> Result<Reservation, Error> {
+        budget.reserve(Self::control_bytes())
+    }
+}
+/// A borrowed dynamic column over immutable batch-owned native storage.
+enum ColumnValues<'a> {
+    Primitive(PrimitiveSlice<'a>),
+    FixedArray(FixedArrayColumns<'a>),
+    PrimitiveSequence(PrimitiveSequenceColumns<'a>),
+    Record(crate::RecordColumns<'a>),
+    Bytes(crate::BytesColumns<'a>),
+    Sequence(crate::SequenceColumns<'a>),
+    Optional(crate::ChoiceColumns<'a>),
+    Variant(crate::ChoiceColumns<'a>),
+}
+impl<'a> ColumnValues<'a> {
+    fn from_primitive(
+        schema: &'a crate::Schema,
+        field: &FieldHandle,
+        values: PrimitiveSlice<'a>,
+    ) -> Self {
+        if matches!(field.shape(), Some(crate::Shape::FixedArray(_))) {
+            let dimensions = schema.dimensions_at(field.index);
+            Self::FixedArray(FixedArrayColumns {
+                dimensions,
+                values,
+                per_row: dimensions.iter().product(),
+            })
+        } else {
+            Self::Primitive(values)
+        }
+    }
+}
+/// A column borrowed from an [`EventBatch`].
+///
+/// Use a typed accessor such as [`as_f64`](Self::as_f64) for a scalar or
+/// [`as_record`](Self::as_record) to inspect a record's members.
+pub struct Column<'a> {
+    values: ColumnValues<'a>,
+}
+impl<'a> Column<'a> {
+    pub(crate) fn from_record(
+        schema: &'a crate::Schema,
+        storage: &'a crate::value::RecordStorage,
+        field: &FieldHandle,
+        offset: isize,
+    ) -> Result<Self, Error> {
+        Self::from_record_at(
+            schema,
+            storage,
+            field,
+            crate::value::backing_index(field.index, offset),
+            offset,
+        )
+    }
+    fn from_record_at(
+        schema: &'a crate::Schema,
+        storage: &'a crate::value::RecordStorage,
+        field: &FieldHandle,
+        backing_field: usize,
+        offset: isize,
+    ) -> Result<Self, Error> {
+        use crate::Shape;
+        let values = match field.shape() {
+            Some(Shape::Primitive(_) | Shape::FixedArray(_)) => {
+                ColumnValues::from_primitive(schema, field, storage.primitive_column(backing_field))
+            }
+            Some(Shape::Record) => ColumnValues::Record(crate::RecordColumns::new_at(
+                schema,
+                storage,
+                schema.child(field.index).expect("validated record node"),
+                offset,
+            )),
+            Some(Shape::Bytes) => {
+                ColumnValues::Bytes(crate::value::variable::bytes(storage, backing_field)?)
+            }
+            Some(Shape::Sequence) if field.sequence_primitive().is_some() => {
+                ColumnValues::PrimitiveSequence(crate::value::variable::primitive_sequence_at(
+                    storage,
+                    backing_field,
+                    schema.dimensions_at(field.index),
+                )?)
+            }
+            Some(Shape::Sequence) => ColumnValues::Sequence(crate::value::variable::sequence_at(
+                schema,
+                storage,
+                field,
+                backing_field,
+                offset,
+            )?),
+            Some(Shape::Optional | Shape::Variant) => {
+                let values =
+                    crate::value::variable::choice(schema, storage, field, backing_field, offset)?;
+                if field.shape() == Some(Shape::Optional) {
+                    ColumnValues::Optional(values)
+                } else {
+                    ColumnValues::Variant(values)
+                }
+            }
+            None => return Err(column_type()),
+        };
+        Ok(Self { values })
+    }
+    #[inline]
+    pub fn as_primitive(&self) -> Result<PrimitiveSlice<'a>, Error> {
+        match self.values {
+            ColumnValues::Primitive(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_optional(&self) -> Result<crate::ChoiceColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::Optional(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_variant(&self) -> Result<crate::ChoiceColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::Variant(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_primitive_sequence(&self) -> Result<PrimitiveSequenceColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::PrimitiveSequence(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_fixed_array(&self) -> Result<FixedArrayColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::FixedArray(values) => Ok(values),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_record(&self) -> Result<crate::RecordColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::Record(v) => Ok(v),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_bytes(&self) -> Result<crate::BytesColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::Bytes(value) => Ok(value),
+            _ => Err(column_type()),
+        }
+    }
+    pub fn as_sequence(&self) -> Result<crate::SequenceColumns<'a>, Error> {
+        match self.values {
+            ColumnValues::Sequence(value) => Ok(value),
+            _ => Err(column_type()),
+        }
+    }
+}
+fn column_type() -> Error {
+    Error::new(
+        ErrorKind::InvalidRequest,
+        "column logical type mismatch",
+        0,
+        0,
+    )
+}
+
+/// Native row-major values of a fixed array, retaining its dimensions.
+#[derive(Clone, Copy, Debug)]
+pub struct FixedArrayView<'a> {
+    dimensions: &'a [usize],
+    values: PrimitiveSlice<'a>,
+}
+
+impl<'a> FixedArrayView<'a> {
+    pub fn dimensions(&self) -> &'a [usize] {
+        self.dimensions
+    }
+    pub fn values(&self) -> PrimitiveSlice<'a> {
+        self.values
+    }
+}
+
+/// A borrowed fixed-array column. Values are contiguous in entry order,
+/// with the last dimension varying fastest within each entry.
+#[derive(Clone, Copy, Debug)]
+pub struct FixedArrayColumns<'a> {
+    dimensions: &'a [usize],
+    values: PrimitiveSlice<'a>,
+    per_row: usize,
+}
+
+impl<'a> FixedArrayColumns<'a> {
+    pub fn dimensions(&self) -> &'a [usize] {
+        self.dimensions
+    }
+    pub fn values(&self) -> PrimitiveSlice<'a> {
+        self.values
+    }
+    pub fn len(&self) -> usize {
+        self.values.len() / self.per_row
+    }
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+    pub fn row(&self, row: usize) -> Result<FixedArrayView<'a>, Error> {
+        if row >= self.len() {
+            return Err(Error::codec(
+                ErrorKind::InvalidRequest,
+                "fixed array row out of bounds",
+            ));
+        }
+        Ok(FixedArrayView {
+            dimensions: self.dimensions,
+            values: self
+                .values
+                .range(row * self.per_row..(row + 1) * self.per_row),
         })
     }
 }
 
-impl Iterator for BatchIter {
-    type Item = Result<Batch>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self.selection.next_batch(self.entries_per_batch) {
-            Ok(Some(batch)) => Some(Ok(batch)),
-            Ok(None) => None,
-            Err(error) => Some(Err(error)),
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let (_, remaining_entries_upper) = self.selection.size_hint();
-        let Some(remaining_entries_upper) = remaining_entries_upper else {
-            return (0, None);
-        };
-        if remaining_entries_upper == 0 {
-            return (0, Some(0));
-        }
-
-        let remaining = self.selection.remaining_entries();
-        let batches = remaining.saturating_add(self.entries_per_batch - 1) / self.entries_per_batch;
-        (1, Some(batches))
-    }
-
-    fn nth(&mut self, n: usize) -> Option<Self::Item> {
-        if self.selection.remaining_entries() == 0 {
-            return None;
-        }
-
-        let skip_entries = n.saturating_mul(self.entries_per_batch);
-        if let Err(error) = self.selection.advance_entries(skip_entries) {
-            return Some(Err(error));
-        }
-
-        self.next()
-    }
+/// One row borrowed from a batch. Its fields use the same storage as the columns.
+pub struct EventRow<'a> {
+    batch: &'a EventBatch,
+    index: usize,
 }
-
-/// Owned bounded-memory batch of projected tree data.
-///
-/// `Batch` stores one chunk of projected columns in column-major form. Flat
-/// primitive branches are exposed through [`Batch::column`], and count-based
-/// jagged primitive branches are exposed through [`Batch::column_slice`].
-/// String branches are exposed through [`Batch::column_str`].
-#[derive(Debug)]
-pub struct Batch {
-    entry_start: u64,
-    entry_count: usize,
-    context: ErrorContext,
-    columns: Vec<BatchColumn>,
-}
-
-impl Batch {
-    pub(crate) fn new(
-        entry_start: u64,
-        entry_count: usize,
-        context: ErrorContext,
-        columns: Vec<BatchColumn>,
-    ) -> Self {
-        Self {
-            entry_start,
-            entry_count,
-            context,
-            columns,
-        }
-    }
-
-    /// Returns the zero-based entry index of the first row in the batch.
-    #[must_use]
-    pub fn entry_start(&self) -> u64 {
-        self.entry_start
-    }
-
-    /// Returns the number of entries stored in the batch.
-    #[must_use]
-    pub fn entry_count(&self) -> usize {
-        self.entry_count
-    }
-
-    /// Returns a typed view over a flat primitive or fixed-size array column.
-    ///
-    /// ```no_run
-    /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
-    /// let mut batches = tree.select(["px", "arr"])?.batches(1024)?;
-    /// let batch = batches.next().unwrap()?;
-    ///
-    /// let px = batch.column::<f32>("px")?;
-    /// let arr = batch.column::<[i32; 2]>("arr")?;
-    /// # let _ = (px, arr);
-    /// # Ok::<(), froot::Error>(())
-    /// ```
-    pub fn column<T>(&self, name: &str) -> Result<Column<'_, T>>
-    where
-        T: BranchItem,
-    {
-        let column = self.find_column(name)?;
-        match &column.kind {
-            BatchColumnKind::Flat { len, bytes }
-                if column.type_name == T::root_type_name() && *len == T::len() =>
-            {
-                Ok(Column::new(bytes, self.entry_count))
+impl<'a> EventRow<'a> {
+    pub fn choice(&self, field: &FieldHandle) -> Result<crate::ChoiceValue<'a>, Error> {
+        let column = self.batch.column(field)?;
+        match column.values {
+            ColumnValues::Optional(values) | ColumnValues::Variant(values) => {
+                values.row(self.index)
             }
-            _ => Err(self.schema_mismatch(column, T::expected_type())),
+            _ => Err(column_type()),
         }
     }
-
-    /// Returns a borrowed jagged-column view for a selected count-based
-    /// primitive branch.
-    ///
-    /// ```no_run
-    /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
-    /// let mut batches = tree.select(["tracks_pt"])?.batches(1024)?;
-    /// let batch = batches.next().unwrap()?;
-    ///
-    /// let tracks_pt = batch.column_slice::<f32>("tracks_pt")?;
-    /// let first = tracks_pt.row(0).unwrap();
-    /// # let _ = first;
-    /// # Ok::<(), froot::Error>(())
-    /// ```
-    pub fn column_slice<T>(&self, name: &str) -> Result<JaggedColumn<'_, T>>
-    where
-        T: SliceItem,
-    {
-        let column = self.find_column(name)?;
-        match &column.kind {
-            BatchColumnKind::Jagged { bytes, offsets }
-                if column.type_name == T::root_type_name() =>
-            {
-                Ok(JaggedColumn::new(bytes, offsets))
-            }
-            _ => Err(self.schema_mismatch(column, T::expected_type())),
-        }
+    pub fn bytes(&self, field: &FieldHandle) -> Result<&'a [u8], Error> {
+        self.batch.column(field)?.as_bytes()?.row(self.index)
     }
 
-    /// Returns a borrowed string-column view for a selected string branch.
-    ///
-    /// ```no_run
-    /// let file = froot::File::open("data.root")?;
-    /// let tree = file.tree("Events")?;
-    /// let mut batches = tree.select(["label"])?.batches(1024)?;
-    /// let batch = batches.next().unwrap()?;
-    ///
-    /// let labels = batch.column_str("label")?;
-    /// let first = labels.get(0).unwrap();
-    /// # let _ = first;
-    /// # Ok::<(), froot::Error>(())
-    /// ```
-    pub fn column_str(&self, name: &str) -> Result<StringColumn<'_>> {
-        let column = self.find_column(name)?;
-        match &column.kind {
-            BatchColumnKind::String { bytes, offsets } => Ok(StringColumn::new(bytes, offsets)),
-            _ => Err(self.schema_mismatch(column, ExpectedType::Rust("String"))),
-        }
+    pub fn utf8(&self, field: &FieldHandle) -> Result<&'a str, Error> {
+        crate::strings::utf8(self.bytes(field)?)
     }
 
-    fn find_column(&self, name: &str) -> Result<&BatchColumn> {
-        self.columns
-            .iter()
-            .find(|column| column.name == name)
-            .ok_or_else(|| Error::MissingPath {
-                path: name.to_owned(),
-                context: Box::new(self.context.clone()),
-            })
+    pub fn primitive_sequence(
+        &self,
+        field: &FieldHandle,
+    ) -> Result<PrimitiveSequenceView<'a>, Error> {
+        self.batch
+            .column(field)?
+            .as_primitive_sequence()?
+            .row(self.index)
     }
-
-    fn schema_mismatch(&self, column: &BatchColumn, expected: ExpectedType) -> Error {
-        Error::SchemaMismatch {
-            expected,
-            found: column.found_type(),
-            context: Box::new(column.context.clone()),
-        }
+    pub fn fixed_array(&self, field: &FieldHandle) -> Result<FixedArrayView<'a>, Error> {
+        self.batch.column(field)?.as_fixed_array()?.row(self.index)
     }
-}
-
-#[derive(Debug)]
-pub(crate) struct BatchColumn {
-    name: String,
-    type_name: String,
-    context: ErrorContext,
-    kind: BatchColumnKind,
-}
-
-impl BatchColumn {
-    pub(crate) fn flat(
-        name: String,
-        type_name: String,
-        context: ErrorContext,
-        len: usize,
-        bytes: Vec<u8>,
-    ) -> Self {
-        Self {
-            name,
-            type_name,
-            context,
-            kind: BatchColumnKind::Flat { len, bytes },
-        }
+    pub fn record(&self, field: &FieldHandle) -> Result<crate::RecordView<'a>, Error> {
+        self.batch.column(field)?.as_record()?.row(self.index)
     }
-
-    pub(crate) fn jagged(
-        name: String,
-        type_name: String,
-        context: ErrorContext,
-        bytes: Vec<u8>,
-        offsets: Vec<usize>,
-    ) -> Self {
-        Self {
-            name,
-            type_name,
-            context,
-            kind: BatchColumnKind::Jagged { bytes, offsets },
-        }
+    pub fn entry(&self) -> u64 {
+        self.batch.source_entry(self.index)
     }
-
-    pub(crate) fn string(
-        name: String,
-        context: ErrorContext,
-        bytes: Vec<u8>,
-        offsets: Vec<usize>,
-    ) -> Self {
-        Self {
-            name,
-            type_name: "Char_t".to_owned(),
-            context,
-            kind: BatchColumnKind::String { bytes, offsets },
-        }
-    }
-
-    fn found_type(&self) -> FoundType {
-        match &self.kind {
-            BatchColumnKind::Flat { len: 1, .. } => FoundType::Primitive(self.type_name.to_owned()),
-            BatchColumnKind::Flat { len, .. } => {
-                FoundType::Primitive(format!("{}[{len}]", self.type_name))
-            }
-            BatchColumnKind::Jagged { .. } => FoundType::Primitive(format!("{}[]", self.type_name)),
-            BatchColumnKind::String { .. } => FoundType::Description("ROOT string".to_owned()),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum BatchColumnKind {
-    Flat { len: usize, bytes: Vec<u8> },
-    Jagged { bytes: Vec<u8>, offsets: Vec<usize> },
-    String { bytes: Vec<u8>, offsets: Vec<usize> },
-}
-
-/// Borrowed typed view over a flat batch column.
-#[derive(Debug)]
-pub struct Column<'a, T> {
-    bytes: &'a [u8],
-    row_count: usize,
-    marker: PhantomData<T>,
-}
-
-impl<'a, T> Column<'a, T>
-where
-    T: BranchItem,
-{
-    fn new(bytes: &'a [u8], row_count: usize) -> Self {
-        Self {
-            bytes,
-            row_count,
-            marker: PhantomData,
-        }
-    }
-
-    /// Returns the number of entries in the column view.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.row_count
-    }
-
-    /// Returns `true` when the column view contains no entries.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.row_count == 0
-    }
-
-    /// Returns the typed value at a given row index.
-    #[must_use]
-    pub fn get(&self, index: usize) -> Option<T> {
-        let width = self.item_width();
-        let start = index.checked_mul(width)?;
-        let end = start.checked_add(width)?;
-        self.bytes
-            .get(start..end)
-            .and_then(|bytes| T::decode(bytes).ok())
-    }
-
-    /// Returns an iterator over the typed values in the column view.
-    pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
-        let width = self.item_width();
-        self.bytes
-            .chunks_exact(width)
-            .map(|bytes| T::decode(bytes).expect("validated batch column item should decode"))
-    }
-
-    fn item_width(&self) -> usize {
-        self.bytes.len() / self.row_count.max(1)
-    }
-}
-
-/// Borrowed typed view over a jagged batch column.
-#[derive(Debug)]
-pub struct JaggedColumn<'a, T> {
-    bytes: &'a [u8],
-    offsets: &'a [usize],
-    marker: PhantomData<T>,
-}
-
-impl<'a, T> JaggedColumn<'a, T>
-where
-    T: SliceItem,
-{
-    fn new(bytes: &'a [u8], offsets: &'a [usize]) -> Self {
-        Self {
-            bytes,
-            offsets,
-            marker: PhantomData,
-        }
-    }
-
-    /// Returns the number of rows in the jagged column view.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
-    }
-
-    /// Returns `true` when the column view contains no rows.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Returns a borrowed row view by row index.
-    #[must_use]
-    pub fn row(&self, index: usize) -> Option<JaggedRow<'a, T>> {
-        let start = *self.offsets.get(index)?;
-        let end = *self.offsets.get(index + 1)?;
-        let bytes = self.bytes.get(start..end)?;
-        Some(JaggedRow::new(bytes))
-    }
-
-    /// Returns an iterator over the borrowed row views.
-    pub fn iter(&self) -> impl Iterator<Item = JaggedRow<'a, T>> + '_ {
-        (0..self.len()).filter_map(|index| self.row(index))
-    }
-}
-
-/// Borrowed typed view over one row in a jagged batch column.
-#[derive(Debug)]
-pub struct JaggedRow<'a, T> {
-    bytes: &'a [u8],
-    marker: PhantomData<T>,
-}
-
-impl<'a, T> JaggedRow<'a, T>
-where
-    T: SliceItem,
-{
-    fn new(bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            marker: PhantomData,
-        }
-    }
-
-    /// Returns the number of values in the row.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.bytes.len() / T::byte_width()
-    }
-
-    /// Returns `true` when the row contains no values.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-
-    /// Returns the typed value at a given position within the row.
-    #[must_use]
-    pub fn get(&self, index: usize) -> Option<T> {
-        let width = T::byte_width();
-        let start = index.checked_mul(width)?;
-        let end = start.checked_add(width)?;
-        self.bytes.get(start..end).map(T::decode)
-    }
-
-    /// Returns an iterator over the typed values in the row.
-    pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
-        self.bytes.chunks_exact(T::byte_width()).map(T::decode)
-    }
-}
-
-/// Borrowed string view over one selected batch column.
-#[derive(Debug)]
-pub struct StringColumn<'a> {
-    bytes: &'a [u8],
-    offsets: &'a [usize],
-}
-
-impl<'a> StringColumn<'a> {
-    fn new(bytes: &'a [u8], offsets: &'a [usize]) -> Self {
-        Self { bytes, offsets }
-    }
-
-    /// Returns the number of rows in the string column.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
-    }
-
-    /// Returns `true` when the column contains no rows.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Returns a borrowed string by row index.
-    #[must_use]
-    pub fn get(&self, index: usize) -> Option<&'a str> {
-        let start = *self.offsets.get(index)?;
-        let end = *self.offsets.get(index + 1)?;
-        let bytes = self.bytes.get(start..end)?;
-        Some(std::str::from_utf8(bytes).expect("validated string batch should stay UTF-8"))
-    }
-
-    /// Returns an iterator over the borrowed strings in the column.
-    pub fn iter(&self) -> impl Iterator<Item = &'a str> + '_ {
-        (0..self.len()).filter_map(|index| self.get(index))
+    pub fn scalar(&self, field: &FieldHandle) -> Result<crate::ScalarValue, Error> {
+        self.batch
+            .column(field)?
+            .as_primitive()?
+            .get(self.index)
+            .ok_or_else(column_type)
     }
 }

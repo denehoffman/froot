@@ -1,0 +1,1209 @@
+{
+  "root_version": "6.40.04",
+  "root_prefix": "/nix/store/imkj12ga9lnks5ysmzxszkxp26mbv015-root-6.40.04",
+  "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
+  "environment": "repository flake.lock",
+  "producer_file": {
+    "file": "events.root",
+    "size": 26014,
+    "sha256": "3b1d98d8707840f64bdb82ab96248e60015d18ed3194af151e6bd9bdfebf3e29"
+  },
+  "producer": {
+    "cases": {
+      "boolean": {
+        "type": "Bool_t",
+        "leaf": "TLeafO",
+        "width": 1,
+        "unsigned": false,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "0",
+          "1",
+          "0",
+          "1",
+          "0",
+          "1",
+          "0"
+        ]
+      },
+      "i8": {
+        "type": "Char_t",
+        "leaf": "TLeafB",
+        "width": 1,
+        "unsigned": false,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "80",
+          "7f",
+          "0",
+          "1",
+          "7e",
+          "2a",
+          "81"
+        ]
+      },
+      "u8": {
+        "type": "UChar_t",
+        "leaf": "TLeafB",
+        "width": 1,
+        "unsigned": true,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "0",
+          "ff",
+          "0",
+          "1",
+          "fe",
+          "2a",
+          "1"
+        ]
+      },
+      "i16": {
+        "type": "Short_t",
+        "leaf": "TLeafS",
+        "width": 2,
+        "unsigned": false,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "8000",
+          "7fff",
+          "0",
+          "1",
+          "7ffe",
+          "2a",
+          "8001"
+        ]
+      },
+      "u16": {
+        "type": "UShort_t",
+        "leaf": "TLeafS",
+        "width": 2,
+        "unsigned": true,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "0",
+          "ffff",
+          "0",
+          "1",
+          "fffe",
+          "2a",
+          "1"
+        ]
+      },
+      "i32": {
+        "type": "Int_t",
+        "leaf": "TLeafI",
+        "width": 4,
+        "unsigned": false,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "80000000",
+          "7fffffff",
+          "0",
+          "1",
+          "7ffffffe",
+          "2a",
+          "80000001"
+        ]
+      },
+      "u32": {
+        "type": "UInt_t",
+        "leaf": "TLeafI",
+        "width": 4,
+        "unsigned": true,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "0",
+          "ffffffff",
+          "0",
+          "1",
+          "fffffffe",
+          "2a",
+          "1"
+        ]
+      },
+      "i64": {
+        "type": "Long64_t",
+        "leaf": "TLeafL",
+        "width": 8,
+        "unsigned": false,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "8000000000000000",
+          "7fffffffffffffff",
+          "0",
+          "1",
+          "7ffffffffffffffe",
+          "2a",
+          "8000000000000001"
+        ]
+      },
+      "u64": {
+        "type": "ULong64_t",
+        "leaf": "TLeafL",
+        "width": 8,
+        "unsigned": true,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "0",
+          "ffffffffffffffff",
+          "0",
+          "1",
+          "fffffffffffffffe",
+          "2a",
+          "1"
+        ]
+      },
+      "f32": {
+        "type": "Float_t",
+        "leaf": "TLeafF",
+        "width": 4,
+        "unsigned": false,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "0",
+          "80000000",
+          "7f800000",
+          "ff800000",
+          "7fc12345",
+          "ffc54321",
+          "3fa00000"
+        ]
+      },
+      "f64": {
+        "type": "Double_t",
+        "leaf": "TLeafD",
+        "width": 8,
+        "unsigned": false,
+        "ranged": false,
+        "baskets": 3,
+        "bits": [
+          "0",
+          "8000000000000000",
+          "7ff0000000000000",
+          "fff0000000000000",
+          "7ff8123456789abc",
+          "fff8abcd12345678",
+          "3ff4000000000000"
+        ]
+      }
+    },
+    "baskets": {
+      "boolean": [
+        [
+          276,
+          79,
+          0,
+          3
+        ],
+        [
+          1199,
+          79,
+          3,
+          6
+        ],
+        [
+          2122,
+          77,
+          6,
+          7
+        ]
+      ],
+      "i8": [
+        [
+          355,
+          74,
+          0,
+          3
+        ],
+        [
+          1278,
+          74,
+          3,
+          6
+        ],
+        [
+          2199,
+          72,
+          6,
+          7
+        ]
+      ],
+      "u8": [
+        [
+          429,
+          74,
+          0,
+          3
+        ],
+        [
+          1352,
+          74,
+          3,
+          6
+        ],
+        [
+          2271,
+          72,
+          6,
+          7
+        ]
+      ],
+      "i16": [
+        [
+          503,
+          78,
+          0,
+          3
+        ],
+        [
+          1426,
+          78,
+          3,
+          6
+        ],
+        [
+          2343,
+          74,
+          6,
+          7
+        ]
+      ],
+      "u16": [
+        [
+          581,
+          78,
+          0,
+          3
+        ],
+        [
+          1504,
+          78,
+          3,
+          6
+        ],
+        [
+          2417,
+          74,
+          6,
+          7
+        ]
+      ],
+      "i32": [
+        [
+          659,
+          84,
+          0,
+          3
+        ],
+        [
+          1582,
+          84,
+          3,
+          6
+        ],
+        [
+          2491,
+          76,
+          6,
+          7
+        ]
+      ],
+      "u32": [
+        [
+          743,
+          84,
+          0,
+          3
+        ],
+        [
+          1666,
+          84,
+          3,
+          6
+        ],
+        [
+          2567,
+          76,
+          6,
+          7
+        ]
+      ],
+      "i64": [
+        [
+          827,
+          96,
+          0,
+          3
+        ],
+        [
+          1750,
+          96,
+          3,
+          6
+        ],
+        [
+          2643,
+          80,
+          6,
+          7
+        ]
+      ],
+      "u64": [
+        [
+          923,
+          96,
+          0,
+          3
+        ],
+        [
+          1846,
+          96,
+          3,
+          6
+        ],
+        [
+          2723,
+          80,
+          6,
+          7
+        ]
+      ],
+      "f32": [
+        [
+          1019,
+          84,
+          0,
+          3
+        ],
+        [
+          1942,
+          84,
+          3,
+          6
+        ],
+        [
+          2803,
+          76,
+          6,
+          7
+        ]
+      ],
+      "f64": [
+        [
+          1103,
+          96,
+          0,
+          3
+        ],
+        [
+          2026,
+          96,
+          3,
+          6
+        ],
+        [
+          2879,
+          80,
+          6,
+          7
+        ]
+      ]
+    },
+    "classes": {
+      "TLeafO": {
+        "version": 1,
+        "checksum": 44976339,
+        "elements": [
+          "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+          "TStreamerBasicType fMinimum 18 1 bool Minimum value if leaf range is specified",
+          "TStreamerBasicType fMaximum 18 1 bool Maximum value if leaf range is specified"
+        ]
+      },
+      "TLeafB": {
+        "version": 1,
+        "checksum": 253643614,
+        "elements": [
+          "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+          "TStreamerBasicType fMinimum 1 1 char Minimum value if leaf range is specified",
+          "TStreamerBasicType fMaximum 1 1 char Maximum value if leaf range is specified"
+        ]
+      },
+      "TLeafS": {
+        "version": 1,
+        "checksum": 353169103,
+        "elements": [
+          "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+          "TStreamerBasicType fMinimum 2 2 short Minimum value if leaf range is specified",
+          "TStreamerBasicType fMaximum 2 2 short Maximum value if leaf range is specified"
+        ]
+      },
+      "TLeafI": {
+        "version": 1,
+        "checksum": 2120920601,
+        "elements": [
+          "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+          "TStreamerBasicType fMinimum 3 4 int Minimum value if leaf range is specified",
+          "TStreamerBasicType fMaximum 3 4 int Maximum value if leaf range is specified"
+        ]
+      },
+      "TLeafL": {
+        "version": 1,
+        "checksum": 3727820898,
+        "elements": [
+          "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+          "TStreamerBasicType fMinimum 16 8 Long64_t Minimum value if leaf range is specified",
+          "TStreamerBasicType fMaximum 16 8 Long64_t Maximum value if leaf range is specified"
+        ]
+      },
+      "TLeafF": {
+        "version": 1,
+        "checksum": 987602290,
+        "elements": [
+          "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+          "TStreamerBasicType fMinimum 5 4 float Minimum value if leaf range is specified",
+          "TStreamerBasicType fMaximum 5 4 float Maximum value if leaf range is specified"
+        ]
+      },
+      "TLeafD": {
+        "version": 1,
+        "checksum": 294553462,
+        "elements": [
+          "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+          "TStreamerBasicType fMinimum 8 8 double Minimum value if leaf range is specified",
+          "TStreamerBasicType fMaximum 8 8 double Maximum value if leaf range is specified"
+        ]
+      }
+    }
+  },
+  "mutations": {
+    "entry_3_boolean_byte": 1275
+  },
+  "writer": {
+    "boolean": {
+      "file": {
+        "file": "boolean.root",
+        "size": 17256,
+        "sha256": "debd7c16487e4677ff3011757cdb29ea29b46094e9180f888f863d520dd0cb39"
+      },
+      "cases": {
+        "boolean": {
+          "type": "Bool_t",
+          "leaf": "TLeafO",
+          "width": 1,
+          "unsigned": false,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "0",
+            "1",
+            "0",
+            "1",
+            "0",
+            "1",
+            "0"
+          ]
+        }
+      },
+      "baskets": {
+        "boolean": [
+          [
+            216,
+            78,
+            0,
+            2
+          ],
+          [
+            294,
+            78,
+            2,
+            4
+          ],
+          [
+            372,
+            78,
+            4,
+            6
+          ],
+          [
+            450,
+            77,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafO": {
+          "version": 1,
+          "checksum": 44976339,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 18 1 bool Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 18 1 bool Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "i8": {
+      "file": {
+        "file": "i8.root",
+        "size": 17216,
+        "sha256": "65705607c78eda964d54da220497e7a2913f5edcb8e10986684afaa125937db6"
+      },
+      "cases": {
+        "i8": {
+          "type": "Char_t",
+          "leaf": "TLeafB",
+          "width": 1,
+          "unsigned": false,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "80",
+            "7f",
+            "0",
+            "1",
+            "7e",
+            "2a",
+            "81"
+          ]
+        }
+      },
+      "baskets": {
+        "i8": [
+          [
+            216,
+            73,
+            0,
+            2
+          ],
+          [
+            289,
+            73,
+            2,
+            4
+          ],
+          [
+            362,
+            73,
+            4,
+            6
+          ],
+          [
+            435,
+            72,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafB": {
+          "version": 1,
+          "checksum": 253643614,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 1 1 char Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 1 1 char Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "u8": {
+      "file": {
+        "file": "u8.root",
+        "size": 17216,
+        "sha256": "f4b1043505b87a83e9ef6eb336580bd6e6cc0c4b2a317fdae3de3241ecc71039"
+      },
+      "cases": {
+        "u8": {
+          "type": "UChar_t",
+          "leaf": "TLeafB",
+          "width": 1,
+          "unsigned": true,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "0",
+            "ff",
+            "0",
+            "1",
+            "fe",
+            "2a",
+            "1"
+          ]
+        }
+      },
+      "baskets": {
+        "u8": [
+          [
+            216,
+            73,
+            0,
+            2
+          ],
+          [
+            289,
+            73,
+            2,
+            4
+          ],
+          [
+            362,
+            73,
+            4,
+            6
+          ],
+          [
+            435,
+            72,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafB": {
+          "version": 1,
+          "checksum": 253643614,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 1 1 char Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 1 1 char Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "i16": {
+      "file": {
+        "file": "i16.root",
+        "size": 17235,
+        "sha256": "97064686302b5999c842a1e127cd2d17987f73e1aa455edc3f0b9b4c8dd9fec6"
+      },
+      "cases": {
+        "i16": {
+          "type": "Short_t",
+          "leaf": "TLeafS",
+          "width": 2,
+          "unsigned": false,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "8000",
+            "7fff",
+            "0",
+            "1",
+            "7ffe",
+            "2a",
+            "8001"
+          ]
+        }
+      },
+      "baskets": {
+        "i16": [
+          [
+            216,
+            76,
+            0,
+            2
+          ],
+          [
+            292,
+            76,
+            2,
+            4
+          ],
+          [
+            368,
+            76,
+            4,
+            6
+          ],
+          [
+            444,
+            74,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafS": {
+          "version": 1,
+          "checksum": 353169103,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 2 2 short Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 2 2 short Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "u16": {
+      "file": {
+        "file": "u16.root",
+        "size": 17235,
+        "sha256": "29a95e520cee55dc3e7033aceec2c62372c4b6145796ecee27da45d4e8857391"
+      },
+      "cases": {
+        "u16": {
+          "type": "UShort_t",
+          "leaf": "TLeafS",
+          "width": 2,
+          "unsigned": true,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "0",
+            "ffff",
+            "0",
+            "1",
+            "fffe",
+            "2a",
+            "1"
+          ]
+        }
+      },
+      "baskets": {
+        "u16": [
+          [
+            216,
+            76,
+            0,
+            2
+          ],
+          [
+            292,
+            76,
+            2,
+            4
+          ],
+          [
+            368,
+            76,
+            4,
+            6
+          ],
+          [
+            444,
+            74,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafS": {
+          "version": 1,
+          "checksum": 353169103,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 2 2 short Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 2 2 short Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "i32": {
+      "file": {
+        "file": "i32.root",
+        "size": 17249,
+        "sha256": "804688b10667734a8f878864bda1eff8c8951ef3b457ca5010f447f358b43b8c"
+      },
+      "cases": {
+        "i32": {
+          "type": "Int_t",
+          "leaf": "TLeafI",
+          "width": 4,
+          "unsigned": false,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "80000000",
+            "7fffffff",
+            "0",
+            "1",
+            "7ffffffe",
+            "2a",
+            "80000001"
+          ]
+        }
+      },
+      "baskets": {
+        "i32": [
+          [
+            216,
+            80,
+            0,
+            2
+          ],
+          [
+            296,
+            80,
+            2,
+            4
+          ],
+          [
+            376,
+            80,
+            4,
+            6
+          ],
+          [
+            456,
+            76,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafI": {
+          "version": 1,
+          "checksum": 2120920601,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 3 4 int Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 3 4 int Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "u32": {
+      "file": {
+        "file": "u32.root",
+        "size": 17249,
+        "sha256": "2cee5ae1af62bc1e9a41592c8f6e62bbaad3a8ae5b9bbd261ea5f9a7beeec4d9"
+      },
+      "cases": {
+        "u32": {
+          "type": "UInt_t",
+          "leaf": "TLeafI",
+          "width": 4,
+          "unsigned": true,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "0",
+            "ffffffff",
+            "0",
+            "1",
+            "fffffffe",
+            "2a",
+            "1"
+          ]
+        }
+      },
+      "baskets": {
+        "u32": [
+          [
+            216,
+            80,
+            0,
+            2
+          ],
+          [
+            296,
+            80,
+            2,
+            4
+          ],
+          [
+            376,
+            80,
+            4,
+            6
+          ],
+          [
+            456,
+            76,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafI": {
+          "version": 1,
+          "checksum": 2120920601,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 3 4 int Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 3 4 int Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "i64": {
+      "file": {
+        "file": "i64.root",
+        "size": 17295,
+        "sha256": "0e39945497723b440a49df045c12cd594117bef0194c86b84edd357e0a5dc647"
+      },
+      "cases": {
+        "i64": {
+          "type": "Long64_t",
+          "leaf": "TLeafL",
+          "width": 8,
+          "unsigned": false,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "8000000000000000",
+            "7fffffffffffffff",
+            "0",
+            "1",
+            "7ffffffffffffffe",
+            "2a",
+            "8000000000000001"
+          ]
+        }
+      },
+      "baskets": {
+        "i64": [
+          [
+            216,
+            88,
+            0,
+            2
+          ],
+          [
+            304,
+            88,
+            2,
+            4
+          ],
+          [
+            392,
+            88,
+            4,
+            6
+          ],
+          [
+            480,
+            80,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafL": {
+          "version": 1,
+          "checksum": 3727820898,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 16 8 Long64_t Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 16 8 Long64_t Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "u64": {
+      "file": {
+        "file": "u64.root",
+        "size": 17295,
+        "sha256": "f2dcab63c03f1d44ecd40ba927a8e619388034c0f691924eb65b7942df013fb9"
+      },
+      "cases": {
+        "u64": {
+          "type": "ULong64_t",
+          "leaf": "TLeafL",
+          "width": 8,
+          "unsigned": true,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "0",
+            "ffffffffffffffff",
+            "0",
+            "1",
+            "fffffffffffffffe",
+            "2a",
+            "1"
+          ]
+        }
+      },
+      "baskets": {
+        "u64": [
+          [
+            216,
+            88,
+            0,
+            2
+          ],
+          [
+            304,
+            88,
+            2,
+            4
+          ],
+          [
+            392,
+            88,
+            4,
+            6
+          ],
+          [
+            480,
+            80,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafL": {
+          "version": 1,
+          "checksum": 3727820898,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 16 8 Long64_t Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 16 8 Long64_t Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "f32": {
+      "file": {
+        "file": "f32.root",
+        "size": 17253,
+        "sha256": "b5a5f5ce5a4143df9be3875505e7447a9387be7eea6a182fb37551ad0217fec1"
+      },
+      "cases": {
+        "f32": {
+          "type": "Float_t",
+          "leaf": "TLeafF",
+          "width": 4,
+          "unsigned": false,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "0",
+            "80000000",
+            "7f800000",
+            "ff800000",
+            "7fc12345",
+            "ffc54321",
+            "3fa00000"
+          ]
+        }
+      },
+      "baskets": {
+        "f32": [
+          [
+            216,
+            80,
+            0,
+            2
+          ],
+          [
+            296,
+            80,
+            2,
+            4
+          ],
+          [
+            376,
+            80,
+            4,
+            6
+          ],
+          [
+            456,
+            76,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafF": {
+          "version": 1,
+          "checksum": 987602290,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 5 4 float Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 5 4 float Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    },
+    "f64": {
+      "file": {
+        "file": "f64.root",
+        "size": 17291,
+        "sha256": "be689a0c63e1042092532886bfd91e6663bcf6f25ee25e4e80370ef9eb50b405"
+      },
+      "cases": {
+        "f64": {
+          "type": "Double_t",
+          "leaf": "TLeafD",
+          "width": 8,
+          "unsigned": false,
+          "ranged": false,
+          "baskets": 4,
+          "bits": [
+            "0",
+            "8000000000000000",
+            "7ff0000000000000",
+            "fff0000000000000",
+            "7ff8123456789abc",
+            "fff8abcd12345678",
+            "3ff4000000000000"
+          ]
+        }
+      },
+      "baskets": {
+        "f64": [
+          [
+            216,
+            88,
+            0,
+            2
+          ],
+          [
+            304,
+            88,
+            2,
+            4
+          ],
+          [
+            392,
+            88,
+            4,
+            6
+          ],
+          [
+            480,
+            80,
+            6,
+            7
+          ]
+        ]
+      },
+      "classes": {
+        "TLeafD": {
+          "version": 1,
+          "checksum": 294553462,
+          "elements": [
+            "TStreamerBase TLeaf 0 112 BASE Leaf: description of a Branch data type",
+            "TStreamerBasicType fMinimum 8 8 double Minimum value if leaf range is specified",
+            "TStreamerBasicType fMaximum 8 8 double Maximum value if leaf range is specified"
+          ]
+        }
+      }
+    }
+  }
+}

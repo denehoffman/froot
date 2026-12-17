@@ -1,0 +1,8 @@
+awkward==2.15.1
+awkward-cpp==59
+cramjam==2.14.0
+fsspec==2026.9.0
+numpy==2.5.5
+packaging==26.4
+uproot==5.7.7
+xxhash==4.1.0

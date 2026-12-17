@@ -1,0 +1,22 @@
+[package]
+name = "froot-custom-streamer-consumer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Shared with froot's integration test and TTree benchmark.
+[lib]
+path = "../codec.rs"
+
+[features]
+default = ["zlib", "libdeflate", "lz4", "zstd", "lzma"]
+zlib = ["froot/zlib"]
+libdeflate = ["zlib", "froot/libdeflate"]
+lz4 = ["froot/lz4"]
+zstd = ["froot/zstd"]
+lzma = ["froot/lzma"]
+default-edge = ["dep:froot-consumer-default-edge"]
+
+[dependencies]
+froot = { path = "../../../..", default-features = false }
+froot-consumer-default-edge = { path = "default-edge", optional = true }

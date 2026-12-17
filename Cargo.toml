@@ -1,16 +1,81 @@
 [package]
 name = "froot"
 version = "0.1.0"
+authors = ["Nathaniel Dene Hoffman <nhoffman@wm.edu>"]
 edition = "2024"
+rust-version = "1.88"
+description = "Read and write CERN ROOT files, TTrees, RNTuples, and histograms in Rust"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/denehoffman/froot"
+readme = "README.md"
+keywords = ["cern", "root", "physics", "ttree", "rntuple"]
+categories = ["science", "parser-implementations"]
+# Ship the runnable examples, tests and their inputs. Keep producer tools,
+# machine-specific measurements and internal research in the checkout.
+include = [
+    "/build.rs",
+    "/src/",
+    "/LICENSE-*",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/docs/book/",
+    "/docs/development.md",
+    "/examples/*.rs",
+    "/benchmarks/scan/*.rs",
+    "/benchmarks/write/*.rs",
+    "/tests/**/*.rs",
+    "!/tests/fixtures/**/make_*.rs",
+    "/tests/fixtures/**/README.md",
+    "/tests/fixtures/**/*.root",
+    "/tests/fixtures/**/*.bin",
+    "/tests/fixtures/**/*.layout",
+    "/tests/fixtures/**/*.pages",
+    "/tests/fixtures/**/*.tsv",
+]
 
 [features]
-default = []
-lz4 = ["dep:lz4_flex", "dep:xxhash-rust"]
-rayon = ["dep:rayon"]
+default = ["zlib", "libdeflate", "lz4", "zstd", "lzma"]
+zlib = ["dep:miniz_oxide", "dep:adler2", "dep:simd-adler32"]
+libdeflate = ["zlib", "dep:libdeflate-sys"]
+lz4 = ["dep:lz4_flex", "xxhash-rust/xxh64"]
+zstd = ["dep:zstd-sys"]
+lzma = ["dep:lzma-sys"]
 
 [dependencies]
-lz4_flex = { version = "0.12", default-features = false, features = ["safe-decode"], optional = true }
-miniz_oxide = "0.8"
-rayon = { version = "1.10", optional = true }
-thiserror = "2"
-xxhash-rust = { version = "0.8", features = ["xxh64"], optional = true }
+# Exact versions and features of the audited miniz state and checksum paths.
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc", "simd"], optional = true }
+adler2 = { version = "=2.0.1", default-features = false, optional = true }
+simd-adler32 = { version = "=0.3.10", default-features = false, optional = true }
+# Static, one-shot zlib coding with per-instance allocators.
+libdeflate-sys = { version = "=1.27.1", default-features = false, optional = true }
+# Audited caller-buffer block codec and canonical ROOT checksum algorithm.
+lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"], optional = true }
+# RNTuple metadata checksums are required even in a build without codecs.
+xxhash-rust = { version = "=0.8.19", default-features = false, features = ["xxh3"] }
+# The experimental callbacks are qualified against bundled Zstandard 1.5.7.
+zstd-sys = { version = "=2.1.1", default-features = false, features = ["std", "experimental", "vendored"], optional = true }
+# Checked-in manual bindings and bundled XZ 5.8.4.
+lzma-sys = { package = "liblzma-sys", version = "=0.4.9", default-features = false, features = ["static"], optional = true }
+
+[dev-dependencies]
+# Compatibility check for the audited flate2 low-level miniz profile.
+flate2 = { version = "=1.1.10", default-features = false, features = ["miniz_oxide"] }
+
+[[example]]
+name = "read"
+required-features = ["zlib"]
+
+[[bench]]
+name = "scan"
+path = "benchmarks/scan/main.rs"
+harness = false
+
+[[bench]]
+name = "write"
+path = "benchmarks/write/main.rs"
+harness = false
+
+[[bench]]
+name = "skim"
+path = "benchmarks/scan/skim.rs"
+harness = false

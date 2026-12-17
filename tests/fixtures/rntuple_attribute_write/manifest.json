@@ -1,0 +1,19 @@
+{
+  "root_version": "6.40.04",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "environment": "repository flake.lock",
+  "output": {
+    "size_bytes": 6249,
+    "sha256": "678d21d24f283d456019b921a667e1edecbebf8520f2a68f692827d875479cf1",
+    "layout": [
+      "owner 8 footer 5510 key 5888",
+      "set calibration 3 footer 4542 anchor 4803",
+      "row 0 3 0 10 old EOF hits",
+      "row 1 1 4 20 retrospective hits 5 -5",
+      "row 2 2 2 30 overlap hits 14",
+      "set range_only 1 footer 4915 anchor 5127",
+      "range-only row 0 0 3",
+      "set café 0 footer 5239 anchor 5398"
+    ]
+  }
+}

@@ -1,0 +1,111 @@
+{
+  "root_version": "6.40.04",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "environment": "repository flake.lock",
+  "producer": {
+    "size_bytes": 4584,
+    "sha256": "fc49e342a8f2910ca1903c31b85f1c0d6244afcb24e63403ed4b14d8d4833dfc",
+    "fields": [
+      "field 0 18446744073709551614 2 0 0 maybe std::optional<std::int32_t>",
+      "field 1 0 1 0 0 _0 std::int32_t",
+      "field 2 18446744073709551614 4 0 0 choice std::variant<std::int32_t,double>",
+      "field 3 2 1 0 0 _0 std::int32_t",
+      "field 4 2 1 0 0 _1 double"
+    ],
+    "encodings": [
+      "encoding 0 0 2 32",
+      "encoding 1 1 12 32",
+      "encoding 2 2 3 96",
+      "encoding 3 3 12 32",
+      "encoding 4 4 7 64"
+    ],
+    "switches": [
+      "switch 0 1 0",
+      "switch 1 2 0",
+      "switch 10 1 0",
+      "switch 11 2 0",
+      "switch 12 1 1",
+      "switch 13 2 1",
+      "switch 14 1 2",
+      "switch 2 1 1",
+      "switch 3 2 1",
+      "switch 4 1 2",
+      "switch 5 2 0",
+      "switch 6 1 0",
+      "switch 7 2 1",
+      "switch 8 1 1",
+      "switch 9 2 2"
+    ],
+    "columns": [
+      "column 0 0 0 5 2",
+      "column 0 1 0 3 1",
+      "column 0 2 0 5 5",
+      "column 0 3 0 3 1",
+      "column 0 4 0 2 1",
+      "column 1 0 5 5 2",
+      "column 1 1 3 0 0",
+      "column 1 2 5 5 5",
+      "column 1 3 3 2 1",
+      "column 1 4 2 3 1",
+      "column 2 0 10 5 2",
+      "column 2 1 3 4 1",
+      "column 2 2 10 5 5",
+      "column 2 3 5 3 1",
+      "column 2 4 5 2 1"
+    ],
+    "page_inventory_sha256": "b130997afb7f14cdba01e2f072ec5fe3382110ac71525507c517166fb5bc08da"
+  },
+  "written": {
+    "size_bytes": 4195,
+    "sha256": "e282c89385afe10205fe62423ae5725df848798bd469b9bb84fc01ba9cb7f393",
+    "fields": [
+      "field 0 18446744073709551614 2 0 0 maybe std::optional<std::int32_t>",
+      "field 1 0 1 0 0 _0 std::int32_t",
+      "field 2 18446744073709551614 4 0 0 choice std::variant<std::int32_t,double>",
+      "field 3 2 1 0 0 _0 std::int32_t",
+      "field 4 2 1 0 0 _1 double"
+    ],
+    "encodings": [
+      "encoding 0 0 1 64",
+      "encoding 1 1 12 32",
+      "encoding 2 2 3 96",
+      "encoding 3 3 12 32",
+      "encoding 4 4 7 64"
+    ],
+    "switches": [
+      "switch 0 1 0",
+      "switch 1 2 0",
+      "switch 10 1 0",
+      "switch 11 0 0",
+      "switch 12 1 1",
+      "switch 13 2 0",
+      "switch 14 1 2",
+      "switch 2 0 0",
+      "switch 3 2 1",
+      "switch 4 1 1",
+      "switch 5 2 0",
+      "switch 6 1 0",
+      "switch 7 0 0",
+      "switch 8 1 1",
+      "switch 9 2 1"
+    ],
+    "columns": [
+      "column 0 0 0 5 3",
+      "column 0 1 0 3 2",
+      "column 0 2 0 5 3",
+      "column 0 3 0 2 1",
+      "column 0 4 0 2 1",
+      "column 1 0 5 5 3",
+      "column 1 1 3 0 0",
+      "column 1 2 5 5 3",
+      "column 1 3 2 2 1",
+      "column 1 4 2 2 1",
+      "column 2 0 10 5 3",
+      "column 2 1 3 4 2",
+      "column 2 2 10 5 3",
+      "column 2 3 4 3 2",
+      "column 2 4 4 1 1"
+    ],
+    "page_inventory_sha256": "24d6ec8e5d9c54d2d4a46f4a5a122ec3e3c5ee4198cbf66f9499fe4c6a3541ab"
+  }
+}

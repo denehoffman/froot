@@ -1,0 +1,20 @@
+{
+  "root_version": "6.40.04",
+  "source_revision": "1211eda93010f26710eafd527d1e66921bffdf8e",
+  "environment": "repository flake.lock",
+  "producer": {
+    "size_bytes": 7694,
+    "sha256": "b38bc50b4633111ad855ada5a608a1b953ca3eeb29dbe1a06ae02bdac6d63d78"
+  },
+  "first_elements": [
+    "first scalar 1 4",
+    "first flag 3 4",
+    "first pair 4 8",
+    "first label 5 4",
+    "first hits 7 4",
+    "first maybe 9 4",
+    "first choice 11 4",
+    "first last 14 9",
+    "first suppressed-scalar 2 -4"
+  ]
+}
