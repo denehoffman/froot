@@ -1,4 +1,4 @@
-#[path = "fixtures/custom_streamers/consumer/src/lib.rs"]
+#[path = "fixtures/custom_streamers/codec.rs"]
 mod external;
 
 use external::{Codec, NAME, register_decoder};

@@ -4,6 +4,10 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+# Shared with froot's integration test and TTree benchmark.
+[lib]
+path = "../codec.rs"
+
 [features]
 default = ["zlib", "libdeflate", "lz4", "zstd", "lzma"]
 zlib = ["froot/zlib"]

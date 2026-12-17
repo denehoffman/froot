@@ -14,7 +14,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let events = input.tree("events")?;
     let mut output = froot::create(&path)?;
     let mut selected = output.create_tree("events", events.schema())?;
-    for row in events.rows()? {
+    for row in events.lazy_rows()? {
         let row = row?;
         if row.get::<f64>("y")? > 1024.0 {
             selected.append(&row)?;

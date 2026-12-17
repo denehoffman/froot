@@ -7,7 +7,10 @@ momentum in that order. Version 2 writes momentum, energy and ID. The momentum
 field uses the ordinary counted TVector3 3 representation.
 
 Each producer file contains a standalone object and seven unsplit TTree
-entries. The independent Rust consumer depends on the public froot crate. It
+entries. The independent Rust consumer depends on the public froot crate.
+Its [codec](codec.rs) also builds as part of the RNTuple integration test
+and the TTree benchmark. It lives outside the nested consumer package so
+Cargo includes it in the froot source archive. The consumer
 registers exact codec versions, builds logical records using checked builders,
 and declares class metadata and exact child versions for writing. The Rust
 tests check retained source evidence, unsigned IDs, signed zero, batch values,

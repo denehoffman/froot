@@ -15,7 +15,7 @@ use std::time::Instant;
 
 #[path = "../tests/fixtures/conventional_records/declarations.rs"]
 mod conventional;
-#[path = "../tests/fixtures/custom_streamers/consumer/src/lib.rs"]
+#[path = "../tests/fixtures/custom_streamers/codec.rs"]
 #[allow(dead_code)]
 mod custom;
 

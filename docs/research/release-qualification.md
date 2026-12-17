@@ -1,22 +1,50 @@
 # TTree and RNTuple release qualification
 
-Both release milestones require correctness evidence and an approved
-performance reference. [TTree qualification](https://github.com/denehoffman/froot/issues/69)
-[RNTuple qualification](https://github.com/denehoffman/froot/issues/97)
-[Release gates](../design/acceptance-gates.md#release-contract)
+The [0.1.0 release contract](../design/acceptance-gates.md#release-contract)
+retains the correctness, resource and interoperability checks for the
+[documented layouts](../book/reference/README.md#compatibility-and-evidence).
+Controlled performance calibration is deferred for this version. The
+[packaging checks](../development.md#check-the-release-archive) exercise
+the files users receive.
+
+## 0.1.0 candidate checks
+
+The Linux x86-64 checks used the runtime at `a6e2472` and the fixtures at
+`e1c5bf1`. On Rust 1.88.0, the extracted Cargo package passed 593 tests
+with all features and the [optional upstream samples](../../tests/fixtures/native_objects/README.md).
+All 24 codec combinations compiled on this toolchain. The uncompressed
+build passed 542 tests. The two external sample tests require compression.
+
+[Independent readback](../development.md#independent-root-checks) with ROOT
+6.40.04 passed all 31 TTree and 20 RNTuple checks. Separate checks covered
+historical skims and 76 native object keys. uproot 5.7.9 matched 4,688
+rows in 16 [STAR tables](../../tests/fixtures/native_objects/README.md#star-comparison)
+before and after a rewrite.
+
+The [native workflow](../../.github/workflows/portable-tests.yml) still
+needs to confirm the temporary-directory fix on macOS and Windows.
 
 ## Performance status
 
-Both milestones remain open. The exclusive CMU run matched 55 of 69 TTree
+[TTree calibration](https://github.com/denehoffman/froot/issues/68) and
+[RNTuple calibration](https://github.com/denehoffman/froot/issues/96)
+remain open, along with the full [TTree](https://github.com/denehoffman/froot/issues/69)
+and [RNTuple](https://github.com/denehoffman/froot/issues/97) qualification
+milestones. No numerical performance threshold has been approved.
+
+The exclusive CMU run matched 55 of 69 TTree
 configurations against their proposed limits, and 16 of 18 RNTuple
 configurations were stable across both runs and met their candidates.
 The remaining write timings were variable on the node's rotating system
 disk. Completing the performance gate requires a stable reference with
-the declared file-sync boundary. The earlier ROOT corpus and Rust feature
-matrix still apply because the runtime source and locks are unchanged.
+the declared file-sync boundary.
 [Controlled calibration and replay](../../benchmarks/rntuple_matrix/controlled/README.md)
 
-## Verified compatibility scope
+## Archived compatibility evidence
+
+The reports below describe the revisions they tested. They predate later
+changes to the readers, writers and codec features. See the [developer
+notes](../development.md#independent-root-checks) to replay the current corpus.
 
 The producer and independent readback use ROOT 6.40.04. Routine Rust tests
 exercise the original ROOT bytes with ROOT absent at runtime. Per-fixture
@@ -54,11 +82,10 @@ and nested or streamed attribute payloads. See the detailed
 
 ## Compiler and dependency scope
 
-The runtime checks use Rust 1.88.0 and 1.100.1, the minimum and the current
-stable release on December 9, 2026. The runtime source and dependency locks
-match the earlier qualification. Its compiler search, bundled codec linkage,
-and fresh external consumer checks apply to this source. [Compiler qualification](rntuple-linux-qualification.md)
-[Rust release history](https://blog.rust-lang.org/releases/)
+The archived matrix used Rust 1.88.0 and 1.100.1. The
+[compiler qualification](rntuple-linux-qualification.md) records the compiler
+search and checks of bundled codec linkage. The [current matrix](../../tests/fixtures/codec_profiles/README.md)
+also covers the optional libdeflate backend.
 
 | Toolchain | Repository codec combinations passed | External consumer configurations passed |
 | --- | ---: | ---: |

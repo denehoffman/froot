@@ -304,7 +304,9 @@ is promised.
 
 ## Acceptance and sequencing
 
-Use the existing correctness/resource and calibrated-performance gate process.
+Apply the [release contract](acceptance-gates.md#release-contract) to RNTuple
+as well as TTree. Controlled performance calibration remains part of the full
+milestone and is deferred for 0.1.0.
 Commit small diagnostic fixtures with pinned generator/dictionary sources,
 observed schemas/representations/versions, expected values, and hashes; generate
 large workloads on demand. Routine Rust checks remain ROOT-free. ROOT producer

@@ -138,11 +138,10 @@ explicitly. Runtime worker/cache/in-flight settings remain bounded by admission.
 No worker feature or extra scheduling dependency is required solely to make the
 initial synchronous path work. No spill-to-disk or automatic limit growth is added.
 
-The eight-GB automatic ceiling is a chosen user policy, not a calibrated optimal
-working set. Batch, decoded-byte, and basket targets still need measured defaults
-before release. Explicit compression/target options remain separate from compiled
-codec availability. Do not invent numerical throughput thresholds or tuning
-values here; use the agreed calibration process.
+The eight-GB automatic ceiling is a user policy. The 0.1.0 defaults for
+batches, decoded bytes and baskets carry no calibrated performance guarantee.
+Explicit compression and target options remain separate from compiled codec
+availability. See the [release contract](acceptance-gates.md#release-contract).
 
 ## Compiler discovery and verification matrix
 
@@ -172,7 +171,7 @@ current stable; retain the pinned shell for reproducible development/oracle work
 | Native build profile | Selected bundled libzstd/liblzma versions/features/linking and prerequisites; graph/license and workspace qualification |
 | Full interoperability | Complete default profile against pinned ROOT 6.40.04, existing correctness/resource/failure gates, and additional uproot checks where supported |
 | Local storage/default configuration | Actual positional I/O, no-clobber races, sync/publication failures, automatic-limit detection/formula/failure, explicit overrides, retained ownership and pressure |
-| Performance release gate | Previously agreed measured workloads, approved limits, and fixed regression reference; no invented numeric targets |
+| Controlled performance calibration | Deferred for 0.1.0. The full milestones still require measured workloads, approved limits and a fixed regression reference. |
 
 Routine Cargo verification does not require CERN ROOT. Native codec build tools
 may still be required by enabled features. Pinned-ROOT interoperability is a

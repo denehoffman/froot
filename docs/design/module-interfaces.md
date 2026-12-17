@@ -280,7 +280,8 @@ The subsequent RNTuple implementation uses its own engine. First make the
 behavior correct and interoperable; pursue performance alongside it with
 measured evidence and accounted ownership; add macros/conveniences after the
 manual interfaces work. A placeholder module or compiled feature is not a
-compatibility claim, and numerical calibration remains required before release.
+compatibility claim. The [release contract](acceptance-gates.md#release-contract)
+defers controlled performance calibration for 0.1.0.
 
 ## Remaining pre-implementation decision
 

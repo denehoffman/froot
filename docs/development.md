@@ -113,6 +113,29 @@ cargo doc --no-deps --open
 specialist reference. Examples marked `ignore` illustrate partial
 workflows that depend on surrounding setup.
 
+## Check the release archive
+
+From a clean checkout, build the package and run its tests from the
+extracted source. The extra test run catches missing inputs that are
+available only in a checkout. For 0.1.0 with Cargo's default target
+directory, run the following commands.
+
+```sh
+cargo package --locked --list
+cargo package --locked
+cargo test --locked --manifest-path target/package/froot-0.1.0/Cargo.toml
+```
+
+The manifest includes the guide chapters used by doctests, the example and
+benchmark sources, the test fixtures and their provenance notes. Use a
+full checkout for fixture generators, design documents, research reports
+and benchmark measurements. Keep shared Rust fixtures outside nested
+Cargo packages. Cargo leaves those packages out of the archive.
+
+The [release contract](design/acceptance-gates.md#release-contract) defers
+controlled performance calibration for 0.1.0. The correctness, independent
+readback and resource checks still apply.
+
 ## Platform checks
 
 [Portable tests](../.github/workflows/portable-tests.yml) run on native

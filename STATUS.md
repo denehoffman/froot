@@ -7,8 +7,9 @@ Updated December 2026.
 - **TTree and RNTuple iteration.** Open a local ROOT file with `froot::open` and
   get a dataset by name. Iterate over rows, selected branches or fields, or
   batches. A single typed branch or field can yield individual values or
-  slices. The common API accepts ordinary Rust strings and uses default I/O
-  options. [Iteration guide](docs/book/guide/iteration.md)
+  slices. TTree lazy rows read values on demand. Grouped views can flatten
+  counted arrays and follow indices into other collections. The common API
+  accepts ordinary Rust strings and uses default I/O options. [Iteration guide](docs/book/guide/iteration.md)
 - **Schema-based skimming.** Pass the source schema to `create_tree` or
   `create_rntuple`, apply cuts in a Rust loop, and append accepted rows.
   A TTree can mix primitive leaves, counted arrays, and unsplit physics
@@ -132,11 +133,11 @@ compression settings and a labeled histogram.
 [Codec checks](tests/fixtures/codec_profiles/README.md#writer-readback)
 
 The [portable test workflow](.github/workflows/portable-tests.yml) covers
-64-bit x86 and Arm on Linux, macOS and Windows. Linux x86-64 passed native
-tests with all codecs and with codecs disabled. Cross-builds for Windows
-x86-64 GNU and Apple Silicon compiled the bundled C libraries and linked
-the Rust tests with all codecs enabled. Native results for the other five
-targets remain pending. Windows CI uses MSVC.
+64-bit x86 and Arm on Linux, macOS and Windows. Both Linux jobs passed
+[at 5880d6e](https://github.com/denehoffman/froot/actions/runs/49929412758).
+Both macOS and both Windows jobs stopped at the same assertion comparing
+two spellings of a temporary directory path. The test now canonicalizes
+both paths. Native verification of the fix is pending.
 
 ## Remaining work
 
@@ -148,8 +149,8 @@ targets remain pending. Windows CI uses MSVC.
   different native packages with the same Cargo `links` value. The
   combined build works with froot features `zlib,lz4,zstd`. A build with froot
   XZ enabled needs one native provider or a coordinated oxyroot removal.
-  Native cross-platform qualification and controlled performance calibration
-  remain open.
+- **Track performance separately.** Controlled TTree and RNTuple calibration
+  is deferred for 0.1.0. The full qualification milestones remain open.
   [Release qualification](docs/research/release-qualification.md)
 
 Wider C++ ROOT parity requires more historical class layouts, custom C++

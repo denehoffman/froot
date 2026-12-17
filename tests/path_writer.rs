@@ -1832,7 +1832,9 @@ fn drop_and_abort_preserve_the_target_and_clean_only_owned_staging() {
         .unwrap()
         .abort()
         .unwrap();
-    let staging = retained.staging_path.unwrap();
+    // The platform may expose the same temporary directory through an alias.
+    let staging = fs::canonicalize(retained.staging_path.unwrap()).unwrap();
+    let target = fs::canonicalize(target).unwrap();
     assert_eq!(staging.parent(), target.parent());
     assert_ne!(staging, target);
     assert!(fs::metadata(staging).unwrap().is_file());

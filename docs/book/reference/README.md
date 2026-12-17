@@ -21,6 +21,12 @@ decoder. A supported projection can skip unrelated fields when it can
 interpret all of its required storage. Writers produce the selected target
 schema and encoding.
 
+For 0.1, use a new output file. There is no in-place update API or built-in
+remote transport. froot can interpret supported stored layouts and use
+registered Rust codecs. It cannot execute a C++ streamer. The RNTuple
+reader targets [embedded epoch-1 data](rntuple.md). Bare files, epoch 0
+and reduced-precision fields are outside that scope.
+
 froot accepts container headers for 3.05.05, 4.00.00 through 4.04.02,
 5.10.00 through 5.34.38 and 6.00.00 through 6.40.04. Each key, basket and
 class layout still needs a supported decoder. The reader recognizes `TTree`
@@ -48,9 +54,10 @@ The default `Float16_t` and `Double32_t` leaf encodings read
 as `f32` and `f64`. Range-qualified encodings need a separate decoder.
 Skims of these leaves and `TLeafG` use ordinary primitive output types.
 
+## Further reading in the source checkout
+
 - The [class inventory](../../research/root-models.md) compares the explicit
   ROOT models in uproot, UnROOT.jl and groot with froot's coverage.
-
 - [Historical ROOT fixtures](../../../tests/fixtures/ttree_legacy/README.md)
   show which releases produced the test files and how to check the skims.
 - [Release qualification](../../research/release-qualification.md) records

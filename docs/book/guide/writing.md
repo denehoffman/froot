@@ -6,8 +6,8 @@ you call `finish()`. By default, an existing file is left untouched.
 ## Keep selected TTree entries
 
 A skim keeps the entries that pass your cuts. Pass the input schema to
-`create_tree` once, then append whole rows. Here `rows()` decodes the whole tree.
-The cut uses `y`, and accepted events keep every branch.
+`create_tree` once, then append whole rows. With `lazy_rows()`, the cut requests
+only `y`. Appending an accepted row reads the rest of its branches.
 
 ```rust
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,7 +17,7 @@ let input = froot::open(input_path)?;
 let source = input.tree("events")?;
 let mut output = froot::create(&output_path)?;
 let mut skim = output.create_tree("events", source.schema())?;
-for row in source.rows()? {
+for row in source.lazy_rows()? {
     let row = row?;
     if row.get::<f64>("y")? > 1024.0 {
         skim.append(&row)?;

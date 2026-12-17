@@ -3,6 +3,34 @@ name = "froot"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
+description = "Read and write CERN ROOT files, TTrees, RNTuples, and histograms in Rust"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/denehoffman/froot"
+readme = "README.md"
+keywords = ["cern", "root", "physics", "ttree", "rntuple"]
+categories = ["science", "parser-implementations"]
+# Ship the runnable examples, tests and their inputs. Keep producer tools,
+# machine-specific measurements and internal research in the checkout.
+include = [
+    "/build.rs",
+    "/src/",
+    "/LICENSE-*",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/docs/book/",
+    "/docs/development.md",
+    "/examples/*.rs",
+    "/benchmarks/scan/*.rs",
+    "/benchmarks/write/*.rs",
+    "/tests/**/*.rs",
+    "!/tests/fixtures/**/make_*.rs",
+    "/tests/fixtures/**/README.md",
+    "/tests/fixtures/**/*.root",
+    "/tests/fixtures/**/*.bin",
+    "/tests/fixtures/**/*.layout",
+    "/tests/fixtures/**/*.pages",
+    "/tests/fixtures/**/*.tsv",
+]
 
 [features]
 default = ["zlib", "libdeflate", "lz4", "zstd", "lzma"]

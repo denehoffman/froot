@@ -19,15 +19,23 @@ and `froot::TTree` also work.
 
 ## Installation
 
-Build with Rust 1.88 or later. The full test matrix runs on
-`x86_64-unknown-linux-gnu`. Use a Cargo path dependency for a local
-checkout or a Git dependency if your Cargo environment has access to the
-repository.
+Build with Rust 1.88 or later. For the 0.1 release, add this dependency
+to `Cargo.toml`.
+
+```toml
+[dependencies]
+froot = "0.1"
+```
+
+To try the code before publication or test a local change, use a path
+dependency. Adjust the path to point to your checkout.
 
 ```toml
 [dependencies]
 froot = { path = "../froot" }
 ```
+
+If you have repository access, you can also use a Git dependency.
 
 ```toml
 [dependencies]

@@ -37,6 +37,13 @@ jobs:
           rustc -vV
       - name: Test the default codec profile
         run: cargo test --locked
+      - name: Test the packaged crate
+        if: matrix.host == 'x86_64-unknown-linux-gnu'
+        run: |
+          cargo package --locked
+          # Exercise temporary-directory aliases on Linux as well as macOS and Windows.
+          ln -s "$RUNNER_TEMP" target/test-tmp
+          TMPDIR="$PWD/target/test-tmp" cargo test --locked --manifest-path target/package/froot-*/Cargo.toml
       - name: Test the uncompressed profile
         run: cargo test --locked --no-default-features
       - name: Test writers with pure Rust codecs

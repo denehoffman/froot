@@ -16,11 +16,15 @@ gates. Every admitted feature needs compatibility-corpus evidence, including its
 errors and actual stored representations. A froot-only round trip is insufficient
 independent evidence.
 
-Performance is also a release gate, using limits established from measurements.
-Before declaring milestone one complete, calibrate representative workloads on
-a controlled machine, review the evidence, and approve per-profile throughput
-and memory limits. This decision settles that process; it does not invent an
-absolute MB/s target or universal regression percentage without data.
+For **0.1.0**, controlled performance calibration is deferred. The release
+makes no throughput or peak-RSS guarantees. Memory admission and failure
+behavior remain part of the correctness checks above. Local benchmarks
+can guide optimization without establishing release thresholds.
+
+The full TTree and RNTuple performance milestones remain open. To complete
+them, calibrate representative workloads on a controlled machine, review
+the evidence and approve per-profile throughput and memory limits.
+[Calibration status and outstanding work](../research/release-qualification.md#performance-status)
 
 Later regressions are checked against a fixed, approved froot reference as well
 as the approved release limits. Comparing only against the previous commit can
@@ -122,7 +126,8 @@ independent writer readback.
 | --- | --- |
 | Routine Rust checks | Fast ROOT-free checks against committed fixtures, mappings, lifecycle errors, accounting, and bounded generated/mutated inputs |
 | Changes affecting I/O behavior | Mandatory pinned-ROOT interoperability covering affected read/write/schema/metadata behavior, alongside routine checks |
-| Release candidate | Full admitted corpus, independent finalized-output readback, resource/failure contracts, and approved controlled-machine performance profiles |
+| 0.1.0 release candidate | Full admitted corpus, independent finalized-output readback and resource and failure contracts |
+| Full TTree and RNTuple qualification | Release candidate checks plus approved controlled-machine performance profiles |
 | Shared-runner performance | Informative timings and diagnostics; noisy runner timing alone is not a release pass/fail condition |
 
 Build-system details and CI jobs follow implementation. These tiers are required
@@ -245,9 +250,7 @@ tests ergonomic contracts, not performance claims. RNTuple adds format-specific
 corpus and workload profiles under its later milestone. Broader platform/build
 packaging choices follow the module/release design.
 
-Implementation and numeric calibration remain required future work; this
-decision establishes their acceptance process. Generic measurement rules do
-not require new domain glossary terms or an ADR.
+The measurement rules apply when controlled calibration resumes.
 
 ## Related decisions
 
