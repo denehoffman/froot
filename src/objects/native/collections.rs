@@ -507,17 +507,40 @@ macro_rules! collection {
 
 macro_rules! list {
     ($ty:ident) => {
-        collection!(/// An ordered sequence of object pointers and per-link options.
-                    $ty, List);
+        collection!(
+            /// An ordered sequence of object pointers and per-link options.
+            $ty,
+            List
+        );
         impl $ty {
-            pub fn new(name: impl AsRef<[u8]>, values: impl IntoIterator<Item = CollectionValue>) -> Self {
+            pub fn new(
+                name: impl AsRef<[u8]>,
+                values: impl IntoIterator<Item = CollectionValue>,
+            ) -> Self {
                 Self::with_options(name, values.into_iter().map(|v| (v, TString::new([]))))
             }
-            pub fn with_options(name: impl AsRef<[u8]>, values: impl IntoIterator<Item = (CollectionValue, TString)>) -> Self {
-                Self(Collection::new(name, 0, values.into_iter().map(|(v, o)| Link::new(Some(v), Some(o))).collect()))
+            pub fn with_options(
+                name: impl AsRef<[u8]>,
+                values: impl IntoIterator<Item = (CollectionValue, TString)>,
+            ) -> Self {
+                Self(Collection::new(
+                    name,
+                    0,
+                    values
+                        .into_iter()
+                        .map(|(v, o)| Link::new(Some(v), Some(o)))
+                        .collect(),
+                ))
             }
-            pub fn entries(&self) -> impl ExactSizeIterator<Item = (Option<&CollectionValue>, &[u8])> {
-                (0..self.len()).map(|i| (self.0.value(i), self.0.link(i).option.as_ref().unwrap().as_bytes()))
+            pub fn entries(
+                &self,
+            ) -> impl ExactSizeIterator<Item = (Option<&CollectionValue>, &[u8])> {
+                (0..self.len()).map(|i| {
+                    (
+                        self.0.value(i),
+                        self.0.link(i).option.as_ref().unwrap().as_bytes(),
+                    )
+                })
             }
         }
     };
@@ -525,8 +548,11 @@ macro_rules! list {
 list!(TList);
 list!(THashList);
 
-collection!(/// ROOT hash-table elements in their serialized order.
-            THashTable, Table);
+collection!(
+    /// ROOT hash-table elements in their serialized order.
+    THashTable,
+    Table
+);
 impl THashTable {
     pub fn new(name: impl AsRef<[u8]>, values: impl IntoIterator<Item = CollectionValue>) -> Self {
         Self(Collection::new(
@@ -543,8 +569,11 @@ impl THashTable {
     }
 }
 
-collection!(/// An indexed array of nullable pointers.
-            TObjArray, Array);
+collection!(
+    /// An indexed array of nullable pointers.
+    TObjArray,
+    Array
+);
 impl TObjArray {
     pub fn new(
         name: impl AsRef<[u8]>,
@@ -570,8 +599,11 @@ impl TObjArray {
     }
 }
 
-collection!(/// ROOT key/value pointers in serialization order.
-            TMap, Map);
+collection!(
+    /// ROOT key/value pointers in serialization order.
+    TMap,
+    Map
+);
 impl TMap {
     pub fn new(
         name: impl AsRef<[u8]>,

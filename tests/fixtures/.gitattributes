@@ -1,0 +1,4 @@
+# Preserve the bytes of the generated mutation traces and layout inventories.
+*.tsv text eol=lf
+*.layout text eol=lf
+*.pages text eol=lf
