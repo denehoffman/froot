@@ -438,8 +438,8 @@
     },
     "matrix-zlib": {
       "file": {
-        "size": 5787,
-        "sha256": "699b8d8b0743fdd6842893694b7ea9989cde6add5620b2762908293f67ffe44c"
+        "size": 5707,
+        "sha256": "90df7f605668e51c1af2c75ab7990fdda75e1236f0e2cf0f83a174239219da32"
       },
       "branches": {
         "matrix": {
@@ -459,7 +459,7 @@
           "baskets": [
             {
               "seek": 216,
-              "stored": 185,
+              "stored": 187,
               "first": 0,
               "stop": 8,
               "entry_bytes": 24,
@@ -467,8 +467,8 @@
               "payload_sha256": "1e67dea3e74a54448c126cc3f5daed854b178b41223191749f2b6a3e8812e9cd"
             },
             {
-              "seek": 401,
-              "stored": 188,
+              "seek": 403,
+              "stored": 189,
               "first": 8,
               "stop": 16,
               "entry_bytes": 24,
@@ -476,7 +476,7 @@
               "payload_sha256": "4faa612391483db4c929a9d064100e2bb1d8f9b48335c5c77f124760dfaffdfb"
             },
             {
-              "seek": 589,
+              "seek": 592,
               "stored": 187,
               "first": 16,
               "stop": 24,
@@ -485,8 +485,8 @@
               "payload_sha256": "cd8fece553c6c29e4902357e2a1b598512afc65972b3abeeb6ccb9acc525333c"
             },
             {
-              "seek": 776,
-              "stored": 187,
+              "seek": 779,
+              "stored": 188,
               "first": 24,
               "stop": 32,
               "entry_bytes": 24,
@@ -494,7 +494,7 @@
               "payload_sha256": "58c3948cc07d5585d56ea2780a9836da81722c82e27f15759361897eaee9e4f5"
             },
             {
-              "seek": 963,
+              "seek": 967,
               "stored": 178,
               "first": 32,
               "stop": 39,
@@ -514,8 +514,8 @@
     },
     "single-zlib": {
       "file": {
-        "size": 5262,
-        "sha256": "ff3851dab6aa8f647ffe7630acf3b4737f2266c5654913a5f8995873a36c8f28"
+        "size": 5176,
+        "sha256": "24f6efcf1924c1beb9c692b00642aab919bbb722a0d14846f3c3e6f17ce92ecc"
       },
       "branches": {
         "single": {
@@ -590,8 +590,8 @@
     },
     "packet-zlib": {
       "file": {
-        "size": 5974,
-        "sha256": "e978dc72ca979baceecd715e87fb1b21c42de1e67a22285d2606f66afa526afe"
+        "size": 5899,
+        "sha256": "5fdeb26f266b6a6f08d5bc1e385647c681f64e0ace939d0982d965a8af961cad"
       },
       "branches": {
         "packet": {
@@ -631,7 +631,7 @@
           "baskets": [
             {
               "seek": 216,
-              "stored": 186,
+              "stored": 187,
               "first": 0,
               "stop": 8,
               "entry_bytes": 20,
@@ -639,8 +639,8 @@
               "payload_sha256": "d0a4704023545e366a7603de3e1b2c058455a4d58c5ac380ff5cbc6e0f16ce2b"
             },
             {
-              "seek": 402,
-              "stored": 193,
+              "seek": 403,
+              "stored": 194,
               "first": 8,
               "stop": 16,
               "entry_bytes": 20,
@@ -648,8 +648,8 @@
               "payload_sha256": "1345140aa3c87fc9bd309c979c4b04fb5794e4c32c3cd3fde73a4d571afdad69"
             },
             {
-              "seek": 595,
-              "stored": 191,
+              "seek": 597,
+              "stored": 193,
               "first": 16,
               "stop": 24,
               "entry_bytes": 20,
@@ -657,7 +657,7 @@
               "payload_sha256": "a7eba9ae78dce5a71f21681266bcc39a210e1bb083d84cdfac5f685a2c5ec8c3"
             },
             {
-              "seek": 786,
+              "seek": 790,
               "stored": 186,
               "first": 24,
               "stop": 32,
@@ -666,7 +666,7 @@
               "payload_sha256": "14c47e7c22399699c7cdb0de3e58bdb4b0df488e4fa39fe9d76415c9c28e198f"
             },
             {
-              "seek": 972,
+              "seek": 976,
               "stored": 175,
               "first": 32,
               "stop": 39,

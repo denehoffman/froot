@@ -147,7 +147,7 @@ fn invalid_memberwise_extent_and_nested_version_report_the_actual_wire_context()
     // Mutations address the count and second embedded TVector3 in manifest.json.
     for (offset, replacement, slot, class, transport, version) in [
         (
-            451,
+            333,
             &(-4i32).to_be_bytes()[..],
             None,
             &b"TClonesArray"[..],
@@ -155,7 +155,7 @@ fn invalid_memberwise_extent_and_nested_version_report_the_actual_wire_context()
             None,
         ),
         (
-            543,
+            425,
             &[0, 2][..],
             Some(1),
             &b"TVector3"[..],
@@ -192,7 +192,7 @@ fn invalid_memberwise_extent_and_nested_version_report_the_actual_wire_context()
 fn a_later_event_cannot_change_the_frozen_collection_transport() {
     let mut bytes = EVENTS.to_vec();
     // Clear the bypass bit in event six, at the offset in manifest.json.
-    bytes[3198] &= !0x10;
+    bytes[3080] &= !0x10;
     let file = RootFile::from_source(
         MemorySource::new(bytes),
         ReadOptions::with_budget(800_000).unwrap(),

@@ -58,7 +58,7 @@ def main(mode):
             executable = dictionary(version, build)
             executables[version] = executable
             if mode == "--generate":
-                command([executable, "generate", fixture, "both"], build)
+                command([executable, "generate", fixture.name, "both"], directory)
             checksums[str(version)] = int(command([executable, "verify", fixture, "both"], build))
         for target in versions:
             source = 3 - target

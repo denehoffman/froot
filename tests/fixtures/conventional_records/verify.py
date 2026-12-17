@@ -48,8 +48,8 @@ def main(mode):
         command(["c++", *shlex.split(config("--cflags")), directory / "producer.cxx",
                  dictionary, "-o", executable, *shlex.split(config("--libs"))], build)
         if mode in ("--generate", "--producer-only"):
-            command([executable, "generate", fixture, "both"], build)
-            command([executable, "generate", measurements, "measurements"], build)
+            command([executable, "generate", fixture.name, "both"], directory)
+            command([executable, "generate", measurements.name, "measurements"], directory)
         layout = command([executable, "verify", measurements, "measurements"], build)
         declarations = command([executable, "verify", fixture, "both"], build)
         if mode == "--producer-only":

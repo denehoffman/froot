@@ -126,7 +126,7 @@ def main(mode):
         subprocess.run(["c++", *shlex.split(config("--cflags")), DIRECTORY / "producer.cxx",
                         "-o", executable, *shlex.split(config("--libs"))], check=True)
         if mode == "--generate":
-            subprocess.run([executable, "generate", FIXTURE], check=True)
+            subprocess.run([executable, "generate", FIXTURE.name], cwd=DIRECTORY, check=True)
         producer = inspect(executable, FIXTURE)
         assert list(producer["branches"]) == ["std", "root", "leaf"]
         assert list(producer["keys"]) == ["stdValue", "rootValue"]

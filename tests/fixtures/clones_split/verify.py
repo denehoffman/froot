@@ -75,7 +75,7 @@ def main(mode):
         command(["c++", *shlex.split(config("--cflags")), directory / "producer.cxx",
                  "-o", producer, *shlex.split(config("--libs")), "-lPhysics"])
         if mode == "--generate":
-            command([producer, "generate", fixture])
+            subprocess.run([producer, "generate", fixture.name], cwd=directory, check=True)
         layout = command([producer, "verify", fixture]).splitlines()
     result = {
         "root_version": config("--version"),

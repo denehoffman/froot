@@ -6,13 +6,13 @@
   "producer_files": [
     {
       "path": "version-1.root",
-      "size": 17839,
-      "sha256": "c233050e67dfe84538b449571e3ff02c8d9197e2bae18409a7c00e30c6bb8669"
+      "size": 17607,
+      "sha256": "389bc00f7b6394fadb60d7bc5532dc2300d2a38b53069502438c608a024e461b"
     },
     {
       "path": "version-2.root",
-      "size": 17839,
-      "sha256": "806cfc912c903b4855508be4eb3bb99022445a55ce72f568631e31ed136c6f05"
+      "size": 17607,
+      "sha256": "99cc698d34d6f2f24952b9c3e1ba5e2e51fc46f808a14152020f6847a960ddb4"
     }
   ],
   "checksums": {

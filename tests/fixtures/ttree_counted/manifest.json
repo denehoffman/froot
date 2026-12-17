@@ -404,8 +404,8 @@
       }
     },
     "zlib": {
-      "size": 7345,
-      "sha256": "15c0be9896f1aa4a5d86dce96c2d1f6231e2d545f2b8233aec50daf7b3251c0f",
+      "size": 7265,
+      "sha256": "c3309eb4bc3b2134bed280f4b86e7355ba2bdf5dc0d35fcbae6097aaf9350998",
       "branches": {
         "n": {
           "branch_title": "n/I",
@@ -418,7 +418,7 @@
           "counter": null,
           "baskets": [
             {
-              "seek": 361,
+              "seek": 354,
               "stored": 90,
               "first": 0,
               "stop": 5,
@@ -427,7 +427,7 @@
               "payload_sha256": "38357dffe3b68d7fdb8e6870d5ef603ee6ba570e60ad40d163b0c053cbf073e0"
             },
             {
-              "seek": 451,
+              "seek": 444,
               "stored": 74,
               "first": 5,
               "stop": 6,
@@ -436,7 +436,7 @@
               "payload_sha256": "1561ade0621c5acf44b780521f95a1e0b19b4e5032945b860c4032fc28a3a23b"
             },
             {
-              "seek": 985,
+              "seek": 978,
               "stored": 90,
               "first": 6,
               "stop": 11,
@@ -445,7 +445,7 @@
               "payload_sha256": "fb2c4e4eb41b5f1afac4322c4d0fbaea5487845a7a383604dd0d12bef5eff921"
             },
             {
-              "seek": 1418,
+              "seek": 1414,
               "stored": 90,
               "first": 11,
               "stop": 16,
@@ -454,7 +454,7 @@
               "payload_sha256": "de90ba72d09a08616dfd0e9c22b30052d312755c25716504f2fd47eb76c4d971"
             },
             {
-              "seek": 1824,
+              "seek": 1821,
               "stored": 90,
               "first": 16,
               "stop": 21,
@@ -484,7 +484,7 @@
           "counter": "n",
           "baskets": [
             {
-              "seek": 525,
+              "seek": 518,
               "stored": 145,
               "first": 0,
               "stop": 6,
@@ -493,8 +493,8 @@
               "payload_sha256": "a1db7281ac2017df995a2df00e1a3c352c85f850daf9fa0bbba536db7db31121"
             },
             {
-              "seek": 1075,
-              "stored": 157,
+              "seek": 1068,
+              "stored": 158,
               "first": 6,
               "stop": 13,
               "entry_size": 8,
@@ -502,7 +502,7 @@
               "payload_sha256": "7e64863a484aef176fce068ab418a3f1ee739b359744c055cb05ac99669a4780"
             },
             {
-              "seek": 1661,
+              "seek": 1658,
               "stored": 163,
               "first": 13,
               "stop": 20,
@@ -512,7 +512,7 @@
             },
             {
               "seek": 2172,
-              "stored": 135,
+              "stored": 136,
               "first": 20,
               "stop": 23,
               "entry_size": 4,
@@ -533,7 +533,7 @@
           "baskets": [
             {
               "seek": 216,
-              "stored": 145,
+              "stored": 138,
               "first": 0,
               "stop": 4,
               "entry_size": 5,
@@ -541,8 +541,8 @@
               "payload_sha256": "3e7c13821529de0a2a985a962c766b387fe5ff44a257b09ae332c6944b4400de"
             },
             {
-              "seek": 670,
-              "stored": 159,
+              "seek": 663,
+              "stored": 158,
               "first": 4,
               "stop": 6,
               "entry_size": 3,
@@ -550,8 +550,8 @@
               "payload_sha256": "b8dbb2830ed2ce5e33ea04fa1dbaddebcc219ba60ca594156dde8d8214bab5d6"
             },
             {
-              "seek": 829,
-              "stored": 156,
+              "seek": 821,
+              "stored": 157,
               "first": 6,
               "stop": 10,
               "entry_size": 5,
@@ -559,8 +559,8 @@
               "payload_sha256": "e0c69ae6dc70d5121f81b4e88c5c77c85cd4a54205fc7a74ae231c7c08218e1e"
             },
             {
-              "seek": 1232,
-              "stored": 186,
+              "seek": 1226,
+              "stored": 188,
               "first": 10,
               "stop": 14,
               "entry_size": 5,
@@ -568,8 +568,8 @@
               "payload_sha256": "6ee50e50f85823c439b775d679f60135b56207d8aeca2495a0efcc1b4ee3569a"
             },
             {
-              "seek": 1508,
-              "stored": 153,
+              "seek": 1504,
+              "stored": 154,
               "first": 14,
               "stop": 18,
               "entry_size": 5,
@@ -577,8 +577,8 @@
               "payload_sha256": "ed6b7afba652c9d2e51dea6a4e84698a7af3744ffe082bbd315b6fdfd4a27fec"
             },
             {
-              "seek": 1914,
-              "stored": 180,
+              "seek": 1911,
+              "stored": 183,
               "first": 18,
               "stop": 22,
               "entry_size": 5,
@@ -586,7 +586,7 @@
               "payload_sha256": "a87109384a66b42194c1b2c603bacd25477d895ce663d669fe336edfa739e277"
             },
             {
-              "seek": 2307,
+              "seek": 2308,
               "stored": 102,
               "first": 22,
               "stop": 23,

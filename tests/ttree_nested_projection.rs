@@ -121,7 +121,7 @@ fn split_records_fetch_only_the_selected_physical_members() {
     use std::cell::{Cell, RefCell};
 
     // ROOT reports these baskets for the two selected members over entries 2..6.
-    const BASKETS: [(u64, usize); 4] = [(328, 101), (754, 101), (1857, 101), (2283, 101)];
+    const BASKETS: [(u64, usize); 4] = [(218, 101), (644, 101), (1747, 101), (2173, 101)];
     const INPUT: &[u8] = include_bytes!("fixtures/physics_split/events.root");
     struct Source<'a> {
         gated: &'a Cell<bool>,
@@ -642,7 +642,7 @@ fn combines_members_with_an_ordinary_field_under_one_checked_schema() {
 fn rejects_a_required_enclosing_transport_change_before_publishing() {
     let mut bytes = include_bytes!("fixtures/clones_memberwise/events.root").to_vec();
     // The manifest locates the bypass bit in entry six of this fixture.
-    bytes[3198] &= !0x10;
+    bytes[3080] &= !0x10;
     let file = open(&bytes);
     let keys = file.key_catalog();
     let tree = file

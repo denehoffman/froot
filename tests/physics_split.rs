@@ -144,7 +144,7 @@ fn selected_split_member_reads_only_its_root_reported_baskets() {
     }
     // ROOT reports these seek positions and physical lengths for p4.fP.fX.
     // See tests/fixtures/physics_split/manifest.json.
-    const BASKETS: [(u64, usize); 3] = [(754, 101), (2283, 101), (3812, 101)];
+    const BASKETS: [(u64, usize); 3] = [(644, 101), (2173, 101), (3702, 101)];
     impl ByteSource for Source<'_> {
         fn len(&self) -> u64 {
             self.bytes.len()
@@ -240,7 +240,7 @@ fn ordinary_scalar_preparation_can_skip_an_unsupported_streamer_inventory() {
 fn unsupported_split_status_keeps_previous_batches_and_other_selections_usable() {
     let mut bytes = EVENTS.to_vec();
     // The manifest identifies the second p4.TObject.fBits basket, starting at entry 3.
-    let seek = 1958usize;
+    let seek = 1848usize;
     let key_bytes = u16::from_be_bytes(bytes[seek + 14..seek + 16].try_into().unwrap()) as usize;
     bytes[seek + key_bytes + 3] |= 16;
     let file = RootFile::from_source(

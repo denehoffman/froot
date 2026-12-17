@@ -96,8 +96,8 @@
       "attribute_rows": 10,
       "artifacts": {
         "root": {
-          "bytes": 29493,
-          "sha256": "987f588792047ab2ed7bddf04e74b79c279a96719b92e72500a6797a0324438e"
+          "bytes": 29370,
+          "sha256": "70977ce15cbb39f64ab0455d6fb1f218bc977a06e9bed200bd8bff67b9d4e71d"
         },
         "txt": {
           "bytes": 2361,
@@ -128,8 +128,8 @@
       "attribute_rows": 5,
       "artifacts": {
         "root": {
-          "bytes": 25266,
-          "sha256": "025d3051ba994080695f3732d531dc4b84d9d8659d70d62351ea4d928bfca91b"
+          "bytes": 25240,
+          "sha256": "fb4cf51cdfd2d07355480da051768feb6873db5b3063fa55c45f5239d44e4db5"
         },
         "txt": {
           "bytes": 1387,

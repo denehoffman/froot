@@ -95,7 +95,7 @@ def main(mode):
         subprocess.run(["c++", *shlex.split(config("--cflags")), directory / "producer.cxx",
                         "-o", exe, *shlex.split(config("--libs")), "-lPhysics"], check=True)
         if mode == "--generate":
-            subprocess.run([exe, "generate", fixture], cwd=build, check=True)
+            subprocess.run([exe, "generate", fixture.name], cwd=directory, check=True)
         subprocess.run([exe, "verify", fixture], cwd=build, check=True)
         inventory = (build / "inventory.txt").read_text().splitlines()
     keys, entries = inspect(fixture.read_bytes(), inventory)

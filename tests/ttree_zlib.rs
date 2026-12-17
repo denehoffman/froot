@@ -365,10 +365,10 @@ mod enabled {
     fn corruption_in_a_later_basket_releases_unpublished_data() {
         // Method, stored size, decoded size, and final Adler byte from the pinned block inventory.
         for (at, replacement, failure_offset) in [
-            (535, Some(7), 533),
-            (538, Some(0xff), 533),
-            (540, Some(0xfe), 459),
-            (114506, None, 114466),
+            (431, Some(7), 429),
+            (434, Some(0xff), 429),
+            (436, Some(0xfe), 355),
+            (114402, None, 114362),
         ] {
             let mut bytes = EVENTS.to_vec();
             bytes[at] = replacement.unwrap_or(bytes[at] ^ 1);

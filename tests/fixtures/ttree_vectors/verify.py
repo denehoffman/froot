@@ -124,7 +124,7 @@ def main(mode):
         subprocess.run(["c++", *shlex.split(config("--cflags")), DIRECTORY / "producer.cxx",
                         dictionary, "-o", binary, *shlex.split(config("--libs"))], cwd=build, check=True)
         if mode == "--generate":
-            subprocess.run([binary, "generate", FIXTURE], check=True)
+            subprocess.run([binary, "generate", FIXTURE.name], cwd=DIRECTORY, check=True)
         producer = inspect(binary, FIXTURE, "all")
         assert len(producer["branches"]) == len(TYPES) * 2 and list(producer["objects"]) == TYPES
         subprocess.run(["cargo", "test", "--locked", "--offline", "--all-features", "--test", "ttree_vectors"],

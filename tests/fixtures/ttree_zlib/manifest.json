@@ -32,47 +32,47 @@
   "producer": {
     "fingerprint": {
       "file": "events.root",
-      "size": 123927,
-      "sha256": "65bed121ce1d41e1f958918095f25087650227d09fa02921dbe7f07c1e51bbbb"
+      "size": 123719,
+      "sha256": "73426d7c7870d2822623c5e81152945fa5cde51a5fd13d9d01bb6ffc32657907"
     },
     "trees": {
       "events": {
         "entries": 4194446,
-        "seek": 114507,
-        "extent": 378,
+        "seek": 114403,
+        "extent": 379,
         "key": 40,
         "decoded": 806,
         "blocks": [
           {
-            "offset": 114547,
-            "stored": 329,
+            "offset": 114443,
+            "stored": 330,
             "decoded": 806
           }
         ]
       },
       "records": {
         "entries": 800,
-        "seek": 117175,
-        "extent": 387,
+        "seek": 117072,
+        "extent": 386,
         "key": 41,
         "decoded": 810,
         "blocks": [
           {
-            "offset": 117216,
-            "stored": 337,
+            "offset": 117113,
+            "stored": 336,
             "decoded": 810
           }
         ]
       },
       "empty": {
         "entries": 0,
-        "seek": 117706,
+        "seek": 117602,
         "extent": 316,
         "key": 39,
         "decoded": 777,
         "blocks": [
           {
-            "offset": 117745,
+            "offset": 117641,
             "stored": 268,
             "decoded": 777
           }
@@ -80,13 +80,13 @@
       },
       "auxiliary": {
         "entries": 0,
-        "seek": 118022,
+        "seek": 117918,
         "extent": 403,
         "key": 43,
         "decoded": 890,
         "blocks": [
           {
-            "offset": 118065,
+            "offset": 117961,
             "stored": 351,
             "decoded": 890
           }
@@ -101,13 +101,13 @@
             128
           ],
           "data_bytes": 512,
-          "seek": 322,
+          "seek": 218,
           "extent": 137,
           "key": 74,
           "decoded": 512,
           "blocks": [
             {
-              "offset": 396,
+              "offset": 292,
               "stored": 54,
               "decoded": 512
             }
@@ -119,18 +119,18 @@
             4194446
           ],
           "data_bytes": 16777272,
-          "seek": 459,
+          "seek": 355,
           "extent": 114048,
           "key": 74,
           "decoded": 16777272,
           "blocks": [
             {
-              "offset": 533,
+              "offset": 429,
               "stored": 113915,
               "decoded": 16777215
             },
             {
-              "offset": 114457,
+              "offset": 114353,
               "stored": 41,
               "decoded": 57
             }
@@ -144,13 +144,13 @@
             800
           ],
           "data_bytes": 64000,
-          "seek": 114885,
+          "seek": 114782,
           "extent": 2290,
           "key": 72,
           "decoded": 67208,
           "blocks": [
             {
-              "offset": 114957,
+              "offset": 114854,
               "stored": 2209,
               "decoded": 67208
             }
@@ -185,13 +185,13 @@
       ]
     },
     "streamer": {
-      "seek": 118425,
+      "seek": 118321,
       "extent": 5051,
       "key": 64,
       "decoded": 15667,
       "blocks": [
         {
-          "offset": 118489,
+          "offset": 118385,
           "stored": 4978,
           "decoded": 15667
         }
@@ -199,7 +199,7 @@
     },
     "objects": {
       "p4": {
-        "seek": 117562,
+        "seek": 117458,
         "extent": 144,
         "key": 80,
         "decoded": 64,
@@ -469,9 +469,9 @@
     }
   },
   "mutations": {
-    "first_method": 535,
-    "first_stored_high_byte": 538,
-    "first_output_middle_byte": 540,
-    "second_adler_last_byte": 114506
+    "first_method": 431,
+    "first_stored_high_byte": 434,
+    "first_output_middle_byte": 436,
+    "second_adler_last_byte": 114402
   }
 }

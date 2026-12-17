@@ -124,13 +124,13 @@ fn selected_momentum_member_reads_only_its_baskets_and_the_count_dependency() {
 
     // Exact basket positions for entries 1..9 from the independent ROOT manifest.
     const BASKETS: &[(u64, usize)] = &[
-        (670, 112),
-        (3036, 96),
-        (4912, 104),
-        (1348, 170),
-        (2946, 90),
-        (3522, 90),
-        (4774, 138),
+        (562, 112),
+        (2928, 96),
+        (4804, 104),
+        (1240, 170),
+        (2838, 90),
+        (3414, 90),
+        (4666, 138),
     ];
     struct Source<'a> {
         gated: &'a Cell<bool>,
@@ -221,9 +221,9 @@ fn selected_momentum_member_reads_only_its_baskets_and_the_count_dependency() {
 fn failed_split_entries_release_unpublished_values_and_keep_earlier_batches() {
     // Count and second status value for entry 6, traced in the ROOT manifest.
     for (offset, replacement, kind, slot) in [
-        (4984, 3u32, ErrorKind::Malformed, None),
-        (4984, u32::MAX, ErrorKind::Malformed, None),
-        (5220, 0x210, ErrorKind::Unsupported, Some(1)),
+        (4876, 3u32, ErrorKind::Malformed, None),
+        (4876, u32::MAX, ErrorKind::Malformed, None),
+        (5112, 0x210, ErrorKind::Unsupported, Some(1)),
     ] {
         let mut bytes = EVENTS.to_vec();
         bytes[offset..offset + 4].copy_from_slice(&replacement.to_be_bytes());

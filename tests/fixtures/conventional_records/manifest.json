@@ -5,13 +5,13 @@
   "environment": "repository flake.lock",
   "producer_file": {
     "file": "records.root",
-    "size": 18339,
-    "sha256": "4f9825f7979553f83cd8a434bf2ac9ad047a88283134f40ac9ad1b97f70f9ef3"
+    "size": 18091,
+    "sha256": "be9a1474695f70d901a9ace576742020eeeb679c8b555185c394c91d0ce30485"
   },
   "measurements": {
     "file": "measurements.root",
-    "size": 19796,
-    "sha256": "0bf52d00caafd35af141368b99b01f87c846ee4d1f259851710efe9894edb7f1"
+    "size": 19540,
+    "sha256": "74779d330b5f6cfbeab0632eb6e2d2148181a87aa7cc53b07c2a812532b96f7f"
   },
   "declarations": [
     [

@@ -111,7 +111,7 @@ def main(mode):
         subprocess.run(["c++", *shlex.split(config("--cflags")), directory / "producer.cxx",
                         "-o", oracle, *shlex.split(config("--libs")), "-lPhysics"], check=True)
         if mode == "--generate":
-            subprocess.run([oracle, "generate", fixture], check=True)
+            subprocess.run([oracle, "generate", fixture.name], cwd=directory, check=True)
         source = inspect(oracle, fixture, "producer")
         parallel = build / "parallel"
         parallel.mkdir()
