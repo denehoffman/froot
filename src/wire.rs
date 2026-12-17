@@ -51,6 +51,14 @@ impl<'a> Wire<'a> {
         }
         Ok(())
     }
+    pub(crate) fn slice(mut self, span: std::ops::Range<usize>) -> Result<Self, Error> {
+        if span.start < self.at || span.start > span.end || span.end > self.end {
+            return Err(self.bad("invalid frame extent"));
+        }
+        self.at = span.start;
+        self.end = span.end;
+        Ok(self)
+    }
     pub fn take(&mut self, size: usize) -> Result<&'a [u8], Error> {
         let end = self
             .at

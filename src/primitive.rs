@@ -18,6 +18,21 @@ pub enum ScalarValue {
     F64(f64),
 }
 impl ScalarValue {
+    pub(crate) fn as_slice(&self) -> PrimitiveSlice<'_> {
+        match self {
+            Self::Bool(v) => PrimitiveSlice::Bool(std::slice::from_ref(v)),
+            Self::I8(v) => PrimitiveSlice::I8(std::slice::from_ref(v)),
+            Self::I16(v) => PrimitiveSlice::I16(std::slice::from_ref(v)),
+            Self::I32(v) => PrimitiveSlice::I32(std::slice::from_ref(v)),
+            Self::I64(v) => PrimitiveSlice::I64(std::slice::from_ref(v)),
+            Self::U8(v) => PrimitiveSlice::U8(std::slice::from_ref(v)),
+            Self::U16(v) => PrimitiveSlice::U16(std::slice::from_ref(v)),
+            Self::U32(v) => PrimitiveSlice::U32(std::slice::from_ref(v)),
+            Self::U64(v) => PrimitiveSlice::U64(std::slice::from_ref(v)),
+            Self::F32(v) => PrimitiveSlice::F32(std::slice::from_ref(v)),
+            Self::F64(v) => PrimitiveSlice::F64(std::slice::from_ref(v)),
+        }
+    }
     pub(crate) fn from_wire(kind: PrimitiveType, bytes: &[u8]) -> Result<Self, Error> {
         Ok(match kind {
             PrimitiveType::Bool => Self::Bool(match bytes[0] {

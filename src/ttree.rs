@@ -14,6 +14,7 @@ mod parallel;
 mod projection;
 pub use projection::{PreparedProjection, ProjectionBatches, ProjectionReader};
 mod everyday;
+pub(crate) mod lazy;
 pub use everyday::{SelectedTreeBatch, TreeBatch, TreeBatches, TreeBranch, TreeSelection};
 mod split;
 mod strings;

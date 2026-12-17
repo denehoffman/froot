@@ -445,6 +445,11 @@ impl DecodeRequest<'_> {
         )
     }
 }
+// Keep public codecs independent of the optional shortcuts available for
+// specific built-in layouts. Only a plan bound by that codec can use them.
+trait BoundDecoder: DecoderPlan + std::any::Any {}
+impl<T: DecoderPlan + 'static> BoundDecoder for T {}
+
 struct PreparedData {
     source: SourceClass,
     schema: Schema,
@@ -452,7 +457,7 @@ struct PreparedData {
     interpretation: DecoderInterpretation,
     transport: DecodeTransport,
     embedded_vector: bool,
-    body: Box<dyn DecoderPlan>,
+    body: Box<dyn BoundDecoder>,
     budget: MemoryBudget,
     _charge: Reservation,
 }
@@ -462,6 +467,11 @@ pub struct PreparedDecoder {
     data: Rc<PreparedData>,
 }
 impl PreparedDecoder {
+    fn plan<P: DecoderPlan + 'static>(&self) -> Option<&P> {
+        let plan: &dyn std::any::Any = self.data.body.as_ref();
+        plan.downcast_ref()
+    }
+
     pub fn interpretation(&self) -> DecoderInterpretation {
         self.data.interpretation
     }

@@ -2,6 +2,7 @@
 use froot::io::{ByteSource, MemorySource};
 mod clones;
 mod fixture;
+mod groups;
 use fixture::{BUDGET, Dataset, fixture};
 use froot::{ReadOptions, RootFile, ScalarBatch, ScanRow, WriteCompression};
 use std::cell::Cell;
@@ -167,6 +168,7 @@ fn main() {
         }
     }
     clones::run(samples);
+    groups::run(samples);
 }
 
 fn report(

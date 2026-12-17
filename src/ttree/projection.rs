@@ -177,6 +177,17 @@ impl<'a, S: ByteSource> TTree<'a, S> {
     }
 }
 impl<'a, S: ByteSource> PreparedProjection<'a, S> {
+    pub(super) fn tree(&self) -> TTree<'a, S> {
+        TTree {
+            file: self.plan.file,
+            metadata: self.plan.metadata.clone(),
+        }
+    }
+
+    pub(super) fn reads(&self) -> impl Iterator<Item = &PreparedRead<'a, S>> {
+        self.plan.fields.as_slice().iter().flatten()
+    }
+
     pub fn schema(&self) -> &Schema {
         &self.plan.schema
     }

@@ -212,3 +212,55 @@ fn entry_error<S: ByteSource>(
     });
     error
 }
+
+impl CountedLeaf {
+    /// An explicit group has already read and checked the exact counter.
+    /// Read one primitive without allocating offsets and a column for the event.
+    pub(super) fn element<S: ByteSource>(
+        self,
+        reader: &BatchReader<'_, S>,
+        window: &mut ReadWindow<'_>,
+        len: usize,
+        index: usize,
+    ) -> Result<Option<crate::ScalarValue>, Error> {
+        if self.elements != 1 {
+            return Ok(None);
+        }
+        let width = self.encoding.width(self.kind.width());
+        let field = reader.physical.index;
+        let mut value = None;
+        reader.visit_entries(
+            reader.metadata.branches.as_slice()[field],
+            BasketEntries::PossiblyEmpty,
+            1,
+            window,
+            None,
+            |basket, entry, _, range| {
+                if index >= len || len.checked_mul(width) != Some(range.len()) {
+                    return Err(entry_error(
+                        reader,
+                        basket,
+                        field,
+                        entry,
+                        range,
+                        "counted leaf byte extent differs from counter",
+                    ));
+                }
+                let begin = range.start + index * width;
+                let raw = &basket.raw[begin..begin + width];
+                value = Some(self.encoding.decode(self.kind, raw).map_err(|e| {
+                    entry_error(
+                        reader,
+                        basket,
+                        field,
+                        entry,
+                        begin..begin + width,
+                        e.context,
+                    )
+                })?);
+                Ok(())
+            },
+        )?;
+        Ok(value)
+    }
+}

@@ -70,6 +70,18 @@ and `bytes` to confirm that both scans do the same input work. The elapsed
 times include opening the file, resolving the element class and decoding
 the selected values.
 
+## Lazy versus staged group reads
+
+`GroupLazy` and `GroupStaged` run the same selection on a three-branch
+tree made from the nine four-vector events above. The score selects every
+thirteenth candidate. Both methods include the score cut in the timer
+and check the same order-sensitive sum of the selected energies.
+
+`GroupLazy` reads the energy member on demand inside a single loop over
+`tree.group("n")?.at_index("p4s")?`. `GroupStaged` stores the passing entry
+numbers and slot positions, then reads complete arrays from those entries
+with `batches_for`. The file budget excludes the caller's two vectors.
+
 ## Schema-based skims
 
 Run `cargo bench --locked --bench skim` to time the complete row loop for a

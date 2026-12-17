@@ -27,6 +27,65 @@ for row in tree.rows()? {
 `get` checks the exact stored type. Asking for an `f64` when `x` contains
 an `i32` returns an error. For a record, use `row.record(name)?`.
 
+## Read TTree fields on demand
+
+Use `lazy_rows()` for cuts that discard many entries before you need the
+expensive branches. Each `get` can read a basket and return an I/O error.
+Passing a lazy row to `append` fills in the rest of the output fields.
+
+`group` gives you one row per element of a counted array. Here `ids[n]`
+and `pairs[n][2]` share a counter. Each output row has one ID and two
+coordinates. Empty events produce no rows.
+
+```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ttree_counted/events.root");
+# let dest = std::env::temp_dir().join(format!("froot-book-lazy-{}.root", std::process::id()));
+let file = froot::open(path)?;
+let tree = file.tree("events")?;
+let hits = tree.group("n")?.entry("event")?.index("hit")?;
+
+let mut output = froot::create(&dest)?;
+let mut skim = output.create_tree("hits", hits.schema())?;
+for hit in hits.lazy_rows()? {
+    let hit = hit?;
+    if hit.get::<i32>("ids")? % 2 == 0 {
+        skim.append(&hit)?;
+    }
+}
+output.finish()?;
+# assert!(froot::open(&dest)?.tree("hits")?.entries() > 0);
+# std::fs::remove_file(dest)?;
+# Ok(())
+# }
+```
+
+Use the same view inside an event loop when you need to compare hits
+or make one decision per event.
+
+```rust
+# fn main() -> Result<(), froot::Error> {
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ttree_counted/events.root");
+# let file = froot::open(path)?;
+# let tree = file.tree("events")?;
+# let hits = tree.group("n")?.entry("event")?.index("hit")?;
+for event in tree.lazy_rows()? {
+    let event = event?;
+    let mut accepted = 0;
+    for hit in event.group(&hits)? {
+        if hit.get::<i32>("ids")? % 2 == 0 {
+            accepted += 1;
+        }
+    }
+    println!("event {} has {accepted} accepted hits", event.entry());
+}
+# Ok(())
+# }
+```
+
+The original positions survive filtering. See [lazy tree views](../reference/read-plans.md#lazy-tree-views)
+for indexed collections, repeated fields and object reads.
+
 ## Read one TTree branch
 
 These loops are alternatives. Each starts a new scan of `x`. Use ordinary

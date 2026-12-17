@@ -88,18 +88,18 @@ struct Plan {
     base: PreparedDecoder,
     element: ElementPlan,
 }
-enum ElementPlan {
+pub(crate) enum ElementPlan {
     Objectwise(PreparedDecoder),
     Memberwise(PreparedMemberwiseDecoder),
 }
 impl ElementPlan {
-    fn schema(&self) -> &Schema {
+    pub(crate) fn schema(&self) -> &Schema {
         match self {
             Self::Objectwise(plan) => plan.schema(),
             Self::Memberwise(plan) => plan.schema(),
         }
     }
-    fn source(&self) -> &SourceClass {
+    pub(crate) fn source(&self) -> &SourceClass {
         match self {
             Self::Objectwise(plan) => plan.source_class(),
             Self::Memberwise(plan) => plan.source_class(),
@@ -243,5 +243,106 @@ impl DecoderPlan for Plan {
             })?;
         }
         Ok(())
+    }
+}
+
+// For byte-counted objects the framing is a checked index: empty slots take
+// one flag byte, and each present slot carries its own byte count. Keep offsets,
+// never references into a basket that may be evicted.
+pub(crate) enum SlotValue {
+    Record(LoadedObject),
+    Scalar(ScalarValue),
+}
+pub(crate) struct Slots {
+    entries: crate::resources::BudgetArray<Option<Slot>>,
+}
+struct Slot {
+    span: std::ops::Range<usize>,
+    value: Option<LoadedObject>,
+}
+
+impl PreparedDecoder {
+    pub(crate) fn clone_element(&self) -> Option<&ElementPlan> {
+        Some(&self.plan::<Plan>()?.element)
+    }
+    pub(crate) fn indexed_element(&self) -> Option<&Self> {
+        match self.clone_element()? {
+            ElementPlan::Objectwise(child) if child.data.framing == DecoderFraming::Counted => {
+                Some(child)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Slots {
+    pub(crate) fn open(mut wire: Wire<'_>, child: &PreparedDecoder) -> Result<Self, Error> {
+        let mut body = wire.frame(VERSION)?;
+        wire.finish()?;
+        if body.tobject_bits()? & BYPASS_STREAMER != 0 {
+            return Err(body.unsupported("collection transport differs from prepared layout"));
+        }
+        body.string()?;
+        let class = body.string()?;
+        let (name, version) = class_selector(&body, class)?;
+        if name != child.source_class().name() || version != child.source_class().version() {
+            return Err(body.unsupported("contained class differs from prepared sequence decoder"));
+        }
+        let len = body.count()?;
+        let lower = body.u32()? as i32;
+        if len > body.remaining() || lower as i64 + len as i64 > i32::MAX as i64 {
+            return Err(body.bad("invalid collection extent"));
+        }
+        let mut entries = crate::resources::BudgetArray::empty_slots(&child.data.budget, len)?;
+        for (index, slot) in entries.as_mut_slice().iter_mut().enumerate() {
+            match body.u8()? {
+                0 => continue,
+                1 => {
+                    let start = body.at;
+                    body.frame(version).map_err(|mut err| {
+                        err.set_element_index(index);
+                        err
+                    })?;
+                    *slot = Some(Slot {
+                        span: start..body.at,
+                        value: None,
+                    });
+                }
+                _ => return Err(body.bad("invalid collection presence flag")),
+            }
+        }
+        body.finish()?;
+        Ok(Self { entries })
+    }
+
+    pub(crate) fn load(
+        &mut self,
+        wire: Wire<'_>,
+        child: &PreparedDecoder,
+        key: u64,
+        index: usize,
+        member: Option<&[u8]>,
+    ) -> Result<SlotValue, Error> {
+        let slot = self
+            .entries
+            .as_mut_slice()
+            .get_mut(index)
+            .ok_or_else(|| {
+                Error::codec(ErrorKind::InvalidRequest, "collection index out of bounds")
+            })?
+            .as_mut()
+            .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, "empty collection slot"))?;
+        if let Some(object) = &slot.value {
+            return Ok(SlotValue::Record(object.clone()));
+        }
+        let wire = wire.slice(slot.span.clone())?;
+        if let Some(name) = member
+            && let Some(value) = child.inline_member(wire.clone(), name)?
+        {
+            return Ok(SlotValue::Scalar(value));
+        }
+        let object = child.load_value(wire, key)?;
+        slot.value = Some(object.clone());
+        Ok(SlotValue::Record(object))
     }
 }

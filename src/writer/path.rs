@@ -321,7 +321,7 @@ impl TreeSkim<'_> {
 
     /// Append a complete row. Branches can arrive in a different order if their
     /// names, types and shapes match the declared schema.
-    pub fn append(&mut self, row: &crate::ScanRow) -> Result<(), WriteError> {
+    pub fn append(&mut self, row: &impl crate::TreeRow) -> Result<(), WriteError> {
         self.writer.writer.append_tree_row(&self.dataset, row)
     }
 

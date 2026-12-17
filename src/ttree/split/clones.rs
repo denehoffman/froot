@@ -334,9 +334,15 @@ pub(in crate::ttree) fn is_selected(inventory: &Inventory, index: usize) -> bool
 pub(in crate::ttree) struct Plan {
     master: usize,
     source: SourceClass,
+    element: Option<Schema>,
     members: [Option<Binding>; MAX_MEMBERS],
 }
 impl Plan {
+    pub(in crate::ttree) fn element_schema(&self) -> Result<&Schema, Error> {
+        self.element
+            .as_ref()
+            .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, "partial split collection"))
+    }
     pub(in crate::ttree) fn source(&self) -> &SourceClass {
         &self.source
     }
@@ -381,6 +387,7 @@ impl Plan {
                 value: FieldType::Sequence(&element),
             }],
         )?;
+        plan.element = Some(element);
         Ok((plan, schema.field_at(0).expect("one selected sequence")))
     }
 
@@ -418,6 +425,7 @@ impl Plan {
         Ok(Self {
             master,
             source,
+            element: None,
             members: [None; MAX_MEMBERS],
         })
     }

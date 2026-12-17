@@ -12,8 +12,8 @@ use crate::writer::input::SkimFields;
 use crate::writer::multi::check_extent;
 use crate::writer::{FileWriter, WriteError, WriterConfig, user_info::Snapshot};
 use crate::{
-    Error, ErrorKind, FieldHandle, MemoryBudget, PrimitiveSlice, PrimitiveType, ScanRow, Schema,
-    Shape,
+    Error, ErrorKind, FieldHandle, MemoryBudget, PrimitiveSlice, PrimitiveType, Schema, Shape,
+    TreeRow,
 };
 use std::io::{Seek, Write};
 
@@ -412,7 +412,10 @@ impl Input<'_> {
 }
 
 impl<W: Write + Seek> FileWriter<W> {
-    pub(in crate::writer) fn append_skim_row(&mut self, row: &ScanRow) -> Result<(), WriteError> {
+    pub(in crate::writer) fn append_skim_row(
+        &mut self,
+        row: &impl TreeRow,
+    ) -> Result<(), WriteError> {
         self.check_open()?;
         if self.entries == i64::MAX as u64 {
             return Err(self.preflight_error(overflow()));
@@ -645,7 +648,10 @@ impl<W: Write + Seek> FileWriter<W> {
         }
     }
 
-    fn skim_inputs<'r>(&self, row: &'r ScanRow) -> Result<BudgetArray<Option<Input<'r>>>, Error> {
+    fn skim_inputs<'r>(
+        &self,
+        row: &'r impl TreeRow,
+    ) -> Result<BudgetArray<Option<Input<'r>>>, Error> {
         let incompatible = |name: &[u8]| {
             Error::codec(
                 ErrorKind::InvalidRequest,
@@ -654,11 +660,11 @@ impl<W: Write + Seek> FileWriter<W> {
             .with_field_name(name)
         };
         let fields = SkimFields::new(
-            row.schema(),
+            row.input_schema(),
             &self.schema,
             "incomplete or incompatible tree row",
         )?;
-        let view = row.view();
+
         let target = self.plan.skim().expect("declared skim");
         let mut inputs = BudgetArray::empty_slots(&self.budget, self.schema.len())?;
         for ((slot, field), branch) in inputs
@@ -671,11 +677,15 @@ impl<W: Write + Seek> FileWriter<W> {
                 .get(&field)?
                 .ok_or_else(|| incompatible(field.name()))?;
             if let Some(plan) = branch.payload.object() {
-                if source.shape() != Some(Shape::Record) {
+                // A lazy full-tree row has the discovery schema. Its source
+                // class is known before the record fields have been decoded.
+                if source.shape() != Some(Shape::Record)
+                    && source.schema().tree_object(source.index) != Some(plan.class())
+                {
                     return Err(incompatible(field.name()));
                 }
                 *slot = Some(Input::Object(
-                    plan.stage(&self.budget, view.record(&source)?)
+                    plan.stage(&self.budget, row.input_record(&source)?)
                         .map_err(|error| error.with_field_name(field.name()))?,
                 ));
                 continue;
@@ -688,7 +698,7 @@ impl<W: Write + Seek> FileWriter<W> {
                 return Err(incompatible(field.name()));
             }
             if let Payload::Vector(profile) = branch.payload {
-                let values = view.primitive_sequence(&source)?.values();
+                let values = row.input_values(&source)?;
                 let bytes = profile
                     .body_bytes(values.len())
                     .map_err(|e| e.with_field_name(field.name()))?
@@ -699,32 +709,37 @@ impl<W: Write + Seek> FileWriter<W> {
                 });
                 continue;
             }
-            let (values, count) = match field.shape() {
-                Some(Shape::Primitive(_)) => {
-                    let count = if branch.maximum.is_some() {
-                        counter_value(view.scalar(&source)?)
-                            .ok_or_else(|| incompatible(field.name()))?
-                    } else {
-                        0
-                    };
-                    (row.scalar_slice(&source)?, count)
+            let values = row.input_values(&source)?;
+            let count = if branch.maximum.is_some() {
+                values
+                    .get(0)
+                    .and_then(counter_value)
+                    .ok_or_else(|| incompatible(field.name()))?
+            } else if let Some(counter_index) = branch.counter {
+                let target = self
+                    .schema
+                    .field_at(counter_index)
+                    .expect("declared counter");
+                let counter = named_counter(&fields, &target)?;
+                let count = row
+                    .input_values(&counter)?
+                    .get(0)
+                    .and_then(counter_value)
+                    .ok_or_else(|| incompatible(counter.name()))?;
+                let (_, width) = self
+                    .schema
+                    .seq_storage(field.index)
+                    .expect("counted primitive");
+                if usize::try_from(count)
+                    .ok()
+                    .and_then(|n| n.checked_mul(width))
+                    != Some(values.len())
+                {
+                    return Err(incompatible(field.name()));
                 }
-                Some(Shape::FixedArray(_)) => (view.fixed_array(&source)?.values(), 0),
-                Some(Shape::Sequence) => {
-                    let counter = self
-                        .schema
-                        .field_at(branch.counter.expect("qualified counter"))
-                        .expect("declared counter");
-                    let counter = named_counter(&fields, &counter)?;
-                    let count = counter_value(view.scalar(&counter)?)
-                        .ok_or_else(|| incompatible(counter.name()))?;
-                    let array = view.primitive_sequence(&source)?;
-                    if usize::try_from(count).ok() != Some(array.len()) {
-                        return Err(incompatible(field.name()));
-                    }
-                    (array.values(), count)
-                }
-                _ => unreachable!("prequalified tree schema"),
+                count
+            } else {
+                0
             };
             *slot = Some(Input::Primitive { values, count });
         }

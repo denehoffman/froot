@@ -568,7 +568,7 @@ impl<W: Write + Seek> MultiFileWriter<W> {
     pub(super) fn append_tree_row(
         &mut self,
         dataset: &DatasetHandle,
-        row: &crate::ScanRow,
+        row: &impl crate::TreeRow,
     ) -> Result<(), WriteError> {
         self.access(&dataset.0, true, |target| target.append_skim_row(row))
     }

@@ -85,6 +85,71 @@ first basket for the element class. Resident baskets are already part of
 the loaded tree. A cut that keeps one event in each basket can therefore
 save substantial decoding work while reading the same number of bytes.
 
+## Lazy tree views
+
+A `TreeView` describes the output schema and how to find each value in
+the input. `tree.group("n")?` takes one element from each branch counted by
+that exact leaf. An array like `hits[n][3]` contributes a fixed array of
+three values. Its original order and inner dimensions are preserved.
+
+| Method | Effect |
+| --- | --- |
+| `repeat(["run", "event"])` | Copy the same event fields into each group member. |
+| `entry("source")` | Add the original zero-based tree entry as a `u64`. |
+| `index("slot")` | Add the original zero-based group position as a `u64`. |
+| `at_index("tracks")` | Use the group position as the slot in `tracks`. |
+| `lookup("tracks", "track_id")` | Use the stored integer `track_id` as the slot in `tracks`. |
+| `lookup_as("proton", "tracks", "p")` | Use slot `p` in `tracks` and name the result `proton`. |
+| `select(["source", "proton"])` | Keep only the named output fields, in order. |
+
+Lookups resolve both source names in the original tree. An event scalar
+selects the same slot for each group member. An index array sharing the
+group counter can select a different slot for each member. Negative or
+out-of-range indices and empty slots return an error when accessed. A
+lookup always stays within one input entry.
+
+For a flat input with one candidate per entry, start with `select`.
+Here `p` and `q` are scalar indices into one collection. The indices are
+needed to read the vectors and are omitted from the output.
+
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let file = froot::open("input.root")?;
+# let tree = file.tree("events")?;
+let flat = tree.select(["event", "chi2"])?
+    .lookup_as("proton", "tracks", "p")?
+    .lookup_as("pion", "tracks", "q")?;
+
+let mut output = froot::create("selected.root")?;
+let mut skim = output.create_tree("events", flat.schema())?;
+for row in flat.lazy_rows()? {
+    let row = row?;
+    if !(0.0..50.0).contains(&row.get::<f32>("chi2")?) {
+        continue;
+    }
+    if row.get::<f64>(["proton", "fE"])? >= 1.0 {
+        skim.append(&row)?;
+    }
+}
+output.finish()?;
+# Ok(())
+# }
+```
+
+`row.get::<froot::TLorentzVector>("proton")?` returns the full vector.
+Use `row.record("proton")?` for structural access or `row.array("hits")?`
+for a borrowed primitive slice. A lazy row keeps the file borrowed. Save
+the values you need if they must outlive the file.
+
+A basket is still read and decompressed as a unit. Preparing a
+`TClonesArray` can read its first basket to identify the contained class.
+For individually framed objects, froot checks the slot boundaries and
+decodes requested slots. It can read a direct scalar member of a
+conventional record by skipping other framed members. Unrequested
+payloads may remain unvalidated. Memberwise and split collections can
+require decoding all the slots of a requested event. Use the batch API
+for scans that use most fields of every entry.
+
 ## Prepare nested selections and mappings
 
 `TTree::prepare_projection(&[field_a, field_b])` prepares multiple fields in

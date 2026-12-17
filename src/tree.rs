@@ -6,6 +6,7 @@
 
 pub use crate::encoder::TreeObject;
 pub use crate::objects::UserInfoProperties;
+pub use crate::ttree::lazy::{LazyRow, LazyRows, TreeRow, TreeValue, TreeView};
 pub use crate::ttree::{
     BatchReader, Batches, BranchInfo, ObjectAvailability, PreparedProjection, PreparedRead,
     ProjectionBatches, ProjectionReader, ReadBranch, ReadExplanation, SelectedTreeBatch, TTree,

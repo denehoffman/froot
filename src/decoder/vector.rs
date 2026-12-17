@@ -36,6 +36,12 @@ impl DecoderFactory for LorentzVectorDecoder {
 
 struct LorentzVectorPlan(PreparedDecoder);
 
+impl PreparedDecoder {
+    pub(crate) fn vector_element(&self) -> Option<&Self> {
+        Some(&self.plan::<LorentzVectorPlan>()?.0)
+    }
+}
+
 impl DecoderPlan for LorentzVectorPlan {
     fn decode(
         &self,

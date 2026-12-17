@@ -146,7 +146,7 @@ fn invalid_count() -> Error {
 
 /// A prepared, ordered TTree projection with automatic batch sizing.
 pub struct TreeSelection<'a, S> {
-    projection: PreparedProjection<'a, S>,
+    pub(super) projection: PreparedProjection<'a, S>,
     entries: u64,
 }
 

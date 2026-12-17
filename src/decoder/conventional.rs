@@ -121,3 +121,45 @@ impl DecoderPlan for Plan<PreparedDecoder> {
         Ok(())
     }
 }
+
+impl PreparedDecoder {
+    /// Read one scalar without constructing a record. Only step over members
+    /// whose framing is known from the bound plan. A custom unframed streamer
+    /// requires the ordinary record decoder.
+    pub(super) fn inline_member(
+        &self,
+        mut wire: Wire<'_>,
+        name: &[u8],
+    ) -> Result<Option<ScalarValue>, Error> {
+        let Some(plan) = self.plan::<Plan<PreparedDecoder>>() else {
+            return Ok(None);
+        };
+        let mut body = wire.frame(self.source_class().version())?;
+        wire.finish()?;
+        let mut value = None;
+        for member in plan.members() {
+            match member {
+                Bound::Numeric { field, bytes } => {
+                    let raw = body.take(*bytes)?;
+                    if field.name() == name
+                        && let Some(crate::Shape::Primitive(kind)) = field.shape()
+                    {
+                        if raw.len() != kind.width() {
+                            return Ok(None);
+                        }
+                        value = Some(ScalarValue::from_wire(kind, raw)?);
+                    }
+                }
+                Bound::Object { codec, .. } if codec.data.framing == DecoderFraming::Counted => {
+                    body.frame(codec.source_class().version())?;
+                }
+                Bound::Object { codec, .. } if codec.plan::<ObjectBase>().is_some() => {
+                    body.tobject()?
+                }
+                _ => return Ok(None),
+            }
+        }
+        body.finish()?;
+        Ok(value)
+    }
+}
