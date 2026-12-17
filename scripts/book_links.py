@@ -57,7 +57,7 @@ def main():
     repository = context["config"]["output"]["html"]["git-repository-url"]
     head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
                           capture_output=True, text=True)
-    revision = head.stdout.strip() if head.returncode == 0 else "development"
+    revision = head.stdout.strip() if head.returncode == 0 else "main"
     repository_at_revision = f"{repository}/blob/{revision}"
     pages = [(source_dir / chapter["source_path"], chapter) for chapter in chapters(book["items"])]
     chapter_paths = {source.resolve(): source_dir / chapter["path"] for source, chapter in pages}

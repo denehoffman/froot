@@ -8,7 +8,7 @@ histograms, profiles and graphs in nested directories.
 
 ## Installation
 
-Once 0.1.0 is published, add froot to your `Cargo.toml`.
+Add froot to your `Cargo.toml`.
 
 ```toml
 [dependencies]

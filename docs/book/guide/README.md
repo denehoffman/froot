@@ -19,31 +19,29 @@ and `froot::TTree` also work.
 
 ## Installation
 
-Build with Rust 1.88 or later. For the 0.1 release, add this dependency
-to `Cargo.toml`.
+Build with Rust 1.88 or later. Add froot to your `Cargo.toml`.
 
 ```toml
 [dependencies]
 froot = "0.1"
 ```
 
-To try the code before publication or test a local change, use a path
-dependency. Adjust the path to point to your checkout.
+To test a local change, use a path dependency that points to your checkout.
 
 ```toml
 [dependencies]
 froot = { path = "../froot" }
 ```
 
-If you have repository access, you can also use a Git dependency.
+To follow the default branch on GitHub, use a Git dependency.
 
 ```toml
 [dependencies]
-froot = { git = "ssh://git@github.com/denehoffman/froot.git", branch = "development" }
+froot = { git = "https://github.com/denehoffman/froot.git" }
 ```
 
-Use a `rev` in place of `branch` to pin a Git commit. From the froot
-checkout, `cargo build --locked --release` builds the library.
+Add `rev` to pin a specific commit. From the froot checkout,
+`cargo build --locked --release` builds the library.
 On a clean checkout, `cargo package --locked` creates and verifies a
 source archive under `target/package/`. Use `cargo package --list`
 to inspect its contents.

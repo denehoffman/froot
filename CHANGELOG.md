@@ -1,9 +1,7 @@
-# Changelog
+# Initial release highlights
 
-## 0.1.0 (unreleased)
-
-First release of froot, a Rust library for reading and writing CERN ROOT files
-without a ROOT installation.
+froot 0.1.0 reads and writes CERN ROOT files from Rust without a ROOT
+installation.
 
 ### Reading and writing
 

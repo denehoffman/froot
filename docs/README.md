@@ -6,6 +6,7 @@
   codecs, storage layouts, linked attributes, and resource guarantees.
 - [Developer notes](development.md) cover fixtures, independent ROOT
   readback, feature profiles, and benchmarks.
+- [Releasing froot](releasing.md) covers CI, versioning and crates.io credentials.
 - [Publishing options](publishing.md) record the documentation formats and
   possible hosting choices.
 
