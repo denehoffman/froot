@@ -10,9 +10,11 @@ import sys
 import tempfile
 
 DIRECTORY = Path(__file__).resolve().parent
+sys.path.insert(0, str(DIRECTORY.parent))
+from codec_provenance import dependency_features
+
 FIXTURE = DIRECTORY / "events.root"
 MANIFEST = DIRECTORY / "manifest.json"
-REPOSITORY = DIRECTORY.parents[2]
 
 
 def config(flag):
@@ -21,13 +23,6 @@ def config(flag):
 
 def integer(data):
     return int.from_bytes(data, "big")
-
-
-def dependency_features(*args):
-    command = ["cargo", "tree", "--locked", "--prefix", "none", "--format", "{p} [{f}]",
-               "--edges", "normal", "--no-default-features", *args]
-    return subprocess.check_output(command, text=True, cwd=REPOSITORY).replace(
-        f" ({REPOSITORY})", "").splitlines()
 
 
 def block_lengths(data, offset):
@@ -126,8 +121,8 @@ def main(mode):
     data = FIXTURE.read_bytes()
     keys, baskets = inspect(data, lines, xxh64)
     result = {"root_version": version, "environment": "repository flake.lock",
-              "lz4_dependency_features": dependency_features("--features", "lz4"),
-              "raw_dependency_features": dependency_features(),
+              "lz4_dependency_features": dependency_features("normal", "lz4"),
+              "raw_dependency_features": dependency_features("normal"),
               "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
               "root_inventory": lines, "keys": keys, "baskets": baskets}
     if mode in ("--generate", "--record-layout"):

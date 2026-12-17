@@ -62,7 +62,8 @@ def reproduce(mode):
                         DIRECTORY / "producer.cxx", *shlex.split(root_config("--libs")),
                         "-o", executable], check=True)
         produced = Path(directory) / "payloads.root"
-        subprocess.run([executable, "write", produced], check=True)
+        # ROOT encodes its fixed reproducible timestamp in local time. The fixture used UTC-6.
+        subprocess.run([executable, "write", produced], check=True, env={**os.environ, "TZ": "CST6"})
         data = produced.read_bytes()
         source = produced if mode == "--record" else FIXTURE
         lines = subprocess.check_output([executable, "read", source], text=True).splitlines()

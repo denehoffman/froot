@@ -10,20 +10,15 @@ import sys
 import tempfile
 
 DIRECTORY = Path(__file__).resolve().parent
-REPOSITORY = DIRECTORY.parents[2]
+sys.path.insert(0, str(DIRECTORY.parent))
+from codec_provenance import dependency_features
+
 FIXTURE = DIRECTORY / "events.root"
 MANIFEST = DIRECTORY / "manifest.json"
 
 
 def config(flag):
     return subprocess.check_output(["root-config", flag], text=True).strip()
-
-
-def dependencies(*args):
-    command = ["cargo", "tree", "--locked", "--prefix", "none", "--format", "{p} [{f}]",
-               "--edges", "normal,build", "--no-default-features", *args]
-    return subprocess.check_output(command, text=True, cwd=REPOSITORY).replace(
-        f" ({REPOSITORY})", "").splitlines()
 
 
 def record(data, offset, extent, decode):
@@ -118,8 +113,8 @@ def main(mode):
         inventory = subprocess.check_output([executable, "verify", FIXTURE], text=True).splitlines()
     fixture = inspect(FIXTURE.read_bytes(), inventory, True)
     result = {"root_version": version, "environment": "repository flake.lock",
-              "bundled_dependency_features": dependencies("--features", "lzma"),
-              "raw_dependency_features": dependencies(), "fixture": fixture}
+              "bundled_dependency_features": dependency_features("normal,build", "lzma"),
+              "raw_dependency_features": dependency_features("normal,build"), "fixture": fixture}
     if mode == "--verify":
         assert result == json.loads(MANIFEST.read_text())
     else:

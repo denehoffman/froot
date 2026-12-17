@@ -11,6 +11,9 @@ import tempfile
 import zlib
 
 directory = Path(__file__).resolve().parent
+sys.path.insert(0, str(directory.parent))
+from codec_provenance import dependency_features
+
 repo = directory.parents[2]
 fixture = directory / "events.root"
 manifest = directory / "manifest.json"
@@ -92,11 +95,6 @@ def inspect(oracle, path, mode):
     return result
 
 
-def provenance(*args):
-    command = ["cargo", "tree", "--locked", "--prefix", "none", "--format", "{p} [{f}]", *args]
-    return subprocess.check_output(command, text=True, cwd=repo).replace(f" ({repo})", "").splitlines()
-
-
 def main(mode):
     if mode == "--check":
         assert json.loads(manifest.read_text())["producer"]["fingerprint"] == fingerprint(fixture)
@@ -140,9 +138,9 @@ def main(mode):
         "root_prefix": config("--prefix"),
         "source_revision": "ROOT v6-40-04 (1211eda93010f26710eafd527d1e66921bffdf8e)",
         "environment": "repository flake.lock",
-        "runtime_zlib_dependency_features": provenance("--edges", "normal", "--no-default-features", "--features", "zlib"),
-        "raw_dependency_features": provenance("--edges", "normal", "--no-default-features"),
-        "test_oracle_dependency_features": provenance("--edges", "normal,dev", "--no-default-features", "--features", "zlib"),
+        "runtime_zlib_dependency_features": dependency_features("normal", "zlib"),
+        "raw_dependency_features": dependency_features("normal"),
+        "test_oracle_dependency_features": dependency_features("normal,dev", "zlib"),
         "producer": source,
         "writer": outputs,
         "parallel_record_writer": {

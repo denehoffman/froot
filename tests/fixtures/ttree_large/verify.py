@@ -78,7 +78,8 @@ def main(mode):
             ["c++", *shlex.split(root_config("--cflags")), HERE / "producer.cxx", "-o", oracle,
              *shlex.split(root_config("--libs"))], check=True,
         )
-        subprocess.run([oracle, "generate", source], check=True)
+        # ROOT encodes its fixed reproducible timestamp in local time. The fixture used UTC-6.
+        subprocess.run([oracle, "generate", source], check=True, env={**os.environ, "TZ": "CST6"})
         subprocess.run([oracle, "generate-padding", padding], check=True)
         input_layout = inspect(oracle, "verify", source)
         prefix, suffix = capture_source(source, input_layout)

@@ -2,12 +2,12 @@
   "root_version": "6.40.04",
   "environment": "repository flake.lock",
   "lz4_dependency_features": [
-    "froot v0.1.0 [lz4]",
+    "froot [lz4]",
     "lz4_flex v0.14.0 [checked-decode,safe-decode,safe-encode]",
     "xxhash-rust v0.8.19 [xxh3,xxh64]"
   ],
   "raw_dependency_features": [
-    "froot v0.1.0 []",
+    "froot []",
     "xxhash-rust v0.8.19 [xxh3]"
   ],
   "size_bytes": 72469,

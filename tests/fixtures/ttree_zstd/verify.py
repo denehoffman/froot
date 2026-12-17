@@ -10,7 +10,9 @@ import sys
 import tempfile
 
 DIRECTORY = Path(__file__).resolve().parent
-REPOSITORY = DIRECTORY.parents[2]
+sys.path.insert(0, str(DIRECTORY.parent))
+from codec_provenance import dependency_features
+
 MANIFEST = DIRECTORY / "manifest.json"
 FIXTURES = {"ordinary": DIRECTORY / "events.root",
             "checksummed": DIRECTORY / "events-checksummed.root"}
@@ -36,13 +38,6 @@ def native_functions():
     content_size.argtypes = (ctypes.c_char_p, ctypes.c_size_t)
     content_size.restype = ctypes.c_uint64
     return version(), (frame_size, content_size)
-
-
-def dependency_features(*args):
-    command = ["cargo", "tree", "--locked", "--prefix", "none", "--format", "{p} [{f}]",
-               "--edges", "normal,build", "--no-default-features", *args]
-    return subprocess.check_output(command, text=True, cwd=REPOSITORY).replace(
-        f" ({REPOSITORY})", "").splitlines()
 
 
 def record(data, offset, extent, native=None):
@@ -143,8 +138,8 @@ def main(mode):
             files[profile] = inspect(fixture.read_bytes(), inventory, profile == "checksummed", native)
     result = {"root_version": version, "environment": "repository flake.lock",
               "root_native_zstd_version": native_version,
-              "bundled_dependency_features": dependency_features("--features", "zstd"),
-              "raw_dependency_features": dependency_features(), "files": files}
+              "bundled_dependency_features": dependency_features("normal,build", "zstd"),
+              "raw_dependency_features": dependency_features("normal,build"), "files": files}
     if mode == "--verify":
         assert result == json.loads(MANIFEST.read_text())
     else:
