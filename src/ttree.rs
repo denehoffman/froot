@@ -1786,7 +1786,10 @@ impl BasketView {
                     offsets.bad("basket entry offsets are outside data or not strictly ordered")
                 );
             }
-            if offsets.u32()? != 0 {
+            // ROOT writes a zero sentinel. uproot writes the end of the
+            // entry data, which must agree with the basket header's fLast.
+            let terminal = offsets.u32()? as usize;
+            if terminal != 0 && terminal != last {
                 return Err(offsets.unsupported("basket terminal offset slot"));
             }
             offsets.finish()?;

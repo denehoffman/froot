@@ -32,3 +32,17 @@ skims three of them and C++ ROOT checks their types, count-leaf
 identity, and values.
 
 SHA-256 `940a1a7099c098eb91ac865219b202d299ae76d29b30f05b8e938e0bec80cb1b`.
+
+## Explicit terminal offset
+
+`uproot-amptools.root` is the `mixed.root` input from
+`test_amptools_inference_is_per_file_and_checks_later_batches` in
+gluex-rs at `3358615`. uproot 5.7.8 wrote the `kin` TTree with two entries.
+The four `Float_t` final-state arrays share the `NumFinalState` counter
+and contain `[1, 2]` and `[1, 2, 3]` in entry order.
+
+The uncompressed `E_FinalState` basket starts at byte 626. Its entry
+offsets are 78 and 86. The final offset word is 98, equal to `fLast`.
+The ROOT-produced fixture above stores zero in that slot.
+
+SHA-256 `0310bb105b0c7d1fa47b7ab49c5ca0a838df51ac10cd8c6aa6ccefecb0d2fd2b`.
