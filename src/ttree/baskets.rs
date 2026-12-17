@@ -21,7 +21,50 @@ impl ReadWindow<'_> {
     }
 }
 
+impl BasketRef<'_> {
+    fn row_range(&self, layout: BasketEntries, row: usize) -> Range<usize> {
+        match layout {
+            BasketEntries::Fixed(width) => {
+                let start = self.view.key_bytes + row * width;
+                start..start + width
+            }
+            BasketEntries::Offsets | BasketEntries::PossiblyEmpty => self.entry(row),
+        }
+    }
+}
+
 impl<S: ByteSource> BatchReader<'_, S> {
+    /// The lazy reader checks cancellation before every access. Avoid a
+    /// fresh index search and cache removal for each item in the same basket.
+    #[inline]
+    pub(super) fn read_entry<T>(
+        &self,
+        cache: &mut BasketCache,
+        layout: BasketEntries,
+        mut decode: impl FnMut(&BasketRef<'_>, Range<usize>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let branch = &self.metadata.branches.as_slice()[self.physical.index];
+        if let Some((basket, row)) = cache.covering(&self.metadata, branch, layout, self.next) {
+            return decode(&basket, basket.row_range(layout, row));
+        }
+        let mut result = None;
+        self.visit_entries(
+            *branch,
+            layout,
+            1,
+            &mut ReadWindow {
+                cache,
+                selected: None,
+            },
+            None,
+            |basket, _, _, bytes| {
+                result = Some(decode(basket, bytes)?);
+                Ok(())
+            },
+        )?;
+        Ok(result.expect("visited one entry"))
+    }
+
     /// Visit each requested entry exactly once, in order. The callback receives
     /// the source entry, its compact output row and its bytes in the basket.
     pub(super) fn visit_entries(
@@ -46,13 +89,7 @@ impl<S: ByteSource> BatchReader<'_, S> {
                 let first = at;
                 let mut decode = |entry: u64| {
                     let row = (entry - bounds.start) as usize;
-                    let bytes = match layout {
-                        BasketEntries::Fixed(width) => {
-                            let start = basket.view.key_bytes + row * width;
-                            start..start + width
-                        }
-                        BasketEntries::Offsets | BasketEntries::PossiblyEmpty => basket.entry(row),
-                    };
+                    let bytes = basket.row_range(layout, row);
                     visit(&basket, entry, at, bytes)?;
                     at += 1;
                     Ok::<_, Error>(())
@@ -81,7 +118,7 @@ impl<S: ByteSource> BatchReader<'_, S> {
             };
             let basket = match fetched {
                 Some(data) => {
-                    BasketView::validate(self.file, &self.metadata, branch, i, layout, data)?
+                    BasketView::validate(self.file, &self.metadata, branch, i, layout, data, None)?
                 }
                 None => cache.load(self.file, &self.metadata, branch, i, layout)?,
             };

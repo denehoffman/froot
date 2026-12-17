@@ -1,6 +1,6 @@
 //! Literal member paths for both standalone objects and event records.
 use super::{LoadedObject, RecordView, invalid};
-use crate::{Column, Error, FieldHandle, FixedArrayView, Scalar};
+use crate::{Error, FieldHandle, FixedArrayView, Scalar};
 
 /// One literal member name or a sequence of names, from the outer record inward.
 ///
@@ -53,12 +53,14 @@ impl<'a> RecordView<'a> {
     /// For example, `record.get::<f64>(["point", "x"])?` reads `point.x`.
     /// The stored type must match `T`. For repeated access to a column,
     /// bind the member handle once on [`RecordColumns`](crate::RecordColumns).
+    #[inline]
     pub fn get<T: Scalar>(&self, path: impl MemberPath) -> Result<T, Error> {
         let (record, field) = self.resolve(path)?;
-        record.check(&field)?;
-        let column =
-            Column::from_record(record.schema, record.storage, &field, record.field_offset)?;
-        Ok(T::column(column).map_err(|e| e.with_field_name(field.name()))?[record.row])
+        let value = record
+            .scalar(&field)
+            .map_err(|e| e.with_field_name(field.name()))?;
+        T::extract(value)
+            .ok_or_else(|| invalid("column logical type mismatch").with_field_name(field.name()))
     }
 
     /// Borrow an inline array by name or nested path. A one-element array

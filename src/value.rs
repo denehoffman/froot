@@ -317,8 +317,7 @@ impl<'a> RecordBuilder<'a> {
     }
     pub fn field_named(&self, name: &[u8]) -> Result<FieldHandle, Error> {
         self.schema
-            .fields_for(self.node)
-            .find(|f| f.name() == name)
+            .member_named(self.node, name)
             .ok_or_else(|| invalid("missing record builder field"))
     }
     pub(crate) fn compatible(&self, schema: &Schema) -> bool {
@@ -456,6 +455,49 @@ impl LoadedObject {
         (std::mem::size_of::<ObjectData>() + 2 * std::mem::size_of::<usize>()) as u64
     }
 
+    /// A lazy collection reader can recycle a fixed record after its last
+    /// borrower releases it. Keep the assignment flags for the next decode.
+    /// Only return the object after the new row has passed validation.
+    pub(crate) fn decode_slot(
+        previous: Option<Self>,
+        schema: &Schema,
+        source: &SourceClass,
+        budget: &MemoryBudget,
+        decode: impl FnOnce(&mut RecordBuilder<'_>) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        let reusable = previous.filter(|object| {
+            object.schema().same_dataset(schema)
+                && object.data.slots.assigned.is_some()
+                && Rc::strong_count(&object.data) == 1
+        });
+        let mut object = match reusable {
+            Some(object) => object,
+            None => Self::new(
+                schema.clone(),
+                source.clone(),
+                slots(budget, schema)?,
+                budget.reserve(Self::control_bytes())?,
+            ),
+        };
+        let storage = &mut Rc::get_mut(&mut object.data).expect("unique slot").slots;
+        if storage.variables.is_none() {
+            debug_assert!(storage.columns.as_slice().iter().all(|c| c.active));
+            storage
+                .assigned
+                .as_mut()
+                .expect("slot flags")
+                .as_mut_slice()
+                .fill(0);
+        }
+        decode(&mut RecordBuilder::new(schema, storage))?;
+        if storage.variables.is_some() {
+            validate(storage)?;
+        } else {
+            storage.validate_row(0)?;
+        }
+        Ok(object)
+    }
+
     pub(crate) fn set_standalone_key(&mut self, offset: u64) {
         Rc::get_mut(&mut self.data)
             .expect("newly decoded object")
@@ -518,8 +560,9 @@ impl<'a> RecordView<'a> {
     pub fn fields(&self) -> crate::Fields {
         self.schema.fields_for(self.node)
     }
+    #[inline]
     pub fn field_named(&self, name: &[u8]) -> Result<Option<FieldHandle>, Error> {
-        Ok(self.fields().find(|f| f.name() == name))
+        Ok(self.schema.member_named(self.node, name))
     }
     fn check(&self, field: &FieldHandle) -> Result<(), Error> {
         if !self.schema.contains(self.node, field)
@@ -572,6 +615,7 @@ impl<'a> RecordView<'a> {
         Ok(())
     }
 
+    #[inline]
     pub fn scalar(&self, field: &FieldHandle) -> Result<ScalarValue, Error> {
         self.check(field)?;
         if self.schema.primitive_at(field.index).is_none() {
@@ -677,8 +721,9 @@ impl<'a> RecordColumns<'a> {
     pub fn fields(&self) -> crate::Fields {
         self.schema.fields_for(self.node)
     }
+    #[inline]
     pub fn field_named(&self, name: &[u8]) -> Result<Option<FieldHandle>, Error> {
-        Ok(self.fields().find(|f| f.name() == name))
+        Ok(self.schema.member_named(self.node, name))
     }
     pub fn column(&self, field: &FieldHandle) -> Result<crate::Column<'a>, Error> {
         if !self.schema.contains(self.node, field)

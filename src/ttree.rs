@@ -1303,19 +1303,18 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
         let budget = self.file.memory_budget();
         let charge = EventBatch::reserve_control(&budget)?;
         use crate::batch::BatchScalar;
-        let classes = self.metadata.branches.as_slice()[self.physical.index].leaf_classes;
+        let encoding = self.metadata.branches.as_slice()[self.physical.index].scalar_encoding();
         let values =
             match self.field.shape() {
                 Some(Shape::Primitive(PrimitiveType::F32))
-                    if classes & (LeafClass::Float16.mask() | LeafClass::Float16V1.mask()) != 0 =>
+                    if encoding == crate::leaf::Encoding::Float16 =>
                 {
                     BatchScalar::F32(self.decode_scalar(count, window, 0., |bytes| {
                         Some(crate::leaf::float16(bytes))
                     })?)
                 }
                 Some(Shape::Primitive(PrimitiveType::F64))
-                    if classes & (LeafClass::Double32.mask() | LeafClass::Double32V1.mask())
-                        != 0 =>
+                    if encoding == crate::leaf::Encoding::Double32 =>
                 {
                     BatchScalar::F64(self.decode_scalar(count, window, 0., |bytes| {
                         Some(f64::from(f32::from_be_bytes(bytes)))
@@ -1420,12 +1419,7 @@ impl<'a, S: ByteSource> BatchReader<'a, S> {
             |basket, entry, row, range| {
                 let raw = basket.raw;
                 let bad_value = |kind, reason| {
-                    let mut error = basket.attribute(Error::new(
-                        kind,
-                        reason,
-                        basket.offset + range.start as u64,
-                        range.len() as u64,
-                    ));
+                    let mut error = basket.value_error(range.clone(), kind, reason);
                     error.read_context = Some(crate::ReadContext {
                         dataset_key_offset: self.metadata.key_offset,
                         field_index: Some(self.physical.index),
@@ -1483,6 +1477,19 @@ impl<S: ByteSource> Iterator for Batches<'_, '_, S> {
 impl<S: ByteSource> std::iter::FusedIterator for Batches<'_, '_, S> {}
 
 impl Branch {
+    fn scalar_encoding(&self) -> crate::leaf::Encoding {
+        use crate::leaf::Encoding;
+        if self.leaf_classes & (LeafClass::Float16.mask() | LeafClass::Float16V1.mask()) != 0 {
+            Encoding::Float16
+        } else if self.leaf_classes & (LeafClass::Double32.mask() | LeafClass::Double32V1.mask())
+            != 0
+        {
+            Encoding::Double32
+        } else {
+            Encoding::Native
+        }
+    }
+
     fn uses_entry_offsets(&self) -> bool {
         self.leaf_offsets || self.element.is_some_and(|element| element.offset_table)
     }
@@ -1529,15 +1536,24 @@ impl LoadedBasket {
     fn as_ref(&self) -> BasketRef<'_> {
         let raw = self.raw.as_slice();
         BasketRef {
-            raw,
+            raw: &raw[..self.view.last],
             offset: self.offset,
             stored: self.stored,
             view: self.view,
-            offsets: self.view.table.map(|at| &raw[at..]),
+            offsets: self.view.table.map(|at| &raw[at..at + self.view.rows * 4]),
         }
     }
 }
 impl BasketRef<'_> {
+    fn value_error(&self, bytes: Range<usize>, kind: ErrorKind, reason: &'static str) -> Error {
+        self.attribute(Error::new(
+            kind,
+            reason,
+            self.offset + bytes.start as u64,
+            bytes.len() as u64,
+        ))
+    }
+
     fn attribute(&self, error: Error) -> Error {
         match self.stored {
             Some(stored) => stored.attribute(error),
@@ -1656,12 +1672,15 @@ impl BasketView {
         let offset = indexed_u64(metadata, branch.basket_seeks, basket);
         let size = indexed_u32(metadata, branch.basket_bytes, basket) as usize;
         let budget = file.memory_budget();
-        let mut data = match reuse {
-            Some(buffer) => buffer,
-            None => budget.allocate_at(size, "complete ROOT basket", offset)?,
+        let (mut data, spare) = match reuse.filter(|b| b.len() >= size) {
+            Some(buffer) if buffer.len() == size => (buffer, None),
+            spare => (
+                budget.allocate_at(size, "complete ROOT basket", offset)?,
+                spare,
+            ),
         };
         file.read_at(offset, data.as_mut_slice(), "TTree basket fetch")?;
-        Self::validate(file, metadata, branch, basket, layout, data)
+        Self::validate(file, metadata, branch, basket, layout, data, spare)
     }
 
     fn validate<S: ByteSource>(
@@ -1671,6 +1690,7 @@ impl BasketView {
         basket: usize,
         layout: BasketEntries,
         data: BudgetBuffer,
+        spare: Option<BudgetBuffer>,
     ) -> Result<LoadedBasket, Error> {
         let start = indexed_u64(metadata, branch.basket_entries, basket);
         let end = indexed_u64(metadata, branch.basket_entries, basket + 1);
@@ -1731,15 +1751,19 @@ impl BasketView {
             offset,
             bytes: size as u64,
         });
-        let data = crate::compression::expand(
-            data,
+        let data = crate::compression::expand_unit(
+            &data,
             key_bytes,
             object_bytes,
             &budget,
             offset,
             file.cancellation(),
-        )?;
-        let raw = data.as_slice();
+            crate::compression::Unit::Basket(spare),
+        )?
+        .unwrap_or(data);
+        // The allocation may outlive a larger basket. Validate offsets only
+        // against this header's logical extent.
+        let raw = &data.as_slice()[..logical];
         let table = if fixed {
             None
         } else {

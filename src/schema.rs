@@ -836,6 +836,17 @@ impl Schema {
             at: 0,
         }
     }
+    /// Record members have unique names. Scan the descriptors and create
+    /// a handle only for the match, including for nested record scopes.
+    #[inline]
+    pub(crate) fn member_named(&self, node: usize, name: &[u8]) -> Option<FieldHandle> {
+        let span = self.data.records.as_slice()[node].fields;
+        let fields = &self.data.fields.as_slice()[span.start..span.start + span.len];
+        let at = fields
+            .iter()
+            .position(|field| field.len == name.len() && self.data.field_name(field) == name)?;
+        Some(FieldHandle::in_schema(self, span.start + at))
+    }
     pub(crate) fn member_index(&self, node: usize, position: usize) -> Option<usize> {
         let fields = self.data.records.as_slice()[node].fields;
         (position < fields.len).then(|| fields.start + position)

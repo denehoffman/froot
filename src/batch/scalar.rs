@@ -3,7 +3,9 @@ use super::{Column, EventRow, column_type};
 use crate::{Error, FieldHandle, PrimitiveSlice, PrimitiveType};
 
 mod sealed {
-    pub trait Sealed {}
+    pub trait Sealed: Sized {
+        fn extract(value: crate::ScalarValue) -> Option<Self>;
+    }
 }
 
 /// A native scalar read with its exact stored type. Implemented for Boolean,
@@ -34,7 +36,15 @@ macro_rules! scalars {
                 Ok(self.batch.column(field)?.$method()?[self.index])
             }
         }
-        impl sealed::Sealed for $ty {}
+        impl sealed::Sealed for $ty {
+            #[inline]
+            fn extract(value: crate::ScalarValue) -> Option<Self> {
+                match value {
+                    crate::ScalarValue::$kind(v) => Some(v),
+                    _ => None,
+                }
+            }
+        }
         impl Scalar for $ty {
             const TYPE: PrimitiveType = PrimitiveType::$kind;
 

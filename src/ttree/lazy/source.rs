@@ -20,7 +20,7 @@ struct Reader<'a, S> {
     cursor: BatchReader<'a, S>,
     cache: BasketCache,
     batch: Option<EventBatch>,
-    slots: Option<Slots>,
+    slots: Slots,
     _charge: Reservation,
 }
 
@@ -62,27 +62,7 @@ impl<'a, S: ByteSource> Source<'a, S> {
         } = &mut *state;
         let slot = &mut readers.as_mut_slice()[index];
         if slot.is_none() {
-            let field = self.tree.schema().field_at(index).expect("source field");
-            let plan = self.tree.prepare_field(&field, registry, preparation)?;
-            let cursor = plan.reader(0..self.tree.entries(), 1, usize::MAX)?;
-            let budget = self.tree.file.memory_budget();
-            let charge = budget
-                .reserve((size_of::<Reader<'a, S>>() - size_of::<BatchReader<'a, S>>()) as u64)?;
-            let cache = BasketCache::new(
-                &budget,
-                cursor.metadata.branches.as_slice()[index]
-                    .counted
-                    .map_or(1, |_| 2),
-                crate::everyday::BATCH_BYTES,
-                cache::Retention::Recent,
-            )?;
-            *slot = Some(Box::new(Reader {
-                cursor,
-                cache,
-                batch: None,
-                slots: None,
-                _charge: charge,
-            }));
+            *slot = Some(Reader::prepare(&self.tree, index, registry, preparation)?);
         }
         f(slot.as_mut().expect("initialized branch"))
     }
@@ -157,6 +137,7 @@ impl<'a, S: ByteSource> Source<'a, S> {
     pub fn read(&self, entry: u64, branch: usize, index: Option<usize>) -> Result<Value, Error> {
         self.read_member(entry, branch, index, None, None)
     }
+
     pub fn read_member(
         &self,
         entry: u64,
@@ -168,54 +149,90 @@ impl<'a, S: ByteSource> Source<'a, S> {
         let file = self.tree.file;
         let key = self.tree.metadata.key_offset;
         file.check_cancelled("reading lazy TTree row", key)?;
-        let fetch = || {
-            self.access(branch, |reader| {
+        let mut retried = false;
+        loop {
+            let result = self.access(branch, |reader| {
                 if reader.cursor.next != entry {
                     reader.cursor.next = entry;
-                    reader.slots = None;
+                    reader.slots.advance();
                     reader.batch = None;
                 }
                 reader.read(index, member, group_len)
-            })
-        };
-        let mut result = fetch();
-        if matches!(&result,Err(e) if e.kind==ErrorKind::ResourceLimit) {
-            // Decoded rows and baskets are optional. Keep the prepared plans,
-            // evict all optional storage, and retry the same coordinate once.
-            let mut state = self
-                .state
-                .try_borrow_mut()
-                .map_err(|_| invalid("recursive lazy tree read"))?;
-            for reader in state.readers.as_mut_slice().iter_mut().flatten() {
-                reader.cache.release();
-                reader.slots = None;
-                reader.batch = None;
-            }
-            drop(state);
-            result = fetch();
-        }
-        result.map_err(|mut e| {
-            if let Some(i) = index {
-                e.set_element_index(i);
-            }
-            e.read_context = Some(crate::ReadContext {
-                dataset_key_offset: key,
-                field_index: Some(branch),
-                entries: Some(entry..entry + 1),
-                accounting: file.accounting(),
             });
-            e.with_field_name(
-                self.tree
-                    .schema()
-                    .field_at(branch)
-                    .expect("bound branch")
-                    .name(),
-            )
-        })
+            match result {
+                Ok(value) => return Ok(value),
+                Err(e) if !retried && e.kind == ErrorKind::ResourceLimit => {
+                    self.release_caches()?;
+                    retried = true;
+                }
+                Err(mut e) => {
+                    if let Some(i) = index {
+                        e.set_element_index(i);
+                    }
+                    e.read_context = Some(crate::ReadContext {
+                        dataset_key_offset: key,
+                        field_index: Some(branch),
+                        entries: Some(entry..entry + 1),
+                        accounting: file.accounting(),
+                    });
+                    return Err(e.with_field_name(
+                        self.tree
+                            .schema()
+                            .field_at(branch)
+                            .expect("bound branch")
+                            .name(),
+                    ));
+                }
+            }
+        }
+    }
+
+    // Retain prepared plans and retry the same coordinate without optional storage.
+    #[cold]
+    fn release_caches(&self) -> Result<(), Error> {
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| invalid("recursive lazy tree read"))?;
+        for reader in state.readers.as_mut_slice().iter_mut().flatten() {
+            reader.cache.release();
+            reader.slots = Slots::default();
+            reader.batch = None;
+        }
+        Ok(())
     }
 }
 
-impl<S: ByteSource> Reader<'_, S> {
+impl<'a, S: ByteSource> Reader<'a, S> {
+    fn prepare(
+        tree: &TTree<'a, S>,
+        index: usize,
+        registry: &crate::DecoderRegistry,
+        preparation: &mut FieldPreparation,
+    ) -> Result<Box<Self>, Error> {
+        let field = tree.schema().field_at(index).expect("source field");
+        let plan = tree.prepare_field(&field, registry, preparation)?;
+        let cursor = plan.reader(0..tree.entries(), 1, usize::MAX)?;
+        let budget = tree.file.memory_budget();
+        let charge = budget
+            .reserve((size_of::<Reader<'a, S>>() - size_of::<BatchReader<'a, S>>()) as u64)?;
+        let cache = BasketCache::new(
+            &budget,
+            cursor.metadata.branches.as_slice()[index]
+                .counted
+                .map_or(1, |_| 2),
+            crate::everyday::BATCH_BYTES,
+            cache::Retention::Recent,
+        )?;
+        Ok(Box::new(Self {
+            cursor,
+            cache,
+            batch: None,
+            slots: Slots::default(),
+            _charge: charge,
+        }))
+    }
+
     fn read(
         &mut self,
         index: Option<usize>,
@@ -226,13 +243,35 @@ impl<S: ByteSource> Reader<'_, S> {
             return Ok(Value::Batch(batch.clone(), index));
         }
         let cursor = &self.cursor;
-        let mut window = ReadWindow {
-            cache: &mut self.cache,
-            selected: None,
-        };
+        let branch = &cursor.metadata.branches.as_slice()[cursor.physical.index];
+        if index.is_none()
+            && let Some(Shape::Primitive(kind)) = cursor.physical.shape()
+            && branch.element.is_none()
+            && branch.fixed.is_none()
+        {
+            let encoding = branch.scalar_encoding();
+            let width = encoding.width(kind.width());
+            return cursor.read_entry(
+                &mut self.cache,
+                branch.scalar_layout(width),
+                |basket, range| {
+                    if range.len() != width {
+                        return Err(basket.value_error(
+                            range,
+                            ErrorKind::Malformed,
+                            "scalar entry byte width",
+                        ));
+                    }
+                    encoding
+                        .decode(kind, &basket.raw[range.clone()])
+                        .map(Value::Scalar)
+                        .map_err(|e| basket.value_error(range, e.kind, e.context))
+                },
+            );
+        }
         if let (Some(i), Some(len)) = (index, group_len)
-            && let Some(leaf) = cursor.metadata.branches.as_slice()[cursor.physical.index].counted
-            && let Some(value) = leaf.element(cursor, &mut window, len, i)?
+            && let Some(leaf) = &branch.counted
+            && let Some(value) = leaf.element(cursor, &mut self.cache, len, i)?
         {
             return Ok(Value::Scalar(value));
         }
@@ -242,34 +281,26 @@ impl<S: ByteSource> Reader<'_, S> {
                 .as_ref()
                 .and_then(crate::PreparedDecoder::indexed_element)
         {
-            let mut result = None;
-            let branch = cursor.metadata.branches.as_slice()[cursor.physical.index];
-            cursor.visit_entries(
-                branch,
-                BasketEntries::Offsets,
-                1,
-                &mut window,
-                None,
-                |basket, _, _, range| {
-                    let mut wire = basket.wire(range);
-                    let read = || {
-                        let size = wire.u8()? as usize;
-                        if wire.take(size)? != crate::decoder::clones::NAME || wire.u8()? != 0 {
-                            return Err(wire.unsupported("collection runtime class prefix"));
-                        }
-                        let slots = match &mut self.slots {
-                            Some(slots) => slots,
-                            None => self.slots.insert(Slots::open(wire.clone(), child)?),
-                        };
-                        slots.load(wire, child, cursor.metadata.key_offset, i, member)
-                    };
-                    result = Some(read().map_err(|e| basket.attribute(e))?);
-                    Ok(())
-                },
-            )?;
-            return Ok(Value::Object(result.expect("visited one entry")));
+            return cursor.read_entry(&mut self.cache, BasketEntries::Offsets, |basket, range| {
+                let mut wire = basket.wire(range);
+                let read = || {
+                    let size = wire.u8()? as usize;
+                    if wire.take(size)? != crate::decoder::clones::NAME || wire.u8()? != 0 {
+                        return Err(wire.unsupported("collection runtime class prefix"));
+                    }
+                    self.slots
+                        .load(wire, child, cursor.metadata.key_offset, i, member)
+                };
+                read().map(Value::Object).map_err(|e| basket.attribute(e))
+            });
         }
-        let batch = cursor.decode_using(1, &mut window)?;
+        let batch = cursor.decode_using(
+            1,
+            &mut ReadWindow {
+                cache: &mut self.cache,
+                selected: None,
+            },
+        )?;
         self.batch = Some(batch.clone());
         Ok(Value::Batch(batch, index))
     }

@@ -253,11 +253,15 @@ pub(crate) enum SlotValue {
     Record(LoadedObject),
     Scalar(ScalarValue),
 }
+type Spans = crate::resources::BudgetArray<Option<std::ops::Range<usize>>>;
+
+/// Index one entry and keep a single decoded slot. A row borrowing a record
+/// holds its own handle, so it survives reads of other slots and entries.
+#[derive(Default)]
 pub(crate) struct Slots {
-    entries: crate::resources::BudgetArray<Option<Slot>>,
-}
-struct Slot {
-    span: std::ops::Range<usize>,
+    spans: Option<Spans>,
+    len: Option<usize>,
+    position: Option<usize>,
     value: Option<LoadedObject>,
 }
 
@@ -276,7 +280,12 @@ impl PreparedDecoder {
 }
 
 impl Slots {
-    pub(crate) fn open(mut wire: Wire<'_>, child: &PreparedDecoder) -> Result<Self, Error> {
+    pub(crate) fn advance(&mut self) {
+        self.len = None;
+        self.position = None;
+    }
+
+    fn open(&mut self, mut wire: Wire<'_>, child: &PreparedDecoder) -> Result<(), Error> {
         let mut body = wire.frame(VERSION)?;
         wire.finish()?;
         if body.tobject_bits()? & BYPASS_STREAMER != 0 {
@@ -293,26 +302,32 @@ impl Slots {
         if len > body.remaining() || lower as i64 + len as i64 > i32::MAX as i64 {
             return Err(body.bad("invalid collection extent"));
         }
-        let mut entries = crate::resources::BudgetArray::empty_slots(&child.data.budget, len)?;
-        for (index, slot) in entries.as_mut_slice().iter_mut().enumerate() {
+        if self
+            .spans
+            .as_ref()
+            .is_none_or(|spans| spans.as_slice().len() < len)
+        {
+            self.spans = None;
+            self.spans = Some(Spans::empty_slots(&child.data.budget, len)?);
+        }
+        let spans = self.spans.as_mut().expect("allocated slot index");
+        for (index, slot) in spans.as_mut_slice()[..len].iter_mut().enumerate() {
             match body.u8()? {
-                0 => continue,
+                0 => *slot = None,
                 1 => {
                     let start = body.at;
                     body.frame(version).map_err(|mut err| {
                         err.set_element_index(index);
                         err
                     })?;
-                    *slot = Some(Slot {
-                        span: start..body.at,
-                        value: None,
-                    });
+                    *slot = Some(start..body.at);
                 }
                 _ => return Err(body.bad("invalid collection presence flag")),
             }
         }
         body.finish()?;
-        Ok(Self { entries })
+        self.len = Some(len);
+        Ok(())
     }
 
     pub(crate) fn load(
@@ -323,26 +338,40 @@ impl Slots {
         index: usize,
         member: Option<&[u8]>,
     ) -> Result<SlotValue, Error> {
-        let slot = self
-            .entries
-            .as_mut_slice()
-            .get_mut(index)
+        if self.len.is_none() {
+            self.open(wire.clone(), child)?;
+        }
+        let spans = self.spans.as_ref().expect("indexed entry");
+        let span = spans.as_slice()[..self.len.expect("indexed entry")]
+            .get(index)
             .ok_or_else(|| {
                 Error::codec(ErrorKind::InvalidRequest, "collection index out of bounds")
             })?
-            .as_mut()
+            .as_ref()
             .ok_or_else(|| Error::codec(ErrorKind::InvalidRequest, "empty collection slot"))?;
-        if let Some(object) = &slot.value {
+        if self.position == Some(index)
+            && let Some(object) = &self.value
+        {
             return Ok(SlotValue::Record(object.clone()));
         }
-        let wire = wire.slice(slot.span.clone())?;
+        let mut wire = wire.slice(span.clone())?;
         if let Some(name) = member
             && let Some(value) = child.inline_member(wire.clone(), name)?
         {
             return Ok(SlotValue::Scalar(value));
         }
-        let object = child.load_value(wire, key)?;
-        slot.value = Some(object.clone());
+        let object = LoadedObject::decode_slot(
+            self.value.take(),
+            child.schema(),
+            child.source_class(),
+            &child.data.budget,
+            |builder| {
+                child.run(&mut wire, builder, Some(key))?;
+                wire.finish()
+            },
+        )?;
+        self.value = Some(object.clone());
+        self.position = Some(index);
         Ok(SlotValue::Record(object))
     }
 }

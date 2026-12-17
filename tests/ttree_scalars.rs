@@ -82,6 +82,22 @@ fn assert_scalar(actual: ScalarValue, expected: ScalarValue) {
     }
 }
 
+fn assert_lazy_scalars<S: ByteSource>(file: &RootFile<S>) {
+    struct Native(ScalarValue);
+    impl froot::TreeValue for Native {
+        fn from_scalar(value: ScalarValue) -> Result<Self, froot::Error> {
+            Ok(Self(value))
+        }
+    }
+    let tree = file.tree("events").unwrap();
+    for (i, row) in tree.lazy_rows().unwrap().enumerate() {
+        let row = row.unwrap();
+        for &(name, expected) in SCALARS {
+            assert_scalar(row.get::<Native>(name).unwrap().0, expected.get(i).unwrap());
+        }
+    }
+}
+
 fn assert_branch<S: ByteSource>(file: &RootFile<S>, name: &[u8], expected: PrimitiveSlice<'_>) {
     let keys = file.key_catalog();
     let tree = file
@@ -127,6 +143,7 @@ fn reads_exact_scalar_widths_and_float_bits_from_pinned_root() {
     for &(name, expected) in SCALARS {
         assert_branch(&file, name, expected);
     }
+    assert_lazy_scalars(&file);
 }
 
 #[test]
@@ -154,6 +171,7 @@ fn scalar_columns_preserve_exact_bits_across_baskets() {
     for &(name, expected) in SCALARS {
         assert_branch(&file, name, expected);
     }
+    assert_lazy_scalars(&file);
 }
 
 #[test]
@@ -257,6 +275,16 @@ fn an_invalid_boolean_reports_the_original_entry_without_publishing_a_partial_ba
     let tree = file
         .open_tree(&keys.key_latest(b"events").unwrap().unwrap())
         .unwrap();
+    let mut lazy = tree.lazy_rows().unwrap();
+    let bad_row = lazy.nth(3).unwrap().unwrap();
+    let err = bad_row.get::<bool>("boolean").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Malformed);
+    assert_eq!(err.offset, 1275);
+    assert_eq!(err.field_name(), Some(b"boolean".as_slice()));
+    assert_eq!(err.read_context.unwrap().entries, Some(3..4));
+    let next = lazy.next().unwrap().unwrap();
+    assert!(!next.get::<bool>("boolean").unwrap());
+
     let field = tree.schema().field_named(b"boolean").unwrap().unwrap();
     let plan = tree.prepare(&field).unwrap();
     let mut reader = plan.reader(0..7, 3, 3).unwrap();

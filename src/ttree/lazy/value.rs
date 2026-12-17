@@ -108,25 +108,10 @@ pub trait TreeValue: Sized {
         Err(invalid("unexpected record type"))
     }
 }
-macro_rules! primitive {
-    ($($rust:ty => $variant:ident),* $(,)?) => {$(
-        impl TreeValue for $rust {
-            fn from_scalar(value: ScalarValue) -> Result<Self, Error> {
-                match value {
-                    ScalarValue::$variant(v) => Ok(v),
-                    _ => Err(invalid("scalar type mismatch")),
-                }
-            }
-        }
-    )*};
-}
-primitive! {
-    bool => Bool,
-    u8 => U8, i8 => I8,
-    u16 => U16, i16 => I16,
-    u32 => U32, i32 => I32,
-    u64 => U64, i64 => I64,
-    f32 => F32, f64 => F64,
+impl<T: crate::Scalar> TreeValue for T {
+    fn from_scalar(value: ScalarValue) -> Result<Self, Error> {
+        T::extract(value).ok_or_else(|| invalid("scalar type mismatch"))
+    }
 }
 
 fn child<'a>(r: RecordView<'a>, name: &[u8]) -> Result<RecordView<'a>, Error> {

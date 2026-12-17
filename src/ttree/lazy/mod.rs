@@ -152,14 +152,14 @@ impl<'a, S: ByteSource> LazyRow<'a, S> {
         let name = parts
             .next()
             .ok_or_else(|| invalid("empty tree field path"))?;
-        let field = crate::everyday::named_field(self.schema(), name)?;
+        let field = self.plan.field(name)?;
         self.read(&field, parts)
     }
 
     /// Borrow an array or counted primitive sequence. For inner arrays the
     /// values are contiguous in row-major order.
     pub fn array(&self, name: impl AsRef<[u8]>) -> Result<crate::PrimitiveSlice<'_>, Error> {
-        let field = crate::everyday::named_field(self.schema(), name.as_ref())?;
+        let field = self.plan.field(name.as_ref())?;
         if !matches!(field.shape(), Some(Shape::FixedArray(_) | Shape::Sequence)) {
             return Err(invalid("expected an array or sequence").with_field_name(field.name()));
         }
@@ -168,7 +168,7 @@ impl<'a, S: ByteSource> LazyRow<'a, S> {
 
     /// Borrow one record, fetching only this field and its dependencies.
     pub fn record(&self, name: impl AsRef<[u8]>) -> Result<crate::RecordView<'_>, Error> {
-        let field = crate::everyday::named_field(self.schema(), name.as_ref())?;
+        let field = self.plan.field(name.as_ref())?;
         self.column(&field)?.record()
     }
 

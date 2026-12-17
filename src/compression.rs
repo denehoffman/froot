@@ -248,7 +248,15 @@ pub(crate) fn expand(
     origin: u64,
     token: Option<&CancellationToken>,
 ) -> Result<BudgetBuffer, Error> {
-    let expanded = expand_unit(&stored, prefix, logical_body, budget, origin, token, false)?;
+    let expanded = expand_unit(
+        &stored,
+        prefix,
+        logical_body,
+        budget,
+        origin,
+        token,
+        Unit::Record,
+    )?;
     Ok(expanded.unwrap_or(stored))
 }
 
@@ -259,17 +267,32 @@ pub(crate) fn expand_rntuple(
     origin: u64,
     token: Option<&CancellationToken>,
 ) -> Result<Option<BudgetBuffer>, Error> {
-    expand_unit(stored, 0, logical_body, budget, origin, token, true)
+    expand_unit(
+        stored,
+        0,
+        logical_body,
+        budget,
+        origin,
+        token,
+        Unit::RNTuple,
+    )
 }
 
-fn expand_unit(
+pub(crate) enum Unit {
+    Record,
+    RNTuple,
+    // Only basket readers track the logical extent separately from capacity.
+    Basket(Option<BudgetBuffer>),
+}
+
+pub(crate) fn expand_unit(
     stored: &BudgetBuffer,
     prefix: usize,
     logical_body: usize,
     budget: &MemoryBudget,
     origin: u64,
     token: Option<&CancellationToken>,
-    require_shrinking_blocks: bool,
+    unit: Unit,
 ) -> Result<Option<BudgetBuffer>, Error> {
     cancellation::check(token, "opening ROOT record", origin)?;
     let bad = |reason| Error::new(ErrorKind::Malformed, reason, origin, stored.len() as u64);
@@ -295,7 +318,7 @@ fn expand_unit(
         cancellation::check(token, "checking ROOT compression blocks", block.offset)?;
         // ROOT's RNTuple decoder requires each complete frame to shrink.
         let framed = HEADER + block.body.len();
-        if require_shrinking_blocks && framed >= block.output {
+        if matches!(unit, Unit::RNTuple) && framed >= block.output {
             return Err(Error::new(
                 ErrorKind::Malformed,
                 "RNTuple compression block does not reduce size",
@@ -322,9 +345,16 @@ fn expand_unit(
     let logical_len = prefix
         .checked_add(logical_body)
         .ok_or_else(|| bad("ROOT record size overflow"))?;
-    let mut decoded = budget.allocate_at(logical_len, "decompressed ROOT record", origin)?;
-    decoded.as_mut_slice()[..prefix].copy_from_slice(&stored.as_slice()[..prefix]);
-    decode(blocks, &mut decoded.as_mut_slice()[prefix..], budget, token)?;
+    let mut decoded = match unit {
+        Unit::Basket(Some(buffer)) if buffer.len() >= logical_len => buffer,
+        other => {
+            drop(other);
+            budget.allocate_at(logical_len, "decompressed ROOT record", origin)?
+        }
+    };
+    let output = &mut decoded.as_mut_slice()[..logical_len];
+    output[..prefix].copy_from_slice(&stored.as_slice()[..prefix]);
+    decode(blocks, &mut output[prefix..], budget, token)?;
     cancellation::check(token, "completing ROOT decompression", origin)?;
     Ok(Some(decoded))
 }

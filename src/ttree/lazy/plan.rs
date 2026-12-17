@@ -104,6 +104,19 @@ impl<'a, S: ByteSource> Plan<'a, S> {
         })
     }
 
+    #[inline]
+    pub fn field(&self, name: &[u8]) -> Result<FieldHandle, Error> {
+        // bind rejects duplicates in explicit views. An identity view still
+        // has the original schema and must report ambiguous stored names.
+        if self.bindings.is_some() {
+            self.schema
+                .member_named(0, name)
+                .ok_or_else(|| invalid("stored name not found in selection"))
+        } else {
+            named_field(&self.schema, name)
+        }
+    }
+
     pub fn op(&self, index: usize) -> Op {
         self.bindings.as_ref().map_or(Op::Field(index), |bindings| {
             bindings.as_slice()[index].as_ref().expect("bound field").op

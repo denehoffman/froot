@@ -126,7 +126,11 @@ impl Drop for Temp {
 // Write a small input with two distinct axes. Several candidates can
 // reference one object. Empty events may have invalid unused indices.
 fn events_file(path: &Temp) -> Result {
-    let file = froot::open("tests/fixtures/clones_dense/dense.root")?;
+    events_with_vectors(path, "tests/fixtures/clones_dense/dense.root")
+}
+
+fn events_with_vectors(path: &Temp, fixture: &str) -> Result {
+    let file = froot::open(fixture)?;
     let tree = file.tree("events")?;
     let input = tree.select(["p4s"])?.batches()?.next().unwrap()?;
     let records = input.branch_column("p4s")?.as_record()?;
@@ -355,5 +359,131 @@ fn whole_lazy_event_can_be_skimmed_without_grouping() -> Result {
             .energy,
         110.25
     );
+    Ok(())
+}
+
+#[test]
+fn retained_records_survive_sparse_slots_and_shorter_entries() -> Result {
+    let path = Temp::new("sparse");
+    events_with_vectors(&path, "tests/fixtures/clones_sparse/sparse.root")?;
+    let file = froot::open(&path.0)?;
+    let tree = file.tree("events")?;
+    let view = tree.group("n")?.at_index("vectors")?;
+    let rows = view
+        .lazy_rows()?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let held = rows[0].record("vectors")?;
+    // The first event has three objects. Later collections have holes
+    // and the event at entry 6 has only two slots for four candidates.
+    for &i in &[1, 2, 3, 4, 6, 11, 12, 3, 0] {
+        let row = &rows[i];
+        let vector = row.get::<TLorentzVector>("vectors")?;
+        let j = row.index().unwrap();
+        assert_eq!(vector.energy, (100 * row.entry() + j as u64) as f64 + 10.25);
+        assert_eq!(
+            vector.object.unique_id,
+            1000 * row.entry() as u32 + j as u32
+        );
+    }
+    for &i in &[5, 7, 8, 9, 10, 13, 14] {
+        let row = &rows[i];
+        let err = row.get::<TLorentzVector>("vectors").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(err.element_index(), row.index());
+        assert_eq!(
+            err.read_context.unwrap().entries,
+            Some(row.entry()..row.entry() + 1)
+        );
+    }
+    assert_eq!(held.get::<f64>("fE")?, 110.25);
+    assert_eq!(held.get::<u32>(["TObject", "fUniqueID"])?, 1000);
+    Ok(())
+}
+
+#[cfg(feature = "zlib")]
+#[test]
+fn lazy_reads_cross_compressed_baskets_of_different_sizes_in_both_directions() -> Result {
+    use froot::{CountedBranch, CountedTreeWriter, WriteCompression, WriteOptions};
+    use std::io::Cursor;
+
+    let options =
+        WriteOptions::new(4_000_000, 32)?.with_compression(WriteCompression::Zlib { level: 1 });
+    let mut writer = CountedTreeWriter::new(
+        Cursor::new(Vec::new()),
+        b"events",
+        b"n",
+        &[CountedBranch {
+            name: b"x",
+            primitive: T::I32,
+            inner_dimensions: &[],
+            basket_entries: 32,
+        }],
+        options,
+    )
+    .map_err(|e| e.error)?;
+    for (group, len) in [40usize, 5, 12, 64, 8].into_iter().enumerate() {
+        let offsets: Vec<_> = (0..=32).map(|i| i * len).collect();
+        let data: Vec<_> = (0..32 * len)
+            .map(|i| (group * 32 + i / len) as i32)
+            .collect();
+        writer.append(
+            &[len as i32; 32],
+            &[CountedValues {
+                offsets: &offsets,
+                inner_dimensions: &[],
+                values: P::I32(&data),
+            }],
+        )?;
+    }
+    let file = RootFile::from_source(
+        MemorySource::new(
+            writer
+                .finish()
+                .map_err(|e| e.error)?
+                .destination
+                .into_inner(),
+        ),
+        ReadOptions::with_budget(2_000_000)?,
+    )?;
+    let tree = file.tree("events")?;
+    let view = tree.group("n")?.repeat("n")?;
+    let mut first = None;
+    let mut seen = 0;
+    for row in view.lazy_rows()? {
+        let row = row?;
+        let len = [40, 5, 12, 64, 8][row.entry() as usize / 32];
+        assert_eq!(row.get::<i32>("n")?, len);
+        assert_eq!(row.get::<i32>("x")?, row.entry() as i32);
+        first.get_or_insert(row);
+        seen += 1;
+    }
+    assert_eq!(seen, 32 * (40 + 5 + 12 + 64 + 8));
+    assert_eq!(first.unwrap().get::<i32>("x")?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_failed_slot_decode_can_be_retried_without_changing_borrowed_records() -> Result {
+    let path = Temp::new("slot-budget");
+    events_file(&path)?;
+    let file = froot::open(&path.0)?;
+    let tree = file.tree("events")?;
+    let view = tree.group("n")?.at_index("vectors")?;
+    let mut rows = view.lazy_rows()?;
+    let first = rows.next().unwrap()?;
+    let second = rows.next().unwrap()?;
+    let held = first.record("vectors")?;
+
+    // The previous slot is still borrowed. Even evicting every optional
+    // basket cannot free enough space with the limit below live storage.
+    let budget = file.memory_budget();
+    let original = budget.snapshot().limit_bytes;
+    budget.set_limit(1)?;
+    let err = second.get::<TLorentzVector>("vectors").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ResourceLimit);
+    assert_eq!(err.element_index(), Some(1));
+    budget.set_limit(original)?;
+    assert_eq!(second.get::<TLorentzVector>("vectors")?.energy, 111.25);
+    assert_eq!(held.get::<f64>("fE")?, 110.25);
     Ok(())
 }

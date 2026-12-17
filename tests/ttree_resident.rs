@@ -53,6 +53,16 @@ fn check_rows<S: ByteSource>(file: &RootFile<S>, count: usize) {
         seen += 1;
     }
     assert_eq!(seen, count);
+    let items = tree.group("n").unwrap().repeat("x").unwrap();
+    for row in items.lazy_rows().unwrap() {
+        let row = row.unwrap();
+        let i = row.entry() as i32;
+        assert_eq!(row.get::<i32>("x").unwrap(), 100 + i);
+        assert_eq!(
+            row.get::<f32>("a").unwrap(),
+            (i * 10 + row.index().unwrap() as i32) as f32 + 0.5
+        );
+    }
 }
 
 #[test]

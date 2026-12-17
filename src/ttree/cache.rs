@@ -65,6 +65,31 @@ impl BasketCache {
         self.0.take().is_some()
     }
 
+    /// Borrow a validated basket in place for a lazy read. A cache miss
+    /// falls back to the ordinary on-disk and resident basket traversal.
+    #[inline]
+    pub(super) fn covering(
+        &self,
+        metadata: &Metadata,
+        branch: &Branch,
+        layout: BasketEntries,
+        entry: u64,
+    ) -> Option<(BasketRef<'_>, usize)> {
+        let store = self.0.as_ref()?;
+        for cached in store.slots.as_slice().iter().flatten() {
+            if cached.key.branch != branch.name_start || cached.key.layout != layout {
+                continue;
+            }
+            let first = indexed_u64(metadata, branch.basket_entries, cached.key.basket);
+            if let Some(row) = entry.checked_sub(first)
+                && row < cached.basket.view.rows as u64
+            {
+                return Some((cached.basket.as_ref(), row as usize));
+            }
+        }
+        None
+    }
+
     pub(super) fn load<S: ByteSource>(
         &mut self,
         file: &RootFile<S>,
@@ -93,12 +118,9 @@ impl BasketCache {
             }
             if store.slots.as_slice().iter().all(Option::is_some) {
                 let candidate = store.take(store.next).expect("full cache").basket;
-                let size = indexed_u32(metadata, branch.basket_bytes, basket) as usize;
-                // A cache owns its bytes exclusively. Same-size storage can be
-                // filled again after eviction, with its reservation intact.
-                if candidate.stored.is_none() && candidate.raw.len() == size {
-                    reuse = Some(candidate.raw);
-                }
+                // The evicted basket owns its buffer exclusively. Reuse the
+                // reservation for either the next read or its expanded bytes.
+                reuse = Some(candidate.raw);
             }
         }
         BasketView::load_reusing(file, metadata, branch, basket, layout, reuse)
