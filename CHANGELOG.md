@@ -1,4 +1,13 @@
-# Initial release highlights
+# Changelog
+
+## 0.1.0 (2026-12-17)
+
+
+### Features
+
+* read and write CERN ROOT files from Rust ([#106](https://github.com/denehoffman/froot/issues/106)) ([32b2467](https://github.com/denehoffman/froot/commit/32b2467830d88d9544d966c319df2372a5afedb4))
+
+## Initial release highlights
 
 froot 0.1.0 reads and writes CERN ROOT files from Rust without a ROOT
 installation.
